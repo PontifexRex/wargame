@@ -29,6 +29,41 @@ import { getCanonicalPlayerId } from './canonicalIdentity.js';
 
 const CANONICAL_EQ_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
 
+function collectEquippedUidMap(eq) {
+  const map = {};
+  if (!eq || typeof eq !== 'object') return map;
+  for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
+    const it = eq[CANONICAL_EQ_SLOTS[i]];
+    if (it && it.uid) map[it.uid] = true;
+  }
+  return map;
+}
+
+function cloneDeduplicatedHeroGear(bagGear, eq) {
+  if (!Array.isArray(bagGear)) return [];
+  const seen = collectEquippedUidMap(eq);
+  const out = [];
+  for (let i = 0; i < bagGear.length; i++) {
+    const raw = bagGear[i];
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.uid && seen[raw.uid]) continue;
+    if (raw.uid) seen[raw.uid] = true;
+    out.push(normalizeEquipmentSockets(JSON.parse(JSON.stringify(raw))));
+  }
+  return out;
+}
+
+function cloneCarriedPack(pack) {
+  if (!Array.isArray(pack)) return [];
+  const out = [];
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!it || typeof it !== 'object') continue;
+    out.push(JSON.parse(JSON.stringify(it)));
+  }
+  return out;
+}
+
 export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
   if (canonicalHero && typeof canonicalHero === 'object') {
     normalizePersistentHeroInstance(canonicalHero);
@@ -43,20 +78,25 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
   const cls = CLASSES[normClassId];
   const startEq = cls.starterGear || {};
   const base = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10 };
+  const hasCanonicalEquipment = Boolean(canonicalHero && canonicalHero.equipment && typeof canonicalHero.equipment === 'object');
   const eq = {
-    weapon: startEq.weapon ? normalizeEquipmentSockets(Object.assign({}, startEq.weapon)) : null,
-    armor: startEq.armor ? normalizeEquipmentSockets(Object.assign({}, startEq.armor)) : null,
-    helm: startEq.helm ? normalizeEquipmentSockets(Object.assign({}, startEq.helm)) : null,
-    boots: startEq.boots ? normalizeEquipmentSockets(Object.assign({}, startEq.boots)) : null,
-    accessory: startEq.accessory ? normalizeEquipmentSockets(Object.assign({}, startEq.accessory)) : null,
-    pickaxe: startEq.pickaxe ? normalizeEquipmentSockets(Object.assign({}, startEq.pickaxe)) : null
+    weapon: (!hasCanonicalEquipment && startEq.weapon) ? normalizeEquipmentSockets(Object.assign({}, startEq.weapon, { isSecured: true })) : null,
+    armor: (!hasCanonicalEquipment && startEq.armor) ? normalizeEquipmentSockets(Object.assign({}, startEq.armor, { isSecured: true })) : null,
+    helm: (!hasCanonicalEquipment && startEq.helm) ? normalizeEquipmentSockets(Object.assign({}, startEq.helm, { isSecured: true })) : null,
+    boots: (!hasCanonicalEquipment && startEq.boots) ? normalizeEquipmentSockets(Object.assign({}, startEq.boots, { isSecured: true })) : null,
+    accessory: (!hasCanonicalEquipment && startEq.accessory) ? normalizeEquipmentSockets(Object.assign({}, startEq.accessory, { isSecured: true })) : null,
+    pickaxe: (!hasCanonicalEquipment && startEq.pickaxe) ? normalizeEquipmentSockets(Object.assign({}, startEq.pickaxe, { isSecured: true })) : null
   };
 
-  if (canonicalHero && canonicalHero.equipment && typeof canonicalHero.equipment === 'object') {
+  if (hasCanonicalEquipment) {
     for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
       const slot = CANONICAL_EQ_SLOTS[i];
-      if (canonicalHero.equipment[slot]) {
-        eq[slot] = normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])));
+      if (Object.prototype.hasOwnProperty.call(canonicalHero.equipment, slot)) {
+        eq[slot] = canonicalHero.equipment[slot]
+          ? normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])))
+          : null;
+      } else if (startEq[slot]) {
+        eq[slot] = normalizeEquipmentSockets(Object.assign({}, startEq[slot], { isSecured: true }));
       }
     }
   }
@@ -90,13 +130,15 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
     equipment: eq,
     cosmetics: (canonicalHero && canonicalHero.cosmetics) ? JSON.parse(JSON.stringify(canonicalHero.cosmetics)) : null,
     consumables: { potions: 2, recalls: 1 },
-    expeditionPack: [],
-    expeditionGear: [],
+    bagCapacity: (canonicalHero && typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0) ? Math.floor(canonicalHero.bagCapacity) : null,
+    expeditionPack: cloneCarriedPack(canonicalHero && canonicalHero.carriedPack),
+    expeditionGear: cloneDeduplicatedHeroGear(canonicalHero && canonicalHero.bagGear, eq),
     statuses: [],
     usedDivineIntervention: false,
     skillCooldown: 0,
     abilityGrants: (canonicalHero && canonicalHero.abilityGrants) ? JSON.parse(JSON.stringify(canonicalHero.abilityGrants)) : null,
     abilityCooldowns: (canonicalHero && canonicalHero.abilityCooldowns) ? Object.assign({}, canonicalHero.abilityCooldowns) : {},
+    abilityCooldownUntilSimMs: (canonicalHero && canonicalHero.abilityCooldownUntilSimMs) ? Object.assign({}, canonicalHero.abilityCooldownUntilSimMs) : {},
     quickSlots: (canonicalHero && canonicalHero.quickSlots) ? JSON.parse(JSON.stringify(canonicalHero.quickSlots)) : null,
     _quickSlotsCustomized: Boolean(canonicalHero && canonicalHero._quickSlotsCustomized),
     _quickSlotsInitialized: (canonicalHero && canonicalHero._quickSlotsInitialized) ? Object.assign({}, canonicalHero._quickSlotsInitialized) : null,
@@ -183,11 +225,33 @@ export function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo
     if (canonicalHero.abilityGrants && typeof canonicalHero.abilityGrants === 'object') {
       dungeonState.hero.abilityGrants = JSON.parse(JSON.stringify(canonicalHero.abilityGrants));
     }
+    if (canonicalHero.abilityCooldowns && typeof canonicalHero.abilityCooldowns === 'object') {
+      dungeonState.hero.abilityCooldowns = Object.assign({}, canonicalHero.abilityCooldowns);
+    }
+    if (canonicalHero.abilityCooldownUntilSimMs && typeof canonicalHero.abilityCooldownUntilSimMs === 'object') {
+      dungeonState.hero.abilityCooldownUntilSimMs = Object.assign({}, canonicalHero.abilityCooldownUntilSimMs);
+    }
     if (canonicalHero.quickSlots && typeof canonicalHero.quickSlots === 'object') {
       dungeonState.hero.quickSlots = JSON.parse(JSON.stringify(canonicalHero.quickSlots));
       dungeonState.hero._quickSlotsCustomized = Boolean(canonicalHero._quickSlotsCustomized);
       dungeonState.hero._quickSlotsInitialized = canonicalHero._quickSlotsInitialized ? Object.assign({}, canonicalHero._quickSlotsInitialized) : null;
     }
+    if (canonicalHero.equipment && typeof canonicalHero.equipment === 'object') {
+      if (!dungeonState.hero.equipment) dungeonState.hero.equipment = {};
+      for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
+        const slot = CANONICAL_EQ_SLOTS[i];
+        if (Object.prototype.hasOwnProperty.call(canonicalHero.equipment, slot)) {
+          dungeonState.hero.equipment[slot] = canonicalHero.equipment[slot]
+            ? normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])))
+            : null;
+        }
+      }
+    }
+    dungeonState.hero.bagCapacity = (typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0)
+      ? Math.floor(canonicalHero.bagCapacity)
+      : null;
+    dungeonState.hero.expeditionGear = cloneDeduplicatedHeroGear(canonicalHero.bagGear, dungeonState.hero.equipment);
+    dungeonState.hero.expeditionPack = cloneCarriedPack(canonicalHero.carriedPack);
     normalizeActorAbilityState(dungeonState.hero);
   }
 

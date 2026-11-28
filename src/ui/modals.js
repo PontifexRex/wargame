@@ -512,7 +512,7 @@ export function openItemInspectModal(refId, isEquippedSlot = false, fromExpediti
   inspectedItemContext = { item, refId, isEquippedSlot, fromExpedition };
   const r = RARITY[item.rarity] || RARITY.common;
   const badge = document.getElementById('inspectRarityBadge');
-  badge.textContent = `${r.name} • ${item.slot.toUpperCase()}`;
+  badge.textContent = `${r.name} • ${item.slot.toUpperCase()}${item.isSecured === false ? ' • UNSECURED LOOT' : ''}`;
   badge.style.backgroundColor = `${r.color}25`;
   badge.style.color = r.color;
 
@@ -743,7 +743,7 @@ export function selectAdventurerClass(classId, targetState = gameState) {
   const cls = CLASSES[normId] || CLASSES.bruiser;
   const eqCopy = JSON.parse(JSON.stringify(cls.starterGear));
   Object.keys(eqCopy).forEach(k => {
-    normalizeEquipmentSockets(eqCopy[k]);
+    if (eqCopy[k]) eqCopy[k].isSecured = true; normalizeEquipmentSockets(eqCopy[k]);
   });
 
   targetState.hero = {

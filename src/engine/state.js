@@ -9,7 +9,7 @@ import {
 } from '../constants.js';
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { GEM_IDS, GEM_CATALOG } from '../data/gems.js';
-import { normalizeEquipmentItem } from '../data/items.js';
+import { normalizeEquipmentItem, isItemSecured } from '../data/items.js';
 import { buildProceduralBountySet } from '../data/bounties.js';
 import {
   CURATED_DUNGEON_PROFILES,
@@ -259,7 +259,11 @@ export function migrateSaveData(raw) {
   const rawArmory = Array.isArray(srcVault.armory)
     ? srcVault.armory
     : (Array.isArray(srcVault.equipment) ? srcVault.equipment : []);
-  migrated.guildVault.armory = rawArmory.map(g => normalizeEquipmentSockets(g));
+  migrated.guildVault.armory = rawArmory.map(g => {
+    const norm = normalizeEquipmentSockets(g);
+    if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = true;
+    return norm;
+  });
 
   // Migrate old v1/v2 bank items array into mineral/gem counts
   if (Array.isArray(srcVault.items)) {
@@ -308,6 +312,19 @@ export function migrateSaveData(raw) {
     const clsId = CLASSES[normClsId] ? normClsId : 'bruiser';
     const cls = CLASSES[clsId];
     const eqSource = data.hero.equipment || data.hero.equipped || {};
+    const migrateHeroEqSlot = function(slotKey) {
+      const raw = eqSource[slotKey];
+      if (raw) {
+        const norm = normalizeEquipmentSockets(raw);
+        if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm);
+        return norm;
+      }
+      if (Object.prototype.hasOwnProperty.call(eqSource, slotKey) && eqSource[slotKey] === null) return null;
+      const starter = cls.starterGear[slotKey] ? JSON.parse(JSON.stringify(cls.starterGear[slotKey])) : null;
+      if (!starter) return null;
+      starter.isSecured = true;
+      return normalizeEquipmentSockets(starter);
+    };
     migrated.hero = {
       name: data.hero.name || cls.name,
       classId: clsId,
@@ -336,16 +353,16 @@ export function migrateSaveData(raw) {
           : (srcVault.recallScrolls !== undefined ? srcVault.recallScrolls : 1)
       },
       equipment: {
-        weapon:    normalizeEquipmentSockets(eqSource.weapon    || JSON.parse(JSON.stringify(cls.starterGear.weapon))),
-        armor:     normalizeEquipmentSockets(eqSource.armor     || JSON.parse(JSON.stringify(cls.starterGear.armor))),
-        helm:      normalizeEquipmentSockets(eqSource.helm      || JSON.parse(JSON.stringify(cls.starterGear.helm))),
-        boots:     normalizeEquipmentSockets(eqSource.boots     || JSON.parse(JSON.stringify(cls.starterGear.boots))),
-        accessory: normalizeEquipmentSockets(eqSource.accessory || JSON.parse(JSON.stringify(cls.starterGear.accessory))),
-        pickaxe:   normalizeEquipmentSockets(eqSource.pickaxe   || JSON.parse(JSON.stringify(cls.starterGear.pickaxe)))
+        weapon:    migrateHeroEqSlot('weapon'),
+        armor:     migrateHeroEqSlot('armor'),
+        helm:      migrateHeroEqSlot('helm'),
+        boots:     migrateHeroEqSlot('boots'),
+        accessory: migrateHeroEqSlot('accessory'),
+        pickaxe:   migrateHeroEqSlot('pickaxe')
       },
       expeditionPack: Array.isArray(data.hero.expeditionPack) ? data.hero.expeditionPack : [],
       expeditionGear: Array.isArray(data.hero.expeditionGear)
-        ? data.hero.expeditionGear.map(g => normalizeEquipmentSockets(g))
+        ? data.hero.expeditionGear.map(g => { const norm = normalizeEquipmentSockets(g); if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm); return norm; })
         : [],
       statuses: Array.isArray(data.hero.statuses) ? data.hero.statuses : [],
       usedDivineIntervention: !!data.hero.usedDivineIntervention,

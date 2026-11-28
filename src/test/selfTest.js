@@ -26,7 +26,7 @@ import {
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { TALENT_TREES } from '../data/talents.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { computeItemPowerScore, computeClassItemPreferenceScore, normalizeEquipmentItem, isItemUpgrade, getItemTypeIcon, SLOT_METADATA } from '../data/items.js';
+import { computeItemPowerScore, computeClassItemPreferenceScore, normalizeEquipmentItem, isItemUpgrade, getItemTypeIcon, SLOT_METADATA, isItemSecured } from '../data/items.js';
 import { CURATED_DUNGEON_PROFILES, BIOME_PALETTES, resolveFloorBiome } from '../data/dungeons.js';
 import { MONSTER_ARCHETYPES, BOSS_ARCHETYPES } from '../data/monsters.js';
 import { packFloorForStorage, hydrateFloorFromStorage } from '../engine/compression.js';
@@ -2746,6 +2746,225 @@ export function evaluateSelfTests() {
     detail: t39Pass
       ? 'Strict [1]-[4] hotlist labels, persistent empty slots, revoked/restored access preservation, zero wasted MP, and stable Spellbook ordering verified'
       : 'Failed checks: ' + failed39.join(', ')
+  });
+
+  // =========================================================================
+  // Test 40: AR-02 Stabilization — applyWargameEntryHandoff Explicit Null Gear
+  //          Preservation & Return Envelope Persistent Ability/QuickSlot Contract
+  // =========================================================================
+  const sb40 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb40);
+  const customSword40 = generateProceduralEquipment(3, 'common', 'weapon', 0, 'wep_cleaver');
+  const applied40 = applyWargameEntryHandoff({
+    inProcess: true,
+    sessionId: 'sess_40',
+    campaignId: 'camp_40',
+    dungeon: { dungeonId: 'dng_starfall', profileId: 'starfall_vaults' },
+    hero: {
+      id: 'hero_40',
+      classId: 'bruiser',
+      name: 'Null Slot Tester',
+      level: 2,
+      xp: 10,
+      equipment: { weapon: customSword40, armor: null, helm: null, boots: null, accessory: null, pickaxe: null }
+    }
+  }, sb40);
+  grantAbilityAccess(sb40.hero, 'fireball', 'learned');
+  assignQuickSlot(sb40.hero, 'tactical_dungeon', 0, 'fireball');
+  clearQuickSlot(sb40.hero, 'tactical_dungeon', 2);
+  sb40.hero.abilityCooldowns.fireball = 3;
+  sb40.hero.abilityCooldownUntilSimMs = { reconnaissance: 55000 };
+  const ext40 = extractToGuild('Floor 1 Ascending Stairs (<)', sb40);
+  const env40 = ext40 && ext40.returnEnvelope;
+  const t40Checks = {
+    nullGearPreserved: Boolean(applied40 && sb40.hero.equipment.weapon && sb40.hero.equipment.armor === null && sb40.hero.equipment.helm === null && sb40.hero.equipment.boots === null),
+    returnAbilityContract: Boolean(
+      env40 &&
+      env40.heroAbilityGrants && Array.isArray(env40.heroAbilityGrants.learned) && env40.heroAbilityGrants.learned.indexOf('fireball') !== -1 &&
+      env40.heroQuickSlots && env40.heroQuickSlots.tactical_dungeon[0] === 'fireball' && env40.heroQuickSlots.tactical_dungeon[2] === null &&
+      env40.heroQuickSlotsCustomized === true &&
+      env40.heroAbilityCooldowns && env40.heroAbilityCooldowns.fireball === 3 &&
+      env40.heroAbilityCooldownUntilSimMs && env40.heroAbilityCooldownUntilSimMs.reconnaissance === 55000
+    )
+  };
+  const failed40 = Object.keys(t40Checks).filter(function(k) { return !t40Checks[k]; });
+  const t40Pass = failed40.length === 0;
+  results.push({
+    name: '40. AR-02: Entry Handoff Explicit Null Gear Preservation & Return Ability/QuickSlot Contract',
+    pass: t40Pass,
+    detail: t40Pass
+      ? 'applyWargameEntryHandoff preserves explicit null equipment slots and extractToGuild/handleHeroDefeat emit complete ability/quickSlot/cooldown round-trip state'
+      : 'Failed checks: ' + failed40.join(', ')
+  });
+
+  // =========================================================================
+  // Test 41: AR-02.1 Atomic Equip/Unequip Capacity Guard, Zero Duplication &
+  //          Unified Persistent Carried Pack / HeroBagGear Extraction Contract
+  // =========================================================================
+  const sb41 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb41);
+  sb41.inGuild = false;
+  sb41.wargameSession = { active: true, inProcess: true, sessionId: 'sess_41', heroId: 'hero_41', partyUnitId: 'party_41', dungeonPoiId: 'poi_1' };
+  const helm41 = { uid: 'helm_nonstarter_41', name: 'Vanguard Greathelm', slot: 'helm', rarity: 'rare', def: 7, maxSockets: 1, sockets: ['ruby'], value: 90, isSecured: true };
+  const spare41 = { uid: 'wep_spare_41', name: 'Iron Hatchet', slot: 'weapon', rarity: 'common', atk: 8, value: 30, isSecured: true };
+  sb41.hero.equipment.helm = helm41;
+  sb41.hero.expeditionGear = [spare41];
+  sb41.hero.expeditionPack = [
+    { id: 'iron_key', name: 'Iron Key', qty: 2, quantity: 2, isKey: true, val: 0 },
+    { id: 'copper', name: 'Copper Ore', qty: 3, val: 5 }
+  ];
+  // Capacity full blocks unequip without losing gear
+  sb41.hero.bagCapacity = 1;
+  const blockedUnequip41 = unequipItem('helm', sb41);
+  const preservedOnBlock41 = Boolean(!blockedUnequip41.ok && blockedUnequip41.reason === 'inventory_full' && sb41.hero.equipment.helm && sb41.hero.equipment.helm.uid === 'helm_nonstarter_41');
+  // Expand capacity -> unequip succeeds atomically with zero duplication
+  sb41.hero.bagCapacity = 10;
+  const okUnequip41 = unequipItem('helm', sb41);
+  const ext41 = extractToGuild('Astral Recall Scroll', sb41);
+  const env41 = ext41 && ext41.returnEnvelope;
+  const t41Checks = {
+    preservedOnBlock: preservedOnBlock41,
+    atomicUnequip: Boolean(okUnequip41.ok && sb41.hero.equipment.helm === null),
+    heroBagGearEmitted: Boolean(
+      env41 && Array.isArray(env41.heroBagGear) &&
+      env41.heroBagGear.length === 2 &&
+      env41.heroBagGear.some(function(g) { return g && g.uid === 'helm_nonstarter_41' && g.sockets[0] === 'ruby'; }) &&
+      env41.extractedGear.length === 0
+    ),
+    carriedPackPreserved: Boolean(
+      env41 && Array.isArray(env41.heroCarriedPack) &&
+      env41.heroCarriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 2; }) &&
+      env41.lootSummary.ore === 3
+    )
+  };
+  const failed41 = Object.keys(t41Checks).filter(function(k) { return !t41Checks[k]; });
+  const t41Pass = failed41.length === 0;
+  results.push({
+    name: '41. AR-02.1: Atomic Unequip Capacity Guard, Zero Duplication & Unified Carried Bag/Pack Contract',
+    pass: t41Pass,
+    detail: t41Pass
+      ? 'Inventory-full atomic reject, zero-duplication unequip, heroBagGear vs newly looted split, and persistent carriedPack extraction verified'
+      : 'Failed checks: ' + failed41.join(', ')
+  });
+
+  // =========================================================================
+  // Test 42: AR-02.2 Persistent Loot Security (Creation, Drop/Reacquire,
+  //          Equipped & Carried Defeat Forfeiture, Stack Separation & Guild Banking)
+  // =========================================================================
+  const sb42 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42);
+  const starterSecOk42 = Boolean(
+    sb42.hero.equipment.weapon && sb42.hero.equipment.weapon.isSecured === true &&
+    sb42.hero.equipment.helm && sb42.hero.equipment.helm.isSecured === true &&
+    sb42.hero.equipment.pickaxe && sb42.hero.equipment.pickaxe.isSecured === true
+  );
+  // Guild shop purchase creates secured equipment
+  sb42.guildVault.gold = 500;
+  sb42.guildResearch.quartermaster = 2;
+  const shopBuy42 = buyShopItem('buy_wep_1', sb42);
+  const boughtSword42 = sb42.guildVault.armory.find(function(g) { return g && g.name === 'Vespera Runeblade'; });
+  const shopSecOk42 = Boolean(shopBuy42 && shopBuy42.ok && boughtSword42 && boughtSword42.isSecured === true);
+
+  // Procedural dungeon loot defaults to isSecured === false and normalization never promotes it
+  const procBlade42 = generateProceduralEquipment(2, 'rare', 'weapon');
+  const procRing42 = generateProceduralEquipment(2, 'uncommon', 'accessory');
+  normalizeEquipmentItem(procBlade42);
+  normalizeEquipmentItem(procRing42);
+  const procUnsecOk42 = Boolean(
+    procBlade42 && procBlade42.isSecured === false &&
+    procRing42 && procRing42.isSecured === false &&
+    !isItemSecured(procBlade42) && !isItemSecured(procRing42)
+  );
+
+  // Drop & reacquire preserves security status on both secured and unsecured items
+  sb42.inGuild = false;
+  const secHelm42 = sb42.hero.equipment.helm;
+  const secHelmUid42 = secHelm42.uid;
+  unequipItem('helm', sb42);
+  sb42.hero.expeditionGear.push(procBlade42, procRing42);
+  const dropSec42 = dropItem(secHelmUid42, true, sb42);
+  const pickedSecCount42 = pickupGroundObjectsAt(sb42.hero.x, sb42.hero.y, sb42);
+  const dropUnsec42 = dropItem(procRing42.uid, true, sb42);
+  const pickedUnsecCount42 = pickupGroundObjectsAt(sb42.hero.x, sb42.hero.y, sb42);
+  const rePickedHelm42 = sb42.hero.expeditionGear.find(function(g) { return g && g.uid === secHelmUid42; });
+  const rePickedRing42 = sb42.hero.expeditionGear.find(function(g) { return g && g.uid === procRing42.uid; });
+  const dropReacquireOk42 = Boolean(
+    dropSec42.ok && dropUnsec42.ok && pickedSecCount42 === 1 && pickedUnsecCount42 === 1 &&
+    rePickedHelm42 && rePickedHelm42.isSecured === true &&
+    rePickedRing42 && rePickedRing42.isSecured === false
+  );
+
+  // Stackable separation: secured & unsecured stacks never merge or launder
+  const stackSecA42 = { id: 'copper', name: 'Copper Ore', quantity: 2, isStackable: true, isSecured: true };
+  const stackUnsecB42 = { id: 'copper', name: 'Copper Ore', quantity: 3, isStackable: true, isSecured: false };
+  const stackUnsecC42 = { id: 'copper', name: 'Copper Ore', quantity: 1, isStackable: true, isSecured: false };
+  sb42.hero.expeditionPack = [{ id: 'copper', name: 'Copper Ore', qty: 2, val: 10, isSecured: true }];
+  addExpeditionTradeItem('copper', 'Copper Ore', 10, 3, 'Ore', sb42);
+  const stackSepOk42 = Boolean(
+    canItemsStack(stackSecA42, stackUnsecB42) === false &&
+    canItemsStack(stackUnsecB42, stackUnsecC42) === true &&
+    sb42.hero.expeditionPack.length === 2 &&
+    sb42.hero.expeditionPack[0].isSecured === true && sb42.hero.expeditionPack[0].qty === 2 &&
+    sb42.hero.expeditionPack[1].isSecured === false && sb42.hero.expeditionPack[1].qty === 3
+  );
+
+  // Equip unsecured blade -> defeat forfeits BOTH equipped unsecured blade AND carried unsecured ring ONCE,
+  // while preserving unequipped secured helmet and secured stack!
+  const eqUnsec42 = equipItem(procBlade42.uid, sb42);
+  sb42.guildResearch.vanguard = 1; // 20% recovery
+  const expectedSalvage42 = Math.round(((procBlade42.value || 20) + (procRing42.value || 20) + (3 * 10)) * 0.20);
+  const def42 = handleHeroDefeat('Vault Sentinel', sb42);
+  const defeatPolicyOk42 = Boolean(
+    eqUnsec42.ok &&
+    sb42.hero.equipment.weapon === null &&
+    sb42.hero.equipment.armor && sb42.hero.equipment.armor.isSecured === true &&
+    def42.lostGearCount === 2 &&
+    def42.lostOreCount === 3 &&
+    def42.salvagedGold === expectedSalvage42 &&
+    sb42.guildVault.armory.some(function(g) { return g && g.uid === secHelmUid42 && g.isSecured === true; }) &&
+    !sb42.guildVault.armory.some(function(g) { return g && (g.uid === procBlade42.uid || g.uid === procRing42.uid); }) &&
+    sb42.hero.expeditionPack.length === 1 && sb42.hero.expeditionPack[0].isSecured === true && sb42.hero.expeditionPack[0].qty === 2
+  );
+
+  // Standalone extraction banks into Grand Guild Vault (isSecured -> true); unified extraction leaves isSecured unchanged
+  const sb42Std = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42Std);
+  sb42Std.inGuild = false;
+  const stdLoot42 = generateProceduralEquipment(1, 'rare', 'helm');
+  sb42Std.hero.expeditionGear.push(stdLoot42);
+  extractToGuild('Floor 1 Ascending Stairs (<)', sb42Std);
+  const stdBankedItem42 = sb42Std.guildVault.armory.find(function(g) { return g && g.uid === stdLoot42.uid; });
+
+  const sb42Uni = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42Uni);
+  sb42Uni.inGuild = false;
+  sb42Uni.wargameSession = { active: true, inProcess: true, sessionId: 'sess_42', heroId: 'h42', partyUnitId: 'u42', dungeonPoiId: 'p42' };
+  const uniLoot42 = generateProceduralEquipment(1, 'rare', 'helm');
+  sb42Uni.hero.expeditionGear.push(uniLoot42);
+  const uniExt42 = extractToGuild('Astral Recall Scroll', sb42Uni);
+  const uniRetLoot42 = uniExt42.returnEnvelope && uniExt42.returnEnvelope.heroBagGear.find(function(g) { return g && g.uid === uniLoot42.uid; });
+  const extractSecOk42 = Boolean(
+    stdBankedItem42 && stdBankedItem42.isSecured === true &&
+    uniRetLoot42 && uniRetLoot42.isSecured === false
+  );
+
+  const t42Checks = {
+    starterSecOk: starterSecOk42,
+    shopSecOk: shopSecOk42,
+    procUnsecOk: procUnsecOk42,
+    dropReacquireOk: dropReacquireOk42,
+    stackSepOk: stackSepOk42,
+    defeatPolicyOk: defeatPolicyOk42,
+    extractSecOk: extractSecOk42
+  };
+  const failed42 = Object.keys(t42Checks).filter(function(k) { return !t42Checks[k]; });
+  const t42Pass = failed42.length === 0;
+  results.push({
+    name: '42. AR-02.2: Persistent Loot Security (Acquisition, Drop/Reacquire, Equipped & Carried Defeat Policy & Stack Separation)',
+    pass: t42Pass,
+    detail: t42Pass
+      ? 'Starter/shop secured, procedural unsecured, drop/pickup preservation, mixed stack separation, equipped+carried unsecured defeat forfeiture & standalone vs unified extraction verified'
+      : 'Failed checks: ' + failed42.join(', ')
   });
 
   return results;

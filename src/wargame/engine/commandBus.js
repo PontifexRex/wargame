@@ -34,7 +34,8 @@ import {
 } from '../../data/classes.js';
 import {
   normalizeEquipmentItem,
-  computeClassItemPreferenceScore
+  computeClassItemPreferenceScore,
+  isItemSecured
 } from '../../data/items.js';
 import { GEM_CATALOG } from '../../data/gems.js';
 import {
@@ -51,7 +52,8 @@ import {
   BLACKSMITH_FORGE_SLOTS,
   getBlacksmithForgeRecipePreview,
   getBlacksmithTemperPreview,
-  isHeroPresentAtCity
+  isHeroPresentAtCity,
+  getCityAcademyBenefitEffects
 } from '../data/buildings.js';
 import { ensureProgressionState } from '../../progression/progressionState.js';
 import {
@@ -60,7 +62,12 @@ import {
   executeAtomicPayment,
   recordCurrencyTransaction
 } from '../../progression/currencyService.js';
-import { collectActiveEffects, resolveNumericStat } from '../../progression/benefitService.js';
+import { EFFECT_TYPES, collectActiveEffects, resolveNumericStat } from '../../progression/benefitService.js';
+import { advanceResearchProgress } from '../../progression/queueService.js';
+import { advanceTrainingProgress } from '../../progression/trainingService.js';
+import { evaluateTreeMilestones } from '../../progression/milestonesAndAnalytics.js';
+import { getConfigValue } from '../../progression/configRegistry.js';
+import { normalizeActorAbilityState } from '../../core/abilityEngine.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { CAMPAIGN_TASKS_DAG } from '../data/tasks.js';
 import {
@@ -1753,10 +1760,15 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (slot === 'pickaxe') return reject('Pickaxe cannot be unequipped directly');
     if (!hero.equipment || !hero.equipment[slot]) return reject('No item equipped in ' + slot);
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
+    if (typeof hero.bagCapacity === 'number' && hero.bagCapacity > 0 && hero.bagGear.length >= hero.bagCapacity) {
+      return reject('Hero pack is full (capacity ' + hero.bagCapacity + ')');
+    }
 
     const removed = hero.equipment[slot];
     hero.equipment[slot] = null;
-    hero.bagGear.push(removed);
+    if (!removed.uid || !hero.bagGear.some(function(g) { return g && g.uid === removed.uid; })) {
+      hero.bagGear.push(removed);
+    }
     refreshHeroDerivedStats(hero);
     return accept({ heroId: hero.id, slot: slot, unequipped: removed });
   }
@@ -1805,6 +1817,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     // Safely deposit all hero equipment & bag gear into City Vault Storage!
     if (city) {
+      const dismissAtCity = isHeroPresentAtCity(world, city, hero);
       if (!city.storage || !Array.isArray(city.storage.items)) {
         city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
       }
@@ -1812,12 +1825,18 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         const eqKeys = Object.keys(hero.equipment);
         for (let i = 0; i < eqKeys.length; i++) {
           const it = hero.equipment[eqKeys[i]];
-          if (it) city.storage.items.push(it);
+          if (it) {
+            if (dismissAtCity) it.isSecured = true;
+            city.storage.items.push(it);
+          }
         }
       }
       if (Array.isArray(hero.bagGear)) {
         for (let i = 0; i < hero.bagGear.length; i++) {
-          if (hero.bagGear[i]) city.storage.items.push(hero.bagGear[i]);
+          if (hero.bagGear[i]) {
+            if (dismissAtCity) hero.bagGear[i].isSecured = true;
+            city.storage.items.push(hero.bagGear[i]);
+          }
         }
       }
     }
@@ -1922,7 +1941,16 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
     const idx = hero.bagGear.findIndex(function(it) { return it.uid === payload.itemUid; });
     if (idx === -1) return reject('Item not found in hero pack');
+    const candidate = hero.bagGear[idx];
+    const atCity = isHeroPresentAtCity(world, city, hero);
+    // AR-02.2: Contain remote vault security bypass — unsecured dungeon loot cannot be remotely banked/secured away from a City
+    if (!isItemSecured(candidate) && !atCity) {
+      return reject(hero.name + ' must return to ' + city.name + ' to bank unsecured dungeon loot');
+    }
     const item = hero.bagGear.splice(idx, 1)[0];
+    if (atCity) {
+      item.isSecured = true;
+    }
     city.storage.items.push(item);
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'deposit', itemName: item.name }, simTimeMs);
@@ -1957,15 +1985,36 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return reject('Hero pack is already empty');
     }
     const cap = city.storage.capacity || 200;
+    const atCity = isHeroPresentAtCity(world, city, hero);
     let movedCount = 0;
-    while (hero.bagGear.length > 0 && city.storage.items.length < cap) {
-      city.storage.items.push(hero.bagGear.shift());
+    let skippedUnsecuredCount = 0;
+    const remainingBag = [];
+    for (let bi = 0; bi < hero.bagGear.length; bi++) {
+      const it = hero.bagGear[bi];
+      if (!it) continue;
+      if (city.storage.items.length >= cap) {
+        remainingBag.push(it);
+        continue;
+      }
+      if (!atCity && !isItemSecured(it)) {
+        skippedUnsecuredCount++;
+        remainingBag.push(it);
+        continue;
+      }
+      if (atCity) {
+        it.isSecured = true;
+      }
+      city.storage.items.push(it);
       movedCount++;
+    }
+    hero.bagGear = remainingBag;
+    if (movedCount === 0 && skippedUnsecuredCount > 0) {
+      return reject(hero.name + ' must return to ' + city.name + ' to bank unsecured dungeon loot');
     }
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'dump', count: movedCount }, simTimeMs);
     }
-    return accept({ movedCount: movedCount, storageCount: city.storage.items.length });
+    return accept({ movedCount: movedCount, skippedUnsecuredCount: skippedUnsecuredCount, storageCount: city.storage.items.length });
   }
 
   // ---------------------------------------------------------------------------
@@ -2073,7 +2122,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       sockets: [],
       affixes: [],
       temperRank: 0,
-      value: recipe.value
+      value: recipe.value,
+      isSecured: true
     });
 
     city.storage.items.push(forged);
@@ -2644,8 +2694,56 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         hero.talentsAllocated = Object.assign({}, payload.heroTalentsAllocated);
       }
       if (payload.heroEquipment && typeof payload.heroEquipment === 'object') {
-        hero.equipment = Object.assign({}, hero.equipment || {}, payload.heroEquipment);
+        const nextEq = Object.assign({}, hero.equipment || {});
+        const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < eqKeys.length; ei++) {
+          const ek = eqKeys[ei];
+          if (Object.prototype.hasOwnProperty.call(payload.heroEquipment, ek)) {
+            nextEq[ek] = payload.heroEquipment[ek] ? JSON.parse(JSON.stringify(payload.heroEquipment[ek])) : null;
+          }
+        }
+        hero.equipment = nextEq;
       }
+      if (Array.isArray(payload.heroBagGear)) {
+        const wornUids = {};
+        const eqKeys2 = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < eqKeys2.length; ei++) {
+          const wIt = hero.equipment && hero.equipment[eqKeys2[ei]];
+          if (wIt && wIt.uid) wornUids[wIt.uid] = true;
+        }
+        const seenBag = {};
+        const nextBag = [];
+        for (let bi = 0; bi < payload.heroBagGear.length; bi++) {
+          const g = payload.heroBagGear[bi];
+          if (!g || typeof g !== 'object') continue;
+          if (g.uid && (wornUids[g.uid] || seenBag[g.uid])) continue;
+          if (g.uid) seenBag[g.uid] = true;
+          nextBag.push(normalizeEquipmentItem(JSON.parse(JSON.stringify(g))));
+        }
+        hero.bagGear = nextBag;
+      }
+      if (Array.isArray(payload.heroCarriedPack)) {
+        hero.carriedPack = JSON.parse(JSON.stringify(payload.heroCarriedPack));
+      }
+      if (payload.heroAbilityGrants && typeof payload.heroAbilityGrants === 'object') {
+        hero.abilityGrants = JSON.parse(JSON.stringify(payload.heroAbilityGrants));
+      }
+      if (payload.heroQuickSlots && typeof payload.heroQuickSlots === 'object') {
+        hero.quickSlots = JSON.parse(JSON.stringify(payload.heroQuickSlots));
+      }
+      if (typeof payload.heroQuickSlotsCustomized === 'boolean') {
+        hero._quickSlotsCustomized = payload.heroQuickSlotsCustomized;
+      }
+      if (payload.heroQuickSlotsInitialized && typeof payload.heroQuickSlotsInitialized === 'object') {
+        hero._quickSlotsInitialized = Object.assign({}, payload.heroQuickSlotsInitialized);
+      }
+      if (payload.heroAbilityCooldowns && typeof payload.heroAbilityCooldowns === 'object') {
+        hero.abilityCooldowns = Object.assign({}, payload.heroAbilityCooldowns);
+      }
+      if (payload.heroAbilityCooldownUntilSimMs && typeof payload.heroAbilityCooldownUntilSimMs === 'object') {
+        hero.abilityCooldownUntilSimMs = Object.assign({}, hero.abilityCooldownUntilSimMs || {}, payload.heroAbilityCooldownUntilSimMs);
+      }
+      normalizeActorAbilityState(hero);
       refreshHeroDerivedStats(hero);
     }
 
@@ -2701,8 +2799,11 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
     if (!Array.isArray(unit.cargo.gearItems)) unit.cargo.gearItems = [];
     const incomingGear = Array.isArray(payload.extractedGear) ? payload.extractedGear : [];
-    for (let gi = 0; gi < incomingGear.length; gi++) {
-      unit.cargo.gearItems.push(incomingGear[gi]);
+    const bagAlreadySynced = Boolean(hero && Array.isArray(payload.heroBagGear));
+    if (!bagAlreadySynced) {
+      for (let gi = 0; gi < incomingGear.length; gi++) {
+        unit.cargo.gearItems.push(incomingGear[gi]);
+      }
     }
     unit.cargo.gold      = (unit.cargo.gold      || 0) + (loot.gold      || 0);
     unit.cargo.ore       = (unit.cargo.ore       || 0) + (loot.ore       || 0);
@@ -2860,8 +2961,38 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   return reject('Unsupported command type: ' + cmdType);
 }
 
-// Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier)
-export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream) {
+export const MAX_CLOCK_STEPS_PER_ADVANCE = 500;
+
+function advanceSimClockProgression(state) {
+  if (!state || !state.world || !state.world.progression || !state.world.clock) return;
+  const world = state.world;
+  const prog = world.progression;
+  const simNowMs = world.clock.simTimeMs || 0;
+  const pid = getCanonicalPlayerId(state);
+  const city = getPrimaryCity(state);
+  const acadEffects = getCityAcademyBenefitEffects(city);
+  const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+  const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+  const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult');
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult');
+  const researchSpeedBonus = ((1 + speedAdditive) * globalResMult) - 1;
+  const trainingSpeedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+
+  advanceResearchProgress(prog, simNowMs, { speedBonus: researchSpeedBonus });
+  advanceTrainingProgress(prog, simNowMs, { speedBonus: trainingSpeedBonus });
+  evaluateTreeMilestones(prog, pid, { nowMs: simNowMs, worldId: world.meta ? world.meta.worldName : 'aethelgard_prime' });
+}
+
+// Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier).
+// Deterministic chronological ordering & tie-breaking:
+//   1. Processes the single earliest due scheduled job OR periodic resource tick <= targetSimTime.
+//   2. Exact timestamp tie (job.dueSimTimeMs === nextResourceTickMs): scheduled job executes BEFORE resource tick.
+//   3. Same-timestamp jobs execute in ascending monotonic (seq, jobId) order from the min-heap.
+//   4. Clock is strictly monotonic (never jumps backward).
+//   5. Bounded step budget (MAX_CLOCK_STEPS_PER_ADVANCE): if budget is reached with remaining due work,
+//      clock.simTimeMs stops at the last executed event timestamp so backlog resumes cleanly without drops/duplicates.
+export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts) {
   if (!state || !state.world || !state.world.clock) return 0;
   const clock = state.world.clock;
   if (clock.paused || deltaRealMs <= 0) return 0;
@@ -2870,47 +3001,75 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
   const simDelta = Math.round(deltaRealMs * mult);
   const targetSimTime = clock.simTimeMs + simDelta;
 
-  // Pop and execute all scheduled jobs (including chained jobs) in chronological order up to targetSimTime
+  if (typeof clock.nextResourceTickMs !== 'number' || !isFinite(clock.nextResourceTickMs)) {
+    clock.nextResourceTickMs = RESOURCE_PRODUCTION_INTERVAL_MS;
+  }
+
+  const maxSteps = (opts && typeof opts.maxSteps === 'number' && opts.maxSteps > 0)
+    ? Math.floor(opts.maxSteps)
+    : MAX_CLOCK_STEPS_PER_ADVANCE;
+
   let jobsExecuted = 0;
-  if (scheduler) {
-    while (jobsExecuted < 500) {
-      const dueJobs = scheduler.popDueJobs(targetSimTime);
-      if (!dueJobs || dueJobs.length === 0) break;
-      for (let i = 0; i < dueJobs.length; i++) {
-        const job = dueJobs[i];
+  let stepsExecuted = 0;
+
+  while (stepsExecuted < maxSteps) {
+    const nextJob = scheduler && typeof scheduler.peekNextJob === 'function'
+      ? scheduler.peekNextJob()
+      : null;
+    const jobDue = (nextJob && nextJob.dueSimTimeMs <= targetSimTime) ? nextJob.dueSimTimeMs : Infinity;
+    const tickDue = (clock.nextResourceTickMs <= targetSimTime) ? clock.nextResourceTickMs : Infinity;
+
+    if (jobDue === Infinity && tickDue === Infinity) {
+      break;
+    }
+
+    if (jobDue <= tickDue) {
+      const job = scheduler.popNextDueJob(targetSimTime);
+      if (!job) break;
+      if (job.dueSimTimeMs > clock.simTimeMs) {
         clock.simTimeMs = job.dueSimTimeMs;
-        jobsExecuted++;
-        if (job.jobType === 'UNIT_MARCH_STEP') {
-          resolveMarchStepJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_COMPLETE') {
-          resolveBuildingCompleteJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
-          resolveBuildingMoveJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
-          resolveBuildingDemolishJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
-          resolveRecruitHeroJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
-          resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
-          resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
-          resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);
-        }
       }
+      jobsExecuted++;
+      stepsExecuted++;
+      if (job.jobType === 'UNIT_MARCH_STEP') {
+        resolveMarchStepJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_COMPLETE') {
+        resolveBuildingCompleteJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
+        resolveBuildingMoveJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
+        resolveBuildingDemolishJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
+        resolveRecruitHeroJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
+        resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
+        resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
+        resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);
+      }
+    } else {
+      if (tickDue > clock.simTimeMs) {
+        clock.simTimeMs = tickDue;
+      }
+      processResourceProductionTick(state, eventStream);
+      clock.nextResourceTickMs += RESOURCE_PRODUCTION_INTERVAL_MS;
+      stepsExecuted++;
     }
   }
 
-  clock.simTimeMs = targetSimTime;
+  // Only advance clock.simTimeMs to targetSimTime if no due work remains within targetSimTime
+  const remJob = scheduler && typeof scheduler.peekNextJob === 'function' ? scheduler.peekNextJob() : null;
+  const hasDueBacklog = Boolean(
+    (remJob && remJob.dueSimTimeMs <= targetSimTime) ||
+    (clock.nextResourceTickMs <= targetSimTime)
+  );
+  if (!hasDueBacklog && targetSimTime > clock.simTimeMs) {
+    clock.simTimeMs = targetSimTime;
+  }
 
-  // Process periodic city resource production ticks
-  if (typeof clock.nextResourceTickMs !== 'number') {
-    clock.nextResourceTickMs = RESOURCE_PRODUCTION_INTERVAL_MS;
-  }
-  while (clock.simTimeMs >= clock.nextResourceTickMs) {
-    processResourceProductionTick(state, eventStream);
-    clock.nextResourceTickMs += RESOURCE_PRODUCTION_INTERVAL_MS;
-  }
+  // Advance sim-time progression queues authoritatively from the simulation clock
+  advanceSimClockProgression(state);
 
   return jobsExecuted;
 }

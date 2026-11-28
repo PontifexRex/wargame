@@ -255,10 +255,11 @@ export function handleDevAddCurrencyAction(simHost, currencyId, delta) {
 export function handleDevAddStockpileAction(simHost, resourceId, delta) {
   const city = getPrimaryCity(simHost.state);
   if (!city || !city.stockpile) return { ok: false };
-  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   if (resourceId === 'gold') {
-    handleDevAddCurrencyAction(simHost, 'gold', delta);
+    const nextGold = Math.max(0, Number(city.stockpile.gold || 0) + Number(delta || 0));
+    return handleDevSetCurrencyAction(simHost, 'gold', nextGold);
   }
+  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;

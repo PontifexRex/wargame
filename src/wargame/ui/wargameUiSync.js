@@ -385,6 +385,8 @@ export function syncMobileDrawers(simHost) {
 
 export function renderWargameCharacterSheetModal(simHost) {
   if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const state = simHost.state;
+  const world = simHost.state.world;
   const modal = document.getElementById('wgCharacterSheetModal');
   if (!modal) return;
 
@@ -478,27 +480,39 @@ export function renderWargameCharacterSheetModal(simHost) {
   const bagEl = document.getElementById('wgSheetBagList');
   if (bagEl) {
     const bag = profile.bagGear || [];
+    const carriedPack = Array.isArray(rawHero.carriedPack) ? rawHero.carriedPack : [];
+    const carriedPackHtml = carriedPack.length > 0
+      ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
+          carriedPack.map(function(ci) {
+            const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
+            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">🔑 ' + (ci.name || ci.id) + ' ×' + q + '</span>';
+          }).join('') +
+        '</div>'
+      : '';
     if (bag.length === 0) {
-      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>`);
+      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>` + carriedPackHtml);
     } else {
       const bagHtml = bag.map(function(it) {
         const rInfo = RARITY[it.rarity] || RARITY.common;
         const icon = getItemTypeIcon(it.slot);
         const statTxt = wgFormatItemStatSummary(it);
+        const unsecTag = it.isSecured === false
+          ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+          : '';
         return `
           <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0">
-              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}</div>
+              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
               <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
             </div>
             <div class="flex items-center gap-1">
-              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="Store in City Vault">Store</button>
+              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
               <button onclick="window.WargameApp.handleEquipHeroItem('${rawHero.id}', '${it.uid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Equip</button>
             </div>
           </div>
         `;
       }).join('');
-      setHtmlIfChanged(bagEl, bagHtml);
+      setHtmlIfChanged(bagEl, bagHtml + carriedPackHtml);
     }
   }
 

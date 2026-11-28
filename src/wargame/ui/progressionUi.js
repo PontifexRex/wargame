@@ -90,20 +90,20 @@ function formatDurationShort(sec) {
   return h + 'h ' + m + 'm';
 }
 
-function syncCityGoldToLedger(world, prog, nowMs) {
+function reconcileCityGoldWithLedger(world, prog, pid, nowMs) {
   const city = world ? getPrimaryCity({ world: world }) : null;
   if (!city || !city.stockpile) return;
-  const ledgerGold = getCurrencyBalance(prog.currencyLedger, getPlayerId(), OWNER_TYPES.PLAYER, 'gold').available;
-  const cityGold = Number(city.stockpile.gold || 0);
-  const diff = cityGold - ledgerGold;
-  if (diff > 0.0001) {
+  const ledgerGold = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const cityGold = Math.max(0, Number(city.stockpile.gold || 0));
+  const diff = Math.round((cityGold - ledgerGold) * 100000) / 100000;
+  if (Math.abs(diff) > 0.0001) {
     recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: getPlayerId(),
+      ownerId: pid,
       ownerType: OWNER_TYPES.PLAYER,
       currencyId: 'gold',
       amount: diff,
       transactionType: TRANSACTION_TYPES.ADJUSTMENT,
-      source: 'city_treasury_sync',
+      source: 'city_treasury_reconcile',
       nowMs: nowMs
     });
   }
@@ -143,7 +143,7 @@ export function tickWorldProgression(simHost, explicitWallNowMs) {
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
   const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : Date.now();
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
   const rates = computeEffectiveRates(prog, city, pid);
 
@@ -345,9 +345,9 @@ export function renderResearchModal(simHost) {
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(state);
-  syncCityGoldToLedger(world, prog, simNowMs);
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
 
   const rates = computeEffectiveRates(prog, city, pid);
   const lookup = buildOwnerProgressLookup(prog, OWNER_TYPES.PLAYER, pid);
@@ -644,9 +644,9 @@ export function renderTrainingModal(simHost) {
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(state);
-  syncCityGoldToLedger(world, prog, simNowMs);
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
 
   const heroes = Array.isArray(world.heroes) ? world.heroes : [];
   let selHeroId = state._trainingSelectedHeroId || (heroes[0] ? heroes[0].id : null);
@@ -954,12 +954,14 @@ export function handleStartResearchAction(simHost, itemId) {
   const world = simHost.state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
-  syncCityGoldToLedger(world, prog, simNowMs);
-  const rates = computeEffectiveRates(prog, city, getPlayerId());
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const rates = computeEffectiveRates(prog, city, pid);
 
   const res = startOrEnqueueResearch(prog, {
-    ownerId: getPlayerId(),
+    ownerId: pid,
     researchItemId: itemId,
     nowMs: simNowMs,
     stockpile: city ? city.stockpile : null,
@@ -969,6 +971,13 @@ export function handleStartResearchAction(simHost, itemId) {
     },
     speedBonus: rates.researchSpeedBonus
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
+    if (goldSpent > 0) {
+      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
+    }
+  }
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -994,8 +1003,11 @@ export function handleResumeResearchAction(simHost, itemId) {
 
 export function handleCancelResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
+  const world = simHost.state.world;
+  const prog = ensureProgressionState(world);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
   const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
   const res = cancelResearchItem(prog, itemId, {
     nowMs: getSimNowMs(simHost),
@@ -1003,6 +1015,13 @@ export function handleCancelResearchAction(simHost, itemId) {
     refundRatio: refundRatio,
     stockpile: city ? city.stockpile : null
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
+    if (goldRefunded > 0) {
+      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
+    }
+  }
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -1013,12 +1032,14 @@ export function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitio
   const world = simHost.state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
-  syncCityGoldToLedger(world, prog, simNowMs);
-  const rates = computeEffectiveRates(prog, city, getPlayerId());
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const rates = computeEffectiveRates(prog, city, pid);
 
   const res = startOrEnqueueTraining(prog, {
-    ownerId: getPlayerId(),
+    ownerId: pid,
     subjectType: SUBJECT_TYPES.HERO,
     subjectId: heroId,
     trainingDefinitionId: trainingDefinitionId,
@@ -1026,6 +1047,13 @@ export function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitio
     stockpile: city ? city.stockpile : null,
     speedBonus: rates.trainingSpeedBonus
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
+    if (goldSpent > 0) {
+      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
+    }
+  }
   simHost.save();
   renderTrainingModal(simHost);
   return res;
@@ -1033,13 +1061,25 @@ export function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitio
 
 export function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
+  const world = simHost.state.world;
+  const prog = ensureProgressionState(world);
+  const pid = getPlayerId(simHost);
+  const city = getPrimaryCity(simHost.state);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
   const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
   const res = cancelTrainingItem(prog, heroId, trainingDefinitionId, {
     nowMs: getSimNowMs(simHost),
     refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
-    refundRatio: refundRatio
+    refundRatio: refundRatio,
+    stockpile: city ? city.stockpile : null
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
+    if (goldRefunded > 0) {
+      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
+    }
+  }
   simHost.save();
   renderTrainingModal(simHost);
   return res;

@@ -106,15 +106,100 @@ export function checkAndDiscoverDungeonsInVision(ow, simTimeMs, eventStream) {
   return newlyDiscovered;
 }
 
+export function secureHeroLootAtCity(hero) {
+  if (!hero || typeof hero !== 'object') return 0;
+  let count = 0;
+  if (hero.equipment && typeof hero.equipment === 'object') {
+    const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let i = 0; i < eqKeys.length; i++) {
+      const it = hero.equipment[eqKeys[i]];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  if (Array.isArray(hero.bagGear)) {
+    for (let i = 0; i < hero.bagGear.length; i++) {
+      const it = hero.bagGear[i];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  if (Array.isArray(hero.carriedPack)) {
+    for (let i = 0; i < hero.carriedPack.length; i++) {
+      const it = hero.carriedPack[i];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
 export function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream) {
-  if (!unit || !unit.cargo || !city || !city.stockpile) return false;
-  const c = unit.cargo;
-  const gold = c.gold || 0;
-  const ore = c.ore || 0;
-  const gems = c.gems || 0;
-  const gearItems = Array.isArray(c.gearItems) ? c.gearItems : [];
-  const gearCount = Math.max(c.gearCount || 0, gearItems.length);
-  if (gold <= 0 && ore <= 0 && gems <= 0 && gearCount <= 0) {
+  if (!unit || !city || !city.stockpile) return false;
+  // AR-02.2: Authorized city banking requires the party unit to be physically present at the City (not away or in_dungeon)
+  if (unit.status === 'in_dungeon' || unit.x !== city.x || unit.y !== city.y) return false;
+
+  const c = unit.cargo || null;
+  const gold = c ? (c.gold || 0) : 0;
+  const ore = c ? (c.ore || 0) : 0;
+  const gems = c ? (c.gems || 0) : 0;
+  const gearItems = (c && Array.isArray(c.gearItems)) ? c.gearItems : [];
+  const gearCount = c ? Math.max(c.gearCount || 0, gearItems.length) : 0;
+
+  // Collect all heroes belonging to this party so authorized city arrival secures their unbanked dungeon loot
+  const partyHeroes = [];
+  const seenHeroIds = {};
+  if (state && state.world && Array.isArray(state.world.heroes)) {
+    const addHeroById = function(hid) {
+      if (!hid || seenHeroIds[hid]) return;
+      const found = state.world.heroes.find(function(h) { return h && h.id === hid; });
+      if (found) {
+        seenHeroIds[hid] = true;
+        partyHeroes.push(found);
+      }
+    };
+    if (unit.leaderHeroId) addHeroById(unit.leaderHeroId);
+    if (Array.isArray(unit.heroIds)) {
+      for (let hi = 0; hi < unit.heroIds.length; hi++) addHeroById(unit.heroIds[hi]);
+    }
+    if (Array.isArray(state.world.parties)) {
+      for (let pi = 0; pi < state.world.parties.length; pi++) {
+        const pt = state.world.parties[pi];
+        if (pt && pt.leaderHeroId && pt.leaderHeroId === unit.leaderHeroId && Array.isArray(pt.memberIds)) {
+          for (let mi = 0; mi < pt.memberIds.length; mi++) addHeroById(pt.memberIds[mi]);
+        }
+      }
+    }
+  }
+
+  let hasUnsecuredHeroLoot = false;
+  for (let pi = 0; pi < partyHeroes.length; pi++) {
+    const ph = partyHeroes[pi];
+    if (ph.equipment) {
+      const ekList = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let ek = 0; ek < ekList.length; ek++) {
+        if (ph.equipment[ekList[ek]] && ph.equipment[ekList[ek]].isSecured === false) {
+          hasUnsecuredHeroLoot = true;
+          break;
+        }
+      }
+    }
+    if (!hasUnsecuredHeroLoot && Array.isArray(ph.bagGear) && ph.bagGear.some(function(g) { return g && g.isSecured === false; })) {
+      hasUnsecuredHeroLoot = true;
+    }
+    if (!hasUnsecuredHeroLoot && Array.isArray(ph.carriedPack) && ph.carriedPack.some(function(p) { return p && p.isSecured === false; })) {
+      hasUnsecuredHeroLoot = true;
+    }
+    if (hasUnsecuredHeroLoot) break;
+  }
+
+  if (gold <= 0 && ore <= 0 && gems <= 0 && gearCount <= 0 && !hasUnsecuredHeroLoot) {
     unit.cargo = null;
     return false;
   }
@@ -126,16 +211,38 @@ export function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream
     city.gems.ruby = (city.gems.ruby || 0) + gems;
   }
 
-  // Deposit looted dungeon equipment items into the party leader Hero's bagGear!
+  // Deposit legacy cargo equipment items into the party leader Hero's bagGear (deduplicated against worn & bagGear)
   if (gearItems.length > 0 && state && state.world && Array.isArray(state.world.heroes)) {
     const leaderHero = state.world.heroes.find(function(h) { return h.id === unit.leaderHeroId; }) || state.world.heroes[0];
     if (leaderHero) {
       if (!Array.isArray(leaderHero.bagGear)) leaderHero.bagGear = [];
+      const existingUids = {};
+      if (leaderHero.equipment && typeof leaderHero.equipment === 'object') {
+        const eqKeys = Object.keys(leaderHero.equipment);
+        for (let ek = 0; ek < eqKeys.length; ek++) {
+          const wIt = leaderHero.equipment[eqKeys[ek]];
+          if (wIt && wIt.uid) existingUids[wIt.uid] = true;
+        }
+      }
+      for (let bi = 0; bi < leaderHero.bagGear.length; bi++) {
+        if (leaderHero.bagGear[bi] && leaderHero.bagGear[bi].uid) existingUids[leaderHero.bagGear[bi].uid] = true;
+      }
       for (let gi = 0; gi < gearItems.length; gi++) {
-        leaderHero.bagGear.push(gearItems[gi]);
+        const it = gearItems[gi];
+        if (!it) continue;
+        it.isSecured = true;
+        if (it.uid && existingUids[it.uid]) continue;
+        if (it.uid) existingUids[it.uid] = true;
+        leaderHero.bagGear.push(it);
       }
     }
   }
+
+  let securedCount = 0;
+  for (let pi = 0; pi < partyHeroes.length; pi++) {
+    securedCount += secureHeroLootAtCity(partyHeroes[pi]);
+  }
+
   unit.cargo = null;
   if (state && state.world && state.world.stats) {
     state.world.stats.expeditionsBanked = (state.world.stats.expeditionsBanked || 0) + 1;
@@ -150,7 +257,8 @@ export function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream
       gold: gold,
       ore: ore,
       gems: gems,
-      gearCount: gearCount
+      gearCount: gearCount,
+      securedItemsCount: securedCount
     }, simTimeMs);
   }
   return true;
@@ -327,15 +435,13 @@ export function resolveMarchStepJob(job, state, scheduler, eventStream) {
     if (unit.unitType === 'army') {
       handleArmyArrival(unit, state, scheduler, job.dueSimTimeMs, eventStream);
     } else {
-      // If arriving at a friendly City carrying cargo, bank spoils into City Stockpile and restore HP
+      // If arriving at a friendly City, restore HP, bank cargo into City Stockpile, and secure unbanked hero loot
       const cityKeys = Object.keys(state.world.cities || {});
       for (let cIdx = 0; cIdx < cityKeys.length; cIdx++) {
         const city = state.world.cities[cityKeys[cIdx]];
         if (city && city.x === unit.x && city.y === unit.y) {
           unit.hp = unit.maxHp;
-          if (unit.cargo) {
-            depositUnitCargoAtCity(unit, city, state, job.dueSimTimeMs, eventStream);
-          }
+          depositUnitCargoAtCity(unit, city, state, job.dueSimTimeMs, eventStream);
           break;
         }
       }
@@ -714,7 +820,8 @@ export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     if (!src) return null;
     const copy = Object.assign({}, src, {
       uid: 'eq_' + slotKey + '_' + heroIndex + '_' + classDef.classId,
-      affixes: Array.isArray(src.affixes) ? src.affixes.slice() : []
+      affixes: Array.isArray(src.affixes) ? src.affixes.slice() : [],
+      isSecured: true
     });
     if (slotKey === 'pickaxe') {
       const maxD = copy.maxDur || copy.maxDurability || 28;
@@ -737,12 +844,12 @@ export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
         pickaxe:   cloneStarterSlot('pickaxe')
       }
     : {
-        weapon:    { uid: 'eq_w_' + heroIndex, slot: 'weapon',    name: 'Guild Iron Blade',     rarity: 'common', atk: 6, def: 0, value: 25 },
-        armor:     { uid: 'eq_a_' + heroIndex, slot: 'armor',     name: 'Vanguard Cuirass',     rarity: 'common', atk: 0, def: 5, value: 25 },
-        helm:      { uid: 'eq_h_' + heroIndex, slot: 'helm',      name: 'Scout Steel Helm',     rarity: 'common', atk: 0, def: 2, value: 15 },
-        boots:     { uid: 'eq_b_' + heroIndex, slot: 'boots',     name: 'Frontier Greaves',     rarity: 'common', atk: 0, def: 2, value: 15 },
+        weapon:    { uid: 'eq_w_' + heroIndex, slot: 'weapon',    name: 'Guild Iron Blade',     rarity: 'common', atk: 6, def: 0, value: 25, isSecured: true },
+        armor:     { uid: 'eq_a_' + heroIndex, slot: 'armor',     name: 'Vanguard Cuirass',     rarity: 'common', atk: 0, def: 5, value: 25, isSecured: true },
+        helm:      { uid: 'eq_h_' + heroIndex, slot: 'helm',      name: 'Scout Steel Helm',     rarity: 'common', atk: 0, def: 2, value: 15, isSecured: true },
+        boots:     { uid: 'eq_b_' + heroIndex, slot: 'boots',     name: 'Frontier Greaves',     rarity: 'common', atk: 0, def: 2, value: 15, isSecured: true },
         accessory: null,
-        pickaxe:   { uid: 'eq_p_' + heroIndex, slot: 'pickaxe',   name: 'Copper Miner Pickaxe', rarity: 'common', tier: 1, curDur: 25, maxDur: 25, maxDurability: 25, durability: 25, value: 20 }
+        pickaxe:   { uid: 'eq_p_' + heroIndex, slot: 'pickaxe',   name: 'Copper Miner Pickaxe', rarity: 'common', tier: 1, curDur: 25, maxDur: 25, maxDurability: 25, durability: 25, value: 20, isSecured: true }
       };
   const heroObj = normalizePersistentHeroInstance({
     id: 'hero_' + heroIndex + '_' + classDef.classId,
@@ -764,7 +871,7 @@ export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     equipment: starterEq,
     cosmetics: { cloak: null, aura: null, banner_crest: null, weapon_glow: null },
     bagGear: [
-      { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45 }
+      { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45, isSecured: true }
     ],
     ownerPlayerId: getCanonicalPlayerId(state),
     recruitedAtSimMs: job.dueSimTimeMs

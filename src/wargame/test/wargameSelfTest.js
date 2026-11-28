@@ -14,7 +14,7 @@ import {
 import { createWargameSimHost } from '../engine/simHost.js';
 import { createMinHeapPriorityQueue } from '../engine/scheduler.js';
 import { getPrimaryCity, getSelectedOverworldUnit, computeCityPopulation, computeCityStorageSlotCapacity, buildSerializableWargameState, collectOverworldDiscoveries, DEFAULT_PERSISTENT_HERO_MAX_XP, normalizePersistentHeroInstance } from '../engine/state.js';
-import { createDungeonHeroForClass, bindCanonicalHeroToDungeonState } from '../../core/entitySyncAdapter.js';
+import { createDungeonHeroForClass, bindCanonicalHeroToDungeonState, applyDungeonOutcomeToStrategy } from '../../core/entitySyncAdapter.js';
 import { computeHeroDerivedStats, formatAttributeDisplay, getClassLevelGrowth, computeAutoLevelGrowthDelta } from '../../core/heroStats.js';
 import { KNOWLEDGE_CATEGORIES, grantHeroKnowledge, evaluateMonsterKnowledgeReveal } from '../../core/knowledge.js';
 import {
@@ -27,11 +27,11 @@ import { DEV_CONSOLE_TABS, parseConsoleCommandLine, createDevConsoleController }
 import { createDefaultGameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../../engine/state.js';
 import { createMonsterEntityFromArchetype, createBossEntityFromArchetype, generateProceduralEquipment } from '../../engine/procedural.js';
 import { normalizeEquipmentItem, getEffectiveItemBonuses, computeItemPowerScore, computeClassItemPreferenceScore, AFFIX_POOL, ITEM_BASE_ARCHETYPES } from '../../data/items.js';
-import { extractToGuild, handleHeroDefeat, useRecallScroll, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect } from '../../engine/actions.js';
+import { extractToGuild, handleHeroDefeat, useRecallScroll, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect, equipItem, unequipItem, addExpeditionTradeItem } from '../../engine/actions.js';
 import { useStairsAtPlayer, executeClassSkill, getSkillTargetingInfo, processTurn, killMonster, attackMonster, clearFloorTelegraphs } from '../../engine/combat.js';
 import { spawnEntity } from '../../engine/dev.js';
 import { CLASSES, normalizeHeroClassId, isClassDungeonEligible, isHeroDungeonEligible } from '../../data/classes.js';
-import { createPortalInstance, createHazardInstance } from '../../engine/objects.js';
+import { createPortalInstance, createHazardInstance, canItemsStack } from '../../engine/objects.js';
 import {
   HEX_DIR_NAMES,
   getOverworldHexAdapter,
@@ -103,9 +103,8 @@ import {
   computePlannedCombatRounds,
   computeNextBattleRoundStep
 } from '../data/troops.js';
-import { resolveTroopUpgradeUnitJob, reintegrateArmyIntoBarracks, resolveArmyObjectiveCompleteJob, resolveOverworldSkirmish } from '../engine/queues.js';
+import { resolveTroopUpgradeUnitJob, reintegrateArmyIntoBarracks, resolveArmyObjectiveCompleteJob, resolveOverworldSkirmish, depositUnitCargoAtCity } from '../engine/queues.js';
 import {
-  normalizeSharedHeroProfile,
   renderSharedPaperDollMannequin,
   SHARED_PAPER_DOLL_SLOTS,
   COSMETIC_SLOTS
@@ -118,7 +117,7 @@ import {
   getProductionImageSrc
 } from '../../ui/shared/assetRegistry.js';
 import { createRenderAdapter, RENDER_BACKENDS } from '../../ui/shared/renderAdapter.js';
-import { getScreenInfoContent, buildUnifiedBuildingStageHtml, syncWargameUI, buildOverworldTileTooltipData } from '../ui/wargameUiSync.js';
+import { getScreenInfoContent, buildUnifiedBuildingStageHtml, syncWargameUI, buildOverworldTileTooltipData, renderWargameCharacterSheetModal } from '../ui/wargameUiSync.js';
 import { evaluateTaskDAG } from '../engine/taskEngine.js';
 import { createIsoGridAdapter, createHexGridAdapter } from '../../ui/shared/gridAdapters.js';
 import { createMapViewport } from '../../ui/shared/mapViewport.js';
@@ -133,7 +132,7 @@ import {
 } from '../../progression/currencyService.js';
 import { evaluateConditionNode, evaluateResearchEligibility, EVALUATION_STATUS } from '../../progression/eligibilityService.js';
 import { PROTOTYPE_RESEARCH_TREES, PROTOTYPE_RESEARCH_ITEMS, PROTOTYPE_TRAINING_TREES, validateResearchCatalog } from '../../progression/researchCatalog.js';
-import { createDefaultProgressionState } from '../../progression/progressionState.js';
+import { createDefaultProgressionState, ensureProgressionState } from '../../progression/progressionState.js';
 import { processPassiveAccrual, awardActivityResearchPoints } from '../../progression/accrualService.js';
 import {
   startOrEnqueueResearch,
@@ -191,7 +190,9 @@ import {
   renderTrainingModal,
   formatRpTenths,
   buildCostComparisonRowHtml,
-  tickWorldProgression
+  tickWorldProgression,
+  handleStartResearchAction,
+  handleCancelResearchAction
 } from '../ui/progressionUi.js';
 import { DEV_CONFIG_REGISTRY, getConfigValue } from '../../progression/configRegistry.js';
 import {
@@ -228,14 +229,7 @@ import {
 import { executeStrategicAbility, getOverworldAbilitiesForUnit } from '../engine/strategicAbilities.js';
 import { scheduleNextMarchStep } from '../engine/queues.js';
 import { CLASS_DEFAULT_ABILITIES } from '../../data/abilities.js';
-import { CLASS_CATALOG_BINDINGS, normalizeHeroClassId } from '../../data/classes.js';
-import {
-  getHeroQuickSlots,
-  assignQuickSlot,
-  clearQuickSlot,
-  swapQuickSlots
-} from '../../core/abilityEngine.js';
-import { buildHeroSpellbookEntries, renderHeroSpellbookHtml } from '../../ui/shared/spellbook.js';
+import { CLASS_CATALOG_BINDINGS } from '../../data/classes.js';
 import { OW_TERRAIN_FOREST } from '../data/terrain.js';
 
 export function evaluateWargameSelfTests() {
@@ -6066,6 +6060,7 @@ export function evaluateWargameSelfTests() {
   );
 
   // Dungeon progression, skills, grant & clear commands
+  const preGrantBag53 = Array.isArray(dngState53.hero.expeditionGear) ? dngState53.hero.expeditionGear.length : 0;
   const xpCmd53 = con53.execute('xp 80');
   const skillsCmd53 = con53.execute('skills');
   const grantCmd53 = con53.execute('grant buy_wep_1');
@@ -6073,7 +6068,7 @@ export function evaluateWargameSelfTests() {
   const dungeonCmdsOk53 = Boolean(
     xpCmd53.ok && dngState53.hero.level === 2 &&
     skillsCmd53.ok && skillsCmd53.text.indexOf('Sacred Flame') !== -1 &&
-    grantCmd53.ok && dngState53.hero.expeditionGear.length === 1 &&
+    grantCmd53.ok && dngState53.hero.expeditionGear.length === preGrantBag53 + 1 &&
     clearCmd53.ok && con53.getOutput().length === 1
   );
 
@@ -7270,6 +7265,754 @@ export function evaluateWargameSelfTests() {
     detail: t62Pass
       ? 'Strict [1]-[4] hotlist ownership + persistent cleared slots, data-driven building categories, and authoritative 1/city guild limit (queued/built/upgrade/demolish/rebuild) verified'
       : 'Failed checks: ' + failed62.join(', ')
+  });
+
+  // =========================================================================
+  // Test 63: AR-02 Stabilization — Orphan Build/Demolish/Move Recovery,
+  //          Corrupt Dungeon Unit Surfacing, Deterministic Clock & Sim Progression
+  // =========================================================================
+  const prevSavedRaw63 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t63Checks = {};
+  try {
+    // A. Orphan build, demolish & move job recovery via canonical CITY_BUILDING_* types & payloads
+    const host63a = createWargameSimHost();
+    host63a.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Recovery', worldName: 'Clock Realm', seedCode: 'STAR-6301' } });
+    host63a.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Recoverhold' } });
+    const city63a = getPrimaryCity(host63a.state);
+    city63a.stockpile.wood = 1000; city63a.stockpile.stone = 1000; city63a.stockpile.gold = 1000;
+    const empty63a = city63a.plots.filter(function(p) { return !p.buildingId; }).map(function(p) { return p.plotIndex; });
+    const pBuild63 = empty63a[0];
+    const pDem63 = empty63a[1];
+    const pMoveFrom63 = empty63a[2];
+    const pMoveTo63 = empty63a[3];
+    // Pre-establish two huts for demolish & move recovery
+    city63a.plots[pDem63].buildingId = 'hut'; city63a.plots[pDem63].level = 1; city63a.plots[pDem63].demolishing = true;
+    city63a.plots[pMoveFrom63].buildingId = 'hut'; city63a.plots[pMoveFrom63].level = 1; city63a.plots[pMoveFrom63].relocating = true;
+    city63a.plots[pMoveTo63].relocating = true;
+    city63a.plots[pBuild63].underConstruction = true;
+    city63a.buildQueue = [
+      { queueItemId: 'q_b_63', cityId: city63a.id, plotIndex: pBuild63, buildingId: 'hut', targetLevel: 1, previousLevel: 0, status: 'building', type: 'build', dueSimTimeMs: 2000, jobId: 'missing_job_b' },
+      { queueItemId: 'q_d_63', cityId: city63a.id, plotIndex: pDem63, buildingId: 'hut', status: 'demolishing', type: 'demolish', dueSimTimeMs: 3000, jobId: 'missing_job_d', salvage: { wood: 5, stone: 3, gold: 0, water: 0, ore: 0 } },
+      { queueItemId: 'q_m_63', cityId: city63a.id, fromPlotIndex: pMoveFrom63, toPlotIndex: pMoveTo63, buildingId: 'hut', level: 1, status: 'moving', type: 'move', dueSimTimeMs: 4000, jobId: 'missing_job_m' }
+    ];
+    host63a.save();
+    const reload63a = createWargameSimHost();
+    const loaded63a = reload63a.load();
+    const recJobs63a = reload63a.scheduler.serializeJobs();
+    const hasAllThreeRec63 = Boolean(
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_COMPLETE' && typeof j.seq === 'number' && isFinite(j.seq); }) &&
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE' && typeof j.seq === 'number' && isFinite(j.seq); }) &&
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_MOVE_COMPLETE' && j.payload.fromPlotIndex === pMoveFrom63 && j.payload.toPlotIndex === pMoveTo63; })
+    );
+    reload63a.stepClock(10000);
+    const rCity63a = getPrimaryCity(reload63a.state);
+    const orphanBuildRecoveryOk63 = Boolean(
+      loaded63a && hasAllThreeRec63 &&
+      rCity63a.plots[pBuild63].buildingId === 'hut' && rCity63a.plots[pBuild63].level === 1 && !rCity63a.plots[pBuild63].underConstruction &&
+      rCity63a.plots[pDem63].buildingId === null && !rCity63a.plots[pDem63].demolishing &&
+      rCity63a.plots[pMoveFrom63].buildingId === null && rCity63a.plots[pMoveTo63].buildingId === 'hut' && rCity63a.plots[pMoveTo63].level === 1 && !rCity63a.plots[pMoveTo63].relocating
+    );
+
+    // B. Corrupt dungeon snapshot unit surfacing reads activeDungeonPoiId & clears marchPlan/activeDungeonId
+    const host63b = createWargameSimHost();
+    const dng63b = createDefaultGameState();
+    host63b.attachDungeonState(dng63b);
+    host63b.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Surface', worldName: 'Surface Realm', seedCode: 'STAR-6302' } });
+    host63b.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Surfacekeep' } });
+    const city63b = getPrimaryCity(host63b.state);
+    city63b.stockpile.gold = 500; city63b.stockpile.food = 500; city63b.buildings.fighters_guild = 1;
+    host63b.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Bram Surface' } });
+    host63b.stepClock(70000);
+    const poi63b = host63b.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+    const unit63b = host63b.state.world.overworld.units.find(function(u) { return u && u.unitType === 'hero_party'; });
+    if (unit63b && poi63b) {
+      unit63b.x = 0; unit63b.y = 0;
+      unit63b.status = 'in_dungeon';
+      unit63b.activeDungeonPoiId = poi63b.id;
+      unit63b.activeDungeonId = 'dng_starfall';
+      unit63b.marchPlan = { targetX: 1, targetY: 1, remainingPath: [] };
+    }
+    host63b.save();
+    // Corrupt saved dungeonWorld slice in localStorage
+    const rawSaved63b = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+    rawSaved63b.world.dungeonWorld = { corrupt: true, dungeons: null };
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(rawSaved63b));
+    const reload63b = createWargameSimHost();
+    const dngReload63b = createDefaultGameState();
+    reload63b.attachDungeonState(dngReload63b);
+    const loaded63b = reload63b.load();
+    const surfacedUnit63b = reload63b.state.world.overworld.units.find(function(u) { return unit63b && u && u.id === unit63b.id; });
+    const corruptSurfaceOk63 = Boolean(
+      loaded63b && surfacedUnit63b && poi63b &&
+      surfacedUnit63b.status === 'idle' &&
+      surfacedUnit63b.x === poi63b.x && surfacedUnit63b.y === poi63b.y &&
+      surfacedUnit63b.activeDungeonPoiId === null &&
+      surfacedUnit63b.activeDungeonId === null &&
+      surfacedUnit63b.marchPlan === null
+    );
+
+    // C. Deterministic clock: single vs partitioned advancement, budget boundary preservation, hydration seq & sim-clock progression
+    const hostSingle63 = createWargameSimHost();
+    const hostPart63 = createWargameSimHost();
+    hostSingle63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Parity', worldName: 'Parity Realm', seedCode: 'STAR-6303' } });
+    hostSingle63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Parityhold' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Parity', worldName: 'Parity Realm', seedCode: 'STAR-6303' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Parityhold' } });
+    const cS63 = getPrimaryCity(hostSingle63.state);
+    const cP63 = getPrimaryCity(hostPart63.state);
+    const plotS63 = cS63.plots.find(function(p) { return !p.buildingId; }).plotIndex;
+    hostSingle63.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotS63, buildingId: 'hut' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotS63, buildingId: 'hut' } });
+    hostSingle63.stepClock(30000);
+    let monotonicOk63 = true;
+    let lastSim63 = 0;
+    for (let k = 0; k < 6; k++) {
+      hostPart63.stepClock(5000);
+      if (hostPart63.state.world.clock.simTimeMs < lastSim63) monotonicOk63 = false;
+      lastSim63 = hostPart63.state.world.clock.simTimeMs;
+    }
+    const partitionedParityOk63 = Boolean(
+      monotonicOk63 &&
+      hostSingle63.state.world.clock.simTimeMs === hostPart63.state.world.clock.simTimeMs &&
+      hostSingle63.state.world.clock.nextResourceTickMs === hostPart63.state.world.clock.nextResourceTickMs &&
+      cS63.stockpile.food === cP63.stockpile.food &&
+      cS63.stockpile.wood === cP63.stockpile.wood &&
+      cS63.buildings.hut === cP63.buildings.hut
+    );
+
+    // Budget boundary: maxSteps=2 on a 30s jump must NOT skip past unprocessed ticks, and resuming completes cleanly
+    const hostBudget63 = createWargameSimHost();
+    hostBudget63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Budget', worldName: 'Budget Realm', seedCode: 'STAR-6304' } });
+    hostBudget63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Budgethold' } });
+    hostBudget63.stepClock(60000, { maxSteps: 2 });
+    const timeAfterBudgetCap63 = hostBudget63.state.world.clock.simTimeMs;
+    const capRespected63 = timeAfterBudgetCap63 < 60000 && timeAfterBudgetCap63 > 0;
+    // Drain remaining work safely
+    hostBudget63.stepClock(60000 - timeAfterBudgetCap63);
+    const budgetBacklogOk63 = Boolean(capRespected63 && hostBudget63.state.world.clock.simTimeMs === 60000);
+
+    // Sim-clock progression advancement (completes research purely via stepClock without UI tickWorldProgression)
+    const prog63 = ensureProgressionState(hostBudget63.state.world);
+    const pid63 = getCanonicalPlayerId(hostBudget63.state);
+    recordCurrencyTransaction(prog63.currencyLedger, { ownerId: pid63, ownerType: OWNER_TYPES.PLAYER, currencyId: 'rp_general', amount: 1.0, transactionType: TRANSACTION_TYPES.AWARD, source: 'test63', nowMs: 60000 });
+    getPrimaryCity(hostBudget63.state).stockpile.gold = 200;
+    const startRes63 = handleStartResearchAction(hostBudget63, 'GEN_SCHOLAR_001');
+    hostBudget63.stepClock(45000); // 30s duration -> completes purely via stepClock!
+    const rpRec63 = prog63.researchProgress[OWNER_TYPES.PLAYER + ':' + pid63 + ':GEN_SCHOLAR_001'];
+    const simClockProgOk63 = Boolean(
+      startRes63 && startRes63.ok &&
+      rpRec63 && rpRec63.currentLevel >= 1
+    );
+
+    t63Checks = {
+      orphanBuildRecoveryOk: orphanBuildRecoveryOk63,
+      corruptSurfaceOk: corruptSurfaceOk63,
+      partitionedParityOk: partitionedParityOk63,
+      budgetBacklogOk: budgetBacklogOk63,
+      simClockProgOk: simClockProgOk63
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw63 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw63);
+    }
+  }
+  const failed63 = Object.keys(t63Checks).filter(function(k) { return !t63Checks[k]; });
+  const t63Pass = failed63.length === 0 && Object.keys(t63Checks).length > 0;
+  results.push({
+    name: '63. AR-02: Orphan Build/Demolish/Move Recovery, Corrupt Dungeon Surfacing & Deterministic Chronological Clock',
+    pass: t63Pass,
+    detail: t63Pass
+      ? 'Canonical orphan job recovery, activeDungeonPoiId surfacing, partitioned=single clock parity, bounded step budget backlog, and authoritative sim-clock progression verified'
+      : 'Failed checks: ' + failed63.join(', ')
+  });
+
+  // =========================================================================
+  // Test 64: AR-02 Stabilization — Canonical Hero Round Trips (Null Gear,
+  //          Grants, Quick Slots, Cooldowns) & Progression Gold Conservation
+  // =========================================================================
+  const prevSavedRaw64 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t64Checks = {};
+  try {
+    const host64 = createWargameSimHost();
+    const dng64 = createDefaultGameState();
+    host64.attachDungeonState(dng64);
+    host64.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Roundtrip', worldName: 'Sync Realm', seedCode: 'STAR-6401' } });
+    host64.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Synckeep' } });
+    const city64 = getPrimaryCity(host64.state);
+    city64.stockpile.gold = 400; city64.stockpile.food = 400;
+    city64.buildings.rangers_lodge = 1;
+    host64.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Kaelen Roundtrip' } });
+    host64.stepClock(70000);
+    const hero64 = host64.state.world.heroes[0];
+    const unit64 = host64.state.world.overworld.units.find(function(u) { return u && u.unitType === 'hero_party'; });
+    const poi64 = host64.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+
+    // 1. Intentionally unequip helm -> null in Strategy, set strategic cooldown, enter Dungeon
+    hero64.equipment.helm = null;
+    hero64.abilityCooldownUntilSimMs = { reconnaissance: 123456 };
+    if (host64.state.world.overworld && Array.isArray(host64.state.world.overworld.militaryTargets)) {
+      host64.state.world.overworld.militaryTargets.forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+    }
+    unit64.x = poi64.x; unit64.y = poi64.y;
+    const enterRes64 = host64.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit64.id, poiId: poi64.id } });
+    const entryInfo64 = {
+      heroId: hero64.id,
+      heroClassId: hero64.classId,
+      partyUnitId: unit64.id,
+      dungeonPoiId: poi64.id,
+      dungeonId: poi64.dungeonId || 'dng_starfall',
+      profileId: poi64.profileId || 'starfall_vaults',
+      inProcess: true
+    };
+    const bindRes64 = (enterRes64 && enterRes64.ok) ? bindCanonicalHeroToDungeonState(host64, dng64, entryInfo64) : { ok: false };
+    const nullHelmPreservedOnEntry64 = Boolean(bindRes64.ok && dng64.hero && dng64.hero.equipment.helm === null);
+
+    // 2. Mutate abilities/quickSlots/cooldowns INSIDE Dungeon (no UI mirror helper!) and extract
+    let extSyncOk64 = false;
+    if (bindRes64.ok && dng64.hero) {
+      grantAbilityAccess(dng64.hero, 'fireball', 'learned');
+      assignQuickSlot(dng64.hero, 'tactical_dungeon', 1, 'fireball');
+      clearQuickSlot(dng64.hero, 'tactical_dungeon', 3);
+      dng64.hero.abilityCooldowns.fireball = 2;
+      const extRes64 = extractToGuild('Floor 1 Ascending Stairs (<)', dng64);
+      const applyExt64 = applyDungeonOutcomeToStrategy(host64, extRes64.returnEnvelope);
+      extSyncOk64 = Boolean(
+        applyExt64.ok &&
+        hero64.equipment.helm === null &&
+        hasAbilityAccess(hero64, 'fireball') &&
+        hero64.quickSlots && hero64.quickSlots.tactical_dungeon[1] === 'fireball' &&
+        hero64.quickSlots.tactical_dungeon[3] === null &&
+        hero64.abilityCooldowns && hero64.abilityCooldowns.fireball === 2 &&
+        hero64.abilityCooldownUntilSimMs && hero64.abilityCooldownUntilSimMs.reconnaissance === 123456
+      );
+    }
+
+    // 3. Defeat round-trip + save/reload also preserves canonical null gear, grants, quickSlots & cooldowns
+    let defeatAndSaveOk64 = false;
+    unit64.status = 'idle'; unit64.marchPlan = null; unit64.x = poi64.x; unit64.y = poi64.y;
+    const enterRes64b = host64.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit64.id, poiId: poi64.id } });
+    const bindRes64b = (enterRes64b && enterRes64b.ok) ? bindCanonicalHeroToDungeonState(host64, dng64, entryInfo64) : { ok: false };
+    if (bindRes64b.ok && dng64.hero) {
+      grantAbilityAccess(dng64.hero, 'sanctuary', 'item');
+      const defRes64 = handleHeroDefeat('Test Shade', dng64);
+      const applyDef64 = applyDungeonOutcomeToStrategy(host64, defRes64.returnEnvelope);
+      host64.save();
+      const reload64 = createWargameSimHost();
+      reload64.load();
+      const relHero64 = reload64.state.world.heroes.find(function(h) { return h.id === hero64.id; });
+      defeatAndSaveOk64 = Boolean(
+        applyDef64.ok && relHero64 &&
+        relHero64.equipment.helm === null &&
+        hasAbilityAccess(relHero64, 'fireball') &&
+        hasAbilityAccess(relHero64, 'sanctuary') &&
+        relHero64.quickSlots.tactical_dungeon[1] === 'fireball' &&
+        relHero64.quickSlots.tactical_dungeon[3] === null
+      );
+    }
+
+    // 4. Progression Gold Conservation (AR-01-01): no mint loop, no building double-spend, accurate cancel refund
+    const prog64 = ensureProgressionState(host64.state.world);
+    const pid64 = getCanonicalPlayerId(host64.state);
+    recordCurrencyTransaction(prog64.currencyLedger, { ownerId: pid64, ownerType: OWNER_TYPES.PLAYER, currencyId: 'rp_general', amount: 5.0, transactionType: TRANSACTION_TYPES.AWARD, source: 'test64', nowMs: 1000 });
+    city64.stockpile.gold = 100;
+    const r1_64 = handleStartResearchAction(host64, 'GEN_SCHOLAR_001'); // costs 25g -> 75g left
+    const goldAfterR1_64 = city64.stockpile.gold;
+    const ledgerAfterR1_64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // Complete GEN_SCHOLAR_001 Lv 1 (30s) so GEN_SPEED_001 prereq is met, keeping city gold at 75
+    host64.stepClock(35000);
+    city64.stockpile.gold = 75;
+    // Start GEN_SPEED_001 (costs 60g -> 15g left; must NOT remint 25g!)
+    const r2_64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
+    const goldAfterR2_64 = city64.stockpile.gold;
+    const ledgerAfterR2_64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // Cancel active 60g research -> refund credited back to city.stockpile.gold
+    const cancelR2_64 = handleCancelResearchAction(host64, 'GEN_SPEED_001');
+    const goldAfterCancel64 = city64.stockpile.gold;
+    // Spend all city gold externally (e.g. buildings), then verify ledger reconciles downward (no phantom double-spend!)
+    city64.stockpile.gold = 0;
+    const r3Blocked64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
+    const ledgerAfterZero64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldConservationOk64 = Boolean(
+      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 75 &&
+      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 15 &&
+      cancelR2_64.ok && goldAfterCancel64 > 15 &&
+      !r3Blocked64.ok && ledgerAfterZero64 === 0
+    );
+
+    t64Checks = {
+      nullHelmPreservedOnEntry: nullHelmPreservedOnEntry64,
+      extSyncOk: extSyncOk64,
+      defeatAndSaveOk: defeatAndSaveOk64,
+      goldConservationOk: goldConservationOk64
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw64 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw64);
+    }
+  }
+  const failed64 = Object.keys(t64Checks).filter(function(k) { return !t64Checks[k]; });
+  const t64Pass = failed64.length === 0 && Object.keys(t64Checks).length > 0;
+  results.push({
+    name: '64. AR-02: Canonical Hero Round Trips (Null Gear, Grants, Quick Slots, Cooldowns) & Progression Gold Conservation',
+    pass: t64Pass,
+    detail: t64Pass
+      ? 'Intentional null equipment, multi-source ability grants, quick-slot configs, dual cooldowns round-trip across extraction/defeat/save, and progression gold conservation verified'
+      : 'Failed checks: ' + failed64.join(', ')
+  });
+
+  // =========================================================================
+  // Test 65: AR-02.1 Persistent Hero Inventory Integrity
+  //          No-City Helm Unequip -> Extract -> Overworld -> Save/Reload -> Re-enter -> Re-equip,
+  //          Multi-Slot, Stack Consumption, Defeat Surface vs Loot Split, Capacity Guard & Hero Isolation
+  // =========================================================================
+  const prevSavedRaw65 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t65Checks = {};
+  try {
+    const host65 = createWargameSimHost();
+    const dng65 = createDefaultGameState();
+    host65.attachDungeonState(dng65);
+    host65.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Inventory', worldName: 'Pack Realm', seedCode: 'STAR-6501' } });
+    host65.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Packkeep' } });
+    const city65 = getPrimaryCity(host65.state);
+    city65.stockpile.gold = 900; city65.stockpile.food = 900;
+    city65.buildings.fighters_guild = 1;
+    city65.buildings.mages_guild = 1;
+    host65.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Aldric Ironhelm' } });
+    host65.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'Seraphina Spire' } });
+    host65.stepClock(140000);
+
+    const heroA65 = host65.state.world.heroes.find(function(h) { return h.name === 'Aldric Ironhelm'; });
+    const heroB65 = host65.state.world.heroes.find(function(h) { return h.name === 'Seraphina Spire'; });
+    const unitA65 = host65.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === heroA65.id; });
+    const poi65 = host65.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+    if (host65.state.world.overworld && Array.isArray(host65.state.world.overworld.militaryTargets)) {
+      host65.state.world.overworld.militaryTargets.forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+    }
+
+    // Equip identifiable non-starter helm + preexisting carried gear + carried stackable keys on Hero A; distinct helm on Hero B
+    const nonStarterHelm65 = normalizeEquipmentItem({
+      uid: 'helm_star_crown_65',
+      name: 'Starforged Crown',
+      slot: 'helm',
+      rarity: 'epic',
+      def: 9,
+      ward: 4,
+      maxSockets: 2,
+      sockets: ['sapphire'],
+      temperRank: 2,
+      affixes: [{ id: 'fortified', name: 'Fortified', stat: 'vit', val: 3 }],
+      value: 180
+    });
+    const spareSword65 = normalizeEquipmentItem({
+      uid: 'wep_spare_65',
+      name: 'Backup Broadsword',
+      slot: 'weapon',
+      rarity: 'rare',
+      atk: 13,
+      value: 95
+    });
+    const heroBHelm65 = normalizeEquipmentItem({
+      uid: 'helm_heroB_65',
+      name: 'Astral Circlet',
+      slot: 'helm',
+      rarity: 'rare',
+      def: 4,
+      magicPower: 6,
+      value: 110
+    });
+    heroA65.equipment.helm = nonStarterHelm65;
+    heroA65.bagGear = [spareSword65];
+    heroA65.carriedPack = [{ id: 'iron_key', name: 'Iron Key', qty: 2, quantity: 2, isKey: true, val: 0 }];
+    heroB65.equipment.helm = heroBHelm65;
+    heroB65.bagGear = [];
+
+    // 1. Enter Dungeon with Hero A -> verify non-starter helm, preexisting bagGear, and carriedPack hydrated
+    unitA65.x = poi65.x; unitA65.y = poi65.y;
+    const entryInfo65 = {
+      heroId: heroA65.id,
+      heroClassId: heroA65.classId,
+      partyUnitId: unitA65.id,
+      dungeonPoiId: poi65.id,
+      dungeonId: poi65.dungeonId || 'dng_starfall',
+      profileId: poi65.profileId || 'starfall_vaults',
+      inProcess: true
+    };
+    const ent1_65 = host65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unitA65.id, poiId: poi65.id } });
+    const bind1_65 = ent1_65.ok ? bindCanonicalHeroToDungeonState(host65, dng65, entryInfo65) : { ok: false };
+    const entryHydrationOk65 = Boolean(
+      bind1_65.ok &&
+      dng65.hero.equipment.helm && dng65.hero.equipment.helm.uid === 'helm_star_crown_65' &&
+      dng65.hero.expeditionGear.some(function(g) { return g && g.uid === 'wep_spare_65'; }) &&
+      dng65.hero.expeditionPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 2; })
+    );
+
+    // 2. Inside Dungeon: unequip Helm + Boots, loot new ring, consume 1 Iron Key (2 -> 1)
+    const unHelm65 = unequipItem('helm', dng65);
+    const unBoots65 = unequipItem('boots', dng65);
+    const newLootRing65 = normalizeEquipmentItem({ uid: 'acc_loot_65', name: 'Vault Band', slot: 'accessory', rarity: 'uncommon', crit: 5, value: 60 });
+    dng65.hero.expeditionGear.push(newLootRing65);
+    const keyItem65 = dng65.hero.expeditionPack.find(function(p) { return p && p.id === 'iron_key'; });
+    if (keyItem65) { keyItem65.qty = 1; keyItem65.quantity = 1; }
+
+    // 3. Extract directly to Overworld WITHOUT visiting City (Astral Recall Scroll -> idle at POI, away from City!)
+    const ext1_65 = extractToGuild('Astral Recall Scroll', dng65);
+    const apply1_65 = applyDungeonOutcomeToStrategy(host65, ext1_65.returnEnvelope);
+    const helmInBagAfterExt65 = heroA65.bagGear.find(function(g) { return g && g.uid === 'helm_star_crown_65'; });
+    const helmDupCount65 =
+      (heroA65.equipment.helm && heroA65.equipment.helm.uid === 'helm_star_crown_65' ? 1 : 0) +
+      heroA65.bagGear.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length +
+      ((unitA65.cargo && Array.isArray(unitA65.cargo.gearItems)) ? unitA65.cargo.gearItems.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length : 0) +
+      ((city65.storage && Array.isArray(city65.storage.items)) ? city65.storage.items.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length : 0);
+    // Verify Overworld Character Sheet UI projects the unequipped helm in #wgSheetBagList
+    let sheetProjectsHelm65 = true;
+    if (typeof document !== 'undefined') {
+      host65.state._openHeroSheetId = heroA65.id;
+      renderWargameCharacterSheetModal(host65);
+      const sheetBagEl65 = document.getElementById('wgSheetBagList');
+      sheetProjectsHelm65 = Boolean(sheetBagEl65 && sheetBagEl65.innerHTML.indexOf('Starforged Crown') !== -1);
+      host65.state._openHeroSheetId = null;
+    }
+    const overworldNoCityOk65 = Boolean(
+      apply1_65.ok &&
+      unitA65.x === poi65.x && unitA65.y === poi65.y &&
+      heroA65.equipment.helm === null &&
+      heroA65.equipment.boots === null &&
+      helmInBagAfterExt65 &&
+      helmInBagAfterExt65.def === 9 &&
+      helmInBagAfterExt65.ward === 4 &&
+      helmInBagAfterExt65.temperRank === 2 &&
+      Array.isArray(helmInBagAfterExt65.sockets) && helmInBagAfterExt65.sockets[0] === 'sapphire' &&
+      Array.isArray(helmInBagAfterExt65.affixes) && helmInBagAfterExt65.affixes.length === 1 &&
+      helmDupCount65 === 1 &&
+      heroA65.bagGear.some(function(g) { return g && g.uid === 'wep_spare_65'; }) &&
+      heroA65.bagGear.some(function(g) { return g && g.uid === 'acc_loot_65'; }) &&
+      heroA65.carriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; }) &&
+      sheetProjectsHelm65
+    );
+
+    // 4. Save & Reload while away from City, then Re-enter Dungeon WITHOUT City visit & Re-equip exact Helm
+    host65.save();
+    const reload65 = createWargameSimHost();
+    const dngRel65 = createDefaultGameState();
+    reload65.attachDungeonState(dngRel65);
+    const loaded65 = reload65.load();
+    const relHeroA65 = reload65.state.world.heroes.find(function(h) { return h.id === heroA65.id; });
+    const relUnitA65 = reload65.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === heroA65.id; });
+    const ent2_65 = reload65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnitA65.id, poiId: poi65.id } });
+    const bind2_65 = ent2_65.ok ? bindCanonicalHeroToDungeonState(reload65, dngRel65, entryInfo65) : { ok: false };
+    const helmBeforeReequip65 = dngRel65.hero.expeditionGear.find(function(g) { return g && g.uid === 'helm_star_crown_65'; });
+    const keyHydratedOnReentry65 = dngRel65.hero.expeditionPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; });
+    const reEquipRes65 = equipItem('helm_star_crown_65', dngRel65);
+    const ext2_65 = extractToGuild('Astral Recall Scroll', dngRel65);
+    const apply2_65 = applyDungeonOutcomeToStrategy(reload65, ext2_65.returnEnvelope);
+    const reentryReequipOk65 = Boolean(
+      loaded65 && bind2_65.ok &&
+      helmBeforeReequip65 && helmBeforeReequip65.temperRank === 2 && helmBeforeReequip65.sockets[0] === 'sapphire' &&
+      keyHydratedOnReentry65 &&
+      reEquipRes65.ok &&
+      apply2_65.ok &&
+      relHeroA65.equipment.helm && relHeroA65.equipment.helm.uid === 'helm_star_crown_65' &&
+      !relHeroA65.bagGear.some(function(g) { return g && g.uid === 'helm_star_crown_65'; }) &&
+      relHeroA65.carriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; })
+    );
+
+    // 5. Defeat separation: surface-owned unequipped helm survives defeat, newly looted dungeon gear is forfeited
+    relUnitA65.status = 'idle'; relUnitA65.x = poi65.x; relUnitA65.y = poi65.y;
+    const ent3_65 = reload65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnitA65.id, poiId: poi65.id } });
+    bindCanonicalHeroToDungeonState(reload65, dngRel65, entryInfo65);
+    unequipItem('helm', dngRel65);
+    dngRel65.hero.expeditionGear.push(normalizeEquipmentItem({ uid: 'loot_lost_on_defeat_65', name: 'Cursed Dagger', slot: 'weapon', rarity: 'common', atk: 6, value: 30 }));
+    const def3_65 = handleHeroDefeat('Abyssal Shade', dngRel65);
+    const apply3_65 = applyDungeonOutcomeToStrategy(reload65, def3_65.returnEnvelope);
+    const defeatSplitOk65 = Boolean(
+      ent3_65.ok && apply3_65.ok &&
+      relHeroA65.equipment.helm === null &&
+      relHeroA65.bagGear.some(function(g) { return g && g.uid === 'helm_star_crown_65'; }) &&
+      !relHeroA65.bagGear.some(function(g) { return g && g.uid === 'loot_lost_on_defeat_65'; })
+    );
+
+    // 6. Capacity-full atomic rejection (both Strategy & Dungeon) + Hero B completely unaffected
+    relHeroA65.bagCapacity = relHeroA65.bagGear.length;
+    const fullRejectStrat65 = reload65.dispatch({ type: COMMAND_TYPES.UNEQUIP_HERO_ITEM, payload: { heroId: relHeroA65.id, slot: 'armor' } });
+    const relHeroB65 = reload65.state.world.heroes.find(function(h) { return h.id === heroB65.id; });
+    const capAndIsolationOk65 = Boolean(
+      !fullRejectStrat65.ok &&
+      relHeroA65.equipment.armor !== null &&
+      relHeroB65 && relHeroB65.equipment.helm && relHeroB65.equipment.helm.uid === 'helm_heroB_65' &&
+      relHeroB65.bagGear.length === 0
+    );
+
+    t65Checks = {
+      entryHydrationOk: entryHydrationOk65,
+      unequipOk: Boolean(unHelm65.ok && unBoots65.ok),
+      overworldNoCityOk: overworldNoCityOk65,
+      reentryReequipOk: reentryReequipOk65,
+      defeatSplitOk: defeatSplitOk65,
+      capAndIsolationOk: capAndIsolationOk65
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw65 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw65);
+    }
+  }
+  const failed65 = Object.keys(t65Checks).filter(function(k) { return !t65Checks[k]; });
+  const t65Pass = failed65.length === 0 && Object.keys(t65Checks).length > 0;
+  results.push({
+    name: '65. AR-02.1: Persistent Hero Inventory Integrity (No-City Helm Unequip/Re-entry, Stacks, Defeat Split & Capacity Guard)',
+    pass: t65Pass,
+    detail: t65Pass
+      ? 'No-city helm unequip/extract/save/re-entry/re-equip, zero duplicates, stack consumption, surface-vs-loot defeat split, inventory-full atomic guard & Hero B isolation verified'
+      : 'Failed checks: ' + failed65.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 66: AR-02.2 — Persistent Loot Security (Multi-Dungeon Unsecured
+  //          Persistence, Equipped Forfeiture, Remote Vault Containment,
+  //          Authorized City Banking, Stack Separation & Save/Load)
+  // =========================================================================
+  const prevSavedRaw66 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t66Checks = {};
+  try {
+    const host66 = createWargameSimHost();
+    const dng66 = createDefaultGameState();
+    host66.attachDungeonState(dng66);
+    host66.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Bastion', worldName: 'Security Realm', seedCode: 'STAR-6601' } });
+    host66.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Ironhold' } });
+    const city66 = getPrimaryCity(host66.state);
+    city66.stockpile.gold = 9999; city66.stockpile.wood = 9999; city66.stockpile.stone = 9999;
+    city66.stockpile.food = 9999; city66.stockpile.water = 9999; city66.stockpile.ore = 9999;
+    city66.stockpile.ingots = 100;
+    city66.buildings.fighters_guild = 1;
+    city66.buildings.blacksmith = 1;
+
+    // 1. Starter gear & City Blacksmith crafted gear initialize as isSecured === true
+    host66.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Vanguard Sera' } });
+    host66.stepClock(140000);
+    const hero66 = host66.state.world.heroes[0];
+    const unit66 = host66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    const forgeRes66 = host66.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: 'helm' } });
+    const forgedHelm66 = (forgeRes66.ok && forgeRes66.data) ? forgeRes66.data.item : null;
+    const starterAndForgeOk66 = Boolean(
+      hero66 && unit66 &&
+      hero66.equipment.weapon && hero66.equipment.weapon.isSecured === true &&
+      hero66.equipment.helm && hero66.equipment.helm.isSecured === true &&
+      hero66.equipment.pickaxe && hero66.equipment.pickaxe.isSecured === true &&
+      hero66.bagGear.length > 0 && hero66.bagGear[0].isSecured === true &&
+      forgedHelm66 && forgedHelm66.isSecured === true
+    );
+    // Withdraw forged helm and equip it with a socketed gem to verify secured helm round-trip
+    host66.dispatch({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    forgedHelm66.maxSockets = 1;
+    forgedHelm66.sockets = ['sapphire'];
+    host66.dispatch({ type: COMMAND_TYPES.EQUIP_HERO_ITEM, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    // Clear any extra bag items so checks are razor-sharp
+    hero66.bagGear = [];
+
+    // Locate two dungeon POIs (or synthesize a second POI away from City if only one exists)
+    const pois66 = (host66.state.world.overworld.pois || []).filter(function(p) { return p && p.type === 'dungeon_entrance'; });
+    const poiA66 = pois66[0];
+    let poiB66 = pois66[1] || null;
+    if (!poiB66 && poiA66) {
+      poiB66 = {
+        id: 'poi_dng_second_66',
+        type: 'dungeon_entrance',
+        dungeonId: 'dng_second_66',
+        profileId: 'starfall_vaults',
+        name: 'Obsidian Crypts',
+        x: Math.max(1, (poiA66.x === city66.x ? poiA66.x + 2 : poiA66.x)),
+        y: Math.max(1, (poiA66.y === city66.y ? poiA66.y + 2 : poiA66.y)),
+        discovered: true
+      };
+      host66.state.world.overworld.pois.push(poiB66);
+    }
+    if (poiA66 && poiA66.x === city66.x && poiA66.y === city66.y) {
+      poiA66.x = Math.min((host66.state.world.overworld.width || 40) - 2, city66.x + 3);
+    }
+    if (poiB66 && poiB66.x === city66.x && poiB66.y === city66.y) {
+      poiB66.x = Math.min((host66.state.world.overworld.width || 40) - 2, city66.x + 4);
+    }
+    // Clear military target locks if any block poiA66 / poiB66
+    (host66.state.world.overworld.militaryTargets || []).forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+
+    // 2. Enter Dungeon #1 -> unequip secured helm, acquire 2 procedural unsecured items, EQUIP one unsecured blade!
+    unit66.x = poiA66.x; unit66.y = poiA66.y; unit66.status = 'idle';
+    const entryA66 = {
+      heroId: hero66.id, heroClassId: hero66.classId, partyUnitId: unit66.id,
+      dungeonPoiId: poiA66.id, dungeonId: poiA66.dungeonId || 'dng_a_66',
+      profileId: poiA66.profileId || 'starfall_vaults', inProcess: true
+    };
+    const ent1_66 = host66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(host66, dng66, entryA66);
+    unequipItem('helm', dng66);
+    const unsecBlade66 = generateProceduralEquipment(2, 'rare', 'weapon');
+    const unsecRing66 = generateProceduralEquipment(2, 'uncommon', 'accessory');
+    dng66.hero.expeditionGear.push(unsecBlade66, unsecRing66);
+    const eqBladeInDng66 = equipItem(unsecBlade66.uid, dng66);
+    // Mix secured & unsecured stackables to verify no laundering
+    dng66.hero.expeditionPack.push({ id: 'copper', name: 'Copper Ore', qty: 2, val: 10, isSecured: true });
+    addExpeditionTradeItem('copper', 'Copper Ore', 10, 4, 'Ore', dng66);
+    const stackMixOk66 = Boolean(
+      canItemsStack({ id: 'copper', isStackable: true, isSecured: true }, { id: 'copper', isStackable: true, isSecured: false }) === false &&
+      dng66.hero.expeditionPack.length === 2 &&
+      dng66.hero.expeditionPack[0].isSecured === true && dng66.hero.expeditionPack[1].isSecured === false
+    );
+
+    // 3. Extract WITHOUT City visit (Astral Recall Scroll -> idle at POI away from City)
+    const ext1_66 = extractToGuild('Astral Recall Scroll', dng66);
+    const apply1_66 = applyDungeonOutcomeToStrategy(host66, ext1_66.returnEnvelope);
+    const bagHelm1_66 = hero66.bagGear.find(function(g) { return g && g.uid === forgedHelm66.uid; });
+    const bagRing1_66 = hero66.bagGear.find(function(g) { return g && g.uid === unsecRing66.uid; });
+    let sheetUnsecBadgeOk66 = true;
+    if (typeof document !== 'undefined') {
+      host66.state._openHeroSheetId = hero66.id;
+      renderWargameCharacterSheetModal(host66);
+      const bagEl66 = document.getElementById('wgSheetBagList');
+      sheetUnsecBadgeOk66 = Boolean(bagEl66 && bagEl66.innerHTML.indexOf('Unsecured loot') !== -1);
+      host66.state._openHeroSheetId = null;
+    }
+    const extractNoCityOk66 = Boolean(
+      ent1_66.ok && eqBladeInDng66.ok && apply1_66.ok &&
+      !isHeroPresentAtCity(host66.state.world, city66, hero66) &&
+      hero66.equipment.weapon && hero66.equipment.weapon.uid === unsecBlade66.uid && hero66.equipment.weapon.isSecured === false &&
+      hero66.equipment.helm === null &&
+      bagHelm1_66 && bagHelm1_66.isSecured === true && bagHelm1_66.sockets[0] === 'sapphire' &&
+      bagRing1_66 && bagRing1_66.isSecured === false &&
+      sheetUnsecBadgeOk66
+    );
+
+    // 4. Unauthorized / remote banking attempts while away from City MUST fail and leave isSecured === false!
+    const remDepositUnsec66 = host66.dispatch({ type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: unsecRing66.uid } });
+    const remCargoBank66 = depositUnitCargoAtCity(unit66, city66, host66.state, host66.state.world.clock.simTimeMs, null);
+    // Remote dump must NOT deposit or secure the unsecured ring (only already-secured items may move; unsecured stays in bag)
+    const remDump66 = host66.dispatch({ type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY, payload: { heroId: hero66.id } });
+    // Now bag only has the unsecured ring -> second remote dump MUST reject cleanly
+    const remDumpOnlyUnsec66 = host66.dispatch({ type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY, payload: { heroId: hero66.id } });
+    // Withdraw the secured helm back to bagGear so it stays carried for the re-entry & defeat test
+    host66.dispatch({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    const ringAfterRem66 = hero66.bagGear.find(function(g) { return g && g.uid === unsecRing66.uid; });
+    const remoteBankingBlockedOk66 = Boolean(
+      !remDepositUnsec66.ok &&
+      remCargoBank66 === false &&
+      remDump66.ok && remDump66.data && remDump66.data.skippedUnsecuredCount === 1 &&
+      !remDumpOnlyUnsec66.ok &&
+      ringAfterRem66 && ringAfterRem66.isSecured === false &&
+      hero66.equipment.weapon && hero66.equipment.weapon.isSecured === false &&
+      !city66.storage.items.some(function(g) { return g && g.uid === unsecRing66.uid; })
+    );
+
+    // 5. Save & Reload while away from City -> secured & unsecured flags persist identically
+    host66.save();
+    const relHost66 = createWargameSimHost();
+    const relDng66 = createDefaultGameState();
+    relHost66.attachDungeonState(relDng66);
+    const relLoaded66 = relHost66.load();
+    const relHero66 = relHost66.state.world.heroes.find(function(h) { return h.id === hero66.id; });
+    const relUnit66 = relHost66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    const relCity66 = getPrimaryCity(relHost66.state);
+    normalizePersistentHeroInstance(relHero66);
+    const saveLoadPreBankOk66 = Boolean(
+      relLoaded66 && relHero66 && relUnit66 &&
+      relHero66.equipment.weapon && relHero66.equipment.weapon.uid === unsecBlade66.uid && relHero66.equipment.weapon.isSecured === false &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === unsecRing66.uid && g.isSecured === false; }) &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; })
+    );
+
+    // 6. Enter SECOND dungeon without City visit -> secured helm re-equippable (then unequipped again for defeat check),
+    //    equipped unsecured blade & carried unsecured ring remain isSecured === false, and DEFEAT forfeits BOTH ONCE!
+    relUnit66.x = poiB66.x; relUnit66.y = poiB66.y; relUnit66.status = 'idle';
+    const entryB66 = {
+      heroId: relHero66.id, heroClassId: relHero66.classId, partyUnitId: relUnit66.id,
+      dungeonPoiId: poiB66.id, dungeonId: poiB66.dungeonId || 'dng_second_66',
+      profileId: poiB66.profileId || 'starfall_vaults', inProcess: true
+    };
+    const ent2_66 = relHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnit66.id, poiId: poiB66.id } });
+    bindCanonicalHeroToDungeonState(relHost66, relDng66, entryB66);
+    const reEquipSecHelm66 = equipItem(forgedHelm66.uid, relDng66);
+    const reUnequipSecHelm66 = unequipItem('helm', relDng66);
+    const stillUnsecInDng2_66 = Boolean(
+      ent2_66.ok && reEquipSecHelm66.ok && reUnequipSecHelm66.ok &&
+      relDng66.hero.equipment.weapon && relDng66.hero.equipment.weapon.uid === unsecBlade66.uid && relDng66.hero.equipment.weapon.isSecured === false &&
+      relDng66.hero.expeditionGear.some(function(g) { return g && g.uid === unsecRing66.uid && g.isSecured === false; }) &&
+      relDng66.hero.expeditionGear.filter(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; }).length === 1
+    );
+    relDng66.guildResearch.vanguard = 1; // 20% recovery
+    const expectedSalvage66 = Math.round(((unsecBlade66.value || 20) + (unsecRing66.value || 20)) * 0.20);
+    const def2_66 = handleHeroDefeat('Abyssal Warden', relDng66);
+    const applyDef2_66 = applyDungeonOutcomeToStrategy(relHost66, def2_66.returnEnvelope);
+    const defeatForfeitOnceOk66 = Boolean(
+      applyDef2_66.ok &&
+      def2_66.lostGearCount === 2 &&
+      def2_66.salvagedGold === expectedSalvage66 &&
+      relHero66.equipment.weapon === null &&
+      relHero66.equipment.armor && relHero66.equipment.armor.isSecured === true &&
+      !relHero66.bagGear.some(function(g) { return g && (g.uid === unsecBlade66.uid || g.uid === unsecRing66.uid); }) &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; })
+    );
+
+    // 7. Legitimate City banking comparison: loot new unsecured blade, extract away, return physically to City ->
+    //    banking sets isSecured === true -> save/load -> re-enter dungeon -> defeat PRESERVES it!
+    relUnit66.x = poiA66.x; relUnit66.y = poiA66.y; relUnit66.status = 'idle';
+    relHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(relHost66, relDng66, entryA66);
+    const bankedBlade66 = generateProceduralEquipment(3, 'epic', 'weapon');
+    relDng66.hero.expeditionGear.push(bankedBlade66);
+    equipItem(bankedBlade66.uid, relDng66);
+    const ext3_66 = extractToGuild('Astral Recall Scroll', relDng66);
+    applyDungeonOutcomeToStrategy(relHost66, ext3_66.returnEnvelope);
+    const unsecBeforeCity66 = Boolean(relHero66.equipment.weapon && relHero66.equipment.weapon.uid === bankedBlade66.uid && relHero66.equipment.weapon.isSecured === false);
+
+    // Arrive physically at City and execute authorized city banking
+    relUnit66.x = relCity66.x; relUnit66.y = relCity66.y; relUnit66.status = 'idle';
+    const cityBanked66 = depositUnitCargoAtCity(relUnit66, relCity66, relHost66.state, relHost66.state.world.clock.simTimeMs, null);
+    const secAfterCity66 = Boolean(cityBanked66 && relHero66.equipment.weapon && relHero66.equipment.weapon.uid === bankedBlade66.uid && relHero66.equipment.weapon.isSecured === true);
+
+    // Save & reload after banking, then enter dungeon and suffer defeat -> banked blade SURVIVES!
+    relHost66.save();
+    const postHost66 = createWargameSimHost();
+    const postDng66 = createDefaultGameState();
+    postHost66.attachDungeonState(postDng66);
+    postHost66.load();
+    const postHero66 = postHost66.state.world.heroes.find(function(h) { return h.id === hero66.id; });
+    const postUnit66 = postHost66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    postUnit66.x = poiA66.x; postUnit66.y = poiA66.y; postUnit66.status = 'idle';
+    postHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: postUnit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(postHost66, postDng66, entryA66);
+    const def4_66 = handleHeroDefeat('Starfall Lich', postDng66);
+    const applyDef4_66 = applyDungeonOutcomeToStrategy(postHost66, def4_66.returnEnvelope);
+    const bankedSurvivesDefeatOk66 = Boolean(
+      unsecBeforeCity66 && secAfterCity66 &&
+      applyDef4_66.ok &&
+      def4_66.lostGearCount === 0 &&
+      postHero66.equipment.weapon && postHero66.equipment.weapon.uid === bankedBlade66.uid && postHero66.equipment.weapon.isSecured === true
+    );
+
+    t66Checks = {
+      starterAndForgeOk: starterAndForgeOk66,
+      stackMixOk: stackMixOk66,
+      extractNoCityOk: extractNoCityOk66,
+      remoteBankingBlockedOk: remoteBankingBlockedOk66,
+      saveLoadPreBankOk: saveLoadPreBankOk66,
+      stillUnsecInDng2Ok: stillUnsecInDng2_66,
+      defeatForfeitOnceOk: defeatForfeitOnceOk66,
+      bankedSurvivesDefeatOk: bankedSurvivesDefeatOk66
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw66 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw66);
+    }
+  }
+  const failed66 = Object.keys(t66Checks).filter(function(k) { return !t66Checks[k]; });
+  const t66Pass = failed66.length === 0 && Object.keys(t66Checks).length > 0;
+  results.push({
+    name: '66. AR-02.2: Persistent Loot Security (Multi-Dungeon Unsecured Persistence, Equipped Forfeiture, Remote Vault Block & City Banking)',
+    pass: t66Pass,
+    detail: t66Pass
+      ? 'Starter/forged secured, procedural unsecured across 2 dungeons & save/load, equipped+carried unsecured forfeited once, remote vault laundering blocked & legitimate City banking secures item'
+      : 'Failed checks: ' + failed66.join(', ')
   });
 
   return results;

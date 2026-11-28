@@ -541,14 +541,20 @@ function syncIntegratedDungeonInventoryModal() {
     const unequipBtn = (it && sl !== 'pickaxe')
       ? '<button onclick="window.WargameApp.handleDungeonUnequipItem(\'' + sl + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Unequip</button>'
       : '';
-    return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#8b949e] mr-2">' + sl + '</span><strong class="text-[#e6edf3]">' + (it ? it.name : '—') + '</strong><div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div>' + unequipBtn + '</div>';
+    const unsecBadge = (it && it.isSecured === false)
+      ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+      : '';
+    return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#8b949e] mr-2">' + sl + '</span><strong class="text-[#e6edf3]">' + (it ? it.name : '—') + '</strong>' + unsecBadge + '<div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div>' + unequipBtn + '</div>';
   }).join('');
 
   const bagGear = Array.isArray(h.expeditionGear) ? h.expeditionGear : [];
   const bagRows = bagGear.length > 0
     ? bagGear.map(function(it) {
         const statLine = formatDungeonItemStats(it);
-        return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#fbbf24] mr-1.5">[' + (it.slot || 'gear') + ']</span><strong class="text-[#e6edf3]">' + it.name + '</strong><div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div><div class="flex items-center gap-1.5"><button onclick="window.WargameApp.handleDungeonEquipItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] text-[10px] font-bold cursor-pointer">Equip</button><button onclick="window.WargameApp.handleDungeonDropItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Drop</button></div></div>';
+        const unsecBadge = (it && it.isSecured === false)
+          ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+          : '';
+        return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#fbbf24] mr-1.5">[' + (it.slot || 'gear') + ']</span><strong class="text-[#e6edf3]">' + it.name + '</strong>' + unsecBadge + '<div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div><div class="flex items-center gap-1.5"><button onclick="window.WargameApp.handleDungeonEquipItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] text-[10px] font-bold cursor-pointer">Equip</button><button onclick="window.WargameApp.handleDungeonDropItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Drop</button></div></div>';
       }).join('')
     : '<div class="text-[#64748b]">No unequipped gear in Expedition Bag.</div>';
 

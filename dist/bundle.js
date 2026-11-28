@@ -716,8 +716,24 @@ const ELITE_AFFIXES = [
   { id: 'volatile',   name: 'Volatile',      color: '#ef4444', desc: 'Detonates upon defeat for 150% ATK damage in 1-tile radius' }
 ];
 
+// Authoritative item-instance security evaluation (AR-02.2).
+// Explicit boolean isSecured is always honored directly.
+// Conservative legacy fallback ONLY when isSecured is absent (pre-AR-02.2 saves/literals):
+// dungeon-loot UID prefixes default to unsecured; unrecoverable legacy equipment defaults to
+// secured so existing development profiles are not silently destroyed on defeat.
+function isItemSecured(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (typeof item.isSecured === 'boolean') return item.isSecured;
+  const uid = typeof item.uid === 'string' ? item.uid : '';
+  if (uid.indexOf('gear_') === 0 || uid.indexOf('chest_gear_') === 0 || uid.indexOf('loot_') === 0) {
+    return false;
+  }
+  return true;
+}
+
 // Canonical, idempotent equipment item normalizer shared by Strategy & Dungeon engines (IS-01).
 // Canonical fields: maxHp, maxMp, curDur, maxDur, maxSockets (number), sockets (string[]), affixes ([]), locked (bool).
+// Note (AR-02.2): Never promotes or alters item.isSecured during generic normalization.
 function normalizeEquipmentItem(item) {
   if (!item || typeof item !== 'object') return null;
 
@@ -3234,6 +3250,7 @@ registerObjectDefinition({
 
 
 
+
 let instanceSeq = 1000;
 
 function nextInstanceId(prefix = 'obj') {
@@ -3367,6 +3384,13 @@ function createItemInstance(defOrItem, options = {}) {
   // Preserve legacy uid alias for full backward-compatibility with UI/Armory
   if (!inst.uid) {
     inst.uid = inst.instanceId;
+  }
+
+  // Preserve explicit per-item security status without promoting or synthesizing it (AR-02.2)
+  if (typeof options.isSecured === 'boolean') {
+    inst.isSecured = options.isSecured;
+  } else if (typeof baseObj.isSecured === 'boolean') {
+    inst.isSecured = baseObj.isSecured;
   }
 
   return inst;
@@ -3522,8 +3546,9 @@ function canItemsStack(a, b) {
   if ((a.rarity || 'common') !== (b.rarity || 'common')) return false;
   if ((a.quality || 'normal') !== (b.quality || 'normal')) return false;
 
-  // Binding states must match
+  // Binding states and persistent loot security states must match (AR-02.2: never launder unsecured quantities into a secured stack)
   if ((a.boundState || 'unbound') !== (b.boundState || 'unbound')) return false;
+  if (Boolean(a.isSecured) !== Boolean(b.isSecured)) return false;
 
   // Unique rolled affixes or socketed gems prevent stacking
   const aAff = Array.isArray(a.affixes) ? a.affixes.length : 0;
@@ -3821,7 +3846,7 @@ function resolveLootableComponent(obj, floor, state, randFn = Math.random) {
       const amt = entry.goldAmount || 3;
       goldGained += amt;
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt, isSecured: false });
       } else if (state && state.guildVault) {
         state.guildVault.gold = (state.guildVault.gold || 0) + amt;
       }
@@ -3831,26 +3856,31 @@ function resolveLootableComponent(obj, floor, state, randFn = Math.random) {
       state.hero.consumables[k] = (state.hero.consumables[k] || 0) + (entry.qty || 1);
       droppedItems.push(entry);
     } else if (entry.kind === 'ore' && state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-      const existing = state.hero.expeditionPack.find(function(it) { return it.id === entry.oreId; });
-      if (existing) existing.qty += (entry.qty || 1);
-      else state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5 });
+      const existing = state.hero.expeditionPack.find(function(it) { return it && it.id === entry.oreId && it.isSecured !== true; });
+      if (existing) {
+        existing.qty += (entry.qty || 1);
+        existing.isSecured = false;
+      } else {
+        state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5, isSecured: false });
+      }
       droppedItems.push(entry);
     } else if (entry.kind === 'trash' || entry.kind === 'trade') {
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash' });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash', isSecured: false });
       }
       droppedItems.push(entry);
     } else if (entry.kind === 'gear') {
       if (state && state.hero && Array.isArray(state.hero.expeditionGear)) {
-        state.hero.expeditionGear.push({
+        state.hero.expeditionGear.push(normalizeEquipmentItem({
           uid: 'chest_gear_' + Date.now() + '_' + Math.floor((typeof randFn === 'function' ? randFn() : Math.random()) * 10000),
           slot: 'weapon',
           name: 'Vault-Forged Blade',
           rarity: 'uncommon',
           atk: 8 + Math.floor(depth * 1.5),
           def: 1,
-          value: 45 + depth * 10
-        });
+          value: 45 + depth * 10,
+          isSecured: false
+        }));
       }
       droppedItems.push(entry);
     }
@@ -7098,7 +7128,11 @@ function migrateSaveData(raw) {
   const rawArmory = Array.isArray(srcVault.armory)
     ? srcVault.armory
     : (Array.isArray(srcVault.equipment) ? srcVault.equipment : []);
-  migrated.guildVault.armory = rawArmory.map(g => normalizeEquipmentSockets(g));
+  migrated.guildVault.armory = rawArmory.map(g => {
+    const norm = normalizeEquipmentSockets(g);
+    if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = true;
+    return norm;
+  });
 
   // Migrate old v1/v2 bank items array into mineral/gem counts
   if (Array.isArray(srcVault.items)) {
@@ -7147,6 +7181,19 @@ function migrateSaveData(raw) {
     const clsId = CLASSES[normClsId] ? normClsId : 'bruiser';
     const cls = CLASSES[clsId];
     const eqSource = data.hero.equipment || data.hero.equipped || {};
+    const migrateHeroEqSlot = function(slotKey) {
+      const raw = eqSource[slotKey];
+      if (raw) {
+        const norm = normalizeEquipmentSockets(raw);
+        if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm);
+        return norm;
+      }
+      if (Object.prototype.hasOwnProperty.call(eqSource, slotKey) && eqSource[slotKey] === null) return null;
+      const starter = cls.starterGear[slotKey] ? JSON.parse(JSON.stringify(cls.starterGear[slotKey])) : null;
+      if (!starter) return null;
+      starter.isSecured = true;
+      return normalizeEquipmentSockets(starter);
+    };
     migrated.hero = {
       name: data.hero.name || cls.name,
       classId: clsId,
@@ -7175,16 +7222,16 @@ function migrateSaveData(raw) {
           : (srcVault.recallScrolls !== undefined ? srcVault.recallScrolls : 1)
       },
       equipment: {
-        weapon:    normalizeEquipmentSockets(eqSource.weapon    || JSON.parse(JSON.stringify(cls.starterGear.weapon))),
-        armor:     normalizeEquipmentSockets(eqSource.armor     || JSON.parse(JSON.stringify(cls.starterGear.armor))),
-        helm:      normalizeEquipmentSockets(eqSource.helm      || JSON.parse(JSON.stringify(cls.starterGear.helm))),
-        boots:     normalizeEquipmentSockets(eqSource.boots     || JSON.parse(JSON.stringify(cls.starterGear.boots))),
-        accessory: normalizeEquipmentSockets(eqSource.accessory || JSON.parse(JSON.stringify(cls.starterGear.accessory))),
-        pickaxe:   normalizeEquipmentSockets(eqSource.pickaxe   || JSON.parse(JSON.stringify(cls.starterGear.pickaxe)))
+        weapon:    migrateHeroEqSlot('weapon'),
+        armor:     migrateHeroEqSlot('armor'),
+        helm:      migrateHeroEqSlot('helm'),
+        boots:     migrateHeroEqSlot('boots'),
+        accessory: migrateHeroEqSlot('accessory'),
+        pickaxe:   migrateHeroEqSlot('pickaxe')
       },
       expeditionPack: Array.isArray(data.hero.expeditionPack) ? data.hero.expeditionPack : [],
       expeditionGear: Array.isArray(data.hero.expeditionGear)
-        ? data.hero.expeditionGear.map(g => normalizeEquipmentSockets(g))
+        ? data.hero.expeditionGear.map(g => { const norm = normalizeEquipmentSockets(g); if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm); return norm; })
         : [],
       statuses: Array.isArray(data.hero.statuses) ? data.hero.statuses : [],
       usedDivineIntervention: !!data.hero.usedDivineIntervention,
@@ -7956,7 +8003,8 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     value: Math.round((18 + depth * 6) * rDef.mult),
     affixes: [],
     maxSockets: rollSocketCountForRarity(rarityKey, slot),
-    sockets: []
+    sockets: [],
+    isSecured: false
   };
 
   // Base stats from data-driven equipment archetype (IS-01)
@@ -9013,9 +9061,9 @@ function applyStatusEffect(target, id, duration, opts) {
 
 function addExpeditionTradeItem(id, name, val, qty = 1, type = 'Ore', state = gameState) {
   const pack = state.hero.expeditionPack;
-  const existing = pack.find(i => i.id === id);
-  if (existing) existing.qty += qty;
-  else pack.push({ id, name, val, qty, type });
+  const existing = pack.find(function(i) { return i && i.id === id && i.isSecured !== true; });
+  if (existing) { existing.qty += qty; if (typeof existing.quantity === 'number') existing.quantity += qty; existing.isSecured = false; }
+  else pack.push({ id, name, val, qty, type, isSecured: false });
 }
 
 function gainExperience(amount, state = gameState) {
@@ -9749,6 +9797,13 @@ function recordDungeonDepthInCodex(state) {
   }
 }
 
+function isPersistentCarriedPackItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.preserveOnExtract === true || item.isKey === true || item.itemType === 'key') return true;
+  if (item.id && String(item.id).toLowerCase().indexOf('key') !== -1) return true;
+  return false;
+}
+
 function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameState) {
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
   const h = state.hero;
@@ -9766,7 +9821,10 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
   let goldEarned = 0;
   let oresBanked = 0;
   let gemsBanked = 0;
-  const gearBanked = h.expeditionGear.length;
+  const allBagGearSnapshot = (h.expeditionGear || []).map(function(gear) { return normalizeEquipmentSockets(JSON.parse(JSON.stringify(gear))); });
+  const unsecuredGearSnapshot = allBagGearSnapshot.filter(function(gear) { return !isItemSecured(gear); });
+  const gearBanked = isUnifiedInProcess ? unsecuredGearSnapshot.length : allBagGearSnapshot.length;
+  const carriedPackSnapshot = [];
 
   for (const item of h.expeditionPack) {
     if (MINERAL_IDS.includes(item.id)) {
@@ -9776,16 +9834,24 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
       if (!isUnifiedInProcess) state.guildVault.gems[item.id] = (state.guildVault.gems[item.id] || 0) + item.qty;
       gemsBanked += item.qty;
     } else {
-      goldEarned += Math.round(item.val * item.qty * mult);
+      if (isUnifiedInProcess && isPersistentCarriedPackItem(item)) { carriedPackSnapshot.push(JSON.parse(JSON.stringify(item))); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
     }
   }
 
-  const extractedGearSnapshot = h.expeditionGear.map(gear => normalizeEquipmentSockets(gear));
+  const extractedGearSnapshot = unsecuredGearSnapshot;
   for (const gear of h.expeditionGear) {
-    if (!isUnifiedInProcess) state.guildVault.armory.push(normalizeEquipmentSockets(gear));
+    if (!isUnifiedInProcess) { const bankedG = normalizeEquipmentSockets(gear); if (bankedG) bankedG.isSecured = true; state.guildVault.armory.push(bankedG); }
   }
 
-  if (!isUnifiedInProcess) state.guildVault.gold += goldEarned;
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += goldEarned;
+    if (h.equipment && typeof h.equipment === 'object') {
+      const sEqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let sei = 0; sei < sEqKeys.length; sei++) {
+        if (h.equipment[sEqKeys[sei]] && h.equipment[sEqKeys[sei]].isSecured === false) h.equipment[sEqKeys[sei]].isSecured = true;
+      }
+    }
+  }
   const claimedBounties = isUnifiedInProcess ? [] : payoutCompletedBounties(state);
 
   h.expeditionPack = [];
@@ -9853,7 +9919,15 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
         salvagedGold: 0
       },
       extractedGear: extractedGearSnapshot,
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? allBagGearSnapshot : null,
+      heroCarriedPack: isUnifiedInProcess ? carriedPackSnapshot : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -9895,16 +9969,55 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
   codex.totalDefeats = (codex.totalDefeats || 0) + 1;
   recordDungeonDepthInCodex(state);
 
+  // AR-02.2: Security-based defeat handling applies to BOTH carried and equipped gear.
+  // Unsecured items (isSecured === false) are forfeited & tallied ONCE for Vanguard salvage;
+  // secured items (including unequipped secured helmets) survive defeat untouched.
+  const retainedSecuredGear = [];
+  const lostDungeonGear = [];
+  (h.expeditionGear || []).forEach(function(g) {
+    if (g && isItemSecured(g)) {
+      retainedSecuredGear.push(normalizeEquipmentSockets(JSON.parse(JSON.stringify(g))));
+    } else if (g) {
+      lostDungeonGear.push(g);
+    }
+  });
+  if (h.equipment && typeof h.equipment === 'object') {
+    const defeatEqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let ei = 0; ei < defeatEqSlots.length; ei++) {
+      const sl = defeatEqSlots[ei];
+      const eqIt = h.equipment[sl];
+      if (eqIt && !isItemSecured(eqIt)) {
+        lostDungeonGear.push(eqIt);
+        h.equipment[sl] = null;
+      }
+    }
+  }
+  const retainedCarriedPack = [];
+  const lostPackItems = [];
+  (h.expeditionPack || []).forEach(function(i) {
+    if (i && i.isSecured === true) {
+      retainedCarriedPack.push(JSON.parse(JSON.stringify(i)));
+    } else if (i) {
+      lostPackItems.push(i);
+    }
+  });
   let packValue = 0;
-  h.expeditionPack.forEach(i => { packValue += i.val * i.qty; });
-  h.expeditionGear.forEach(g => { packValue += (g.value || 20); });
+  lostPackItems.forEach(function(i) { packValue += (i.val || 0) * (i.qty || i.quantity || 1); });
+  lostDungeonGear.forEach(function(g) { packValue += (g.value || 20); });
+  // (packValue tallied above separating surface-owned gear from unbanked dungeon loot)
+  // (lostDungeonGear tallied above)
 
   const salvagedGold = Math.round(packValue * recoveryPct);
-  const lostGearCount = h.expeditionGear.length;
-  const lostOreCount = h.expeditionPack.reduce((s, i) => s + i.qty, 0);
+  const lostGearCount = lostDungeonGear.length;
+  const lostOreCount = lostPackItems.reduce(function(s, i) { return s + (i.qty || i.quantity || 1); }, 0);
 
-  if (!isUnifiedInProcess) state.guildVault.gold += salvagedGold;
-  h.expeditionPack = [];
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += salvagedGold;
+    if (retainedSecuredGear.length > 0 && state.guildVault && Array.isArray(state.guildVault.armory)) {
+      retainedSecuredGear.forEach(function(sg) { state.guildVault.armory.push(sg); });
+    }
+  }
+  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack;
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -9967,7 +10080,15 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
         salvagedGold: salvagedGold
       },
       extractedGear: [],
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? retainedSecuredGear : null,
+      heroCarriedPack: isUnifiedInProcess ? retainedCarriedPack : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -10077,8 +10198,8 @@ function applyWargameEntryHandoff(handoff, state = gameState) {
       const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
       for (let i = 0; i < eqSlots.length; i++) {
         const sl = eqSlots[i];
-        if (handoff.hero.equipment[sl]) {
-          state.hero.equipment[sl] = normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl]));
+        if (Object.prototype.hasOwnProperty.call(handoff.hero.equipment, sl)) {
+          state.hero.equipment[sl] = handoff.hero.equipment[sl] ? normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl])) : null;
         }
       }
       recomputeHeroDerivedStats(true, state);
@@ -10135,7 +10256,8 @@ function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: 0,
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
   } else if (shopItem.type === 'gear') {
     const boughtGear = {
@@ -10151,7 +10273,8 @@ function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: rollSocketCountForRarity(shopItem.rarity, shopItem.slot),
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
     state.guildVault.armory.push(boughtGear);
   }
@@ -10532,11 +10655,22 @@ function unequipItem(slot, state = gameState) {
     return { ok: false, reason: 'slot_empty' };
   }
 
+  if (!state.inGuild) {
+    if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
+    if (typeof state.hero.bagCapacity === 'number' && state.hero.bagCapacity > 0 && state.hero.expeditionGear.length >= state.hero.bagCapacity) {
+      if (state === gameState) {
+        actionCallbacks.log('Inventory is full; cannot unequip ' + item.name + '.', 'bad');
+      }
+      return { ok: false, reason: 'inventory_full' };
+    }
+  }
   state.hero.equipment[slot] = null;
 
   if (!state.inGuild) {
     if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
-    state.hero.expeditionGear.push(item);
+    if (!item.uid || !state.hero.expeditionGear.some(function(g) { return g && g.uid === item.uid; })) {
+      state.hero.expeditionGear.push(item);
+    }
   } else {
     if (!state.guildVault) state.guildVault = {};
     if (!state.guildVault.armory) state.guildVault.armory = [];
@@ -15223,6 +15357,7 @@ function buildSharedPaperDollGridHtml(hero, options = {}) {
     }
 
     const rInfo = RARITY[it.rarity] || RARITY.common;
+    const isUnsec = it.isSecured === false;
     const statTag = it.atk ? ('+' + it.atk + ' ATK') : (it.def ? ('+' + it.def + ' DEF') : (it.maxDurability ? ('Tier ' + (it.tier || 1)) : 'Equipped'));
     const canUnequip = cfg.id !== 'pickaxe';
     const unequipAction = mode === 'wargame'
@@ -15231,14 +15366,14 @@ function buildSharedPaperDollGridHtml(hero, options = {}) {
 
     return `
       <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#0e1524]/90 backdrop-blur-sm border flex flex-col justify-between text-left select-none shadow-md"
-           style="${posStyle}border-color:${rInfo.color}88;"
-           title="${it.name} (${rInfo.label})">
+           style="${posStyle}border-color:${isUnsec ? '#f59e0b' : (rInfo.color + '88')};"
+           title="${it.name} (${rInfo.label})${isUnsec ? ' — Unsecured loot' : ''}">
         <div class="w-full flex items-center justify-between text-[9px]">
           <span class="uppercase tracking-wider font-semibold text-[#8b949e]">${cfg.label}</span>
           ${canUnequip ? `<button onclick="${unequipAction}" class="text-[#f87171] hover:text-white font-bold text-[10px] leading-none cursor-pointer" title="Unequip">✕</button>` : ''}
         </div>
         <div class="text-[10px] font-bold truncate" style="color:${rInfo.color}">${typeIcon} ${it.name}</div>
-        <div class="text-[9px] font-mono text-[#34d399]">${statTag}</div>
+        <div class="text-[9px] font-mono ${isUnsec ? 'text-[#fbbf24]' : 'text-[#34d399]'} truncate">${isUnsec ? '⚠ Unsecured' : statTag}</div>
       </div>
     `;
   }).join('');
@@ -19726,7 +19861,7 @@ function openItemInspectModal(refId, isEquippedSlot = false, fromExpedition = fa
   inspectedItemContext = { item, refId, isEquippedSlot, fromExpedition };
   const r = RARITY[item.rarity] || RARITY.common;
   const badge = document.getElementById('inspectRarityBadge');
-  badge.textContent = `${r.name} • ${item.slot.toUpperCase()}`;
+  badge.textContent = `${r.name} • ${item.slot.toUpperCase()}${item.isSecured === false ? ' • UNSECURED LOOT' : ''}`;
   badge.style.backgroundColor = `${r.color}25`;
   badge.style.color = r.color;
 
@@ -19957,7 +20092,7 @@ function selectAdventurerClass(classId, targetState = gameState) {
   const cls = CLASSES[normId] || CLASSES.bruiser;
   const eqCopy = JSON.parse(JSON.stringify(cls.starterGear));
   Object.keys(eqCopy).forEach(k => {
-    normalizeEquipmentSockets(eqCopy[k]);
+    if (eqCopy[k]) eqCopy[k].isSecured = true; normalizeEquipmentSockets(eqCopy[k]);
   });
 
   targetState.hero = {
@@ -24983,6 +25118,225 @@ function evaluateSelfTests() {
     detail: t39Pass
       ? 'Strict [1]-[4] hotlist labels, persistent empty slots, revoked/restored access preservation, zero wasted MP, and stable Spellbook ordering verified'
       : 'Failed checks: ' + failed39.join(', ')
+  });
+
+  // =========================================================================
+  // Test 40: AR-02 Stabilization — applyWargameEntryHandoff Explicit Null Gear
+  //          Preservation & Return Envelope Persistent Ability/QuickSlot Contract
+  // =========================================================================
+  const sb40 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb40);
+  const customSword40 = generateProceduralEquipment(3, 'common', 'weapon', 0, 'wep_cleaver');
+  const applied40 = applyWargameEntryHandoff({
+    inProcess: true,
+    sessionId: 'sess_40',
+    campaignId: 'camp_40',
+    dungeon: { dungeonId: 'dng_starfall', profileId: 'starfall_vaults' },
+    hero: {
+      id: 'hero_40',
+      classId: 'bruiser',
+      name: 'Null Slot Tester',
+      level: 2,
+      xp: 10,
+      equipment: { weapon: customSword40, armor: null, helm: null, boots: null, accessory: null, pickaxe: null }
+    }
+  }, sb40);
+  grantAbilityAccess(sb40.hero, 'fireball', 'learned');
+  assignQuickSlot(sb40.hero, 'tactical_dungeon', 0, 'fireball');
+  clearQuickSlot(sb40.hero, 'tactical_dungeon', 2);
+  sb40.hero.abilityCooldowns.fireball = 3;
+  sb40.hero.abilityCooldownUntilSimMs = { reconnaissance: 55000 };
+  const ext40 = extractToGuild('Floor 1 Ascending Stairs (<)', sb40);
+  const env40 = ext40 && ext40.returnEnvelope;
+  const t40Checks = {
+    nullGearPreserved: Boolean(applied40 && sb40.hero.equipment.weapon && sb40.hero.equipment.armor === null && sb40.hero.equipment.helm === null && sb40.hero.equipment.boots === null),
+    returnAbilityContract: Boolean(
+      env40 &&
+      env40.heroAbilityGrants && Array.isArray(env40.heroAbilityGrants.learned) && env40.heroAbilityGrants.learned.indexOf('fireball') !== -1 &&
+      env40.heroQuickSlots && env40.heroQuickSlots.tactical_dungeon[0] === 'fireball' && env40.heroQuickSlots.tactical_dungeon[2] === null &&
+      env40.heroQuickSlotsCustomized === true &&
+      env40.heroAbilityCooldowns && env40.heroAbilityCooldowns.fireball === 3 &&
+      env40.heroAbilityCooldownUntilSimMs && env40.heroAbilityCooldownUntilSimMs.reconnaissance === 55000
+    )
+  };
+  const failed40 = Object.keys(t40Checks).filter(function(k) { return !t40Checks[k]; });
+  const t40Pass = failed40.length === 0;
+  results.push({
+    name: '40. AR-02: Entry Handoff Explicit Null Gear Preservation & Return Ability/QuickSlot Contract',
+    pass: t40Pass,
+    detail: t40Pass
+      ? 'applyWargameEntryHandoff preserves explicit null equipment slots and extractToGuild/handleHeroDefeat emit complete ability/quickSlot/cooldown round-trip state'
+      : 'Failed checks: ' + failed40.join(', ')
+  });
+
+  // =========================================================================
+  // Test 41: AR-02.1 Atomic Equip/Unequip Capacity Guard, Zero Duplication &
+  //          Unified Persistent Carried Pack / HeroBagGear Extraction Contract
+  // =========================================================================
+  const sb41 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb41);
+  sb41.inGuild = false;
+  sb41.wargameSession = { active: true, inProcess: true, sessionId: 'sess_41', heroId: 'hero_41', partyUnitId: 'party_41', dungeonPoiId: 'poi_1' };
+  const helm41 = { uid: 'helm_nonstarter_41', name: 'Vanguard Greathelm', slot: 'helm', rarity: 'rare', def: 7, maxSockets: 1, sockets: ['ruby'], value: 90, isSecured: true };
+  const spare41 = { uid: 'wep_spare_41', name: 'Iron Hatchet', slot: 'weapon', rarity: 'common', atk: 8, value: 30, isSecured: true };
+  sb41.hero.equipment.helm = helm41;
+  sb41.hero.expeditionGear = [spare41];
+  sb41.hero.expeditionPack = [
+    { id: 'iron_key', name: 'Iron Key', qty: 2, quantity: 2, isKey: true, val: 0 },
+    { id: 'copper', name: 'Copper Ore', qty: 3, val: 5 }
+  ];
+  // Capacity full blocks unequip without losing gear
+  sb41.hero.bagCapacity = 1;
+  const blockedUnequip41 = unequipItem('helm', sb41);
+  const preservedOnBlock41 = Boolean(!blockedUnequip41.ok && blockedUnequip41.reason === 'inventory_full' && sb41.hero.equipment.helm && sb41.hero.equipment.helm.uid === 'helm_nonstarter_41');
+  // Expand capacity -> unequip succeeds atomically with zero duplication
+  sb41.hero.bagCapacity = 10;
+  const okUnequip41 = unequipItem('helm', sb41);
+  const ext41 = extractToGuild('Astral Recall Scroll', sb41);
+  const env41 = ext41 && ext41.returnEnvelope;
+  const t41Checks = {
+    preservedOnBlock: preservedOnBlock41,
+    atomicUnequip: Boolean(okUnequip41.ok && sb41.hero.equipment.helm === null),
+    heroBagGearEmitted: Boolean(
+      env41 && Array.isArray(env41.heroBagGear) &&
+      env41.heroBagGear.length === 2 &&
+      env41.heroBagGear.some(function(g) { return g && g.uid === 'helm_nonstarter_41' && g.sockets[0] === 'ruby'; }) &&
+      env41.extractedGear.length === 0
+    ),
+    carriedPackPreserved: Boolean(
+      env41 && Array.isArray(env41.heroCarriedPack) &&
+      env41.heroCarriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 2; }) &&
+      env41.lootSummary.ore === 3
+    )
+  };
+  const failed41 = Object.keys(t41Checks).filter(function(k) { return !t41Checks[k]; });
+  const t41Pass = failed41.length === 0;
+  results.push({
+    name: '41. AR-02.1: Atomic Unequip Capacity Guard, Zero Duplication & Unified Carried Bag/Pack Contract',
+    pass: t41Pass,
+    detail: t41Pass
+      ? 'Inventory-full atomic reject, zero-duplication unequip, heroBagGear vs newly looted split, and persistent carriedPack extraction verified'
+      : 'Failed checks: ' + failed41.join(', ')
+  });
+
+  // =========================================================================
+  // Test 42: AR-02.2 Persistent Loot Security (Creation, Drop/Reacquire,
+  //          Equipped & Carried Defeat Forfeiture, Stack Separation & Guild Banking)
+  // =========================================================================
+  const sb42 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42);
+  const starterSecOk42 = Boolean(
+    sb42.hero.equipment.weapon && sb42.hero.equipment.weapon.isSecured === true &&
+    sb42.hero.equipment.helm && sb42.hero.equipment.helm.isSecured === true &&
+    sb42.hero.equipment.pickaxe && sb42.hero.equipment.pickaxe.isSecured === true
+  );
+  // Guild shop purchase creates secured equipment
+  sb42.guildVault.gold = 500;
+  sb42.guildResearch.quartermaster = 2;
+  const shopBuy42 = buyShopItem('buy_wep_1', sb42);
+  const boughtSword42 = sb42.guildVault.armory.find(function(g) { return g && g.name === 'Vespera Runeblade'; });
+  const shopSecOk42 = Boolean(shopBuy42 && shopBuy42.ok && boughtSword42 && boughtSword42.isSecured === true);
+
+  // Procedural dungeon loot defaults to isSecured === false and normalization never promotes it
+  const procBlade42 = generateProceduralEquipment(2, 'rare', 'weapon');
+  const procRing42 = generateProceduralEquipment(2, 'uncommon', 'accessory');
+  normalizeEquipmentItem(procBlade42);
+  normalizeEquipmentItem(procRing42);
+  const procUnsecOk42 = Boolean(
+    procBlade42 && procBlade42.isSecured === false &&
+    procRing42 && procRing42.isSecured === false &&
+    !isItemSecured(procBlade42) && !isItemSecured(procRing42)
+  );
+
+  // Drop & reacquire preserves security status on both secured and unsecured items
+  sb42.inGuild = false;
+  const secHelm42 = sb42.hero.equipment.helm;
+  const secHelmUid42 = secHelm42.uid;
+  unequipItem('helm', sb42);
+  sb42.hero.expeditionGear.push(procBlade42, procRing42);
+  const dropSec42 = dropItem(secHelmUid42, true, sb42);
+  const pickedSecCount42 = pickupGroundObjectsAt(sb42.hero.x, sb42.hero.y, sb42);
+  const dropUnsec42 = dropItem(procRing42.uid, true, sb42);
+  const pickedUnsecCount42 = pickupGroundObjectsAt(sb42.hero.x, sb42.hero.y, sb42);
+  const rePickedHelm42 = sb42.hero.expeditionGear.find(function(g) { return g && g.uid === secHelmUid42; });
+  const rePickedRing42 = sb42.hero.expeditionGear.find(function(g) { return g && g.uid === procRing42.uid; });
+  const dropReacquireOk42 = Boolean(
+    dropSec42.ok && dropUnsec42.ok && pickedSecCount42 === 1 && pickedUnsecCount42 === 1 &&
+    rePickedHelm42 && rePickedHelm42.isSecured === true &&
+    rePickedRing42 && rePickedRing42.isSecured === false
+  );
+
+  // Stackable separation: secured & unsecured stacks never merge or launder
+  const stackSecA42 = { id: 'copper', name: 'Copper Ore', quantity: 2, isStackable: true, isSecured: true };
+  const stackUnsecB42 = { id: 'copper', name: 'Copper Ore', quantity: 3, isStackable: true, isSecured: false };
+  const stackUnsecC42 = { id: 'copper', name: 'Copper Ore', quantity: 1, isStackable: true, isSecured: false };
+  sb42.hero.expeditionPack = [{ id: 'copper', name: 'Copper Ore', qty: 2, val: 10, isSecured: true }];
+  addExpeditionTradeItem('copper', 'Copper Ore', 10, 3, 'Ore', sb42);
+  const stackSepOk42 = Boolean(
+    canItemsStack(stackSecA42, stackUnsecB42) === false &&
+    canItemsStack(stackUnsecB42, stackUnsecC42) === true &&
+    sb42.hero.expeditionPack.length === 2 &&
+    sb42.hero.expeditionPack[0].isSecured === true && sb42.hero.expeditionPack[0].qty === 2 &&
+    sb42.hero.expeditionPack[1].isSecured === false && sb42.hero.expeditionPack[1].qty === 3
+  );
+
+  // Equip unsecured blade -> defeat forfeits BOTH equipped unsecured blade AND carried unsecured ring ONCE,
+  // while preserving unequipped secured helmet and secured stack!
+  const eqUnsec42 = equipItem(procBlade42.uid, sb42);
+  sb42.guildResearch.vanguard = 1; // 20% recovery
+  const expectedSalvage42 = Math.round(((procBlade42.value || 20) + (procRing42.value || 20) + (3 * 10)) * 0.20);
+  const def42 = handleHeroDefeat('Vault Sentinel', sb42);
+  const defeatPolicyOk42 = Boolean(
+    eqUnsec42.ok &&
+    sb42.hero.equipment.weapon === null &&
+    sb42.hero.equipment.armor && sb42.hero.equipment.armor.isSecured === true &&
+    def42.lostGearCount === 2 &&
+    def42.lostOreCount === 3 &&
+    def42.salvagedGold === expectedSalvage42 &&
+    sb42.guildVault.armory.some(function(g) { return g && g.uid === secHelmUid42 && g.isSecured === true; }) &&
+    !sb42.guildVault.armory.some(function(g) { return g && (g.uid === procBlade42.uid || g.uid === procRing42.uid); }) &&
+    sb42.hero.expeditionPack.length === 1 && sb42.hero.expeditionPack[0].isSecured === true && sb42.hero.expeditionPack[0].qty === 2
+  );
+
+  // Standalone extraction banks into Grand Guild Vault (isSecured -> true); unified extraction leaves isSecured unchanged
+  const sb42Std = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42Std);
+  sb42Std.inGuild = false;
+  const stdLoot42 = generateProceduralEquipment(1, 'rare', 'helm');
+  sb42Std.hero.expeditionGear.push(stdLoot42);
+  extractToGuild('Floor 1 Ascending Stairs (<)', sb42Std);
+  const stdBankedItem42 = sb42Std.guildVault.armory.find(function(g) { return g && g.uid === stdLoot42.uid; });
+
+  const sb42Uni = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb42Uni);
+  sb42Uni.inGuild = false;
+  sb42Uni.wargameSession = { active: true, inProcess: true, sessionId: 'sess_42', heroId: 'h42', partyUnitId: 'u42', dungeonPoiId: 'p42' };
+  const uniLoot42 = generateProceduralEquipment(1, 'rare', 'helm');
+  sb42Uni.hero.expeditionGear.push(uniLoot42);
+  const uniExt42 = extractToGuild('Astral Recall Scroll', sb42Uni);
+  const uniRetLoot42 = uniExt42.returnEnvelope && uniExt42.returnEnvelope.heroBagGear.find(function(g) { return g && g.uid === uniLoot42.uid; });
+  const extractSecOk42 = Boolean(
+    stdBankedItem42 && stdBankedItem42.isSecured === true &&
+    uniRetLoot42 && uniRetLoot42.isSecured === false
+  );
+
+  const t42Checks = {
+    starterSecOk: starterSecOk42,
+    shopSecOk: shopSecOk42,
+    procUnsecOk: procUnsecOk42,
+    dropReacquireOk: dropReacquireOk42,
+    stackSepOk: stackSepOk42,
+    defeatPolicyOk: defeatPolicyOk42,
+    extractSecOk: extractSecOk42
+  };
+  const failed42 = Object.keys(t42Checks).filter(function(k) { return !t42Checks[k]; });
+  const t42Pass = failed42.length === 0;
+  results.push({
+    name: '42. AR-02.2: Persistent Loot Security (Acquisition, Drop/Reacquire, Equipped & Carried Defeat Policy & Stack Separation)',
+    pass: t42Pass,
+    detail: t42Pass
+      ? 'Starter/shop secured, procedural unsecured, drop/pickup preservation, mixed stack separation, equipped+carried unsecured defeat forfeiture & standalone vs unified extraction verified'
+      : 'Failed checks: ' + failed42.join(', ')
   });
 
   return results;

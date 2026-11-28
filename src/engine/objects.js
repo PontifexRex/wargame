@@ -2,6 +2,7 @@
 // Manages object instances, spatial floor queries, item pickups, and the ItemStack stacking engine.
 
 import { rollLootTable } from '../data/lootTables.js';
+import { normalizeEquipmentItem } from '../data/items.js';
 import {
   OBJECT_CATEGORIES,
   WORLD_OBJECT_TYPES,
@@ -151,6 +152,13 @@ export function createItemInstance(defOrItem, options = {}) {
   // Preserve legacy uid alias for full backward-compatibility with UI/Armory
   if (!inst.uid) {
     inst.uid = inst.instanceId;
+  }
+
+  // Preserve explicit per-item security status without promoting or synthesizing it (AR-02.2)
+  if (typeof options.isSecured === 'boolean') {
+    inst.isSecured = options.isSecured;
+  } else if (typeof baseObj.isSecured === 'boolean') {
+    inst.isSecured = baseObj.isSecured;
   }
 
   return inst;
@@ -306,8 +314,9 @@ export function canItemsStack(a, b) {
   if ((a.rarity || 'common') !== (b.rarity || 'common')) return false;
   if ((a.quality || 'normal') !== (b.quality || 'normal')) return false;
 
-  // Binding states must match
+  // Binding states and persistent loot security states must match (AR-02.2: never launder unsecured quantities into a secured stack)
   if ((a.boundState || 'unbound') !== (b.boundState || 'unbound')) return false;
+  if (Boolean(a.isSecured) !== Boolean(b.isSecured)) return false;
 
   // Unique rolled affixes or socketed gems prevent stacking
   const aAff = Array.isArray(a.affixes) ? a.affixes.length : 0;
@@ -605,7 +614,7 @@ export function resolveLootableComponent(obj, floor, state, randFn = Math.random
       const amt = entry.goldAmount || 3;
       goldGained += amt;
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt, isSecured: false });
       } else if (state && state.guildVault) {
         state.guildVault.gold = (state.guildVault.gold || 0) + amt;
       }
@@ -615,26 +624,31 @@ export function resolveLootableComponent(obj, floor, state, randFn = Math.random
       state.hero.consumables[k] = (state.hero.consumables[k] || 0) + (entry.qty || 1);
       droppedItems.push(entry);
     } else if (entry.kind === 'ore' && state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-      const existing = state.hero.expeditionPack.find(function(it) { return it.id === entry.oreId; });
-      if (existing) existing.qty += (entry.qty || 1);
-      else state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5 });
+      const existing = state.hero.expeditionPack.find(function(it) { return it && it.id === entry.oreId && it.isSecured !== true; });
+      if (existing) {
+        existing.qty += (entry.qty || 1);
+        existing.isSecured = false;
+      } else {
+        state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5, isSecured: false });
+      }
       droppedItems.push(entry);
     } else if (entry.kind === 'trash' || entry.kind === 'trade') {
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash' });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash', isSecured: false });
       }
       droppedItems.push(entry);
     } else if (entry.kind === 'gear') {
       if (state && state.hero && Array.isArray(state.hero.expeditionGear)) {
-        state.hero.expeditionGear.push({
+        state.hero.expeditionGear.push(normalizeEquipmentItem({
           uid: 'chest_gear_' + Date.now() + '_' + Math.floor((typeof randFn === 'function' ? randFn() : Math.random()) * 10000),
           slot: 'weapon',
           name: 'Vault-Forged Blade',
           rarity: 'uncommon',
           atk: 8 + Math.floor(depth * 1.5),
           def: 1,
-          value: 45 + depth * 10
-        });
+          value: 45 + depth * 10,
+          isSecured: false
+        }));
       }
       droppedItems.push(entry);
     }

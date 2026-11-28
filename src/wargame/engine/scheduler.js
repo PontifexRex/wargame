@@ -8,7 +8,12 @@ export function createMinHeapPriorityQueue() {
     if (a.dueSimTimeMs !== b.dueSimTimeMs) {
       return a.dueSimTimeMs - b.dueSimTimeMs;
     }
-    return a.seq - b.seq;
+    const seqA = (typeof a.seq === 'number' && isFinite(a.seq)) ? a.seq : 0;
+    const seqB = (typeof b.seq === 'number' && isFinite(b.seq)) ? b.seq : 0;
+    if (seqA !== seqB) return seqA - seqB;
+    const idA = String(a.jobId || '');
+    const idB = String(b.jobId || '');
+    return idA < idB ? -1 : (idA > idB ? 1 : 0);
   }
 
   function siftUp(idx) {
@@ -133,6 +138,18 @@ export function createSimulationScheduler() {
     return pq.removeById(jobId);
   }
 
+  function peekNextJob() {
+    return pq.peek();
+  }
+
+  function popNextDueJob(currentSimTimeMs) {
+    const next = pq.peek();
+    if (next && next.dueSimTimeMs <= currentSimTimeMs) {
+      return pq.pop();
+    }
+    return null;
+  }
+
   function popDueJobs(currentSimTimeMs) {
     const due = [];
     while (pq.size() > 0) {
@@ -162,11 +179,19 @@ export function createSimulationScheduler() {
   function hydrateJobs(jobsArray) {
     pq.clear();
     if (!Array.isArray(jobsArray)) return;
+    // First pass: advance monotonic jobSeq past any existing valid seq values
     for (let i = 0; i < jobsArray.length; i++) {
       const j = jobsArray[i];
-      if (j && typeof j.dueSimTimeMs === 'number') {
-        if (typeof j.seq === 'number' && j.seq >= jobSeq) {
-          jobSeq = j.seq + 1;
+      if (j && typeof j.dueSimTimeMs === 'number' && typeof j.seq === 'number' && isFinite(j.seq) && j.seq >= jobSeq) {
+        jobSeq = Math.floor(j.seq) + 1;
+      }
+    }
+    // Second pass: backfill missing/invalid seq deterministically before pushing to heap
+    for (let i = 0; i < jobsArray.length; i++) {
+      const j = jobsArray[i];
+      if (j && typeof j.dueSimTimeMs === 'number' && isFinite(j.dueSimTimeMs)) {
+        if (typeof j.seq !== 'number' || !isFinite(j.seq)) {
+          j.seq = jobSeq++;
         }
         pq.push(j);
       }
@@ -176,6 +201,8 @@ export function createSimulationScheduler() {
   return {
     scheduleJob: scheduleJob,
     cancelJob: cancelJob,
+    peekNextJob: peekNextJob,
+    popNextDueJob: popNextDueJob,
     popDueJobs: popDueJobs,
     getJobsForOwner: getJobsForOwner,
     serializeJobs: serializeJobs,

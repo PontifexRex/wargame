@@ -363,6 +363,7 @@ export function buildSharedPaperDollGridHtml(hero, options = {}) {
     }
 
     const rInfo = RARITY[it.rarity] || RARITY.common;
+    const isUnsec = it.isSecured === false;
     const statTag = it.atk ? ('+' + it.atk + ' ATK') : (it.def ? ('+' + it.def + ' DEF') : (it.maxDurability ? ('Tier ' + (it.tier || 1)) : 'Equipped'));
     const canUnequip = cfg.id !== 'pickaxe';
     const unequipAction = mode === 'wargame'
@@ -371,14 +372,14 @@ export function buildSharedPaperDollGridHtml(hero, options = {}) {
 
     return `
       <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#0e1524]/90 backdrop-blur-sm border flex flex-col justify-between text-left select-none shadow-md"
-           style="${posStyle}border-color:${rInfo.color}88;"
-           title="${it.name} (${rInfo.label})">
+           style="${posStyle}border-color:${isUnsec ? '#f59e0b' : (rInfo.color + '88')};"
+           title="${it.name} (${rInfo.label})${isUnsec ? ' — Unsecured loot' : ''}">
         <div class="w-full flex items-center justify-between text-[9px]">
           <span class="uppercase tracking-wider font-semibold text-[#8b949e]">${cfg.label}</span>
           ${canUnequip ? `<button onclick="${unequipAction}" class="text-[#f87171] hover:text-white font-bold text-[10px] leading-none cursor-pointer" title="Unequip">✕</button>` : ''}
         </div>
         <div class="text-[10px] font-bold truncate" style="color:${rInfo.color}">${typeIcon} ${it.name}</div>
-        <div class="text-[9px] font-mono text-[#34d399]">${statTag}</div>
+        <div class="text-[9px] font-mono ${isUnsec ? 'text-[#fbbf24]' : 'text-[#34d399]'} truncate">${isUnsec ? '⚠ Unsecured' : statTag}</div>
       </div>
     `;
   }).join('');

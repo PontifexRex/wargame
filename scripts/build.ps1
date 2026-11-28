@@ -25,6 +25,8 @@ function Parse-ESModule([string]$filePath) {
     $dir = [System.IO.Path]::GetDirectoryName($filePath)
 
     $imports = @()
+    $localImportBindings = New-Object 'System.Collections.Generic.HashSet[string]'
+    $aliasDecls = New-Object 'System.Collections.Generic.List[string]'
     $exports = New-Object 'System.Collections.Generic.HashSet[string]'
 
     # Parse static import statements (single-line and multi-line)
@@ -36,9 +38,22 @@ function Parse-ESModule([string]$filePath) {
         $names = @()
         foreach ($sp in $specList) {
             if ($sp -match '^(\w+)\s+as\s+(\w+)$') {
-                $names += $Matches[1]
-            } else {
+                $origName = $Matches[1]
+                $localName = $Matches[2]
+                if (-not $localImportBindings.Add($localName)) {
+                    throw "Native ESM duplicate import binding '$localName' in '$filePath'"
+                }
+                $names += $origName
+                if ($localName -ne $origName) {
+                    $aliasDecls.Add("const $localName = $origName;")
+                }
+            } elseif ($sp -match '^\w+$') {
+                if (-not $localImportBindings.Add($sp)) {
+                    throw "Native ESM duplicate import binding '$sp' in '$filePath'"
+                }
                 $names += $sp
+            } else {
+                throw "Unsupported import specifier '$sp' in '$filePath'"
             }
         }
         $imports += [PSCustomObject]@{
@@ -71,12 +86,31 @@ function Parse-ESModule([string]$filePath) {
     $body = $importRegex.Replace($raw, '')
     $body = $reExportRegex.Replace($body, '')
     $body = [regex]::Replace($body, '(?m)^(\s*)export\s+(const|let|var|function|class)\s+', '$1$2 ')
+    if ($aliasDecls.Count -gt 0) {
+        $body = ($aliasDecls -join "`n") + "`n" + $body
+    }
 
-    # Collect top-level declarations to guard against cross-module IIFE scope collisions
+    # Guard against unsupported native ESM syntax left over after stripping named imports/exports
+    if ($body -match '(?m)^\s*import\s+' -or $body -match '(?m)^\s*export\s+') {
+        throw "Unsupported native ESM import/export syntax in '$filePath' (only named imports/exports are supported by build.ps1)"
+    }
+
+    # Collect top-level declarations to guard against cross-module IIFE scope collisions and local import shadowing
     $topDecls = New-Object 'System.Collections.Generic.HashSet[string]'
     $topDeclRegex = [regex]'(?m)^(?:const|let|var|function|class)\s+(\w+)'
     foreach ($m in $topDeclRegex.Matches($body)) {
-        [void]$topDecls.Add($m.Groups[1].Value)
+        $declName = $m.Groups[1].Value
+        if ($localImportBindings.Contains($declName) -and -not ($aliasDecls -contains "const $declName =")) {
+            # Allow emitted alias declarations; reject local declaration shadowing an imported symbol
+            $isEmittedAlias = $false
+            foreach ($ad in $aliasDecls) {
+                if ($ad.StartsWith("const $declName = ")) { $isEmittedAlias = $true; break }
+            }
+            if (-not $isEmittedAlias) {
+                throw "Native ESM duplicate binding: '$declName' is both imported and declared at top level in '$filePath'"
+            }
+        }
+        [void]$topDecls.Add($declName)
     }
 
     $info = [PSCustomObject]@{

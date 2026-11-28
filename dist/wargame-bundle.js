@@ -316,7 +316,12 @@ function createMinHeapPriorityQueue() {
     if (a.dueSimTimeMs !== b.dueSimTimeMs) {
       return a.dueSimTimeMs - b.dueSimTimeMs;
     }
-    return a.seq - b.seq;
+    const seqA = (typeof a.seq === 'number' && isFinite(a.seq)) ? a.seq : 0;
+    const seqB = (typeof b.seq === 'number' && isFinite(b.seq)) ? b.seq : 0;
+    if (seqA !== seqB) return seqA - seqB;
+    const idA = String(a.jobId || '');
+    const idB = String(b.jobId || '');
+    return idA < idB ? -1 : (idA > idB ? 1 : 0);
   }
 
   function siftUp(idx) {
@@ -441,6 +446,18 @@ function createSimulationScheduler() {
     return pq.removeById(jobId);
   }
 
+  function peekNextJob() {
+    return pq.peek();
+  }
+
+  function popNextDueJob(currentSimTimeMs) {
+    const next = pq.peek();
+    if (next && next.dueSimTimeMs <= currentSimTimeMs) {
+      return pq.pop();
+    }
+    return null;
+  }
+
   function popDueJobs(currentSimTimeMs) {
     const due = [];
     while (pq.size() > 0) {
@@ -470,11 +487,19 @@ function createSimulationScheduler() {
   function hydrateJobs(jobsArray) {
     pq.clear();
     if (!Array.isArray(jobsArray)) return;
+    // First pass: advance monotonic jobSeq past any existing valid seq values
     for (let i = 0; i < jobsArray.length; i++) {
       const j = jobsArray[i];
-      if (j && typeof j.dueSimTimeMs === 'number') {
-        if (typeof j.seq === 'number' && j.seq >= jobSeq) {
-          jobSeq = j.seq + 1;
+      if (j && typeof j.dueSimTimeMs === 'number' && typeof j.seq === 'number' && isFinite(j.seq) && j.seq >= jobSeq) {
+        jobSeq = Math.floor(j.seq) + 1;
+      }
+    }
+    // Second pass: backfill missing/invalid seq deterministically before pushing to heap
+    for (let i = 0; i < jobsArray.length; i++) {
+      const j = jobsArray[i];
+      if (j && typeof j.dueSimTimeMs === 'number' && isFinite(j.dueSimTimeMs)) {
+        if (typeof j.seq !== 'number' || !isFinite(j.seq)) {
+          j.seq = jobSeq++;
         }
         pq.push(j);
       }
@@ -484,6 +509,8 @@ function createSimulationScheduler() {
   return {
     scheduleJob: scheduleJob,
     cancelJob: cancelJob,
+    peekNextJob: peekNextJob,
+    popNextDueJob: popNextDueJob,
     popDueJobs: popDueJobs,
     getJobsForOwner: getJobsForOwner,
     serializeJobs: serializeJobs,
@@ -4850,8 +4877,24 @@ const ELITE_AFFIXES = [
   { id: 'volatile',   name: 'Volatile',      color: '#ef4444', desc: 'Detonates upon defeat for 150% ATK damage in 1-tile radius' }
 ];
 
+// Authoritative item-instance security evaluation (AR-02.2).
+// Explicit boolean isSecured is always honored directly.
+// Conservative legacy fallback ONLY when isSecured is absent (pre-AR-02.2 saves/literals):
+// dungeon-loot UID prefixes default to unsecured; unrecoverable legacy equipment defaults to
+// secured so existing development profiles are not silently destroyed on defeat.
+function isItemSecured(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (typeof item.isSecured === 'boolean') return item.isSecured;
+  const uid = typeof item.uid === 'string' ? item.uid : '';
+  if (uid.indexOf('gear_') === 0 || uid.indexOf('chest_gear_') === 0 || uid.indexOf('loot_') === 0) {
+    return false;
+  }
+  return true;
+}
+
 // Canonical, idempotent equipment item normalizer shared by Strategy & Dungeon engines (IS-01).
 // Canonical fields: maxHp, maxMp, curDur, maxDur, maxSockets (number), sockets (string[]), affixes ([]), locked (bool).
+// Note (AR-02.2): Never promotes or alters item.isSecured during generic normalization.
 function normalizeEquipmentItem(item) {
   if (!item || typeof item !== 'object') return null;
 
@@ -10919,6 +10962,7 @@ registerObjectDefinition({
 
 
 
+
 let instanceSeq = 1000;
 
 function nextInstanceId(prefix = 'obj') {
@@ -11052,6 +11096,13 @@ function createItemInstance(defOrItem, options = {}) {
   // Preserve legacy uid alias for full backward-compatibility with UI/Armory
   if (!inst.uid) {
     inst.uid = inst.instanceId;
+  }
+
+  // Preserve explicit per-item security status without promoting or synthesizing it (AR-02.2)
+  if (typeof options.isSecured === 'boolean') {
+    inst.isSecured = options.isSecured;
+  } else if (typeof baseObj.isSecured === 'boolean') {
+    inst.isSecured = baseObj.isSecured;
   }
 
   return inst;
@@ -11207,8 +11258,9 @@ function canItemsStack(a, b) {
   if ((a.rarity || 'common') !== (b.rarity || 'common')) return false;
   if ((a.quality || 'normal') !== (b.quality || 'normal')) return false;
 
-  // Binding states must match
+  // Binding states and persistent loot security states must match (AR-02.2: never launder unsecured quantities into a secured stack)
   if ((a.boundState || 'unbound') !== (b.boundState || 'unbound')) return false;
+  if (Boolean(a.isSecured) !== Boolean(b.isSecured)) return false;
 
   // Unique rolled affixes or socketed gems prevent stacking
   const aAff = Array.isArray(a.affixes) ? a.affixes.length : 0;
@@ -11506,7 +11558,7 @@ function resolveLootableComponent(obj, floor, state, randFn = Math.random) {
       const amt = entry.goldAmount || 3;
       goldGained += amt;
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: amt, isSecured: false });
       } else if (state && state.guildVault) {
         state.guildVault.gold = (state.guildVault.gold || 0) + amt;
       }
@@ -11516,26 +11568,31 @@ function resolveLootableComponent(obj, floor, state, randFn = Math.random) {
       state.hero.consumables[k] = (state.hero.consumables[k] || 0) + (entry.qty || 1);
       droppedItems.push(entry);
     } else if (entry.kind === 'ore' && state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-      const existing = state.hero.expeditionPack.find(function(it) { return it.id === entry.oreId; });
-      if (existing) existing.qty += (entry.qty || 1);
-      else state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5 });
+      const existing = state.hero.expeditionPack.find(function(it) { return it && it.id === entry.oreId && it.isSecured !== true; });
+      if (existing) {
+        existing.qty += (entry.qty || 1);
+        existing.isSecured = false;
+      } else {
+        state.hero.expeditionPack.push({ id: entry.oreId || 'copper', name: entry.name, qty: entry.qty || 1, val: entry.value || 5, isSecured: false });
+      }
       droppedItems.push(entry);
     } else if (entry.kind === 'trash' || entry.kind === 'trade') {
       if (state && state.hero && Array.isArray(state.hero.expeditionPack)) {
-        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash' });
+        state.hero.expeditionPack.push({ id: entry.id, name: entry.name, qty: 1, val: entry.value || 0, isTrash: entry.kind === 'trash', isSecured: false });
       }
       droppedItems.push(entry);
     } else if (entry.kind === 'gear') {
       if (state && state.hero && Array.isArray(state.hero.expeditionGear)) {
-        state.hero.expeditionGear.push({
+        state.hero.expeditionGear.push(normalizeEquipmentItem({
           uid: 'chest_gear_' + Date.now() + '_' + Math.floor((typeof randFn === 'function' ? randFn() : Math.random()) * 10000),
           slot: 'weapon',
           name: 'Vault-Forged Blade',
           rarity: 'uncommon',
           atk: 8 + Math.floor(depth * 1.5),
           def: 1,
-          value: 45 + depth * 10
-        });
+          value: 45 + depth * 10,
+          isSecured: false
+        }));
       }
       droppedItems.push(entry);
     }
@@ -11984,7 +12041,11 @@ function migrateSaveData(raw) {
   const rawArmory = Array.isArray(srcVault.armory)
     ? srcVault.armory
     : (Array.isArray(srcVault.equipment) ? srcVault.equipment : []);
-  migrated.guildVault.armory = rawArmory.map(g => normalizeEquipmentSockets(g));
+  migrated.guildVault.armory = rawArmory.map(g => {
+    const norm = normalizeEquipmentSockets(g);
+    if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = true;
+    return norm;
+  });
 
   // Migrate old v1/v2 bank items array into mineral/gem counts
   if (Array.isArray(srcVault.items)) {
@@ -12033,6 +12094,19 @@ function migrateSaveData(raw) {
     const clsId = CLASSES[normClsId] ? normClsId : 'bruiser';
     const cls = CLASSES[clsId];
     const eqSource = data.hero.equipment || data.hero.equipped || {};
+    const migrateHeroEqSlot = function(slotKey) {
+      const raw = eqSource[slotKey];
+      if (raw) {
+        const norm = normalizeEquipmentSockets(raw);
+        if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm);
+        return norm;
+      }
+      if (Object.prototype.hasOwnProperty.call(eqSource, slotKey) && eqSource[slotKey] === null) return null;
+      const starter = cls.starterGear[slotKey] ? JSON.parse(JSON.stringify(cls.starterGear[slotKey])) : null;
+      if (!starter) return null;
+      starter.isSecured = true;
+      return normalizeEquipmentSockets(starter);
+    };
     migrated.hero = {
       name: data.hero.name || cls.name,
       classId: clsId,
@@ -12061,16 +12135,16 @@ function migrateSaveData(raw) {
           : (srcVault.recallScrolls !== undefined ? srcVault.recallScrolls : 1)
       },
       equipment: {
-        weapon:    normalizeEquipmentSockets(eqSource.weapon    || JSON.parse(JSON.stringify(cls.starterGear.weapon))),
-        armor:     normalizeEquipmentSockets(eqSource.armor     || JSON.parse(JSON.stringify(cls.starterGear.armor))),
-        helm:      normalizeEquipmentSockets(eqSource.helm      || JSON.parse(JSON.stringify(cls.starterGear.helm))),
-        boots:     normalizeEquipmentSockets(eqSource.boots     || JSON.parse(JSON.stringify(cls.starterGear.boots))),
-        accessory: normalizeEquipmentSockets(eqSource.accessory || JSON.parse(JSON.stringify(cls.starterGear.accessory))),
-        pickaxe:   normalizeEquipmentSockets(eqSource.pickaxe   || JSON.parse(JSON.stringify(cls.starterGear.pickaxe)))
+        weapon:    migrateHeroEqSlot('weapon'),
+        armor:     migrateHeroEqSlot('armor'),
+        helm:      migrateHeroEqSlot('helm'),
+        boots:     migrateHeroEqSlot('boots'),
+        accessory: migrateHeroEqSlot('accessory'),
+        pickaxe:   migrateHeroEqSlot('pickaxe')
       },
       expeditionPack: Array.isArray(data.hero.expeditionPack) ? data.hero.expeditionPack : [],
       expeditionGear: Array.isArray(data.hero.expeditionGear)
-        ? data.hero.expeditionGear.map(g => normalizeEquipmentSockets(g))
+        ? data.hero.expeditionGear.map(g => { const norm = normalizeEquipmentSockets(g); if (norm && typeof norm.isSecured !== 'boolean') norm.isSecured = isItemSecured(norm); return norm; })
         : [],
       statuses: Array.isArray(data.hero.statuses) ? data.hero.statuses : [],
       usedDivineIntervention: !!data.hero.usedDivineIntervention,
@@ -12800,9 +12874,28 @@ function normalizePersistentHeroInstance(hero) {
     }
   }
   if (Array.isArray(hero.bagGear)) {
-    for (let bi = 0; bi < hero.bagGear.length; bi++) {
-      if (hero.bagGear[bi]) normalizeEquipmentItem(hero.bagGear[bi]);
+    const wornUids = {};
+    if (hero.equipment && typeof hero.equipment === 'object') {
+      const eqK = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let ei = 0; ei < eqK.length; ei++) {
+        const wIt = hero.equipment[eqK[ei]];
+        if (wIt && wIt.uid) wornUids[wIt.uid] = true;
+      }
     }
+    const seenBagUids = {};
+    const dedupBag = [];
+    for (let bi = 0; bi < hero.bagGear.length; bi++) {
+      const g = hero.bagGear[bi];
+      if (!g) continue;
+      normalizeEquipmentItem(g);
+      if (g.uid && (wornUids[g.uid] || seenBagUids[g.uid])) continue;
+      if (g.uid) seenBagUids[g.uid] = true;
+      dedupBag.push(g);
+    }
+    hero.bagGear = dedupBag;
+  }
+  if (!Array.isArray(hero.carriedPack)) {
+    hero.carriedPack = [];
   }
 
   if (typeof hero.statPoints !== 'number' || !isFinite(hero.statPoints) || hero.statPoints < 0) {
@@ -12885,6 +12978,24 @@ function reconcileLoadedWorldIntegrity(parsed) {
   for (let i = 0; i < w.heroes.length; i++) {
     if (w.heroes[i]) {
       normalizePersistentHeroInstance(w.heroes[i]);
+      // AR-02.2: Conservative legacy save backfill only when isSecured is missing (never overwrites explicit booleans)
+      if (w.heroes[i].equipment && typeof w.heroes[i].equipment === 'object') {
+        const legEqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < legEqKeys.length; ei++) {
+          const it = w.heroes[i].equipment[legEqKeys[ei]];
+          if (it && typeof it.isSecured !== 'boolean') {
+            it.isSecured = isItemSecured(it);
+          }
+        }
+      }
+      if (Array.isArray(w.heroes[i].bagGear)) {
+        for (let bi = 0; bi < w.heroes[i].bagGear.length; bi++) {
+          const bg = w.heroes[i].bagGear[bi];
+          if (bg && typeof bg.isSecured !== 'boolean') {
+            bg.isSecured = isItemSecured(bg);
+          }
+        }
+      }
       if (w.heroes[i].id) {
         heroIdSet[w.heroes[i].id] = true;
         const mH = String(w.heroes[i].id).match(/^hero_(\d+)_/);
@@ -13148,34 +13259,57 @@ function reconcileLoadedWorldIntegrity(parsed) {
       canonicalBuildings.meeting_hall = Math.max(1, c.level || 1);
     }
     c.buildings = canonicalBuildings;
+
+    // AR-02.2: Legacy items already banked in City Vault Storage default to isSecured = true when missing
+    if (c.storage && Array.isArray(c.storage.items)) {
+      for (let si = 0; si < c.storage.items.length; si++) {
+        const stIt = c.storage.items[si];
+        if (stIt && typeof stIt === 'object' && typeof stIt.isSecured !== 'boolean') {
+          stIt.isSecured = true;
+        }
+      }
+    }
   }
 
-  // 6. Reconcile orphaned active city build/recruitment queue items
+  // 6. Reconcile orphaned active city build/demolish/move/recruitment queue items
   for (let ci = 0; ci < cityIds.length; ci++) {
     const c = w.cities[cityIds[ci]];
     if (!c) continue;
     if (Array.isArray(c.buildQueue)) {
       for (let bi = 0; bi < c.buildQueue.length; bi++) {
         const bq = c.buildQueue[bi];
-        if (bq && bq.status === 'building' && (!bq.jobId || !jobMap[bq.jobId])) {
-          const recJobId = bq.jobId || ('job_recover_build_' + c.id + '_' + bi);
-          const dueMs = Math.max(simTimeMs + 250, bq.dueSimTimeMs || (simTimeMs + 5000));
+        const isActiveBuildOrder = Boolean(bq && (bq.status === 'building' || bq.status === 'demolishing' || bq.status === 'moving'));
+        if (isActiveBuildOrder && (!bq.jobId || !jobMap[bq.jobId])) {
+          const bqType = bq.type || bq.actionType || (bq.status === 'demolishing' ? 'demolish' : (bq.status === 'moving' ? 'move' : 'build'));
+          const isMove = bqType === 'move';
+          const isDemolish = bqType === 'demolish' || bqType === 'cleanup';
+          const recJobId = bq.jobId || ('job_recover_' + (isMove ? 'move_' : (isDemolish ? 'demolish_' : 'build_')) + c.id + '_' + bi);
+          const dueMs = Math.max(simTimeMs + 250, bq.dueSimTimeMs || (simTimeMs + (bq.durationMs || 5000)));
+          const recPayload = isMove ? {
+            cityId: c.id,
+            queueItemId: bq.queueItemId,
+            fromPlotIndex: typeof bq.fromPlotIndex === 'number' ? bq.fromPlotIndex : bq.sourcePlotIndex,
+            toPlotIndex: typeof bq.toPlotIndex === 'number' ? bq.toPlotIndex : bq.targetPlotIndex,
+            buildingId: bq.buildingId,
+            level: bq.level || bq.targetLevel || 1
+          } : {
+            cityId: c.id,
+            queueItemId: bq.queueItemId,
+            plotIndex: bq.plotIndex,
+            buildingId: bq.buildingId,
+            targetLevel: bq.targetLevel,
+            actionType: bqType,
+            previousLevel: bq.previousLevel || 0,
+            salvage: bq.salvage || null
+          };
           const recJob = {
             jobId: recJobId,
-            jobType: bq.actionType === 'demolish' ? 'BUILDING_DEMOLISH_COMPLETE' : (bq.actionType === 'move' ? 'BUILDING_MOVE_COMPLETE' : 'BUILDING_COMPLETE'),
+            jobType: isMove ? 'CITY_BUILDING_MOVE_COMPLETE' : (isDemolish ? 'CITY_BUILDING_DEMOLISH_COMPLETE' : 'CITY_BUILDING_COMPLETE'),
             ownerId: c.id,
             startSimTimeMs: bq.startSimTimeMs || simTimeMs,
             dueSimTimeMs: dueMs,
             durationMs: Math.max(1, dueMs - (bq.startSimTimeMs || simTimeMs)),
-            payload: {
-              cityId: c.id,
-              plotIndex: bq.plotIndex,
-              sourcePlotIndex: bq.sourcePlotIndex,
-              targetPlotIndex: bq.targetPlotIndex,
-              buildingId: bq.buildingId,
-              targetLevel: bq.targetLevel,
-              queueItemId: bq.queueItemId
-            }
+            payload: recPayload
           };
           bq.jobId = recJobId;
           bq.dueSimTimeMs = dueMs;
@@ -15967,6 +16101,1004 @@ function resolveUnlockState(target, effects, options) {
   };
 }
 
+  // --- Module: src/progression/trainingService.js ---
+// =============================================================================
+// SEPARATE HERO & SUBJECT TRAINING QUEUE SERVICE (Inc 10.4 / Spec §3.4, §7, §14)
+// Manages subject-scoped TrainingInstances (Hero, City, Unit, Construct) on a
+// dedicated Training Queue completely independent of the Personal Research Queue.
+// Personal Research unlocks training options; each subject trains independently.
+// =============================================================================
+
+
+
+
+
+
+const SUBJECT_TYPES = {
+  HERO: 'hero',
+  CITY: 'city',
+  UNIT: 'unit',
+  CONSTRUCT: 'construct'
+};
+
+function makeTrainingKey(subjectType, subjectId, trainingDefinitionId) {
+  return String(subjectType) + ':' + String(subjectId) + ':' + String(trainingDefinitionId);
+}
+
+function getTrainingDefinition(trainingDefinitionId, customCatalog) {
+  const cat = customCatalog || PROTOTYPE_TRAINING_DEFINITIONS;
+  return cat[trainingDefinitionId] || null;
+}
+
+function getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
+  const key = makeTrainingKey(subjectType, subjectId, trainingDefinitionId);
+  if (!progression.trainingInstances[key]) {
+    progression.trainingInstances[key] = {
+      trainingInstanceId: 'trn_' + key,
+      trainingDefinitionId: String(trainingDefinitionId),
+      subjectId: String(subjectId),
+      subjectType: String(subjectType),
+      currentLevel: 0,
+      targetLevel: 0,
+      status: 'not_started',
+      startedAt: null,
+      completedAt: null,
+      totalTimeSpentMs: 0,
+      completionCount: 0,
+      definitionVersion: '1.0.0',
+      lastUpdated: 0
+    };
+  }
+  return progression.trainingInstances[key];
+}
+
+function evaluateTrainingEligibility(progression, params) {
+  if (!progression || !params) {
+    return { canStart: false, status: EVALUATION_STATUS.LOCKED, unmetConditions: [{ reason: 'Invalid parameters' }] };
+  }
+  const ownerId = String(params.ownerId || 'player_1');
+  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
+  const subjectType = String(params.subjectType || SUBJECT_TYPES.HERO);
+  const subjectId = params.subjectId ? String(params.subjectId) : null;
+  const trainingDefinitionId = params.trainingDefinitionId;
+
+  if (!subjectId) {
+    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'No training subject specified' }] };
+  }
+  if (params.subjectAvailable === false) {
+    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Subject is currently unavailable for training' }] };
+  }
+
+  const def = getTrainingDefinition(trainingDefinitionId, params.trainingCatalog);
+  if (!def) {
+    return { canStart: false, status: EVALUATION_STATUS.LOCKED, unmetConditions: [{ reason: 'Unknown training definition: ' + trainingDefinitionId }] };
+  }
+  if (def.subjectType && def.subjectType !== subjectType) {
+    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Training requires subject type ' + def.subjectType }] };
+  }
+
+  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
+  const targetLevel = typeof params.targetLevel === 'number' ? params.targetLevel : ((inst.currentLevel || 0) + 1);
+  const lvlDef = Array.isArray(def.levels)
+    ? def.levels.find(function(l) { return l.level === targetLevel; })
+    : null;
+  if (!lvlDef) {
+    return { canStart: false, status: EVALUATION_STATUS.MAX_LEVEL, unmetConditions: [{ reason: 'Maximum training level reached' }] };
+  }
+
+  const unmet = [];
+
+  // 1. Verify capability unlock via BenefitService (if unlocked via research)
+  if (params.requireUnlock !== false) {
+    const activeEffects = collectActiveEffects(progression, {
+      playerId: ownerId,
+      researchCatalog: params.researchCatalog,
+      orgCatalog: params.orgCatalog,
+      trainingCatalog: params.trainingCatalog,
+      extraEffects: params.extraEffects
+    });
+    const unlockState = resolveUnlockState(trainingDefinitionId, activeEffects.unlocks, {
+      effectType: EFFECT_TYPES.UNLOCK_TRAINING
+    });
+    if (!unlockState.unlocked || unlockState.maxUnlockLevel < targetLevel) {
+      unmet.push({
+        type: 'unlock_training',
+        target: trainingDefinitionId,
+        expected: targetLevel,
+        actual: unlockState.maxUnlockLevel,
+        reason: 'Requires research unlock for ' + def.name + ' Level ' + targetLevel
+      });
+    }
+  }
+
+  // 2. Evaluate training-level and definition-level prerequisites
+  const eligCtx = Object.assign({}, params.eligibilityCtx || {}, {
+    ownerId: ownerId,
+    ownerType: ownerType,
+    ledger: progression.currencyLedger,
+    researchProgress: buildOwnerProgressLookup(progression, ownerType, ownerId),
+    alignment: progression.alignment,
+    discoveries: progression.discoveries
+  });
+
+  if (def.prerequisites) {
+    const baseEval = evaluateConditionNode(def.prerequisites, eligCtx);
+    if (!baseEval.passed) {
+      for (let i = 0; i < baseEval.unmetConditions.length; i++) {
+        unmet.push(baseEval.unmetConditions[i]);
+      }
+    }
+  }
+  if (lvlDef.prerequisites) {
+    const lvlEval = evaluateConditionNode(lvlDef.prerequisites, eligCtx);
+    if (!lvlEval.passed) {
+      for (let j = 0; j < lvlEval.unmetConditions.length; j++) {
+        unmet.push(lvlEval.unmetConditions[j]);
+      }
+    }
+  }
+
+  if (unmet.length > 0) {
+    return {
+      canStart: false,
+      status: EVALUATION_STATUS.LOCKED,
+      targetLevel: targetLevel,
+      unmetConditions: unmet
+    };
+  }
+
+  return {
+    canStart: true,
+    status: EVALUATION_STATUS.AVAILABLE,
+    targetLevel: targetLevel,
+    levelDefinition: lvlDef,
+    definition: def,
+    unmetConditions: []
+  };
+}
+
+function startOrEnqueueTraining(progression, params) {
+  if (!progression || !params) return { ok: false, reason: 'invalid_params' };
+  const ownerId = String(params.ownerId || 'player_1');
+  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
+  const subjectType = String(params.subjectType || SUBJECT_TYPES.HERO);
+  const subjectId = params.subjectId ? String(params.subjectId) : null;
+  const trainingDefinitionId = params.trainingDefinitionId;
+  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
+  const queue = params.queue || progression.trainingQueue;
+  const allowPending = params.allowPending !== false;
+
+  if (!subjectId) return { ok: false, reason: EVALUATION_STATUS.SUBJECT_UNAVAILABLE };
+
+  // Prevent duplicate active or pending training of the same definition for the same subject
+  const isDupActive = queue.activeItems.some(function(a) {
+    return a.subjectType === subjectType && a.subjectId === subjectId && a.trainingDefinitionId === trainingDefinitionId;
+  });
+  const isDupPending = queue.pendingItems.some(function(p) {
+    return p.subjectType === subjectType && p.subjectId === subjectId && p.trainingDefinitionId === trainingDefinitionId;
+  });
+  if (isDupActive || isDupPending) {
+    return { ok: false, reason: 'already_in_training_queue' };
+  }
+
+  const elig = evaluateTrainingEligibility(progression, params);
+  if (!elig.canStart) {
+    return { ok: false, reason: elig.status, unmetConditions: elig.unmetConditions };
+  }
+
+  const def = elig.definition;
+  const lvlDef = elig.levelDefinition;
+  const targetLevel = elig.targetLevel;
+  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1);
+
+  if (isQueueFull && !allowPending) {
+    return { ok: false, reason: EVALUATION_STATUS.QUEUE_FULL };
+  }
+
+  // Pending entries do not deduct costs until promoted to active
+  if (isQueueFull) {
+    const pendingEntry = {
+      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
+      trainingDefinitionId: trainingDefinitionId,
+      ownerId: ownerId,
+      ownerType: String(ownerType),
+      subjectType: subjectType,
+      subjectId: subjectId,
+      targetLevel: targetLevel,
+      enqueuedAt: nowMs,
+      status: 'pending'
+    };
+    queue.pendingItems.push(pendingEntry);
+    return { ok: true, queuedAs: 'pending', entry: pendingEntry };
+  }
+
+  // Atomic all-or-nothing payment validation & deduction
+  const payRes = executeAtomicPayment(progression.currencyLedger, lvlDef.costs || [], {
+    ownerId: ownerId,
+    ownerType: ownerType,
+    stockpile: params.stockpile || null,
+    nowMs: nowMs,
+    source: 'training_start:' + trainingDefinitionId + ':' + subjectId,
+    referenceId: subjectId + ':' + trainingDefinitionId + ':L' + targetLevel,
+    idempotencyKey: 'tstart:' + subjectType + ':' + subjectId + ':' + trainingDefinitionId + ':L' + targetLevel + ':' + nowMs
+  });
+
+  if (!payRes.ok) {
+    return { ok: false, reason: EVALUATION_STATUS.UNAFFORDABLE, shortfalls: payRes.shortfalls };
+  }
+
+  const speedBonus = typeof params.speedBonus === 'number' ? params.speedBonus : 0;
+  const speedFactor = Math.max(0.1, 1 + speedBonus);
+  const baseDurationMs = (lvlDef.durationSec || 30) * 1000;
+  const effectiveDurationMs = Math.max(1000, Math.round(baseDurationMs / speedFactor));
+
+  const activeEntry = {
+    queueEntryId: 'tact_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
+    trainingDefinitionId: trainingDefinitionId,
+    ownerId: ownerId,
+    ownerType: String(ownerType),
+    subjectType: subjectType,
+    subjectId: subjectId,
+    targetLevel: targetLevel,
+    status: 'active',
+    startedAt: nowMs,
+    lastTickAt: nowMs,
+    elapsedMs: 0,
+    effectiveDurationMs: effectiveDurationMs,
+    snapshot: {
+      definitionVersion: def.version || '1.0.0',
+      durationSec: lvlDef.durationSec,
+      costs: JSON.parse(JSON.stringify(lvlDef.costs || [])),
+      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || []))
+    }
+  };
+
+  queue.activeItems.push(activeEntry);
+
+  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
+  inst.targetLevel = targetLevel;
+  inst.status = 'in_progress';
+  inst.startedAt = nowMs;
+  inst.definitionVersion = def.version || '1.0.0';
+  inst.lastUpdated = nowMs;
+
+  return { ok: true, queuedAs: 'active', entry: activeEntry, transactions: payRes.transactions };
+}
+
+function pauseTrainingItem(progression, subjectId, trainingDefinitionId, nowMs, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
+  const entry = queue.activeItems.find(function(a) {
+    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
+  });
+  if (!entry || entry.status !== 'active') return { ok: false, reason: 'not_active' };
+
+  entry.elapsedMs += Math.max(0, nowMs - entry.lastTickAt);
+  entry.lastTickAt = nowMs;
+  entry.status = 'paused';
+  return { ok: true, elapsedMs: entry.elapsedMs };
+}
+
+function resumeTrainingItem(progression, subjectId, trainingDefinitionId, nowMs, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
+  const entry = queue.activeItems.find(function(a) {
+    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
+  });
+  if (!entry || entry.status !== 'paused') return { ok: false, reason: 'not_paused' };
+
+  entry.lastTickAt = nowMs;
+  entry.status = 'active';
+  return { ok: true, elapsedMs: entry.elapsedMs };
+}
+
+function cancelTrainingItem(progression, subjectId, trainingDefinitionId, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
+
+  const pIdx = queue.pendingItems.findIndex(function(p) {
+    return p.subjectType === subjectType && p.subjectId === String(subjectId) && p.trainingDefinitionId === trainingDefinitionId;
+  });
+  if (pIdx !== -1) {
+    const removed = queue.pendingItems.splice(pIdx, 1)[0];
+    return { ok: true, removedFrom: 'pending', refundedRatio: 0, entry: removed };
+  }
+
+  const aIdx = queue.activeItems.findIndex(function(a) {
+    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
+  });
+  if (aIdx === -1) return { ok: false, reason: 'not_found_in_queue' };
+
+  const entry = queue.activeItems.splice(aIdx, 1)[0];
+  if (entry.status === 'active') {
+    entry.elapsedMs += Math.max(0, nowMs - entry.lastTickAt);
+  }
+
+  const policy = opts.refundPolicy || REFUND_POLICIES.FIXED_PERCENT;
+  let ratio = 0;
+  if (policy === REFUND_POLICIES.FULL) {
+    ratio = 1.0;
+  } else if (policy === REFUND_POLICIES.FIXED_PERCENT) {
+    ratio = typeof opts.refundRatio === 'number' ? opts.refundRatio : 0.5;
+  } else if (policy === REFUND_POLICIES.TIME_BASED) {
+    ratio = Math.max(0, Math.min(1, 1 - (entry.elapsedMs / Math.max(1, entry.effectiveDurationMs))));
+  }
+
+  const snapCosts = (entry.snapshot && Array.isArray(entry.snapshot.costs)) ? entry.snapshot.costs : [];
+  if (ratio > 0) {
+    for (let i = 0; i < snapCosts.length; i++) {
+      const c = snapCosts[i];
+      if (c.consumed === false) continue;
+      const refundAmt = Number(c.amount || 0) * ratio;
+      if (refundAmt <= 0) continue;
+      if ((c.kind || 'currency') === 'currency') {
+        recordCurrencyTransaction(progression.currencyLedger, {
+          ownerId: c.ownerId || entry.ownerId,
+          ownerType: c.ownerType || entry.ownerType,
+          currencyId: c.currencyId,
+          amount: refundAmt,
+          transactionType: TRANSACTION_TYPES.REFUND,
+          source: 'training_cancel:' + trainingDefinitionId,
+          referenceId: entry.queueEntryId,
+          idempotencyKey: 'tcancel:' + entry.queueEntryId + ':c' + i,
+          nowMs: nowMs
+        });
+      } else if (c.kind === 'stockpile' && opts.stockpile) {
+        opts.stockpile[c.resourceId] = Number(opts.stockpile[c.resourceId] || 0) + Math.floor(refundAmt);
+      }
+    }
+  }
+
+  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, trainingDefinitionId);
+  inst.status = inst.currentLevel > 0 ? 'completed' : 'not_started';
+  inst.targetLevel = inst.currentLevel;
+  inst.lastUpdated = nowMs;
+
+  return { ok: true, removedFrom: 'active', refundedRatio: ratio, entry: entry };
+}
+
+function advanceTrainingProgress(progression, nowMs, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const completedItems = [];
+  const promotedItems = [];
+
+  for (let i = queue.activeItems.length - 1; i >= 0; i--) {
+    const entry = queue.activeItems[i];
+    if (entry.status !== 'active') continue;
+
+    const delta = Math.max(0, nowMs - entry.lastTickAt);
+    entry.elapsedMs += delta;
+    entry.lastTickAt = nowMs;
+
+    if (entry.elapsedMs >= entry.effectiveDurationMs) {
+      queue.activeItems.splice(i, 1);
+      const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, entry.trainingDefinitionId);
+      inst.currentLevel = entry.targetLevel;
+      inst.targetLevel = entry.targetLevel;
+      inst.status = 'completed';
+      inst.completedAt = nowMs;
+      inst.totalTimeSpentMs = (inst.totalTimeSpentMs || 0) + entry.effectiveDurationMs;
+      inst.completionCount = (inst.completionCount || 0) + 1;
+      inst.lastUpdated = nowMs;
+
+      completedItems.push({
+        trainingDefinitionId: entry.trainingDefinitionId,
+        completedLevel: entry.targetLevel,
+        subjectType: entry.subjectType,
+        subjectId: entry.subjectId,
+        ownerId: entry.ownerId,
+        ownerType: entry.ownerType,
+        snapshot: entry.snapshot
+      });
+    }
+  }
+
+  while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
+    const nextPending = queue.pendingItems.shift();
+    const startRes = startOrEnqueueTraining(progression, {
+      ownerId: nextPending.ownerId,
+      ownerType: nextPending.ownerType,
+      subjectType: nextPending.subjectType,
+      subjectId: nextPending.subjectId,
+      trainingDefinitionId: nextPending.trainingDefinitionId,
+      nowMs: nowMs,
+      queue: queue,
+      allowPending: false,
+      stockpile: opts.stockpile || null,
+      eligibilityCtx: opts.eligibilityCtx || {},
+      speedBonus: opts.speedBonus || 0,
+      researchCatalog: opts.researchCatalog,
+      orgCatalog: opts.orgCatalog,
+      trainingCatalog: opts.trainingCatalog,
+      requireUnlock: opts.requireUnlock
+    });
+    if (startRes.ok) {
+      promotedItems.push(startRes.entry);
+    }
+  }
+
+  return {
+    completedItems: completedItems,
+    promotedItems: promotedItems
+  };
+}
+
+function getSubjectTrainingSummary(progression, subjectType, subjectId) {
+  const prefix = String(subjectType) + ':' + String(subjectId) + ':';
+  const instMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
+  const keys = Object.keys(instMap);
+  const completed = [];
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(prefix) !== 0) continue;
+    const inst = instMap[keys[i]];
+    if (inst && inst.currentLevel > 0) {
+      completed.push({
+        trainingDefinitionId: inst.trainingDefinitionId,
+        currentLevel: inst.currentLevel,
+        completedAt: inst.completedAt
+      });
+    }
+  }
+  return completed;
+}
+
+function computeSubjectEffectiveStat(progression, subjectType, subjectId, baseValue, statTarget, options) {
+  const opts = options || {};
+  const collected = collectActiveEffects(progression, {
+    playerId: opts.playerId || opts.ownerId || 'player_1',
+    guildId: opts.guildId,
+    allianceId: opts.allianceId,
+    subjectType: subjectType,
+    subjectId: subjectId,
+    researchCatalog: opts.researchCatalog,
+    orgCatalog: opts.orgCatalog,
+    trainingCatalog: opts.trainingCatalog,
+    extraEffects: opts.extraEffects
+  });
+  return resolveNumericStat(baseValue, statTarget, collected.modifiers, {
+    effectType: opts.effectType || null
+  });
+}
+
+  // --- Module: src/progression/milestonesAndAnalytics.js ---
+// =============================================================================
+// MILESTONES, PROVENANCE TITLES, TREE ARCHIVING, TUTORIAL HOOKS & ANALYTICS
+// (Inc 10.5 / Spec §16, §17, §19)
+// =============================================================================
+
+
+
+
+const TITLE_RARITIES = {
+  COMMON: 'common',
+  RARE: 'rare',
+  UNIQUE: 'unique',
+  WORLD_FIRST: 'world_first',
+  GUILD: 'guild',
+  ALLIANCE: 'alliance',
+  HUMOROUS: 'humorous'
+};
+
+const PROGRESSION_EVENTS = {
+  RP_ACCRUED_PASSIVE: 'progression.rp_accrued_passive',
+  RP_AWARDED_ACTIVITY: 'progression.rp_awarded_activity',
+  RESEARCH_STARTED: 'progression.research_started',
+  RESEARCH_ENQUEUED: 'progression.research_enqueued',
+  RESEARCH_PAUSED: 'progression.research_paused',
+  RESEARCH_RESUMED: 'progression.research_resumed',
+  RESEARCH_CANCELLED: 'progression.research_cancelled',
+  RESEARCH_COMPLETED: 'progression.research_completed',
+  TRAINING_STARTED: 'progression.training_started',
+  TRAINING_COMPLETED: 'progression.training_completed',
+  TRAINING_CANCELLED: 'progression.training_cancelled',
+  CONTRIBUTION_RECORDED: 'progression.contribution_recorded',
+  MILESTONE_COMPLETED: 'progression.milestone_completed',
+  TITLE_EARNED: 'progression.title_earned',
+  TITLE_EQUIPPED: 'progression.title_equipped',
+  TREE_ARCHIVED: 'progression.tree_archived',
+  TUTORIAL_STEP_COMPLETED: 'progression.tutorial_step_completed'
+};
+
+// 12-Step Incremental Research & Training Onboarding Checklist (Spec §17)
+const PROGRESSION_TUTORIAL_STEPS = [
+  { stepId: 'tut_01_passive_rp',      order: 1,  title: 'Accrue General Knowledge',     desc: 'Earn passive General RP over time.' },
+  { stepId: 'tut_02_activity_rp',     order: 2,  title: 'Earn Field Research Points',   desc: 'Earn Adventurer RP from delving, skirmishes, or quests.' },
+  { stepId: 'tut_03_start_research',  order: 3,  title: 'Begin First Research',         desc: 'Start any Personal Research project.' },
+  { stepId: 'tut_04_complete_res',    order: 4,  title: 'Complete First Research',      desc: 'Finish your first Personal Research level.' },
+  { stepId: 'tut_05_queue_pending',   order: 5,  title: 'Plan Ahead',                   desc: 'Add a second project or reach 2 total research completions.' },
+  { stepId: 'tut_06_unlock_training', order: 6,  title: 'Unlock Hero Training',         desc: 'Research Wield Heavier Weapons or Subterranean Survival.' },
+  { stepId: 'tut_07_train_hero',      order: 7,  title: 'Train an Individual Hero',     desc: 'Complete a Hero Training session on the separate Training Queue.' },
+  { stepId: 'tut_08_milestone',       order: 8,  title: 'Claim a Tree Milestone',       desc: 'Complete a Research Tree milestone.' },
+  { stepId: 'tut_09_equip_title',     order: 9,  title: 'Display a Provenance Title',   desc: 'Select an earned Title for display.' },
+  { stepId: 'tut_10_org_join',        order: 10, title: 'Join a Guild or Alliance',     desc: 'Establish or join a Player Guild or Alliance.' },
+  { stepId: 'tut_11_contribute',      order: 11, title: 'Contribute to Shared Pool',    desc: 'Record a Guild or Alliance research contribution.' },
+  { stepId: 'tut_12_archive_tree',    order: 12, title: 'Archive a Mastered Tree',      desc: 'Archive a completed Research Tree while preserving history.' }
+];
+
+function awardProvenanceTitle(progression, spec) {
+  if (!progression || !spec || !spec.titleId) return { ok: false, reason: 'invalid_title_spec' };
+  if (!Array.isArray(progression.earnedTitles)) progression.earnedTitles = [];
+
+  const existing = progression.earnedTitles.find(function(t) { return t.titleId === spec.titleId; });
+  if (existing) {
+    return { ok: true, duplicate: true, title: existing };
+  }
+
+  const record = {
+    titleId: String(spec.titleId),
+    name: String(spec.name || spec.titleId),
+    rarity: spec.rarity || TITLE_RARITIES.COMMON,
+    provenance: String(spec.provenance || 'research_milestone'),
+    worldId: String(spec.worldId || 'aethelgard_prime'),
+    earnedAt: typeof spec.nowMs === 'number' ? spec.nowMs : 0
+  };
+  progression.earnedTitles.push(record);
+  return { ok: true, duplicate: false, title: record };
+}
+
+function setActivePlayerTitle(progression, titleId) {
+  if (!progression) return { ok: false, reason: 'invalid_progression' };
+  if (titleId === null || titleId === '') {
+    progression.activeTitleId = null;
+    return { ok: true, activeTitle: null };
+  }
+  const found = (progression.earnedTitles || []).find(function(t) { return t.titleId === titleId; });
+  if (!found) return { ok: false, reason: 'title_not_owned' };
+  progression.activeTitleId = found.titleId;
+  return { ok: true, activeTitle: found };
+}
+
+function getActivePlayerTitle(progression) {
+  if (!progression || !progression.activeTitleId) return null;
+  return (progression.earnedTitles || []).find(function(t) { return t.titleId === progression.activeTitleId; }) || null;
+}
+
+function isTreeCompleted(progression, treeId, ownerId, options) {
+  const opts = options || {};
+  const trees = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
+  const tree = trees[treeId];
+  if (!tree || !Array.isArray(tree.itemIds) || tree.itemIds.length === 0) return false;
+
+  const ownerType = opts.ownerType || tree.ownershipType || OWNER_TYPES.PLAYER;
+  const lookup = buildOwnerProgressLookup(progression, ownerType, ownerId || 'player_1');
+
+  for (let i = 0; i < tree.itemIds.length; i++) {
+    const inst = lookup[tree.itemIds[i]];
+    if (!inst || (inst.currentLevel || 0) < 1) return false;
+  }
+  return true;
+}
+
+function archiveCompletedTree(progression, treeId, ownerId, options) {
+  if (!progression || !treeId) return { ok: false, reason: 'invalid_params' };
+  if (!isTreeCompleted(progression, treeId, ownerId, options)) {
+    return { ok: false, reason: 'tree_not_completed' };
+  }
+  if (!Array.isArray(progression.archivedTreeIds)) progression.archivedTreeIds = [];
+  if (progression.archivedTreeIds.indexOf(treeId) === -1) {
+    progression.archivedTreeIds.push(treeId);
+  }
+  return { ok: true, treeId: treeId, archivedTreeIds: progression.archivedTreeIds.slice() };
+}
+
+function unarchiveTree(progression, treeId) {
+  if (!progression || !Array.isArray(progression.archivedTreeIds)) return { ok: false, reason: 'invalid_params' };
+  const idx = progression.archivedTreeIds.indexOf(treeId);
+  if (idx !== -1) progression.archivedTreeIds.splice(idx, 1);
+  return { ok: true, treeId: treeId, archivedTreeIds: progression.archivedTreeIds.slice() };
+}
+
+// Evaluate all tree milestones and grant rewards/titles idempotently
+function evaluateTreeMilestones(progression, ownerId, options) {
+  if (!progression) return { newlyCompleted: [], earnedTitles: [] };
+  const opts = options || {};
+  const pid = String(ownerId || 'player_1');
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
+  const worldId = String(opts.worldId || 'aethelgard_prime');
+  const trees = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
+
+  if (!progression.completedMilestones) progression.completedMilestones = {};
+
+  const lookup = buildOwnerProgressLookup(progression, OWNER_TYPES.PLAYER, pid);
+  const newlyCompleted = [];
+  const newlyEarnedTitles = [];
+
+  const treeIds = Object.keys(trees);
+  for (let i = 0; i < treeIds.length; i++) {
+    const tree = trees[treeIds[i]];
+    const milestones = Array.isArray(tree.milestones) ? tree.milestones : [];
+    if (milestones.length === 0) continue;
+
+    let completedItemsInTree = 0;
+    const itemIds = Array.isArray(tree.itemIds) ? tree.itemIds : [];
+    for (let j = 0; j < itemIds.length; j++) {
+      const inst = lookup[itemIds[j]];
+      if (inst && (inst.currentLevel || 0) >= 1) completedItemsInTree++;
+    }
+
+    for (let m = 0; m < milestones.length; m++) {
+      const ms = milestones[m];
+      if (progression.completedMilestones[ms.milestoneId]) continue;
+      if (completedItemsInTree < (ms.requiredCompletions || 1)) continue;
+
+      const rewardSummary = {
+        gold: ms.rewardGold || 0,
+        title: ms.rewardTitle || null
+      };
+
+      if (ms.rewardGold && ms.rewardGold > 0) {
+        recordCurrencyTransaction(progression.currencyLedger, {
+          ownerId: pid,
+          ownerType: OWNER_TYPES.PLAYER,
+          currencyId: 'gold',
+          amount: ms.rewardGold,
+          transactionType: TRANSACTION_TYPES.AWARD,
+          source: 'milestone:' + ms.milestoneId,
+          referenceId: tree.treeId,
+          idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
+          nowMs: nowMs
+        });
+      }
+
+      if (ms.rewardTitle) {
+        const titleRes = awardProvenanceTitle(progression, {
+          titleId: 'title_' + ms.milestoneId,
+          name: ms.rewardTitle,
+          rarity: ms.titleRarity || TITLE_RARITIES.RARE,
+          provenance: 'Completed milestone in ' + tree.name,
+          worldId: worldId,
+          nowMs: nowMs
+        });
+        if (titleRes.ok && !titleRes.duplicate) {
+          newlyEarnedTitles.push(titleRes.title);
+        }
+      }
+
+      const completionRecord = {
+        milestoneId: ms.milestoneId,
+        treeId: tree.treeId,
+        completedAt: nowMs,
+        rewards: rewardSummary
+      };
+      progression.completedMilestones[ms.milestoneId] = completionRecord;
+      newlyCompleted.push(completionRecord);
+    }
+  }
+
+  return {
+    newlyCompleted: newlyCompleted,
+    earnedTitles: newlyEarnedTitles
+  };
+}
+
+function evaluateTutorialProgress(progression, ownerId) {
+  const pid = String(ownerId || 'player_1');
+  const lookup = buildOwnerProgressLookup(progression || {}, OWNER_TYPES.PLAYER, pid);
+  const completedResCount = Object.keys(lookup).filter(function(k) {
+    return lookup[k] && (lookup[k].currentLevel || 0) >= 1;
+  }).length;
+
+  const trainInsts = (progression && progression.trainingInstances) ? Object.values(progression.trainingInstances) : [];
+  const completedTrainCount = trainInsts.filter(function(t) { return t && (t.currentLevel || 0) >= 1; }).length;
+
+  const genRp = progression && progression.currencyLedger
+    ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_general').availableScaled
+    : 0;
+  const advRp = progression && progression.currencyLedger
+    ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_adventurer').availableScaled
+    : 0;
+
+  const rq = (progression && progression.researchQueue) ? progression.researchQueue : { activeItems: [], pendingItems: [] };
+  const orgs = (progression && progression.organizations) ? progression.organizations : {};
+
+  const checks = {
+    tut_01_passive_rp: genRp > 0 || completedResCount > 0,
+    tut_02_activity_rp: advRp > 0 || completedResCount > 0,
+    tut_03_start_research: rq.activeItems.length > 0 || completedResCount > 0,
+    tut_04_complete_res: completedResCount >= 1,
+    tut_05_queue_pending: rq.pendingItems.length > 0 || completedResCount >= 2,
+    tut_06_unlock_training: Boolean((lookup.WAR_WEAPON_HEAVY_001 && lookup.WAR_WEAPON_HEAVY_001.currentLevel >= 1) || (lookup.ADV_SURVIVAL_001 && lookup.ADV_SURVIVAL_001.currentLevel >= 1)),
+    tut_07_train_hero: completedTrainCount >= 1,
+    tut_08_milestone: Object.keys((progression && progression.completedMilestones) || {}).length >= 1,
+    tut_09_equip_title: Boolean(progression && progression.activeTitleId),
+    tut_10_org_join: Boolean(orgs.playerGuildId || orgs.playerAllianceId),
+    tut_11_contribute: Boolean(progression && Array.isArray(progression.contributions) && progression.contributions.length >= 1),
+    tut_12_archive_tree: Boolean(progression && Array.isArray(progression.archivedTreeIds) && progression.archivedTreeIds.length >= 1)
+  };
+
+  const completedSteps = [];
+  let nextStep = null;
+  for (let i = 0; i < PROGRESSION_TUTORIAL_STEPS.length; i++) {
+    const st = PROGRESSION_TUTORIAL_STEPS[i];
+    if (checks[st.stepId]) {
+      completedSteps.push(st.stepId);
+    } else if (!nextStep) {
+      nextStep = st;
+    }
+  }
+
+  return {
+    completedSteps: completedSteps,
+    completedCount: completedSteps.length,
+    totalSteps: PROGRESSION_TUTORIAL_STEPS.length,
+    progressPct: Math.round((completedSteps.length / PROGRESSION_TUTORIAL_STEPS.length) * 100),
+    nextStep: nextStep
+  };
+}
+
+// ResearchAnalyticsService: Player & Game Telemetry Summary (Spec §19)
+function computeProgressionAnalytics(progression, ownerId, options) {
+  const opts = options || {};
+  const pid = String(ownerId || 'player_1');
+  const itemsCatalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.items || {});
+  const treesCatalog = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
+
+  const currencyBalances = {};
+  const cIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS);
+  for (let i = 0; i < cIds.length; i++) {
+    const cid = cIds[i];
+    currencyBalances[cid] = progression && progression.currencyLedger
+      ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available
+      : 0;
+  }
+
+  const lookup = buildOwnerProgressLookup(progression || {}, OWNER_TYPES.PLAYER, pid);
+  const domainBreakdown = {};
+  let totalResearchCompletions = 0;
+  let totalResearchLevels = 0;
+
+  const progKeys = Object.keys(lookup);
+  for (let j = 0; j < progKeys.length; j++) {
+    const itemId = progKeys[j];
+    const inst = lookup[itemId];
+    if (!inst || !inst.currentLevel) continue;
+    totalResearchCompletions += (inst.completionCount || inst.currentLevel);
+    totalResearchLevels += inst.currentLevel;
+
+    const def = itemsCatalog[itemId];
+    const domId = def ? def.domainId : 'unknown';
+    if (!domainBreakdown[domId]) {
+      domainBreakdown[domId] = { domainId: domId, itemsCompleted: 0, totalLevels: 0 };
+    }
+    domainBreakdown[domId].itemsCompleted += 1;
+    domainBreakdown[domId].totalLevels += inst.currentLevel;
+  }
+
+  const completedTreeIds = Object.keys(treesCatalog).filter(function(tid) {
+    return isTreeCompleted(progression, tid, pid, { trees: treesCatalog });
+  });
+
+  const trainMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
+  const trainKeys = Object.keys(trainMap);
+  const trainedSubjects = {};
+  let totalTrainingCompletions = 0;
+  for (let t = 0; t < trainKeys.length; t++) {
+    const tr = trainMap[trainKeys[t]];
+    if (tr && tr.currentLevel > 0) {
+      totalTrainingCompletions += (tr.completionCount || tr.currentLevel);
+      trainedSubjects[tr.subjectType + ':' + tr.subjectId] = true;
+    }
+  }
+
+  const contribs = (progression && Array.isArray(progression.contributions)) ? progression.contributions : [];
+  let totalContributedScaled = 0;
+  for (let c = 0; c < contribs.length; c++) {
+    totalContributedScaled += (contribs[c].amountScaled || 0);
+  }
+
+  const rq = (progression && progression.researchQueue) ? progression.researchQueue : { activeItems: [], pendingItems: [] };
+  const tq = (progression && progression.trainingQueue) ? progression.trainingQueue : { activeItems: [], pendingItems: [] };
+
+  return {
+    ownerId: pid,
+    currencyBalances: currencyBalances,
+    totalResearchCompletions: totalResearchCompletions,
+    totalResearchLevels: totalResearchLevels,
+    completedTreeCount: completedTreeIds.length,
+    completedTreeIds: completedTreeIds,
+    archivedTreeCount: (progression && Array.isArray(progression.archivedTreeIds)) ? progression.archivedTreeIds.length : 0,
+    totalTrainingCompletions: totalTrainingCompletions,
+    trainedSubjectCount: Object.keys(trainedSubjects).length,
+    activeResearchCount: rq.activeItems.length,
+    pendingResearchCount: rq.pendingItems.length,
+    activeTrainingCount: tq.activeItems.length,
+    pendingTrainingCount: tq.pendingItems.length,
+    milestoneCount: Object.keys((progression && progression.completedMilestones) || {}).length,
+    titleCount: (progression && Array.isArray(progression.earnedTitles)) ? progression.earnedTitles.length : 0,
+    activeTitle: getActivePlayerTitle(progression),
+    ledgerTransactionCount: (progression && progression.currencyLedger && Array.isArray(progression.currencyLedger.transactions))
+      ? progression.currencyLedger.transactions.length
+      : 0,
+    contributionCount: contribs.length,
+    totalContributedScaled: totalContributedScaled,
+    domainBreakdown: domainBreakdown,
+    tutorial: evaluateTutorialProgress(progression, pid)
+  };
+}
+
+  // --- Module: src/progression/configRegistry.js ---
+// =============================================================================
+// CENTRALIZED KEY CONFIGURATION REGISTRY (Auto-Surfaced in Developer Portal)
+// Rule: Whenever a new key gameplay configuration is introduced, register it here
+// so it automatically appears in the Developer Portal for live tuning & testing.
+// =============================================================================
+
+const CONFIG_CATEGORIES = {
+  ACCRUAL: 'RP Accrual & Rates',
+  QUEUES: 'Research & Training Queues',
+  REFUNDS: 'Cancellation & Refunds',
+  TRAINING: 'Hero & Subject Training'
+};
+
+const DEV_CONFIG_REGISTRY = [
+  {
+    key: 'passive_rp_general_per_sec',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Base General RP / sec (Online & Offline)',
+    type: 'number',
+    step: 0.00001,
+    min: 0,
+    max: 10,
+    defaultValue: 0.00001,
+    desc: 'Base passive General RP earned per real-world second (before Building & Research modifiers).'
+  },
+  {
+    key: 'activity_rp_dungeon_move',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Adventurer RP per Dungeon Action',
+    type: 'number',
+    step: 0.0001,
+    min: 0,
+    max: 10,
+    defaultValue: 0.001,
+    desc: 'Base Adventurer RP awarded per qualifying dungeon movement/exploration action.'
+  },
+  {
+    key: 'activity_rp_monster_defeat',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Warrior RP per Monster Defeated (Any Class)',
+    type: 'number',
+    step: 0.001,
+    min: 0,
+    max: 50,
+    defaultValue: 0.005,
+    desc: 'Base Warrior RP awarded for defeating a monster with any class.'
+  },
+  {
+    key: 'activity_rp_warrior_action',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Warrior RP per Warrior Class Action',
+    type: 'number',
+    step: 0.0005,
+    min: 0,
+    max: 10,
+    defaultValue: 0.002,
+    desc: 'Base Warrior RP awarded for any qualifying action performed by a Warrior class.'
+  },
+  {
+    key: 'activity_rp_research_quest',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Adventurer RP per Research Quest',
+    type: 'number',
+    step: 0.5,
+    min: 0,
+    max: 500,
+    defaultValue: 5.0,
+    desc: 'Adventurer RP granted upon completing a dedicated research quest.'
+  },
+  {
+    key: 'research_queue_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Personal Research Queue Capacity',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 5,
+    defaultValue: 1,
+    desc: 'Concurrent active Personal Research slots (1 free baseline, 2 subscriber).'
+  },
+  {
+    key: 'training_queue_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Hero Training Queue Capacity',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 5,
+    defaultValue: 1,
+    desc: 'Concurrent active Hero Training slots on the separate Training Queue.'
+  },
+  {
+    key: 'global_research_speed_mult',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Global Research Speed Multiplier',
+    type: 'number',
+    step: 0.1,
+    min: 0.1,
+    max: 100,
+    defaultValue: 1.0,
+    desc: 'Testing multiplier applied to Personal Research completion speed.'
+  },
+  {
+    key: 'global_training_speed_mult',
+    category: CONFIG_CATEGORIES.TRAINING,
+    label: 'Global Training Speed Multiplier',
+    type: 'number',
+    step: 0.1,
+    min: 0.1,
+    max: 100,
+    defaultValue: 1.0,
+    desc: 'Testing multiplier applied to Hero Training completion speed.'
+  },
+  {
+    key: 'cancel_refund_ratio',
+    category: CONFIG_CATEGORIES.REFUNDS,
+    label: 'Active Cancel Refund Ratio (0.0 - 1.0)',
+    type: 'number',
+    step: 0.05,
+    min: 0,
+    max: 1,
+    defaultValue: 0.5,
+    desc: 'Fraction of costs refunded when cancelling an active Research or Training item.'
+  }
+];
+
+const _configByKey = {};
+for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
+  _configByKey[DEV_CONFIG_REGISTRY[i].key] = DEV_CONFIG_REGISTRY[i];
+}
+
+function getConfigDefinition(key) {
+  return _configByKey[key] || null;
+}
+
+function getConfigValue(progression, key) {
+  const def = _configByKey[key];
+  const overrides = (progression && progression.configOverrides) ? progression.configOverrides : {};
+  if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+    return overrides[key];
+  }
+  return def ? def.defaultValue : null;
+}
+
+function setConfigValue(progression, key, rawValue) {
+  if (!progression) return { ok: false, reason: 'invalid_progression' };
+  const def = _configByKey[key];
+  if (!def) return { ok: false, reason: 'unknown_config_key' };
+
+  let val = Number(rawValue);
+  if (!isFinite(val)) return { ok: false, reason: 'invalid_number' };
+  if (def.type === 'integer') val = Math.round(val);
+  if (typeof def.min === 'number' && val < def.min) val = def.min;
+  if (typeof def.max === 'number' && val > def.max) val = def.max;
+
+  if (!progression.configOverrides) progression.configOverrides = {};
+  progression.configOverrides[key] = val;
+
+  // Apply immediate side-effects for queue capacities
+  if (key === 'research_queue_capacity' && progression.researchQueue) {
+    progression.researchQueue.capacity = val;
+  }
+  if (key === 'training_queue_capacity' && progression.trainingQueue) {
+    progression.trainingQueue.capacity = val;
+  }
+
+  return { ok: true, key: key, value: val };
+}
+
+function resetAllConfigValues(progression) {
+  if (!progression) return { ok: false };
+  progression.configOverrides = {};
+  if (progression.researchQueue) progression.researchQueue.capacity = 1;
+  if (progression.trainingQueue) progression.trainingQueue.capacity = 1;
+  return { ok: true };
+}
+
   // --- Module: src/wargame/engine/queues.js ---
 // TimedQueueManager — Real-Time Unit Marching, City Construction Queues & Resource Production Tickers
 
@@ -16047,15 +17179,100 @@ function checkAndDiscoverDungeonsInVision(ow, simTimeMs, eventStream) {
   return newlyDiscovered;
 }
 
+function secureHeroLootAtCity(hero) {
+  if (!hero || typeof hero !== 'object') return 0;
+  let count = 0;
+  if (hero.equipment && typeof hero.equipment === 'object') {
+    const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let i = 0; i < eqKeys.length; i++) {
+      const it = hero.equipment[eqKeys[i]];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  if (Array.isArray(hero.bagGear)) {
+    for (let i = 0; i < hero.bagGear.length; i++) {
+      const it = hero.bagGear[i];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  if (Array.isArray(hero.carriedPack)) {
+    for (let i = 0; i < hero.carriedPack.length; i++) {
+      const it = hero.carriedPack[i];
+      if (it && it.isSecured === false) {
+        it.isSecured = true;
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
 function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream) {
-  if (!unit || !unit.cargo || !city || !city.stockpile) return false;
-  const c = unit.cargo;
-  const gold = c.gold || 0;
-  const ore = c.ore || 0;
-  const gems = c.gems || 0;
-  const gearItems = Array.isArray(c.gearItems) ? c.gearItems : [];
-  const gearCount = Math.max(c.gearCount || 0, gearItems.length);
-  if (gold <= 0 && ore <= 0 && gems <= 0 && gearCount <= 0) {
+  if (!unit || !city || !city.stockpile) return false;
+  // AR-02.2: Authorized city banking requires the party unit to be physically present at the City (not away or in_dungeon)
+  if (unit.status === 'in_dungeon' || unit.x !== city.x || unit.y !== city.y) return false;
+
+  const c = unit.cargo || null;
+  const gold = c ? (c.gold || 0) : 0;
+  const ore = c ? (c.ore || 0) : 0;
+  const gems = c ? (c.gems || 0) : 0;
+  const gearItems = (c && Array.isArray(c.gearItems)) ? c.gearItems : [];
+  const gearCount = c ? Math.max(c.gearCount || 0, gearItems.length) : 0;
+
+  // Collect all heroes belonging to this party so authorized city arrival secures their unbanked dungeon loot
+  const partyHeroes = [];
+  const seenHeroIds = {};
+  if (state && state.world && Array.isArray(state.world.heroes)) {
+    const addHeroById = function(hid) {
+      if (!hid || seenHeroIds[hid]) return;
+      const found = state.world.heroes.find(function(h) { return h && h.id === hid; });
+      if (found) {
+        seenHeroIds[hid] = true;
+        partyHeroes.push(found);
+      }
+    };
+    if (unit.leaderHeroId) addHeroById(unit.leaderHeroId);
+    if (Array.isArray(unit.heroIds)) {
+      for (let hi = 0; hi < unit.heroIds.length; hi++) addHeroById(unit.heroIds[hi]);
+    }
+    if (Array.isArray(state.world.parties)) {
+      for (let pi = 0; pi < state.world.parties.length; pi++) {
+        const pt = state.world.parties[pi];
+        if (pt && pt.leaderHeroId && pt.leaderHeroId === unit.leaderHeroId && Array.isArray(pt.memberIds)) {
+          for (let mi = 0; mi < pt.memberIds.length; mi++) addHeroById(pt.memberIds[mi]);
+        }
+      }
+    }
+  }
+
+  let hasUnsecuredHeroLoot = false;
+  for (let pi = 0; pi < partyHeroes.length; pi++) {
+    const ph = partyHeroes[pi];
+    if (ph.equipment) {
+      const ekList = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let ek = 0; ek < ekList.length; ek++) {
+        if (ph.equipment[ekList[ek]] && ph.equipment[ekList[ek]].isSecured === false) {
+          hasUnsecuredHeroLoot = true;
+          break;
+        }
+      }
+    }
+    if (!hasUnsecuredHeroLoot && Array.isArray(ph.bagGear) && ph.bagGear.some(function(g) { return g && g.isSecured === false; })) {
+      hasUnsecuredHeroLoot = true;
+    }
+    if (!hasUnsecuredHeroLoot && Array.isArray(ph.carriedPack) && ph.carriedPack.some(function(p) { return p && p.isSecured === false; })) {
+      hasUnsecuredHeroLoot = true;
+    }
+    if (hasUnsecuredHeroLoot) break;
+  }
+
+  if (gold <= 0 && ore <= 0 && gems <= 0 && gearCount <= 0 && !hasUnsecuredHeroLoot) {
     unit.cargo = null;
     return false;
   }
@@ -16067,16 +17284,38 @@ function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream) {
     city.gems.ruby = (city.gems.ruby || 0) + gems;
   }
 
-  // Deposit looted dungeon equipment items into the party leader Hero's bagGear!
+  // Deposit legacy cargo equipment items into the party leader Hero's bagGear (deduplicated against worn & bagGear)
   if (gearItems.length > 0 && state && state.world && Array.isArray(state.world.heroes)) {
     const leaderHero = state.world.heroes.find(function(h) { return h.id === unit.leaderHeroId; }) || state.world.heroes[0];
     if (leaderHero) {
       if (!Array.isArray(leaderHero.bagGear)) leaderHero.bagGear = [];
+      const existingUids = {};
+      if (leaderHero.equipment && typeof leaderHero.equipment === 'object') {
+        const eqKeys = Object.keys(leaderHero.equipment);
+        for (let ek = 0; ek < eqKeys.length; ek++) {
+          const wIt = leaderHero.equipment[eqKeys[ek]];
+          if (wIt && wIt.uid) existingUids[wIt.uid] = true;
+        }
+      }
+      for (let bi = 0; bi < leaderHero.bagGear.length; bi++) {
+        if (leaderHero.bagGear[bi] && leaderHero.bagGear[bi].uid) existingUids[leaderHero.bagGear[bi].uid] = true;
+      }
       for (let gi = 0; gi < gearItems.length; gi++) {
-        leaderHero.bagGear.push(gearItems[gi]);
+        const it = gearItems[gi];
+        if (!it) continue;
+        it.isSecured = true;
+        if (it.uid && existingUids[it.uid]) continue;
+        if (it.uid) existingUids[it.uid] = true;
+        leaderHero.bagGear.push(it);
       }
     }
   }
+
+  let securedCount = 0;
+  for (let pi = 0; pi < partyHeroes.length; pi++) {
+    securedCount += secureHeroLootAtCity(partyHeroes[pi]);
+  }
+
   unit.cargo = null;
   if (state && state.world && state.world.stats) {
     state.world.stats.expeditionsBanked = (state.world.stats.expeditionsBanked || 0) + 1;
@@ -16091,7 +17330,8 @@ function depositUnitCargoAtCity(unit, city, state, simTimeMs, eventStream) {
       gold: gold,
       ore: ore,
       gems: gems,
-      gearCount: gearCount
+      gearCount: gearCount,
+      securedItemsCount: securedCount
     }, simTimeMs);
   }
   return true;
@@ -16268,15 +17508,13 @@ function resolveMarchStepJob(job, state, scheduler, eventStream) {
     if (unit.unitType === 'army') {
       handleArmyArrival(unit, state, scheduler, job.dueSimTimeMs, eventStream);
     } else {
-      // If arriving at a friendly City carrying cargo, bank spoils into City Stockpile and restore HP
+      // If arriving at a friendly City, restore HP, bank cargo into City Stockpile, and secure unbanked hero loot
       const cityKeys = Object.keys(state.world.cities || {});
       for (let cIdx = 0; cIdx < cityKeys.length; cIdx++) {
         const city = state.world.cities[cityKeys[cIdx]];
         if (city && city.x === unit.x && city.y === unit.y) {
           unit.hp = unit.maxHp;
-          if (unit.cargo) {
-            depositUnitCargoAtCity(unit, city, state, job.dueSimTimeMs, eventStream);
-          }
+          depositUnitCargoAtCity(unit, city, state, job.dueSimTimeMs, eventStream);
           break;
         }
       }
@@ -16655,7 +17893,8 @@ function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     if (!src) return null;
     const copy = Object.assign({}, src, {
       uid: 'eq_' + slotKey + '_' + heroIndex + '_' + classDef.classId,
-      affixes: Array.isArray(src.affixes) ? src.affixes.slice() : []
+      affixes: Array.isArray(src.affixes) ? src.affixes.slice() : [],
+      isSecured: true
     });
     if (slotKey === 'pickaxe') {
       const maxD = copy.maxDur || copy.maxDurability || 28;
@@ -16678,12 +17917,12 @@ function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
         pickaxe:   cloneStarterSlot('pickaxe')
       }
     : {
-        weapon:    { uid: 'eq_w_' + heroIndex, slot: 'weapon',    name: 'Guild Iron Blade',     rarity: 'common', atk: 6, def: 0, value: 25 },
-        armor:     { uid: 'eq_a_' + heroIndex, slot: 'armor',     name: 'Vanguard Cuirass',     rarity: 'common', atk: 0, def: 5, value: 25 },
-        helm:      { uid: 'eq_h_' + heroIndex, slot: 'helm',      name: 'Scout Steel Helm',     rarity: 'common', atk: 0, def: 2, value: 15 },
-        boots:     { uid: 'eq_b_' + heroIndex, slot: 'boots',     name: 'Frontier Greaves',     rarity: 'common', atk: 0, def: 2, value: 15 },
+        weapon:    { uid: 'eq_w_' + heroIndex, slot: 'weapon',    name: 'Guild Iron Blade',     rarity: 'common', atk: 6, def: 0, value: 25, isSecured: true },
+        armor:     { uid: 'eq_a_' + heroIndex, slot: 'armor',     name: 'Vanguard Cuirass',     rarity: 'common', atk: 0, def: 5, value: 25, isSecured: true },
+        helm:      { uid: 'eq_h_' + heroIndex, slot: 'helm',      name: 'Scout Steel Helm',     rarity: 'common', atk: 0, def: 2, value: 15, isSecured: true },
+        boots:     { uid: 'eq_b_' + heroIndex, slot: 'boots',     name: 'Frontier Greaves',     rarity: 'common', atk: 0, def: 2, value: 15, isSecured: true },
         accessory: null,
-        pickaxe:   { uid: 'eq_p_' + heroIndex, slot: 'pickaxe',   name: 'Copper Miner Pickaxe', rarity: 'common', tier: 1, curDur: 25, maxDur: 25, maxDurability: 25, durability: 25, value: 20 }
+        pickaxe:   { uid: 'eq_p_' + heroIndex, slot: 'pickaxe',   name: 'Copper Miner Pickaxe', rarity: 'common', tier: 1, curDur: 25, maxDur: 25, maxDurability: 25, durability: 25, value: 20, isSecured: true }
       };
   const heroObj = normalizePersistentHeroInstance({
     id: 'hero_' + heroIndex + '_' + classDef.classId,
@@ -16705,7 +17944,7 @@ function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     equipment: starterEq,
     cosmetics: { cloak: null, aura: null, banner_crest: null, weapon_glow: null },
     bagGear: [
-      { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45 }
+      { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45, isSecured: true }
     ],
     ownerPlayerId: getCanonicalPlayerId(state),
     recruitedAtSimMs: job.dueSimTimeMs
@@ -17986,6 +19225,11 @@ function consumeBridgeHandoff(expectedDirection) {
   // --- Module: src/wargame/engine/commandBus.js ---
 // Authoritative Command Bus & Simulation Host Engine
 // All player actions are dispatched as serializable Command Envelopes, validated, and applied to the World state.
+
+
+
+
+
 
 
 
@@ -19635,10 +20879,15 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     if (slot === 'pickaxe') return reject('Pickaxe cannot be unequipped directly');
     if (!hero.equipment || !hero.equipment[slot]) return reject('No item equipped in ' + slot);
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
+    if (typeof hero.bagCapacity === 'number' && hero.bagCapacity > 0 && hero.bagGear.length >= hero.bagCapacity) {
+      return reject('Hero pack is full (capacity ' + hero.bagCapacity + ')');
+    }
 
     const removed = hero.equipment[slot];
     hero.equipment[slot] = null;
-    hero.bagGear.push(removed);
+    if (!removed.uid || !hero.bagGear.some(function(g) { return g && g.uid === removed.uid; })) {
+      hero.bagGear.push(removed);
+    }
     refreshHeroDerivedStats(hero);
     return accept({ heroId: hero.id, slot: slot, unequipped: removed });
   }
@@ -19687,6 +20936,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
 
     // Safely deposit all hero equipment & bag gear into City Vault Storage!
     if (city) {
+      const dismissAtCity = isHeroPresentAtCity(world, city, hero);
       if (!city.storage || !Array.isArray(city.storage.items)) {
         city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
       }
@@ -19694,12 +20944,18 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
         const eqKeys = Object.keys(hero.equipment);
         for (let i = 0; i < eqKeys.length; i++) {
           const it = hero.equipment[eqKeys[i]];
-          if (it) city.storage.items.push(it);
+          if (it) {
+            if (dismissAtCity) it.isSecured = true;
+            city.storage.items.push(it);
+          }
         }
       }
       if (Array.isArray(hero.bagGear)) {
         for (let i = 0; i < hero.bagGear.length; i++) {
-          if (hero.bagGear[i]) city.storage.items.push(hero.bagGear[i]);
+          if (hero.bagGear[i]) {
+            if (dismissAtCity) hero.bagGear[i].isSecured = true;
+            city.storage.items.push(hero.bagGear[i]);
+          }
         }
       }
     }
@@ -19804,7 +21060,16 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     }
     const idx = hero.bagGear.findIndex(function(it) { return it.uid === payload.itemUid; });
     if (idx === -1) return reject('Item not found in hero pack');
+    const candidate = hero.bagGear[idx];
+    const atCity = isHeroPresentAtCity(world, city, hero);
+    // AR-02.2: Contain remote vault security bypass — unsecured dungeon loot cannot be remotely banked/secured away from a City
+    if (!isItemSecured(candidate) && !atCity) {
+      return reject(hero.name + ' must return to ' + city.name + ' to bank unsecured dungeon loot');
+    }
     const item = hero.bagGear.splice(idx, 1)[0];
+    if (atCity) {
+      item.isSecured = true;
+    }
     city.storage.items.push(item);
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'deposit', itemName: item.name }, simTimeMs);
@@ -19839,15 +21104,36 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       return reject('Hero pack is already empty');
     }
     const cap = city.storage.capacity || 200;
+    const atCity = isHeroPresentAtCity(world, city, hero);
     let movedCount = 0;
-    while (hero.bagGear.length > 0 && city.storage.items.length < cap) {
-      city.storage.items.push(hero.bagGear.shift());
+    let skippedUnsecuredCount = 0;
+    const remainingBag = [];
+    for (let bi = 0; bi < hero.bagGear.length; bi++) {
+      const it = hero.bagGear[bi];
+      if (!it) continue;
+      if (city.storage.items.length >= cap) {
+        remainingBag.push(it);
+        continue;
+      }
+      if (!atCity && !isItemSecured(it)) {
+        skippedUnsecuredCount++;
+        remainingBag.push(it);
+        continue;
+      }
+      if (atCity) {
+        it.isSecured = true;
+      }
+      city.storage.items.push(it);
       movedCount++;
+    }
+    hero.bagGear = remainingBag;
+    if (movedCount === 0 && skippedUnsecuredCount > 0) {
+      return reject(hero.name + ' must return to ' + city.name + ' to bank unsecured dungeon loot');
     }
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'dump', count: movedCount }, simTimeMs);
     }
-    return accept({ movedCount: movedCount, storageCount: city.storage.items.length });
+    return accept({ movedCount: movedCount, skippedUnsecuredCount: skippedUnsecuredCount, storageCount: city.storage.items.length });
   }
 
   // ---------------------------------------------------------------------------
@@ -19955,7 +21241,8 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       sockets: [],
       affixes: [],
       temperRank: 0,
-      value: recipe.value
+      value: recipe.value,
+      isSecured: true
     });
 
     city.storage.items.push(forged);
@@ -20526,8 +21813,56 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
         hero.talentsAllocated = Object.assign({}, payload.heroTalentsAllocated);
       }
       if (payload.heroEquipment && typeof payload.heroEquipment === 'object') {
-        hero.equipment = Object.assign({}, hero.equipment || {}, payload.heroEquipment);
+        const nextEq = Object.assign({}, hero.equipment || {});
+        const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < eqKeys.length; ei++) {
+          const ek = eqKeys[ei];
+          if (Object.prototype.hasOwnProperty.call(payload.heroEquipment, ek)) {
+            nextEq[ek] = payload.heroEquipment[ek] ? JSON.parse(JSON.stringify(payload.heroEquipment[ek])) : null;
+          }
+        }
+        hero.equipment = nextEq;
       }
+      if (Array.isArray(payload.heroBagGear)) {
+        const wornUids = {};
+        const eqKeys2 = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < eqKeys2.length; ei++) {
+          const wIt = hero.equipment && hero.equipment[eqKeys2[ei]];
+          if (wIt && wIt.uid) wornUids[wIt.uid] = true;
+        }
+        const seenBag = {};
+        const nextBag = [];
+        for (let bi = 0; bi < payload.heroBagGear.length; bi++) {
+          const g = payload.heroBagGear[bi];
+          if (!g || typeof g !== 'object') continue;
+          if (g.uid && (wornUids[g.uid] || seenBag[g.uid])) continue;
+          if (g.uid) seenBag[g.uid] = true;
+          nextBag.push(normalizeEquipmentItem(JSON.parse(JSON.stringify(g))));
+        }
+        hero.bagGear = nextBag;
+      }
+      if (Array.isArray(payload.heroCarriedPack)) {
+        hero.carriedPack = JSON.parse(JSON.stringify(payload.heroCarriedPack));
+      }
+      if (payload.heroAbilityGrants && typeof payload.heroAbilityGrants === 'object') {
+        hero.abilityGrants = JSON.parse(JSON.stringify(payload.heroAbilityGrants));
+      }
+      if (payload.heroQuickSlots && typeof payload.heroQuickSlots === 'object') {
+        hero.quickSlots = JSON.parse(JSON.stringify(payload.heroQuickSlots));
+      }
+      if (typeof payload.heroQuickSlotsCustomized === 'boolean') {
+        hero._quickSlotsCustomized = payload.heroQuickSlotsCustomized;
+      }
+      if (payload.heroQuickSlotsInitialized && typeof payload.heroQuickSlotsInitialized === 'object') {
+        hero._quickSlotsInitialized = Object.assign({}, payload.heroQuickSlotsInitialized);
+      }
+      if (payload.heroAbilityCooldowns && typeof payload.heroAbilityCooldowns === 'object') {
+        hero.abilityCooldowns = Object.assign({}, payload.heroAbilityCooldowns);
+      }
+      if (payload.heroAbilityCooldownUntilSimMs && typeof payload.heroAbilityCooldownUntilSimMs === 'object') {
+        hero.abilityCooldownUntilSimMs = Object.assign({}, hero.abilityCooldownUntilSimMs || {}, payload.heroAbilityCooldownUntilSimMs);
+      }
+      normalizeActorAbilityState(hero);
       refreshHeroDerivedStats(hero);
     }
 
@@ -20583,8 +21918,11 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     }
     if (!Array.isArray(unit.cargo.gearItems)) unit.cargo.gearItems = [];
     const incomingGear = Array.isArray(payload.extractedGear) ? payload.extractedGear : [];
-    for (let gi = 0; gi < incomingGear.length; gi++) {
-      unit.cargo.gearItems.push(incomingGear[gi]);
+    const bagAlreadySynced = Boolean(hero && Array.isArray(payload.heroBagGear));
+    if (!bagAlreadySynced) {
+      for (let gi = 0; gi < incomingGear.length; gi++) {
+        unit.cargo.gearItems.push(incomingGear[gi]);
+      }
     }
     unit.cargo.gold      = (unit.cargo.gold      || 0) + (loot.gold      || 0);
     unit.cargo.ore       = (unit.cargo.ore       || 0) + (loot.ore       || 0);
@@ -20742,8 +22080,38 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   return reject('Unsupported command type: ' + cmdType);
 }
 
-// Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier)
-function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream) {
+const MAX_CLOCK_STEPS_PER_ADVANCE = 500;
+
+function advanceSimClockProgression(state) {
+  if (!state || !state.world || !state.world.progression || !state.world.clock) return;
+  const world = state.world;
+  const prog = world.progression;
+  const simNowMs = world.clock.simTimeMs || 0;
+  const pid = getCanonicalPlayerId(state);
+  const city = getPrimaryCity(state);
+  const acadEffects = getCityAcademyBenefitEffects(city);
+  const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+  const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+  const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult');
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult');
+  const researchSpeedBonus = ((1 + speedAdditive) * globalResMult) - 1;
+  const trainingSpeedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+
+  advanceResearchProgress(prog, simNowMs, { speedBonus: researchSpeedBonus });
+  advanceTrainingProgress(prog, simNowMs, { speedBonus: trainingSpeedBonus });
+  evaluateTreeMilestones(prog, pid, { nowMs: simNowMs, worldId: world.meta ? world.meta.worldName : 'aethelgard_prime' });
+}
+
+// Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier).
+// Deterministic chronological ordering & tie-breaking:
+//   1. Processes the single earliest due scheduled job OR periodic resource tick <= targetSimTime.
+//   2. Exact timestamp tie (job.dueSimTimeMs === nextResourceTickMs): scheduled job executes BEFORE resource tick.
+//   3. Same-timestamp jobs execute in ascending monotonic (seq, jobId) order from the min-heap.
+//   4. Clock is strictly monotonic (never jumps backward).
+//   5. Bounded step budget (MAX_CLOCK_STEPS_PER_ADVANCE): if budget is reached with remaining due work,
+//      clock.simTimeMs stops at the last executed event timestamp so backlog resumes cleanly without drops/duplicates.
+function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts) {
   if (!state || !state.world || !state.world.clock) return 0;
   const clock = state.world.clock;
   if (clock.paused || deltaRealMs <= 0) return 0;
@@ -20752,47 +22120,75 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream) {
   const simDelta = Math.round(deltaRealMs * mult);
   const targetSimTime = clock.simTimeMs + simDelta;
 
-  // Pop and execute all scheduled jobs (including chained jobs) in chronological order up to targetSimTime
+  if (typeof clock.nextResourceTickMs !== 'number' || !isFinite(clock.nextResourceTickMs)) {
+    clock.nextResourceTickMs = RESOURCE_PRODUCTION_INTERVAL_MS;
+  }
+
+  const maxSteps = (opts && typeof opts.maxSteps === 'number' && opts.maxSteps > 0)
+    ? Math.floor(opts.maxSteps)
+    : MAX_CLOCK_STEPS_PER_ADVANCE;
+
   let jobsExecuted = 0;
-  if (scheduler) {
-    while (jobsExecuted < 500) {
-      const dueJobs = scheduler.popDueJobs(targetSimTime);
-      if (!dueJobs || dueJobs.length === 0) break;
-      for (let i = 0; i < dueJobs.length; i++) {
-        const job = dueJobs[i];
+  let stepsExecuted = 0;
+
+  while (stepsExecuted < maxSteps) {
+    const nextJob = scheduler && typeof scheduler.peekNextJob === 'function'
+      ? scheduler.peekNextJob()
+      : null;
+    const jobDue = (nextJob && nextJob.dueSimTimeMs <= targetSimTime) ? nextJob.dueSimTimeMs : Infinity;
+    const tickDue = (clock.nextResourceTickMs <= targetSimTime) ? clock.nextResourceTickMs : Infinity;
+
+    if (jobDue === Infinity && tickDue === Infinity) {
+      break;
+    }
+
+    if (jobDue <= tickDue) {
+      const job = scheduler.popNextDueJob(targetSimTime);
+      if (!job) break;
+      if (job.dueSimTimeMs > clock.simTimeMs) {
         clock.simTimeMs = job.dueSimTimeMs;
-        jobsExecuted++;
-        if (job.jobType === 'UNIT_MARCH_STEP') {
-          resolveMarchStepJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_COMPLETE') {
-          resolveBuildingCompleteJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
-          resolveBuildingMoveJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
-          resolveBuildingDemolishJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
-          resolveRecruitHeroJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
-          resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
-          resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
-        } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
-          resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);
-        }
       }
+      jobsExecuted++;
+      stepsExecuted++;
+      if (job.jobType === 'UNIT_MARCH_STEP') {
+        resolveMarchStepJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_COMPLETE') {
+        resolveBuildingCompleteJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
+        resolveBuildingMoveJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
+        resolveBuildingDemolishJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
+        resolveRecruitHeroJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
+        resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
+        resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
+        resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);
+      }
+    } else {
+      if (tickDue > clock.simTimeMs) {
+        clock.simTimeMs = tickDue;
+      }
+      processResourceProductionTick(state, eventStream);
+      clock.nextResourceTickMs += RESOURCE_PRODUCTION_INTERVAL_MS;
+      stepsExecuted++;
     }
   }
 
-  clock.simTimeMs = targetSimTime;
+  // Only advance clock.simTimeMs to targetSimTime if no due work remains within targetSimTime
+  const remJob = scheduler && typeof scheduler.peekNextJob === 'function' ? scheduler.peekNextJob() : null;
+  const hasDueBacklog = Boolean(
+    (remJob && remJob.dueSimTimeMs <= targetSimTime) ||
+    (clock.nextResourceTickMs <= targetSimTime)
+  );
+  if (!hasDueBacklog && targetSimTime > clock.simTimeMs) {
+    clock.simTimeMs = targetSimTime;
+  }
 
-  // Process periodic city resource production ticks
-  if (typeof clock.nextResourceTickMs !== 'number') {
-    clock.nextResourceTickMs = RESOURCE_PRODUCTION_INTERVAL_MS;
-  }
-  while (clock.simTimeMs >= clock.nextResourceTickMs) {
-    processResourceProductionTick(state, eventStream);
-    clock.nextResourceTickMs += RESOURCE_PRODUCTION_INTERVAL_MS;
-  }
+  // Advance sim-time progression queues authoritatively from the simulation clock
+  advanceSimClockProgression(state);
 
   return jobsExecuted;
 }
@@ -20829,8 +22225,8 @@ function createWargameSimHost(initialState = null) {
     return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream);
   }
 
-  function stepClock(deltaRealMs) {
-    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream);
+  function stepClock(deltaRealMs, opts) {
+    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts);
   }
 
   function save() {
@@ -20843,16 +22239,20 @@ function createWargameSimHost(initialState = null) {
     for (let i = 0; i < worldObj.overworld.units.length; i++) {
       const u = worldObj.overworld.units[i];
       if (!u || !u.alive || u.status !== 'in_dungeon') continue;
-      if (u.dungeonPoiId) {
-        const poi = pois.find(function(p) { return p && p.id === u.dungeonPoiId; });
+      const poiId = u.activeDungeonPoiId || u.dungeonPoiId || null;
+      if (poiId) {
+        const poi = pois.find(function(p) { return p && p.id === poiId; });
         if (poi && typeof poi.x === 'number' && typeof poi.y === 'number') {
           u.x = poi.x;
           u.y = poi.y;
         }
       }
       u.status = 'idle';
+      u.marchPlan = null;
       u.movePlan = null;
       u.activeJobId = null;
+      u.activeDungeonPoiId = null;
+      u.activeDungeonId = null;
       u.dungeonPoiId = null;
     }
   }
@@ -22725,1004 +24125,6 @@ function awardActivityResearchPoints(progression, params) {
   };
 }
 
-  // --- Module: src/progression/trainingService.js ---
-// =============================================================================
-// SEPARATE HERO & SUBJECT TRAINING QUEUE SERVICE (Inc 10.4 / Spec §3.4, §7, §14)
-// Manages subject-scoped TrainingInstances (Hero, City, Unit, Construct) on a
-// dedicated Training Queue completely independent of the Personal Research Queue.
-// Personal Research unlocks training options; each subject trains independently.
-// =============================================================================
-
-
-
-
-
-
-const SUBJECT_TYPES = {
-  HERO: 'hero',
-  CITY: 'city',
-  UNIT: 'unit',
-  CONSTRUCT: 'construct'
-};
-
-function makeTrainingKey(subjectType, subjectId, trainingDefinitionId) {
-  return String(subjectType) + ':' + String(subjectId) + ':' + String(trainingDefinitionId);
-}
-
-function getTrainingDefinition(trainingDefinitionId, customCatalog) {
-  const cat = customCatalog || PROTOTYPE_TRAINING_DEFINITIONS;
-  return cat[trainingDefinitionId] || null;
-}
-
-function getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
-  const key = makeTrainingKey(subjectType, subjectId, trainingDefinitionId);
-  if (!progression.trainingInstances[key]) {
-    progression.trainingInstances[key] = {
-      trainingInstanceId: 'trn_' + key,
-      trainingDefinitionId: String(trainingDefinitionId),
-      subjectId: String(subjectId),
-      subjectType: String(subjectType),
-      currentLevel: 0,
-      targetLevel: 0,
-      status: 'not_started',
-      startedAt: null,
-      completedAt: null,
-      totalTimeSpentMs: 0,
-      completionCount: 0,
-      definitionVersion: '1.0.0',
-      lastUpdated: 0
-    };
-  }
-  return progression.trainingInstances[key];
-}
-
-function evaluateTrainingEligibility(progression, params) {
-  if (!progression || !params) {
-    return { canStart: false, status: EVALUATION_STATUS.LOCKED, unmetConditions: [{ reason: 'Invalid parameters' }] };
-  }
-  const ownerId = String(params.ownerId || 'player_1');
-  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
-  const subjectType = String(params.subjectType || SUBJECT_TYPES.HERO);
-  const subjectId = params.subjectId ? String(params.subjectId) : null;
-  const trainingDefinitionId = params.trainingDefinitionId;
-
-  if (!subjectId) {
-    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'No training subject specified' }] };
-  }
-  if (params.subjectAvailable === false) {
-    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Subject is currently unavailable for training' }] };
-  }
-
-  const def = getTrainingDefinition(trainingDefinitionId, params.trainingCatalog);
-  if (!def) {
-    return { canStart: false, status: EVALUATION_STATUS.LOCKED, unmetConditions: [{ reason: 'Unknown training definition: ' + trainingDefinitionId }] };
-  }
-  if (def.subjectType && def.subjectType !== subjectType) {
-    return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Training requires subject type ' + def.subjectType }] };
-  }
-
-  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
-  const targetLevel = typeof params.targetLevel === 'number' ? params.targetLevel : ((inst.currentLevel || 0) + 1);
-  const lvlDef = Array.isArray(def.levels)
-    ? def.levels.find(function(l) { return l.level === targetLevel; })
-    : null;
-  if (!lvlDef) {
-    return { canStart: false, status: EVALUATION_STATUS.MAX_LEVEL, unmetConditions: [{ reason: 'Maximum training level reached' }] };
-  }
-
-  const unmet = [];
-
-  // 1. Verify capability unlock via BenefitService (if unlocked via research)
-  if (params.requireUnlock !== false) {
-    const activeEffects = collectActiveEffects(progression, {
-      playerId: ownerId,
-      researchCatalog: params.researchCatalog,
-      orgCatalog: params.orgCatalog,
-      trainingCatalog: params.trainingCatalog,
-      extraEffects: params.extraEffects
-    });
-    const unlockState = resolveUnlockState(trainingDefinitionId, activeEffects.unlocks, {
-      effectType: EFFECT_TYPES.UNLOCK_TRAINING
-    });
-    if (!unlockState.unlocked || unlockState.maxUnlockLevel < targetLevel) {
-      unmet.push({
-        type: 'unlock_training',
-        target: trainingDefinitionId,
-        expected: targetLevel,
-        actual: unlockState.maxUnlockLevel,
-        reason: 'Requires research unlock for ' + def.name + ' Level ' + targetLevel
-      });
-    }
-  }
-
-  // 2. Evaluate training-level and definition-level prerequisites
-  const eligCtx = Object.assign({}, params.eligibilityCtx || {}, {
-    ownerId: ownerId,
-    ownerType: ownerType,
-    ledger: progression.currencyLedger,
-    researchProgress: buildOwnerProgressLookup(progression, ownerType, ownerId),
-    alignment: progression.alignment,
-    discoveries: progression.discoveries
-  });
-
-  if (def.prerequisites) {
-    const baseEval = evaluateConditionNode(def.prerequisites, eligCtx);
-    if (!baseEval.passed) {
-      for (let i = 0; i < baseEval.unmetConditions.length; i++) {
-        unmet.push(baseEval.unmetConditions[i]);
-      }
-    }
-  }
-  if (lvlDef.prerequisites) {
-    const lvlEval = evaluateConditionNode(lvlDef.prerequisites, eligCtx);
-    if (!lvlEval.passed) {
-      for (let j = 0; j < lvlEval.unmetConditions.length; j++) {
-        unmet.push(lvlEval.unmetConditions[j]);
-      }
-    }
-  }
-
-  if (unmet.length > 0) {
-    return {
-      canStart: false,
-      status: EVALUATION_STATUS.LOCKED,
-      targetLevel: targetLevel,
-      unmetConditions: unmet
-    };
-  }
-
-  return {
-    canStart: true,
-    status: EVALUATION_STATUS.AVAILABLE,
-    targetLevel: targetLevel,
-    levelDefinition: lvlDef,
-    definition: def,
-    unmetConditions: []
-  };
-}
-
-function startOrEnqueueTraining(progression, params) {
-  if (!progression || !params) return { ok: false, reason: 'invalid_params' };
-  const ownerId = String(params.ownerId || 'player_1');
-  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
-  const subjectType = String(params.subjectType || SUBJECT_TYPES.HERO);
-  const subjectId = params.subjectId ? String(params.subjectId) : null;
-  const trainingDefinitionId = params.trainingDefinitionId;
-  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
-  const queue = params.queue || progression.trainingQueue;
-  const allowPending = params.allowPending !== false;
-
-  if (!subjectId) return { ok: false, reason: EVALUATION_STATUS.SUBJECT_UNAVAILABLE };
-
-  // Prevent duplicate active or pending training of the same definition for the same subject
-  const isDupActive = queue.activeItems.some(function(a) {
-    return a.subjectType === subjectType && a.subjectId === subjectId && a.trainingDefinitionId === trainingDefinitionId;
-  });
-  const isDupPending = queue.pendingItems.some(function(p) {
-    return p.subjectType === subjectType && p.subjectId === subjectId && p.trainingDefinitionId === trainingDefinitionId;
-  });
-  if (isDupActive || isDupPending) {
-    return { ok: false, reason: 'already_in_training_queue' };
-  }
-
-  const elig = evaluateTrainingEligibility(progression, params);
-  if (!elig.canStart) {
-    return { ok: false, reason: elig.status, unmetConditions: elig.unmetConditions };
-  }
-
-  const def = elig.definition;
-  const lvlDef = elig.levelDefinition;
-  const targetLevel = elig.targetLevel;
-  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1);
-
-  if (isQueueFull && !allowPending) {
-    return { ok: false, reason: EVALUATION_STATUS.QUEUE_FULL };
-  }
-
-  // Pending entries do not deduct costs until promoted to active
-  if (isQueueFull) {
-    const pendingEntry = {
-      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
-      trainingDefinitionId: trainingDefinitionId,
-      ownerId: ownerId,
-      ownerType: String(ownerType),
-      subjectType: subjectType,
-      subjectId: subjectId,
-      targetLevel: targetLevel,
-      enqueuedAt: nowMs,
-      status: 'pending'
-    };
-    queue.pendingItems.push(pendingEntry);
-    return { ok: true, queuedAs: 'pending', entry: pendingEntry };
-  }
-
-  // Atomic all-or-nothing payment validation & deduction
-  const payRes = executeAtomicPayment(progression.currencyLedger, lvlDef.costs || [], {
-    ownerId: ownerId,
-    ownerType: ownerType,
-    stockpile: params.stockpile || null,
-    nowMs: nowMs,
-    source: 'training_start:' + trainingDefinitionId + ':' + subjectId,
-    referenceId: subjectId + ':' + trainingDefinitionId + ':L' + targetLevel,
-    idempotencyKey: 'tstart:' + subjectType + ':' + subjectId + ':' + trainingDefinitionId + ':L' + targetLevel + ':' + nowMs
-  });
-
-  if (!payRes.ok) {
-    return { ok: false, reason: EVALUATION_STATUS.UNAFFORDABLE, shortfalls: payRes.shortfalls };
-  }
-
-  const speedBonus = typeof params.speedBonus === 'number' ? params.speedBonus : 0;
-  const speedFactor = Math.max(0.1, 1 + speedBonus);
-  const baseDurationMs = (lvlDef.durationSec || 30) * 1000;
-  const effectiveDurationMs = Math.max(1000, Math.round(baseDurationMs / speedFactor));
-
-  const activeEntry = {
-    queueEntryId: 'tact_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
-    trainingDefinitionId: trainingDefinitionId,
-    ownerId: ownerId,
-    ownerType: String(ownerType),
-    subjectType: subjectType,
-    subjectId: subjectId,
-    targetLevel: targetLevel,
-    status: 'active',
-    startedAt: nowMs,
-    lastTickAt: nowMs,
-    elapsedMs: 0,
-    effectiveDurationMs: effectiveDurationMs,
-    snapshot: {
-      definitionVersion: def.version || '1.0.0',
-      durationSec: lvlDef.durationSec,
-      costs: JSON.parse(JSON.stringify(lvlDef.costs || [])),
-      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || []))
-    }
-  };
-
-  queue.activeItems.push(activeEntry);
-
-  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
-  inst.targetLevel = targetLevel;
-  inst.status = 'in_progress';
-  inst.startedAt = nowMs;
-  inst.definitionVersion = def.version || '1.0.0';
-  inst.lastUpdated = nowMs;
-
-  return { ok: true, queuedAs: 'active', entry: activeEntry, transactions: payRes.transactions };
-}
-
-function pauseTrainingItem(progression, subjectId, trainingDefinitionId, nowMs, options) {
-  const opts = options || {};
-  const queue = opts.queue || progression.trainingQueue;
-  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
-  const entry = queue.activeItems.find(function(a) {
-    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
-  });
-  if (!entry || entry.status !== 'active') return { ok: false, reason: 'not_active' };
-
-  entry.elapsedMs += Math.max(0, nowMs - entry.lastTickAt);
-  entry.lastTickAt = nowMs;
-  entry.status = 'paused';
-  return { ok: true, elapsedMs: entry.elapsedMs };
-}
-
-function resumeTrainingItem(progression, subjectId, trainingDefinitionId, nowMs, options) {
-  const opts = options || {};
-  const queue = opts.queue || progression.trainingQueue;
-  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
-  const entry = queue.activeItems.find(function(a) {
-    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
-  });
-  if (!entry || entry.status !== 'paused') return { ok: false, reason: 'not_paused' };
-
-  entry.lastTickAt = nowMs;
-  entry.status = 'active';
-  return { ok: true, elapsedMs: entry.elapsedMs };
-}
-
-function cancelTrainingItem(progression, subjectId, trainingDefinitionId, options) {
-  const opts = options || {};
-  const queue = opts.queue || progression.trainingQueue;
-  const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
-  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
-
-  const pIdx = queue.pendingItems.findIndex(function(p) {
-    return p.subjectType === subjectType && p.subjectId === String(subjectId) && p.trainingDefinitionId === trainingDefinitionId;
-  });
-  if (pIdx !== -1) {
-    const removed = queue.pendingItems.splice(pIdx, 1)[0];
-    return { ok: true, removedFrom: 'pending', refundedRatio: 0, entry: removed };
-  }
-
-  const aIdx = queue.activeItems.findIndex(function(a) {
-    return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
-  });
-  if (aIdx === -1) return { ok: false, reason: 'not_found_in_queue' };
-
-  const entry = queue.activeItems.splice(aIdx, 1)[0];
-  if (entry.status === 'active') {
-    entry.elapsedMs += Math.max(0, nowMs - entry.lastTickAt);
-  }
-
-  const policy = opts.refundPolicy || REFUND_POLICIES.FIXED_PERCENT;
-  let ratio = 0;
-  if (policy === REFUND_POLICIES.FULL) {
-    ratio = 1.0;
-  } else if (policy === REFUND_POLICIES.FIXED_PERCENT) {
-    ratio = typeof opts.refundRatio === 'number' ? opts.refundRatio : 0.5;
-  } else if (policy === REFUND_POLICIES.TIME_BASED) {
-    ratio = Math.max(0, Math.min(1, 1 - (entry.elapsedMs / Math.max(1, entry.effectiveDurationMs))));
-  }
-
-  const snapCosts = (entry.snapshot && Array.isArray(entry.snapshot.costs)) ? entry.snapshot.costs : [];
-  if (ratio > 0) {
-    for (let i = 0; i < snapCosts.length; i++) {
-      const c = snapCosts[i];
-      if (c.consumed === false) continue;
-      const refundAmt = Number(c.amount || 0) * ratio;
-      if (refundAmt <= 0) continue;
-      if ((c.kind || 'currency') === 'currency') {
-        recordCurrencyTransaction(progression.currencyLedger, {
-          ownerId: c.ownerId || entry.ownerId,
-          ownerType: c.ownerType || entry.ownerType,
-          currencyId: c.currencyId,
-          amount: refundAmt,
-          transactionType: TRANSACTION_TYPES.REFUND,
-          source: 'training_cancel:' + trainingDefinitionId,
-          referenceId: entry.queueEntryId,
-          idempotencyKey: 'tcancel:' + entry.queueEntryId + ':c' + i,
-          nowMs: nowMs
-        });
-      } else if (c.kind === 'stockpile' && opts.stockpile) {
-        opts.stockpile[c.resourceId] = Number(opts.stockpile[c.resourceId] || 0) + Math.floor(refundAmt);
-      }
-    }
-  }
-
-  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, trainingDefinitionId);
-  inst.status = inst.currentLevel > 0 ? 'completed' : 'not_started';
-  inst.targetLevel = inst.currentLevel;
-  inst.lastUpdated = nowMs;
-
-  return { ok: true, removedFrom: 'active', refundedRatio: ratio, entry: entry };
-}
-
-function advanceTrainingProgress(progression, nowMs, options) {
-  const opts = options || {};
-  const queue = opts.queue || progression.trainingQueue;
-  const completedItems = [];
-  const promotedItems = [];
-
-  for (let i = queue.activeItems.length - 1; i >= 0; i--) {
-    const entry = queue.activeItems[i];
-    if (entry.status !== 'active') continue;
-
-    const delta = Math.max(0, nowMs - entry.lastTickAt);
-    entry.elapsedMs += delta;
-    entry.lastTickAt = nowMs;
-
-    if (entry.elapsedMs >= entry.effectiveDurationMs) {
-      queue.activeItems.splice(i, 1);
-      const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, entry.trainingDefinitionId);
-      inst.currentLevel = entry.targetLevel;
-      inst.targetLevel = entry.targetLevel;
-      inst.status = 'completed';
-      inst.completedAt = nowMs;
-      inst.totalTimeSpentMs = (inst.totalTimeSpentMs || 0) + entry.effectiveDurationMs;
-      inst.completionCount = (inst.completionCount || 0) + 1;
-      inst.lastUpdated = nowMs;
-
-      completedItems.push({
-        trainingDefinitionId: entry.trainingDefinitionId,
-        completedLevel: entry.targetLevel,
-        subjectType: entry.subjectType,
-        subjectId: entry.subjectId,
-        ownerId: entry.ownerId,
-        ownerType: entry.ownerType,
-        snapshot: entry.snapshot
-      });
-    }
-  }
-
-  while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
-    const nextPending = queue.pendingItems.shift();
-    const startRes = startOrEnqueueTraining(progression, {
-      ownerId: nextPending.ownerId,
-      ownerType: nextPending.ownerType,
-      subjectType: nextPending.subjectType,
-      subjectId: nextPending.subjectId,
-      trainingDefinitionId: nextPending.trainingDefinitionId,
-      nowMs: nowMs,
-      queue: queue,
-      allowPending: false,
-      stockpile: opts.stockpile || null,
-      eligibilityCtx: opts.eligibilityCtx || {},
-      speedBonus: opts.speedBonus || 0,
-      researchCatalog: opts.researchCatalog,
-      orgCatalog: opts.orgCatalog,
-      trainingCatalog: opts.trainingCatalog,
-      requireUnlock: opts.requireUnlock
-    });
-    if (startRes.ok) {
-      promotedItems.push(startRes.entry);
-    }
-  }
-
-  return {
-    completedItems: completedItems,
-    promotedItems: promotedItems
-  };
-}
-
-function getSubjectTrainingSummary(progression, subjectType, subjectId) {
-  const prefix = String(subjectType) + ':' + String(subjectId) + ':';
-  const instMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
-  const keys = Object.keys(instMap);
-  const completed = [];
-  for (let i = 0; i < keys.length; i++) {
-    if (keys[i].indexOf(prefix) !== 0) continue;
-    const inst = instMap[keys[i]];
-    if (inst && inst.currentLevel > 0) {
-      completed.push({
-        trainingDefinitionId: inst.trainingDefinitionId,
-        currentLevel: inst.currentLevel,
-        completedAt: inst.completedAt
-      });
-    }
-  }
-  return completed;
-}
-
-function computeSubjectEffectiveStat(progression, subjectType, subjectId, baseValue, statTarget, options) {
-  const opts = options || {};
-  const collected = collectActiveEffects(progression, {
-    playerId: opts.playerId || opts.ownerId || 'player_1',
-    guildId: opts.guildId,
-    allianceId: opts.allianceId,
-    subjectType: subjectType,
-    subjectId: subjectId,
-    researchCatalog: opts.researchCatalog,
-    orgCatalog: opts.orgCatalog,
-    trainingCatalog: opts.trainingCatalog,
-    extraEffects: opts.extraEffects
-  });
-  return resolveNumericStat(baseValue, statTarget, collected.modifiers, {
-    effectType: opts.effectType || null
-  });
-}
-
-  // --- Module: src/progression/milestonesAndAnalytics.js ---
-// =============================================================================
-// MILESTONES, PROVENANCE TITLES, TREE ARCHIVING, TUTORIAL HOOKS & ANALYTICS
-// (Inc 10.5 / Spec §16, §17, §19)
-// =============================================================================
-
-
-
-
-const TITLE_RARITIES = {
-  COMMON: 'common',
-  RARE: 'rare',
-  UNIQUE: 'unique',
-  WORLD_FIRST: 'world_first',
-  GUILD: 'guild',
-  ALLIANCE: 'alliance',
-  HUMOROUS: 'humorous'
-};
-
-const PROGRESSION_EVENTS = {
-  RP_ACCRUED_PASSIVE: 'progression.rp_accrued_passive',
-  RP_AWARDED_ACTIVITY: 'progression.rp_awarded_activity',
-  RESEARCH_STARTED: 'progression.research_started',
-  RESEARCH_ENQUEUED: 'progression.research_enqueued',
-  RESEARCH_PAUSED: 'progression.research_paused',
-  RESEARCH_RESUMED: 'progression.research_resumed',
-  RESEARCH_CANCELLED: 'progression.research_cancelled',
-  RESEARCH_COMPLETED: 'progression.research_completed',
-  TRAINING_STARTED: 'progression.training_started',
-  TRAINING_COMPLETED: 'progression.training_completed',
-  TRAINING_CANCELLED: 'progression.training_cancelled',
-  CONTRIBUTION_RECORDED: 'progression.contribution_recorded',
-  MILESTONE_COMPLETED: 'progression.milestone_completed',
-  TITLE_EARNED: 'progression.title_earned',
-  TITLE_EQUIPPED: 'progression.title_equipped',
-  TREE_ARCHIVED: 'progression.tree_archived',
-  TUTORIAL_STEP_COMPLETED: 'progression.tutorial_step_completed'
-};
-
-// 12-Step Incremental Research & Training Onboarding Checklist (Spec §17)
-const PROGRESSION_TUTORIAL_STEPS = [
-  { stepId: 'tut_01_passive_rp',      order: 1,  title: 'Accrue General Knowledge',     desc: 'Earn passive General RP over time.' },
-  { stepId: 'tut_02_activity_rp',     order: 2,  title: 'Earn Field Research Points',   desc: 'Earn Adventurer RP from delving, skirmishes, or quests.' },
-  { stepId: 'tut_03_start_research',  order: 3,  title: 'Begin First Research',         desc: 'Start any Personal Research project.' },
-  { stepId: 'tut_04_complete_res',    order: 4,  title: 'Complete First Research',      desc: 'Finish your first Personal Research level.' },
-  { stepId: 'tut_05_queue_pending',   order: 5,  title: 'Plan Ahead',                   desc: 'Add a second project or reach 2 total research completions.' },
-  { stepId: 'tut_06_unlock_training', order: 6,  title: 'Unlock Hero Training',         desc: 'Research Wield Heavier Weapons or Subterranean Survival.' },
-  { stepId: 'tut_07_train_hero',      order: 7,  title: 'Train an Individual Hero',     desc: 'Complete a Hero Training session on the separate Training Queue.' },
-  { stepId: 'tut_08_milestone',       order: 8,  title: 'Claim a Tree Milestone',       desc: 'Complete a Research Tree milestone.' },
-  { stepId: 'tut_09_equip_title',     order: 9,  title: 'Display a Provenance Title',   desc: 'Select an earned Title for display.' },
-  { stepId: 'tut_10_org_join',        order: 10, title: 'Join a Guild or Alliance',     desc: 'Establish or join a Player Guild or Alliance.' },
-  { stepId: 'tut_11_contribute',      order: 11, title: 'Contribute to Shared Pool',    desc: 'Record a Guild or Alliance research contribution.' },
-  { stepId: 'tut_12_archive_tree',    order: 12, title: 'Archive a Mastered Tree',      desc: 'Archive a completed Research Tree while preserving history.' }
-];
-
-function awardProvenanceTitle(progression, spec) {
-  if (!progression || !spec || !spec.titleId) return { ok: false, reason: 'invalid_title_spec' };
-  if (!Array.isArray(progression.earnedTitles)) progression.earnedTitles = [];
-
-  const existing = progression.earnedTitles.find(function(t) { return t.titleId === spec.titleId; });
-  if (existing) {
-    return { ok: true, duplicate: true, title: existing };
-  }
-
-  const record = {
-    titleId: String(spec.titleId),
-    name: String(spec.name || spec.titleId),
-    rarity: spec.rarity || TITLE_RARITIES.COMMON,
-    provenance: String(spec.provenance || 'research_milestone'),
-    worldId: String(spec.worldId || 'aethelgard_prime'),
-    earnedAt: typeof spec.nowMs === 'number' ? spec.nowMs : 0
-  };
-  progression.earnedTitles.push(record);
-  return { ok: true, duplicate: false, title: record };
-}
-
-function setActivePlayerTitle(progression, titleId) {
-  if (!progression) return { ok: false, reason: 'invalid_progression' };
-  if (titleId === null || titleId === '') {
-    progression.activeTitleId = null;
-    return { ok: true, activeTitle: null };
-  }
-  const found = (progression.earnedTitles || []).find(function(t) { return t.titleId === titleId; });
-  if (!found) return { ok: false, reason: 'title_not_owned' };
-  progression.activeTitleId = found.titleId;
-  return { ok: true, activeTitle: found };
-}
-
-function getActivePlayerTitle(progression) {
-  if (!progression || !progression.activeTitleId) return null;
-  return (progression.earnedTitles || []).find(function(t) { return t.titleId === progression.activeTitleId; }) || null;
-}
-
-function isTreeCompleted(progression, treeId, ownerId, options) {
-  const opts = options || {};
-  const trees = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
-  const tree = trees[treeId];
-  if (!tree || !Array.isArray(tree.itemIds) || tree.itemIds.length === 0) return false;
-
-  const ownerType = opts.ownerType || tree.ownershipType || OWNER_TYPES.PLAYER;
-  const lookup = buildOwnerProgressLookup(progression, ownerType, ownerId || 'player_1');
-
-  for (let i = 0; i < tree.itemIds.length; i++) {
-    const inst = lookup[tree.itemIds[i]];
-    if (!inst || (inst.currentLevel || 0) < 1) return false;
-  }
-  return true;
-}
-
-function archiveCompletedTree(progression, treeId, ownerId, options) {
-  if (!progression || !treeId) return { ok: false, reason: 'invalid_params' };
-  if (!isTreeCompleted(progression, treeId, ownerId, options)) {
-    return { ok: false, reason: 'tree_not_completed' };
-  }
-  if (!Array.isArray(progression.archivedTreeIds)) progression.archivedTreeIds = [];
-  if (progression.archivedTreeIds.indexOf(treeId) === -1) {
-    progression.archivedTreeIds.push(treeId);
-  }
-  return { ok: true, treeId: treeId, archivedTreeIds: progression.archivedTreeIds.slice() };
-}
-
-function unarchiveTree(progression, treeId) {
-  if (!progression || !Array.isArray(progression.archivedTreeIds)) return { ok: false, reason: 'invalid_params' };
-  const idx = progression.archivedTreeIds.indexOf(treeId);
-  if (idx !== -1) progression.archivedTreeIds.splice(idx, 1);
-  return { ok: true, treeId: treeId, archivedTreeIds: progression.archivedTreeIds.slice() };
-}
-
-// Evaluate all tree milestones and grant rewards/titles idempotently
-function evaluateTreeMilestones(progression, ownerId, options) {
-  if (!progression) return { newlyCompleted: [], earnedTitles: [] };
-  const opts = options || {};
-  const pid = String(ownerId || 'player_1');
-  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
-  const worldId = String(opts.worldId || 'aethelgard_prime');
-  const trees = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
-
-  if (!progression.completedMilestones) progression.completedMilestones = {};
-
-  const lookup = buildOwnerProgressLookup(progression, OWNER_TYPES.PLAYER, pid);
-  const newlyCompleted = [];
-  const newlyEarnedTitles = [];
-
-  const treeIds = Object.keys(trees);
-  for (let i = 0; i < treeIds.length; i++) {
-    const tree = trees[treeIds[i]];
-    const milestones = Array.isArray(tree.milestones) ? tree.milestones : [];
-    if (milestones.length === 0) continue;
-
-    let completedItemsInTree = 0;
-    const itemIds = Array.isArray(tree.itemIds) ? tree.itemIds : [];
-    for (let j = 0; j < itemIds.length; j++) {
-      const inst = lookup[itemIds[j]];
-      if (inst && (inst.currentLevel || 0) >= 1) completedItemsInTree++;
-    }
-
-    for (let m = 0; m < milestones.length; m++) {
-      const ms = milestones[m];
-      if (progression.completedMilestones[ms.milestoneId]) continue;
-      if (completedItemsInTree < (ms.requiredCompletions || 1)) continue;
-
-      const rewardSummary = {
-        gold: ms.rewardGold || 0,
-        title: ms.rewardTitle || null
-      };
-
-      if (ms.rewardGold && ms.rewardGold > 0) {
-        recordCurrencyTransaction(progression.currencyLedger, {
-          ownerId: pid,
-          ownerType: OWNER_TYPES.PLAYER,
-          currencyId: 'gold',
-          amount: ms.rewardGold,
-          transactionType: TRANSACTION_TYPES.AWARD,
-          source: 'milestone:' + ms.milestoneId,
-          referenceId: tree.treeId,
-          idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
-          nowMs: nowMs
-        });
-      }
-
-      if (ms.rewardTitle) {
-        const titleRes = awardProvenanceTitle(progression, {
-          titleId: 'title_' + ms.milestoneId,
-          name: ms.rewardTitle,
-          rarity: ms.titleRarity || TITLE_RARITIES.RARE,
-          provenance: 'Completed milestone in ' + tree.name,
-          worldId: worldId,
-          nowMs: nowMs
-        });
-        if (titleRes.ok && !titleRes.duplicate) {
-          newlyEarnedTitles.push(titleRes.title);
-        }
-      }
-
-      const completionRecord = {
-        milestoneId: ms.milestoneId,
-        treeId: tree.treeId,
-        completedAt: nowMs,
-        rewards: rewardSummary
-      };
-      progression.completedMilestones[ms.milestoneId] = completionRecord;
-      newlyCompleted.push(completionRecord);
-    }
-  }
-
-  return {
-    newlyCompleted: newlyCompleted,
-    earnedTitles: newlyEarnedTitles
-  };
-}
-
-function evaluateTutorialProgress(progression, ownerId) {
-  const pid = String(ownerId || 'player_1');
-  const lookup = buildOwnerProgressLookup(progression || {}, OWNER_TYPES.PLAYER, pid);
-  const completedResCount = Object.keys(lookup).filter(function(k) {
-    return lookup[k] && (lookup[k].currentLevel || 0) >= 1;
-  }).length;
-
-  const trainInsts = (progression && progression.trainingInstances) ? Object.values(progression.trainingInstances) : [];
-  const completedTrainCount = trainInsts.filter(function(t) { return t && (t.currentLevel || 0) >= 1; }).length;
-
-  const genRp = progression && progression.currencyLedger
-    ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_general').availableScaled
-    : 0;
-  const advRp = progression && progression.currencyLedger
-    ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_adventurer').availableScaled
-    : 0;
-
-  const rq = (progression && progression.researchQueue) ? progression.researchQueue : { activeItems: [], pendingItems: [] };
-  const orgs = (progression && progression.organizations) ? progression.organizations : {};
-
-  const checks = {
-    tut_01_passive_rp: genRp > 0 || completedResCount > 0,
-    tut_02_activity_rp: advRp > 0 || completedResCount > 0,
-    tut_03_start_research: rq.activeItems.length > 0 || completedResCount > 0,
-    tut_04_complete_res: completedResCount >= 1,
-    tut_05_queue_pending: rq.pendingItems.length > 0 || completedResCount >= 2,
-    tut_06_unlock_training: Boolean((lookup.WAR_WEAPON_HEAVY_001 && lookup.WAR_WEAPON_HEAVY_001.currentLevel >= 1) || (lookup.ADV_SURVIVAL_001 && lookup.ADV_SURVIVAL_001.currentLevel >= 1)),
-    tut_07_train_hero: completedTrainCount >= 1,
-    tut_08_milestone: Object.keys((progression && progression.completedMilestones) || {}).length >= 1,
-    tut_09_equip_title: Boolean(progression && progression.activeTitleId),
-    tut_10_org_join: Boolean(orgs.playerGuildId || orgs.playerAllianceId),
-    tut_11_contribute: Boolean(progression && Array.isArray(progression.contributions) && progression.contributions.length >= 1),
-    tut_12_archive_tree: Boolean(progression && Array.isArray(progression.archivedTreeIds) && progression.archivedTreeIds.length >= 1)
-  };
-
-  const completedSteps = [];
-  let nextStep = null;
-  for (let i = 0; i < PROGRESSION_TUTORIAL_STEPS.length; i++) {
-    const st = PROGRESSION_TUTORIAL_STEPS[i];
-    if (checks[st.stepId]) {
-      completedSteps.push(st.stepId);
-    } else if (!nextStep) {
-      nextStep = st;
-    }
-  }
-
-  return {
-    completedSteps: completedSteps,
-    completedCount: completedSteps.length,
-    totalSteps: PROGRESSION_TUTORIAL_STEPS.length,
-    progressPct: Math.round((completedSteps.length / PROGRESSION_TUTORIAL_STEPS.length) * 100),
-    nextStep: nextStep
-  };
-}
-
-// ResearchAnalyticsService: Player & Game Telemetry Summary (Spec §19)
-function computeProgressionAnalytics(progression, ownerId, options) {
-  const opts = options || {};
-  const pid = String(ownerId || 'player_1');
-  const itemsCatalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.items || {});
-  const treesCatalog = Object.assign({}, PROTOTYPE_RESEARCH_TREES, opts.trees || {});
-
-  const currencyBalances = {};
-  const cIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS);
-  for (let i = 0; i < cIds.length; i++) {
-    const cid = cIds[i];
-    currencyBalances[cid] = progression && progression.currencyLedger
-      ? getCurrencyBalance(progression.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available
-      : 0;
-  }
-
-  const lookup = buildOwnerProgressLookup(progression || {}, OWNER_TYPES.PLAYER, pid);
-  const domainBreakdown = {};
-  let totalResearchCompletions = 0;
-  let totalResearchLevels = 0;
-
-  const progKeys = Object.keys(lookup);
-  for (let j = 0; j < progKeys.length; j++) {
-    const itemId = progKeys[j];
-    const inst = lookup[itemId];
-    if (!inst || !inst.currentLevel) continue;
-    totalResearchCompletions += (inst.completionCount || inst.currentLevel);
-    totalResearchLevels += inst.currentLevel;
-
-    const def = itemsCatalog[itemId];
-    const domId = def ? def.domainId : 'unknown';
-    if (!domainBreakdown[domId]) {
-      domainBreakdown[domId] = { domainId: domId, itemsCompleted: 0, totalLevels: 0 };
-    }
-    domainBreakdown[domId].itemsCompleted += 1;
-    domainBreakdown[domId].totalLevels += inst.currentLevel;
-  }
-
-  const completedTreeIds = Object.keys(treesCatalog).filter(function(tid) {
-    return isTreeCompleted(progression, tid, pid, { trees: treesCatalog });
-  });
-
-  const trainMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
-  const trainKeys = Object.keys(trainMap);
-  const trainedSubjects = {};
-  let totalTrainingCompletions = 0;
-  for (let t = 0; t < trainKeys.length; t++) {
-    const tr = trainMap[trainKeys[t]];
-    if (tr && tr.currentLevel > 0) {
-      totalTrainingCompletions += (tr.completionCount || tr.currentLevel);
-      trainedSubjects[tr.subjectType + ':' + tr.subjectId] = true;
-    }
-  }
-
-  const contribs = (progression && Array.isArray(progression.contributions)) ? progression.contributions : [];
-  let totalContributedScaled = 0;
-  for (let c = 0; c < contribs.length; c++) {
-    totalContributedScaled += (contribs[c].amountScaled || 0);
-  }
-
-  const rq = (progression && progression.researchQueue) ? progression.researchQueue : { activeItems: [], pendingItems: [] };
-  const tq = (progression && progression.trainingQueue) ? progression.trainingQueue : { activeItems: [], pendingItems: [] };
-
-  return {
-    ownerId: pid,
-    currencyBalances: currencyBalances,
-    totalResearchCompletions: totalResearchCompletions,
-    totalResearchLevels: totalResearchLevels,
-    completedTreeCount: completedTreeIds.length,
-    completedTreeIds: completedTreeIds,
-    archivedTreeCount: (progression && Array.isArray(progression.archivedTreeIds)) ? progression.archivedTreeIds.length : 0,
-    totalTrainingCompletions: totalTrainingCompletions,
-    trainedSubjectCount: Object.keys(trainedSubjects).length,
-    activeResearchCount: rq.activeItems.length,
-    pendingResearchCount: rq.pendingItems.length,
-    activeTrainingCount: tq.activeItems.length,
-    pendingTrainingCount: tq.pendingItems.length,
-    milestoneCount: Object.keys((progression && progression.completedMilestones) || {}).length,
-    titleCount: (progression && Array.isArray(progression.earnedTitles)) ? progression.earnedTitles.length : 0,
-    activeTitle: getActivePlayerTitle(progression),
-    ledgerTransactionCount: (progression && progression.currencyLedger && Array.isArray(progression.currencyLedger.transactions))
-      ? progression.currencyLedger.transactions.length
-      : 0,
-    contributionCount: contribs.length,
-    totalContributedScaled: totalContributedScaled,
-    domainBreakdown: domainBreakdown,
-    tutorial: evaluateTutorialProgress(progression, pid)
-  };
-}
-
-  // --- Module: src/progression/configRegistry.js ---
-// =============================================================================
-// CENTRALIZED KEY CONFIGURATION REGISTRY (Auto-Surfaced in Developer Portal)
-// Rule: Whenever a new key gameplay configuration is introduced, register it here
-// so it automatically appears in the Developer Portal for live tuning & testing.
-// =============================================================================
-
-const CONFIG_CATEGORIES = {
-  ACCRUAL: 'RP Accrual & Rates',
-  QUEUES: 'Research & Training Queues',
-  REFUNDS: 'Cancellation & Refunds',
-  TRAINING: 'Hero & Subject Training'
-};
-
-const DEV_CONFIG_REGISTRY = [
-  {
-    key: 'passive_rp_general_per_sec',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Base General RP / sec (Online & Offline)',
-    type: 'number',
-    step: 0.00001,
-    min: 0,
-    max: 10,
-    defaultValue: 0.00001,
-    desc: 'Base passive General RP earned per real-world second (before Building & Research modifiers).'
-  },
-  {
-    key: 'activity_rp_dungeon_move',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Adventurer RP per Dungeon Action',
-    type: 'number',
-    step: 0.0001,
-    min: 0,
-    max: 10,
-    defaultValue: 0.001,
-    desc: 'Base Adventurer RP awarded per qualifying dungeon movement/exploration action.'
-  },
-  {
-    key: 'activity_rp_monster_defeat',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Warrior RP per Monster Defeated (Any Class)',
-    type: 'number',
-    step: 0.001,
-    min: 0,
-    max: 50,
-    defaultValue: 0.005,
-    desc: 'Base Warrior RP awarded for defeating a monster with any class.'
-  },
-  {
-    key: 'activity_rp_warrior_action',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Warrior RP per Warrior Class Action',
-    type: 'number',
-    step: 0.0005,
-    min: 0,
-    max: 10,
-    defaultValue: 0.002,
-    desc: 'Base Warrior RP awarded for any qualifying action performed by a Warrior class.'
-  },
-  {
-    key: 'activity_rp_research_quest',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Adventurer RP per Research Quest',
-    type: 'number',
-    step: 0.5,
-    min: 0,
-    max: 500,
-    defaultValue: 5.0,
-    desc: 'Adventurer RP granted upon completing a dedicated research quest.'
-  },
-  {
-    key: 'research_queue_capacity',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Personal Research Queue Capacity',
-    type: 'integer',
-    step: 1,
-    min: 1,
-    max: 5,
-    defaultValue: 1,
-    desc: 'Concurrent active Personal Research slots (1 free baseline, 2 subscriber).'
-  },
-  {
-    key: 'training_queue_capacity',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Hero Training Queue Capacity',
-    type: 'integer',
-    step: 1,
-    min: 1,
-    max: 5,
-    defaultValue: 1,
-    desc: 'Concurrent active Hero Training slots on the separate Training Queue.'
-  },
-  {
-    key: 'global_research_speed_mult',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Global Research Speed Multiplier',
-    type: 'number',
-    step: 0.1,
-    min: 0.1,
-    max: 100,
-    defaultValue: 1.0,
-    desc: 'Testing multiplier applied to Personal Research completion speed.'
-  },
-  {
-    key: 'global_training_speed_mult',
-    category: CONFIG_CATEGORIES.TRAINING,
-    label: 'Global Training Speed Multiplier',
-    type: 'number',
-    step: 0.1,
-    min: 0.1,
-    max: 100,
-    defaultValue: 1.0,
-    desc: 'Testing multiplier applied to Hero Training completion speed.'
-  },
-  {
-    key: 'cancel_refund_ratio',
-    category: CONFIG_CATEGORIES.REFUNDS,
-    label: 'Active Cancel Refund Ratio (0.0 - 1.0)',
-    type: 'number',
-    step: 0.05,
-    min: 0,
-    max: 1,
-    defaultValue: 0.5,
-    desc: 'Fraction of costs refunded when cancelling an active Research or Training item.'
-  }
-];
-
-const _configByKey = {};
-for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
-  _configByKey[DEV_CONFIG_REGISTRY[i].key] = DEV_CONFIG_REGISTRY[i];
-}
-
-function getConfigDefinition(key) {
-  return _configByKey[key] || null;
-}
-
-function getConfigValue(progression, key) {
-  const def = _configByKey[key];
-  const overrides = (progression && progression.configOverrides) ? progression.configOverrides : {};
-  if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-    return overrides[key];
-  }
-  return def ? def.defaultValue : null;
-}
-
-function setConfigValue(progression, key, rawValue) {
-  if (!progression) return { ok: false, reason: 'invalid_progression' };
-  const def = _configByKey[key];
-  if (!def) return { ok: false, reason: 'unknown_config_key' };
-
-  let val = Number(rawValue);
-  if (!isFinite(val)) return { ok: false, reason: 'invalid_number' };
-  if (def.type === 'integer') val = Math.round(val);
-  if (typeof def.min === 'number' && val < def.min) val = def.min;
-  if (typeof def.max === 'number' && val > def.max) val = def.max;
-
-  if (!progression.configOverrides) progression.configOverrides = {};
-  progression.configOverrides[key] = val;
-
-  // Apply immediate side-effects for queue capacities
-  if (key === 'research_queue_capacity' && progression.researchQueue) {
-    progression.researchQueue.capacity = val;
-  }
-  if (key === 'training_queue_capacity' && progression.trainingQueue) {
-    progression.trainingQueue.capacity = val;
-  }
-
-  return { ok: true, key: key, value: val };
-}
-
-function resetAllConfigValues(progression) {
-  if (!progression) return { ok: false };
-  progression.configOverrides = {};
-  if (progression.researchQueue) progression.researchQueue.capacity = 1;
-  if (progression.trainingQueue) progression.trainingQueue.capacity = 1;
-  return { ok: true };
-}
-
   // --- Module: src/ui/shared/assetRegistry.js ---
 // =============================================================================
 // SHARED SEMANTIC ASSET REGISTRY (Stage E.5 â€” Golden Slice / ADR-0013)
@@ -24261,20 +24663,20 @@ function formatDurationShort(sec) {
   return h + 'h ' + m + 'm';
 }
 
-function syncCityGoldToLedger(world, prog, nowMs) {
+function reconcileCityGoldWithLedger(world, prog, pid, nowMs) {
   const city = world ? getPrimaryCity({ world: world }) : null;
   if (!city || !city.stockpile) return;
-  const ledgerGold = getCurrencyBalance(prog.currencyLedger, getPlayerId(), OWNER_TYPES.PLAYER, 'gold').available;
-  const cityGold = Number(city.stockpile.gold || 0);
-  const diff = cityGold - ledgerGold;
-  if (diff > 0.0001) {
+  const ledgerGold = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const cityGold = Math.max(0, Number(city.stockpile.gold || 0));
+  const diff = Math.round((cityGold - ledgerGold) * 100000) / 100000;
+  if (Math.abs(diff) > 0.0001) {
     recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: getPlayerId(),
+      ownerId: pid,
       ownerType: OWNER_TYPES.PLAYER,
       currencyId: 'gold',
       amount: diff,
       transactionType: TRANSACTION_TYPES.ADJUSTMENT,
-      source: 'city_treasury_sync',
+      source: 'city_treasury_reconcile',
       nowMs: nowMs
     });
   }
@@ -24314,7 +24716,7 @@ function tickWorldProgression(simHost, explicitWallNowMs) {
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
   const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : Date.now();
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
   const rates = computeEffectiveRates(prog, city, pid);
 
@@ -24516,9 +24918,9 @@ function renderResearchModal(simHost) {
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(state);
-  syncCityGoldToLedger(world, prog, simNowMs);
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
 
   const rates = computeEffectiveRates(prog, city, pid);
   const lookup = buildOwnerProgressLookup(prog, OWNER_TYPES.PLAYER, pid);
@@ -24815,9 +25217,9 @@ function renderTrainingModal(simHost) {
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId();
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(state);
-  syncCityGoldToLedger(world, prog, simNowMs);
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
 
   const heroes = Array.isArray(world.heroes) ? world.heroes : [];
   let selHeroId = state._trainingSelectedHeroId || (heroes[0] ? heroes[0].id : null);
@@ -25125,12 +25527,14 @@ function handleStartResearchAction(simHost, itemId) {
   const world = simHost.state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
-  syncCityGoldToLedger(world, prog, simNowMs);
-  const rates = computeEffectiveRates(prog, city, getPlayerId());
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const rates = computeEffectiveRates(prog, city, pid);
 
   const res = startOrEnqueueResearch(prog, {
-    ownerId: getPlayerId(),
+    ownerId: pid,
     researchItemId: itemId,
     nowMs: simNowMs,
     stockpile: city ? city.stockpile : null,
@@ -25140,6 +25544,13 @@ function handleStartResearchAction(simHost, itemId) {
     },
     speedBonus: rates.researchSpeedBonus
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
+    if (goldSpent > 0) {
+      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
+    }
+  }
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -25165,8 +25576,11 @@ function handleResumeResearchAction(simHost, itemId) {
 
 function handleCancelResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
+  const world = simHost.state.world;
+  const prog = ensureProgressionState(world);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
   const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
   const res = cancelResearchItem(prog, itemId, {
     nowMs: getSimNowMs(simHost),
@@ -25174,6 +25588,13 @@ function handleCancelResearchAction(simHost, itemId) {
     refundRatio: refundRatio,
     stockpile: city ? city.stockpile : null
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
+    if (goldRefunded > 0) {
+      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
+    }
+  }
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -25184,12 +25605,14 @@ function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
   const world = simHost.state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = getSimNowMs(simHost);
+  const pid = getPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
-  syncCityGoldToLedger(world, prog, simNowMs);
-  const rates = computeEffectiveRates(prog, city, getPlayerId());
+  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+  const rates = computeEffectiveRates(prog, city, pid);
 
   const res = startOrEnqueueTraining(prog, {
-    ownerId: getPlayerId(),
+    ownerId: pid,
     subjectType: SUBJECT_TYPES.HERO,
     subjectId: heroId,
     trainingDefinitionId: trainingDefinitionId,
@@ -25197,6 +25620,13 @@ function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
     stockpile: city ? city.stockpile : null,
     speedBonus: rates.trainingSpeedBonus
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
+    if (goldSpent > 0) {
+      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
+    }
+  }
   simHost.save();
   renderTrainingModal(simHost);
   return res;
@@ -25204,13 +25634,25 @@ function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
 
 function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
+  const world = simHost.state.world;
+  const prog = ensureProgressionState(world);
+  const pid = getPlayerId(simHost);
+  const city = getPrimaryCity(simHost.state);
+  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
   const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
   const res = cancelTrainingItem(prog, heroId, trainingDefinitionId, {
     nowMs: getSimNowMs(simHost),
     refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
-    refundRatio: refundRatio
+    refundRatio: refundRatio,
+    stockpile: city ? city.stockpile : null
   });
+  if (res && res.ok && city && city.stockpile) {
+    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
+    if (goldRefunded > 0) {
+      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
+    }
+  }
   simHost.save();
   renderTrainingModal(simHost);
   return res;
@@ -25462,10 +25904,11 @@ function handleDevAddCurrencyAction(simHost, currencyId, delta) {
 function handleDevAddStockpileAction(simHost, resourceId, delta) {
   const city = getPrimaryCity(simHost.state);
   if (!city || !city.stockpile) return { ok: false };
-  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   if (resourceId === 'gold') {
-    handleDevAddCurrencyAction(simHost, 'gold', delta);
+    const nextGold = Math.max(0, Number(city.stockpile.gold || 0) + Number(delta || 0));
+    return handleDevSetCurrencyAction(simHost, 'gold', nextGold);
   }
+  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
@@ -25949,6 +26392,7 @@ function buildSharedPaperDollGridHtml(hero, options = {}) {
     }
 
     const rInfo = RARITY[it.rarity] || RARITY.common;
+    const isUnsec = it.isSecured === false;
     const statTag = it.atk ? ('+' + it.atk + ' ATK') : (it.def ? ('+' + it.def + ' DEF') : (it.maxDurability ? ('Tier ' + (it.tier || 1)) : 'Equipped'));
     const canUnequip = cfg.id !== 'pickaxe';
     const unequipAction = mode === 'wargame'
@@ -25957,14 +26401,14 @@ function buildSharedPaperDollGridHtml(hero, options = {}) {
 
     return `
       <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#0e1524]/90 backdrop-blur-sm border flex flex-col justify-between text-left select-none shadow-md"
-           style="${posStyle}border-color:${rInfo.color}88;"
-           title="${it.name} (${rInfo.label})">
+           style="${posStyle}border-color:${isUnsec ? '#f59e0b' : (rInfo.color + '88')};"
+           title="${it.name} (${rInfo.label})${isUnsec ? ' — Unsecured loot' : ''}">
         <div class="w-full flex items-center justify-between text-[9px]">
           <span class="uppercase tracking-wider font-semibold text-[#8b949e]">${cfg.label}</span>
           ${canUnequip ? `<button onclick="${unequipAction}" class="text-[#f87171] hover:text-white font-bold text-[10px] leading-none cursor-pointer" title="Unequip">✕</button>` : ''}
         </div>
         <div class="text-[10px] font-bold truncate" style="color:${rInfo.color}">${typeIcon} ${it.name}</div>
-        <div class="text-[9px] font-mono text-[#34d399]">${statTag}</div>
+        <div class="text-[9px] font-mono ${isUnsec ? 'text-[#fbbf24]' : 'text-[#34d399]'} truncate">${isUnsec ? '⚠ Unsecured' : statTag}</div>
       </div>
     `;
   }).join('');
@@ -26966,6 +27410,8 @@ function syncMobileDrawers(simHost) {
 
 function renderWargameCharacterSheetModal(simHost) {
   if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const state = simHost.state;
+  const world = simHost.state.world;
   const modal = document.getElementById('wgCharacterSheetModal');
   if (!modal) return;
 
@@ -27059,27 +27505,39 @@ function renderWargameCharacterSheetModal(simHost) {
   const bagEl = document.getElementById('wgSheetBagList');
   if (bagEl) {
     const bag = profile.bagGear || [];
+    const carriedPack = Array.isArray(rawHero.carriedPack) ? rawHero.carriedPack : [];
+    const carriedPackHtml = carriedPack.length > 0
+      ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
+          carriedPack.map(function(ci) {
+            const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
+            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">🔑 ' + (ci.name || ci.id) + ' ×' + q + '</span>';
+          }).join('') +
+        '</div>'
+      : '';
     if (bag.length === 0) {
-      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>`);
+      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>` + carriedPackHtml);
     } else {
       const bagHtml = bag.map(function(it) {
         const rInfo = RARITY[it.rarity] || RARITY.common;
         const icon = getItemTypeIcon(it.slot);
         const statTxt = wgFormatItemStatSummary(it);
+        const unsecTag = it.isSecured === false
+          ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+          : '';
         return `
           <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0">
-              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}</div>
+              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
               <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
             </div>
             <div class="flex items-center gap-1">
-              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="Store in City Vault">Store</button>
+              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
               <button onclick="window.WargameApp.handleEquipHeroItem('${rawHero.id}', '${it.uid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Equip</button>
             </div>
           </div>
         `;
       }).join('');
-      setHtmlIfChanged(bagEl, bagHtml);
+      setHtmlIfChanged(bagEl, bagHtml + carriedPackHtml);
     }
   }
 
@@ -29912,7 +30370,8 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     value: Math.round((18 + depth * 6) * rDef.mult),
     affixes: [],
     maxSockets: rollSocketCountForRarity(rarityKey, slot),
-    sockets: []
+    sockets: [],
+    isSecured: false
   };
 
   // Base stats from data-driven equipment archetype (IS-01)
@@ -31124,9 +31583,9 @@ function applyStatusEffect(target, id, duration, opts) {
 
 function addExpeditionTradeItem(id, name, val, qty = 1, type = 'Ore', state = gameState) {
   const pack = state.hero.expeditionPack;
-  const existing = pack.find(i => i.id === id);
-  if (existing) existing.qty += qty;
-  else pack.push({ id, name, val, qty, type });
+  const existing = pack.find(function(i) { return i && i.id === id && i.isSecured !== true; });
+  if (existing) { existing.qty += qty; if (typeof existing.quantity === 'number') existing.quantity += qty; existing.isSecured = false; }
+  else pack.push({ id, name, val, qty, type, isSecured: false });
 }
 
 function gainExperience(amount, state = gameState) {
@@ -31860,6 +32319,13 @@ function recordDungeonDepthInCodex(state) {
   }
 }
 
+function isPersistentCarriedPackItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.preserveOnExtract === true || item.isKey === true || item.itemType === 'key') return true;
+  if (item.id && String(item.id).toLowerCase().indexOf('key') !== -1) return true;
+  return false;
+}
+
 function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameState) {
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
   const h = state.hero;
@@ -31877,7 +32343,10 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
   let goldEarned = 0;
   let oresBanked = 0;
   let gemsBanked = 0;
-  const gearBanked = h.expeditionGear.length;
+  const allBagGearSnapshot = (h.expeditionGear || []).map(function(gear) { return normalizeEquipmentSockets(JSON.parse(JSON.stringify(gear))); });
+  const unsecuredGearSnapshot = allBagGearSnapshot.filter(function(gear) { return !isItemSecured(gear); });
+  const gearBanked = isUnifiedInProcess ? unsecuredGearSnapshot.length : allBagGearSnapshot.length;
+  const carriedPackSnapshot = [];
 
   for (const item of h.expeditionPack) {
     if (MINERAL_IDS.includes(item.id)) {
@@ -31887,16 +32356,24 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
       if (!isUnifiedInProcess) state.guildVault.gems[item.id] = (state.guildVault.gems[item.id] || 0) + item.qty;
       gemsBanked += item.qty;
     } else {
-      goldEarned += Math.round(item.val * item.qty * mult);
+      if (isUnifiedInProcess && isPersistentCarriedPackItem(item)) { carriedPackSnapshot.push(JSON.parse(JSON.stringify(item))); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
     }
   }
 
-  const extractedGearSnapshot = h.expeditionGear.map(gear => normalizeEquipmentSockets(gear));
+  const extractedGearSnapshot = unsecuredGearSnapshot;
   for (const gear of h.expeditionGear) {
-    if (!isUnifiedInProcess) state.guildVault.armory.push(normalizeEquipmentSockets(gear));
+    if (!isUnifiedInProcess) { const bankedG = normalizeEquipmentSockets(gear); if (bankedG) bankedG.isSecured = true; state.guildVault.armory.push(bankedG); }
   }
 
-  if (!isUnifiedInProcess) state.guildVault.gold += goldEarned;
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += goldEarned;
+    if (h.equipment && typeof h.equipment === 'object') {
+      const sEqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let sei = 0; sei < sEqKeys.length; sei++) {
+        if (h.equipment[sEqKeys[sei]] && h.equipment[sEqKeys[sei]].isSecured === false) h.equipment[sEqKeys[sei]].isSecured = true;
+      }
+    }
+  }
   const claimedBounties = isUnifiedInProcess ? [] : payoutCompletedBounties(state);
 
   h.expeditionPack = [];
@@ -31964,7 +32441,15 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
         salvagedGold: 0
       },
       extractedGear: extractedGearSnapshot,
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? allBagGearSnapshot : null,
+      heroCarriedPack: isUnifiedInProcess ? carriedPackSnapshot : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -32006,16 +32491,55 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
   codex.totalDefeats = (codex.totalDefeats || 0) + 1;
   recordDungeonDepthInCodex(state);
 
+  // AR-02.2: Security-based defeat handling applies to BOTH carried and equipped gear.
+  // Unsecured items (isSecured === false) are forfeited & tallied ONCE for Vanguard salvage;
+  // secured items (including unequipped secured helmets) survive defeat untouched.
+  const retainedSecuredGear = [];
+  const lostDungeonGear = [];
+  (h.expeditionGear || []).forEach(function(g) {
+    if (g && isItemSecured(g)) {
+      retainedSecuredGear.push(normalizeEquipmentSockets(JSON.parse(JSON.stringify(g))));
+    } else if (g) {
+      lostDungeonGear.push(g);
+    }
+  });
+  if (h.equipment && typeof h.equipment === 'object') {
+    const defeatEqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let ei = 0; ei < defeatEqSlots.length; ei++) {
+      const sl = defeatEqSlots[ei];
+      const eqIt = h.equipment[sl];
+      if (eqIt && !isItemSecured(eqIt)) {
+        lostDungeonGear.push(eqIt);
+        h.equipment[sl] = null;
+      }
+    }
+  }
+  const retainedCarriedPack = [];
+  const lostPackItems = [];
+  (h.expeditionPack || []).forEach(function(i) {
+    if (i && i.isSecured === true) {
+      retainedCarriedPack.push(JSON.parse(JSON.stringify(i)));
+    } else if (i) {
+      lostPackItems.push(i);
+    }
+  });
   let packValue = 0;
-  h.expeditionPack.forEach(i => { packValue += i.val * i.qty; });
-  h.expeditionGear.forEach(g => { packValue += (g.value || 20); });
+  lostPackItems.forEach(function(i) { packValue += (i.val || 0) * (i.qty || i.quantity || 1); });
+  lostDungeonGear.forEach(function(g) { packValue += (g.value || 20); });
+  // (packValue tallied above separating surface-owned gear from unbanked dungeon loot)
+  // (lostDungeonGear tallied above)
 
   const salvagedGold = Math.round(packValue * recoveryPct);
-  const lostGearCount = h.expeditionGear.length;
-  const lostOreCount = h.expeditionPack.reduce((s, i) => s + i.qty, 0);
+  const lostGearCount = lostDungeonGear.length;
+  const lostOreCount = lostPackItems.reduce(function(s, i) { return s + (i.qty || i.quantity || 1); }, 0);
 
-  if (!isUnifiedInProcess) state.guildVault.gold += salvagedGold;
-  h.expeditionPack = [];
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += salvagedGold;
+    if (retainedSecuredGear.length > 0 && state.guildVault && Array.isArray(state.guildVault.armory)) {
+      retainedSecuredGear.forEach(function(sg) { state.guildVault.armory.push(sg); });
+    }
+  }
+  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack;
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -32078,7 +32602,15 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
         salvagedGold: salvagedGold
       },
       extractedGear: [],
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? retainedSecuredGear : null,
+      heroCarriedPack: isUnifiedInProcess ? retainedCarriedPack : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -32188,8 +32720,8 @@ function applyWargameEntryHandoff(handoff, state = gameState) {
       const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
       for (let i = 0; i < eqSlots.length; i++) {
         const sl = eqSlots[i];
-        if (handoff.hero.equipment[sl]) {
-          state.hero.equipment[sl] = normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl]));
+        if (Object.prototype.hasOwnProperty.call(handoff.hero.equipment, sl)) {
+          state.hero.equipment[sl] = handoff.hero.equipment[sl] ? normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl])) : null;
         }
       }
       recomputeHeroDerivedStats(true, state);
@@ -32246,7 +32778,8 @@ function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: 0,
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
   } else if (shopItem.type === 'gear') {
     const boughtGear = {
@@ -32262,7 +32795,8 @@ function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: rollSocketCountForRarity(shopItem.rarity, shopItem.slot),
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
     state.guildVault.armory.push(boughtGear);
   }
@@ -32643,11 +33177,22 @@ function unequipItem(slot, state = gameState) {
     return { ok: false, reason: 'slot_empty' };
   }
 
+  if (!state.inGuild) {
+    if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
+    if (typeof state.hero.bagCapacity === 'number' && state.hero.bagCapacity > 0 && state.hero.expeditionGear.length >= state.hero.bagCapacity) {
+      if (state === gameState) {
+        actionCallbacks.log('Inventory is full; cannot unequip ' + item.name + '.', 'bad');
+      }
+      return { ok: false, reason: 'inventory_full' };
+    }
+  }
   state.hero.equipment[slot] = null;
 
   if (!state.inGuild) {
     if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
-    state.hero.expeditionGear.push(item);
+    if (!item.uid || !state.hero.expeditionGear.some(function(g) { return g && g.uid === item.uid; })) {
+      state.hero.expeditionGear.push(item);
+    }
   } else {
     if (!state.guildVault) state.guildVault = {};
     if (!state.guildVault.armory) state.guildVault.armory = [];
@@ -33014,6 +33559,41 @@ function usePocketPortal(state = gameState, autoStepThrough = true) {
 
 const CANONICAL_EQ_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
 
+function collectEquippedUidMap(eq) {
+  const map = {};
+  if (!eq || typeof eq !== 'object') return map;
+  for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
+    const it = eq[CANONICAL_EQ_SLOTS[i]];
+    if (it && it.uid) map[it.uid] = true;
+  }
+  return map;
+}
+
+function cloneDeduplicatedHeroGear(bagGear, eq) {
+  if (!Array.isArray(bagGear)) return [];
+  const seen = collectEquippedUidMap(eq);
+  const out = [];
+  for (let i = 0; i < bagGear.length; i++) {
+    const raw = bagGear[i];
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.uid && seen[raw.uid]) continue;
+    if (raw.uid) seen[raw.uid] = true;
+    out.push(normalizeEquipmentSockets(JSON.parse(JSON.stringify(raw))));
+  }
+  return out;
+}
+
+function cloneCarriedPack(pack) {
+  if (!Array.isArray(pack)) return [];
+  const out = [];
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!it || typeof it !== 'object') continue;
+    out.push(JSON.parse(JSON.stringify(it)));
+  }
+  return out;
+}
+
 function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
   if (canonicalHero && typeof canonicalHero === 'object') {
     normalizePersistentHeroInstance(canonicalHero);
@@ -33028,20 +33608,25 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
   const cls = CLASSES[normClassId];
   const startEq = cls.starterGear || {};
   const base = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10 };
+  const hasCanonicalEquipment = Boolean(canonicalHero && canonicalHero.equipment && typeof canonicalHero.equipment === 'object');
   const eq = {
-    weapon: startEq.weapon ? normalizeEquipmentSockets(Object.assign({}, startEq.weapon)) : null,
-    armor: startEq.armor ? normalizeEquipmentSockets(Object.assign({}, startEq.armor)) : null,
-    helm: startEq.helm ? normalizeEquipmentSockets(Object.assign({}, startEq.helm)) : null,
-    boots: startEq.boots ? normalizeEquipmentSockets(Object.assign({}, startEq.boots)) : null,
-    accessory: startEq.accessory ? normalizeEquipmentSockets(Object.assign({}, startEq.accessory)) : null,
-    pickaxe: startEq.pickaxe ? normalizeEquipmentSockets(Object.assign({}, startEq.pickaxe)) : null
+    weapon: (!hasCanonicalEquipment && startEq.weapon) ? normalizeEquipmentSockets(Object.assign({}, startEq.weapon, { isSecured: true })) : null,
+    armor: (!hasCanonicalEquipment && startEq.armor) ? normalizeEquipmentSockets(Object.assign({}, startEq.armor, { isSecured: true })) : null,
+    helm: (!hasCanonicalEquipment && startEq.helm) ? normalizeEquipmentSockets(Object.assign({}, startEq.helm, { isSecured: true })) : null,
+    boots: (!hasCanonicalEquipment && startEq.boots) ? normalizeEquipmentSockets(Object.assign({}, startEq.boots, { isSecured: true })) : null,
+    accessory: (!hasCanonicalEquipment && startEq.accessory) ? normalizeEquipmentSockets(Object.assign({}, startEq.accessory, { isSecured: true })) : null,
+    pickaxe: (!hasCanonicalEquipment && startEq.pickaxe) ? normalizeEquipmentSockets(Object.assign({}, startEq.pickaxe, { isSecured: true })) : null
   };
 
-  if (canonicalHero && canonicalHero.equipment && typeof canonicalHero.equipment === 'object') {
+  if (hasCanonicalEquipment) {
     for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
       const slot = CANONICAL_EQ_SLOTS[i];
-      if (canonicalHero.equipment[slot]) {
-        eq[slot] = normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])));
+      if (Object.prototype.hasOwnProperty.call(canonicalHero.equipment, slot)) {
+        eq[slot] = canonicalHero.equipment[slot]
+          ? normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])))
+          : null;
+      } else if (startEq[slot]) {
+        eq[slot] = normalizeEquipmentSockets(Object.assign({}, startEq[slot], { isSecured: true }));
       }
     }
   }
@@ -33075,13 +33660,15 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
     equipment: eq,
     cosmetics: (canonicalHero && canonicalHero.cosmetics) ? JSON.parse(JSON.stringify(canonicalHero.cosmetics)) : null,
     consumables: { potions: 2, recalls: 1 },
-    expeditionPack: [],
-    expeditionGear: [],
+    bagCapacity: (canonicalHero && typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0) ? Math.floor(canonicalHero.bagCapacity) : null,
+    expeditionPack: cloneCarriedPack(canonicalHero && canonicalHero.carriedPack),
+    expeditionGear: cloneDeduplicatedHeroGear(canonicalHero && canonicalHero.bagGear, eq),
     statuses: [],
     usedDivineIntervention: false,
     skillCooldown: 0,
     abilityGrants: (canonicalHero && canonicalHero.abilityGrants) ? JSON.parse(JSON.stringify(canonicalHero.abilityGrants)) : null,
     abilityCooldowns: (canonicalHero && canonicalHero.abilityCooldowns) ? Object.assign({}, canonicalHero.abilityCooldowns) : {},
+    abilityCooldownUntilSimMs: (canonicalHero && canonicalHero.abilityCooldownUntilSimMs) ? Object.assign({}, canonicalHero.abilityCooldownUntilSimMs) : {},
     quickSlots: (canonicalHero && canonicalHero.quickSlots) ? JSON.parse(JSON.stringify(canonicalHero.quickSlots)) : null,
     _quickSlotsCustomized: Boolean(canonicalHero && canonicalHero._quickSlotsCustomized),
     _quickSlotsInitialized: (canonicalHero && canonicalHero._quickSlotsInitialized) ? Object.assign({}, canonicalHero._quickSlotsInitialized) : null,
@@ -33168,11 +33755,33 @@ function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo) {
     if (canonicalHero.abilityGrants && typeof canonicalHero.abilityGrants === 'object') {
       dungeonState.hero.abilityGrants = JSON.parse(JSON.stringify(canonicalHero.abilityGrants));
     }
+    if (canonicalHero.abilityCooldowns && typeof canonicalHero.abilityCooldowns === 'object') {
+      dungeonState.hero.abilityCooldowns = Object.assign({}, canonicalHero.abilityCooldowns);
+    }
+    if (canonicalHero.abilityCooldownUntilSimMs && typeof canonicalHero.abilityCooldownUntilSimMs === 'object') {
+      dungeonState.hero.abilityCooldownUntilSimMs = Object.assign({}, canonicalHero.abilityCooldownUntilSimMs);
+    }
     if (canonicalHero.quickSlots && typeof canonicalHero.quickSlots === 'object') {
       dungeonState.hero.quickSlots = JSON.parse(JSON.stringify(canonicalHero.quickSlots));
       dungeonState.hero._quickSlotsCustomized = Boolean(canonicalHero._quickSlotsCustomized);
       dungeonState.hero._quickSlotsInitialized = canonicalHero._quickSlotsInitialized ? Object.assign({}, canonicalHero._quickSlotsInitialized) : null;
     }
+    if (canonicalHero.equipment && typeof canonicalHero.equipment === 'object') {
+      if (!dungeonState.hero.equipment) dungeonState.hero.equipment = {};
+      for (let i = 0; i < CANONICAL_EQ_SLOTS.length; i++) {
+        const slot = CANONICAL_EQ_SLOTS[i];
+        if (Object.prototype.hasOwnProperty.call(canonicalHero.equipment, slot)) {
+          dungeonState.hero.equipment[slot] = canonicalHero.equipment[slot]
+            ? normalizeEquipmentSockets(JSON.parse(JSON.stringify(canonicalHero.equipment[slot])))
+            : null;
+        }
+      }
+    }
+    dungeonState.hero.bagCapacity = (typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0)
+      ? Math.floor(canonicalHero.bagCapacity)
+      : null;
+    dungeonState.hero.expeditionGear = cloneDeduplicatedHeroGear(canonicalHero.bagGear, dungeonState.hero.equipment);
+    dungeonState.hero.expeditionPack = cloneCarriedPack(canonicalHero.carriedPack);
     normalizeActorAbilityState(dungeonState.hero);
   }
 
@@ -38102,15 +38711,17 @@ function createDevConsoleController(options) {
     }, 'Resource');
   }
 
-  function grantShopItem(shopItemId) {
+  function grantShopItem(shopItemId, options) {
     const id = String(shopItemId || '');
     if (!id) return recordFeedback({ ok: false, text: 'Select an item to grant.' }, 'Grant Item');
     const tpl = SHOP_ITEMS.find(function(it) { return it.id === id; });
     if (!tpl) {
       return recordFeedback({ ok: false, text: 'Unknown item "' + id + '".' }, 'Grant Item');
     }
+    const isSecuredFlag = (options && typeof options.isSecured === 'boolean') ? options.isSecured : true;
     if (getContext() === 'dungeon') {
-      return recordFeedback(commands.grant.run([id]), 'Grant Item');
+      const cmdArgs = isSecuredFlag ? [id] : [id, 'unsecured'];
+      return recordFeedback(commands.grant.run(cmdArgs), 'Grant Item');
     }
     // Strategy context: grant gear directly into selected hero's bag so testing works in Overworld/City too
     const hero = resolveStrategyHero(getSimHost(), null);
@@ -38126,7 +38737,8 @@ function createDevConsoleController(options) {
       uid: nextItemUid('dev_grant'),
       affixes: [],
       sockets: [],
-      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1
+      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
+      isSecured: isSecuredFlag
     }));
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
     hero.bagGear.push(item);
@@ -38134,7 +38746,7 @@ function createDevConsoleController(options) {
     return recordFeedback({
       ok: true,
       item: item,
-      text: 'Granted "' + item.name + '" [' + item.uid + '] into ' + hero.name + '\'s pack.'
+      text: 'Granted "' + item.name + '" [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
     }, 'Grant Item');
   }
 
@@ -38358,7 +38970,7 @@ function createDevConsoleController(options) {
           const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
           for (let i = 0; i < eqKeys.length; i++) {
             const k = eqKeys[i];
-            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(JSON.parse(JSON.stringify(sCls.starterGear[k]))) : null;
+            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[k])), { isSecured: true })) : null;
           }
           const newHero = {
             id: heroId,
@@ -38673,18 +39285,21 @@ function createDevConsoleController(options) {
     },
     grant: {
       category: 'Items & Resources',
-      usage: 'grant <shopItemId>',
-      params: [{ name: 'shopItemId', required: true, desc: 'Item ID from SHOP_ITEMS (or use Items tab dropdown).' }],
-      examples: ['grant buy_wep_1', 'grant buy_heal', 'grant buy_recall'],
+      usage: 'grant <shopItemId> [unsecured|secured]',
+      params: [
+        { name: 'shopItemId', required: true, desc: 'Item ID from SHOP_ITEMS (or use Items tab dropdown).' },
+        { name: 'security', required: false, desc: 'Optional: "unsecured" to create unsecured test loot (defaults to secured).' }
+      ],
+      examples: ['grant buy_wep_1', 'grant buy_wep_1 unsecured', 'grant buy_heal', 'grant buy_recall'],
       aliases: [],
       contexts: ['dungeon'],
-      desc: 'Grant a canonical item from SHOP_ITEMS (e.g. buy_wep_1, buy_heal, buy_recall).',
+      desc: 'Grant a canonical item from SHOP_ITEMS (defaults to secured; pass "unsecured" for unsecured loot testing).',
       run: function(args) {
         const dng = getDungeonState();
         if (!dng || !dng.hero) return { ok: false, text: 'No active dungeon hero.' };
         const id = args[0];
         if (!id) {
-          return { ok: false, text: 'Usage: grant <shopItemId>. Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
+          return { ok: false, text: 'Usage: grant <shopItemId> [unsecured]. Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
         }
         const tpl = SHOP_ITEMS.find(function(it) { return it.id === id; });
         if (!tpl) {
@@ -38697,19 +39312,22 @@ function createDevConsoleController(options) {
           notifyMutated();
           return { ok: true, text: 'Granted consumable: ' + tpl.name + '.' };
         }
-        const item = Object.assign({}, tpl, {
+        const secArg = args[1] ? String(args[1]).toLowerCase() : '';
+        const isSecuredFlag = secArg !== 'unsecured' && secArg !== 'false';
+        const item = normalizeEquipmentItem(Object.assign({}, tpl, {
           uid: nextItemUid('dev_grant'),
           affixes: [],
           sockets: [],
-          maxSockets: 1
-        });
+          maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
+          isSecured: isSecuredFlag
+        }));
         if (item.slot === 'pickaxe') {
           item.curDur = item.maxDur || 50;
         }
         if (!Array.isArray(dng.hero.expeditionGear)) dng.hero.expeditionGear = [];
         dng.hero.expeditionGear.push(item);
         notifyMutated();
-        return { ok: true, text: 'Granted gear: ' + item.name + ' [' + item.uid + '] into expedition pack.' };
+        return { ok: true, item: item, text: 'Granted gear: ' + item.name + ' [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into expedition pack.' };
       }
     },
     equip: {
@@ -41754,8 +42372,6 @@ function renderDungeonCanvas() {
 
   // --- Module: src/wargame/test/wargameSelfTest.js ---
 // Headless & In-Browser Verification Suite for the Standalone Macro Wargame & Real-Time Simulation Engine
-
-
 
 
 
@@ -47641,6 +48257,7 @@ function evaluateWargameSelfTests() {
   );
 
   // Dungeon progression, skills, grant & clear commands
+  const preGrantBag53 = Array.isArray(dngState53.hero.expeditionGear) ? dngState53.hero.expeditionGear.length : 0;
   const xpCmd53 = con53.execute('xp 80');
   const skillsCmd53 = con53.execute('skills');
   const grantCmd53 = con53.execute('grant buy_wep_1');
@@ -47648,7 +48265,7 @@ function evaluateWargameSelfTests() {
   const dungeonCmdsOk53 = Boolean(
     xpCmd53.ok && dngState53.hero.level === 2 &&
     skillsCmd53.ok && skillsCmd53.text.indexOf('Sacred Flame') !== -1 &&
-    grantCmd53.ok && dngState53.hero.expeditionGear.length === 1 &&
+    grantCmd53.ok && dngState53.hero.expeditionGear.length === preGrantBag53 + 1 &&
     clearCmd53.ok && con53.getOutput().length === 1
   );
 
@@ -48845,6 +49462,754 @@ function evaluateWargameSelfTests() {
     detail: t62Pass
       ? 'Strict [1]-[4] hotlist ownership + persistent cleared slots, data-driven building categories, and authoritative 1/city guild limit (queued/built/upgrade/demolish/rebuild) verified'
       : 'Failed checks: ' + failed62.join(', ')
+  });
+
+  // =========================================================================
+  // Test 63: AR-02 Stabilization — Orphan Build/Demolish/Move Recovery,
+  //          Corrupt Dungeon Unit Surfacing, Deterministic Clock & Sim Progression
+  // =========================================================================
+  const prevSavedRaw63 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t63Checks = {};
+  try {
+    // A. Orphan build, demolish & move job recovery via canonical CITY_BUILDING_* types & payloads
+    const host63a = createWargameSimHost();
+    host63a.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Recovery', worldName: 'Clock Realm', seedCode: 'STAR-6301' } });
+    host63a.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Recoverhold' } });
+    const city63a = getPrimaryCity(host63a.state);
+    city63a.stockpile.wood = 1000; city63a.stockpile.stone = 1000; city63a.stockpile.gold = 1000;
+    const empty63a = city63a.plots.filter(function(p) { return !p.buildingId; }).map(function(p) { return p.plotIndex; });
+    const pBuild63 = empty63a[0];
+    const pDem63 = empty63a[1];
+    const pMoveFrom63 = empty63a[2];
+    const pMoveTo63 = empty63a[3];
+    // Pre-establish two huts for demolish & move recovery
+    city63a.plots[pDem63].buildingId = 'hut'; city63a.plots[pDem63].level = 1; city63a.plots[pDem63].demolishing = true;
+    city63a.plots[pMoveFrom63].buildingId = 'hut'; city63a.plots[pMoveFrom63].level = 1; city63a.plots[pMoveFrom63].relocating = true;
+    city63a.plots[pMoveTo63].relocating = true;
+    city63a.plots[pBuild63].underConstruction = true;
+    city63a.buildQueue = [
+      { queueItemId: 'q_b_63', cityId: city63a.id, plotIndex: pBuild63, buildingId: 'hut', targetLevel: 1, previousLevel: 0, status: 'building', type: 'build', dueSimTimeMs: 2000, jobId: 'missing_job_b' },
+      { queueItemId: 'q_d_63', cityId: city63a.id, plotIndex: pDem63, buildingId: 'hut', status: 'demolishing', type: 'demolish', dueSimTimeMs: 3000, jobId: 'missing_job_d', salvage: { wood: 5, stone: 3, gold: 0, water: 0, ore: 0 } },
+      { queueItemId: 'q_m_63', cityId: city63a.id, fromPlotIndex: pMoveFrom63, toPlotIndex: pMoveTo63, buildingId: 'hut', level: 1, status: 'moving', type: 'move', dueSimTimeMs: 4000, jobId: 'missing_job_m' }
+    ];
+    host63a.save();
+    const reload63a = createWargameSimHost();
+    const loaded63a = reload63a.load();
+    const recJobs63a = reload63a.scheduler.serializeJobs();
+    const hasAllThreeRec63 = Boolean(
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_COMPLETE' && typeof j.seq === 'number' && isFinite(j.seq); }) &&
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE' && typeof j.seq === 'number' && isFinite(j.seq); }) &&
+      recJobs63a.some(function(j) { return j.jobType === 'CITY_BUILDING_MOVE_COMPLETE' && j.payload.fromPlotIndex === pMoveFrom63 && j.payload.toPlotIndex === pMoveTo63; })
+    );
+    reload63a.stepClock(10000);
+    const rCity63a = getPrimaryCity(reload63a.state);
+    const orphanBuildRecoveryOk63 = Boolean(
+      loaded63a && hasAllThreeRec63 &&
+      rCity63a.plots[pBuild63].buildingId === 'hut' && rCity63a.plots[pBuild63].level === 1 && !rCity63a.plots[pBuild63].underConstruction &&
+      rCity63a.plots[pDem63].buildingId === null && !rCity63a.plots[pDem63].demolishing &&
+      rCity63a.plots[pMoveFrom63].buildingId === null && rCity63a.plots[pMoveTo63].buildingId === 'hut' && rCity63a.plots[pMoveTo63].level === 1 && !rCity63a.plots[pMoveTo63].relocating
+    );
+
+    // B. Corrupt dungeon snapshot unit surfacing reads activeDungeonPoiId & clears marchPlan/activeDungeonId
+    const host63b = createWargameSimHost();
+    const dng63b = createDefaultGameState();
+    host63b.attachDungeonState(dng63b);
+    host63b.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Surface', worldName: 'Surface Realm', seedCode: 'STAR-6302' } });
+    host63b.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Surfacekeep' } });
+    const city63b = getPrimaryCity(host63b.state);
+    city63b.stockpile.gold = 500; city63b.stockpile.food = 500; city63b.buildings.fighters_guild = 1;
+    host63b.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Bram Surface' } });
+    host63b.stepClock(70000);
+    const poi63b = host63b.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+    const unit63b = host63b.state.world.overworld.units.find(function(u) { return u && u.unitType === 'hero_party'; });
+    if (unit63b && poi63b) {
+      unit63b.x = 0; unit63b.y = 0;
+      unit63b.status = 'in_dungeon';
+      unit63b.activeDungeonPoiId = poi63b.id;
+      unit63b.activeDungeonId = 'dng_starfall';
+      unit63b.marchPlan = { targetX: 1, targetY: 1, remainingPath: [] };
+    }
+    host63b.save();
+    // Corrupt saved dungeonWorld slice in localStorage
+    const rawSaved63b = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+    rawSaved63b.world.dungeonWorld = { corrupt: true, dungeons: null };
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(rawSaved63b));
+    const reload63b = createWargameSimHost();
+    const dngReload63b = createDefaultGameState();
+    reload63b.attachDungeonState(dngReload63b);
+    const loaded63b = reload63b.load();
+    const surfacedUnit63b = reload63b.state.world.overworld.units.find(function(u) { return unit63b && u && u.id === unit63b.id; });
+    const corruptSurfaceOk63 = Boolean(
+      loaded63b && surfacedUnit63b && poi63b &&
+      surfacedUnit63b.status === 'idle' &&
+      surfacedUnit63b.x === poi63b.x && surfacedUnit63b.y === poi63b.y &&
+      surfacedUnit63b.activeDungeonPoiId === null &&
+      surfacedUnit63b.activeDungeonId === null &&
+      surfacedUnit63b.marchPlan === null
+    );
+
+    // C. Deterministic clock: single vs partitioned advancement, budget boundary preservation, hydration seq & sim-clock progression
+    const hostSingle63 = createWargameSimHost();
+    const hostPart63 = createWargameSimHost();
+    hostSingle63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Parity', worldName: 'Parity Realm', seedCode: 'STAR-6303' } });
+    hostSingle63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Parityhold' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Parity', worldName: 'Parity Realm', seedCode: 'STAR-6303' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Parityhold' } });
+    const cS63 = getPrimaryCity(hostSingle63.state);
+    const cP63 = getPrimaryCity(hostPart63.state);
+    const plotS63 = cS63.plots.find(function(p) { return !p.buildingId; }).plotIndex;
+    hostSingle63.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotS63, buildingId: 'hut' } });
+    hostPart63.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotS63, buildingId: 'hut' } });
+    hostSingle63.stepClock(30000);
+    let monotonicOk63 = true;
+    let lastSim63 = 0;
+    for (let k = 0; k < 6; k++) {
+      hostPart63.stepClock(5000);
+      if (hostPart63.state.world.clock.simTimeMs < lastSim63) monotonicOk63 = false;
+      lastSim63 = hostPart63.state.world.clock.simTimeMs;
+    }
+    const partitionedParityOk63 = Boolean(
+      monotonicOk63 &&
+      hostSingle63.state.world.clock.simTimeMs === hostPart63.state.world.clock.simTimeMs &&
+      hostSingle63.state.world.clock.nextResourceTickMs === hostPart63.state.world.clock.nextResourceTickMs &&
+      cS63.stockpile.food === cP63.stockpile.food &&
+      cS63.stockpile.wood === cP63.stockpile.wood &&
+      cS63.buildings.hut === cP63.buildings.hut
+    );
+
+    // Budget boundary: maxSteps=2 on a 30s jump must NOT skip past unprocessed ticks, and resuming completes cleanly
+    const hostBudget63 = createWargameSimHost();
+    hostBudget63.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Budget', worldName: 'Budget Realm', seedCode: 'STAR-6304' } });
+    hostBudget63.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Budgethold' } });
+    hostBudget63.stepClock(60000, { maxSteps: 2 });
+    const timeAfterBudgetCap63 = hostBudget63.state.world.clock.simTimeMs;
+    const capRespected63 = timeAfterBudgetCap63 < 60000 && timeAfterBudgetCap63 > 0;
+    // Drain remaining work safely
+    hostBudget63.stepClock(60000 - timeAfterBudgetCap63);
+    const budgetBacklogOk63 = Boolean(capRespected63 && hostBudget63.state.world.clock.simTimeMs === 60000);
+
+    // Sim-clock progression advancement (completes research purely via stepClock without UI tickWorldProgression)
+    const prog63 = ensureProgressionState(hostBudget63.state.world);
+    const pid63 = getCanonicalPlayerId(hostBudget63.state);
+    recordCurrencyTransaction(prog63.currencyLedger, { ownerId: pid63, ownerType: OWNER_TYPES.PLAYER, currencyId: 'rp_general', amount: 1.0, transactionType: TRANSACTION_TYPES.AWARD, source: 'test63', nowMs: 60000 });
+    getPrimaryCity(hostBudget63.state).stockpile.gold = 200;
+    const startRes63 = handleStartResearchAction(hostBudget63, 'GEN_SCHOLAR_001');
+    hostBudget63.stepClock(45000); // 30s duration -> completes purely via stepClock!
+    const rpRec63 = prog63.researchProgress[OWNER_TYPES.PLAYER + ':' + pid63 + ':GEN_SCHOLAR_001'];
+    const simClockProgOk63 = Boolean(
+      startRes63 && startRes63.ok &&
+      rpRec63 && rpRec63.currentLevel >= 1
+    );
+
+    t63Checks = {
+      orphanBuildRecoveryOk: orphanBuildRecoveryOk63,
+      corruptSurfaceOk: corruptSurfaceOk63,
+      partitionedParityOk: partitionedParityOk63,
+      budgetBacklogOk: budgetBacklogOk63,
+      simClockProgOk: simClockProgOk63
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw63 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw63);
+    }
+  }
+  const failed63 = Object.keys(t63Checks).filter(function(k) { return !t63Checks[k]; });
+  const t63Pass = failed63.length === 0 && Object.keys(t63Checks).length > 0;
+  results.push({
+    name: '63. AR-02: Orphan Build/Demolish/Move Recovery, Corrupt Dungeon Surfacing & Deterministic Chronological Clock',
+    pass: t63Pass,
+    detail: t63Pass
+      ? 'Canonical orphan job recovery, activeDungeonPoiId surfacing, partitioned=single clock parity, bounded step budget backlog, and authoritative sim-clock progression verified'
+      : 'Failed checks: ' + failed63.join(', ')
+  });
+
+  // =========================================================================
+  // Test 64: AR-02 Stabilization — Canonical Hero Round Trips (Null Gear,
+  //          Grants, Quick Slots, Cooldowns) & Progression Gold Conservation
+  // =========================================================================
+  const prevSavedRaw64 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t64Checks = {};
+  try {
+    const host64 = createWargameSimHost();
+    const dng64 = createDefaultGameState();
+    host64.attachDungeonState(dng64);
+    host64.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Roundtrip', worldName: 'Sync Realm', seedCode: 'STAR-6401' } });
+    host64.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Synckeep' } });
+    const city64 = getPrimaryCity(host64.state);
+    city64.stockpile.gold = 400; city64.stockpile.food = 400;
+    city64.buildings.rangers_lodge = 1;
+    host64.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Kaelen Roundtrip' } });
+    host64.stepClock(70000);
+    const hero64 = host64.state.world.heroes[0];
+    const unit64 = host64.state.world.overworld.units.find(function(u) { return u && u.unitType === 'hero_party'; });
+    const poi64 = host64.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+
+    // 1. Intentionally unequip helm -> null in Strategy, set strategic cooldown, enter Dungeon
+    hero64.equipment.helm = null;
+    hero64.abilityCooldownUntilSimMs = { reconnaissance: 123456 };
+    if (host64.state.world.overworld && Array.isArray(host64.state.world.overworld.militaryTargets)) {
+      host64.state.world.overworld.militaryTargets.forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+    }
+    unit64.x = poi64.x; unit64.y = poi64.y;
+    const enterRes64 = host64.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit64.id, poiId: poi64.id } });
+    const entryInfo64 = {
+      heroId: hero64.id,
+      heroClassId: hero64.classId,
+      partyUnitId: unit64.id,
+      dungeonPoiId: poi64.id,
+      dungeonId: poi64.dungeonId || 'dng_starfall',
+      profileId: poi64.profileId || 'starfall_vaults',
+      inProcess: true
+    };
+    const bindRes64 = (enterRes64 && enterRes64.ok) ? bindCanonicalHeroToDungeonState(host64, dng64, entryInfo64) : { ok: false };
+    const nullHelmPreservedOnEntry64 = Boolean(bindRes64.ok && dng64.hero && dng64.hero.equipment.helm === null);
+
+    // 2. Mutate abilities/quickSlots/cooldowns INSIDE Dungeon (no UI mirror helper!) and extract
+    let extSyncOk64 = false;
+    if (bindRes64.ok && dng64.hero) {
+      grantAbilityAccess(dng64.hero, 'fireball', 'learned');
+      assignQuickSlot(dng64.hero, 'tactical_dungeon', 1, 'fireball');
+      clearQuickSlot(dng64.hero, 'tactical_dungeon', 3);
+      dng64.hero.abilityCooldowns.fireball = 2;
+      const extRes64 = extractToGuild('Floor 1 Ascending Stairs (<)', dng64);
+      const applyExt64 = applyDungeonOutcomeToStrategy(host64, extRes64.returnEnvelope);
+      extSyncOk64 = Boolean(
+        applyExt64.ok &&
+        hero64.equipment.helm === null &&
+        hasAbilityAccess(hero64, 'fireball') &&
+        hero64.quickSlots && hero64.quickSlots.tactical_dungeon[1] === 'fireball' &&
+        hero64.quickSlots.tactical_dungeon[3] === null &&
+        hero64.abilityCooldowns && hero64.abilityCooldowns.fireball === 2 &&
+        hero64.abilityCooldownUntilSimMs && hero64.abilityCooldownUntilSimMs.reconnaissance === 123456
+      );
+    }
+
+    // 3. Defeat round-trip + save/reload also preserves canonical null gear, grants, quickSlots & cooldowns
+    let defeatAndSaveOk64 = false;
+    unit64.status = 'idle'; unit64.marchPlan = null; unit64.x = poi64.x; unit64.y = poi64.y;
+    const enterRes64b = host64.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit64.id, poiId: poi64.id } });
+    const bindRes64b = (enterRes64b && enterRes64b.ok) ? bindCanonicalHeroToDungeonState(host64, dng64, entryInfo64) : { ok: false };
+    if (bindRes64b.ok && dng64.hero) {
+      grantAbilityAccess(dng64.hero, 'sanctuary', 'item');
+      const defRes64 = handleHeroDefeat('Test Shade', dng64);
+      const applyDef64 = applyDungeonOutcomeToStrategy(host64, defRes64.returnEnvelope);
+      host64.save();
+      const reload64 = createWargameSimHost();
+      reload64.load();
+      const relHero64 = reload64.state.world.heroes.find(function(h) { return h.id === hero64.id; });
+      defeatAndSaveOk64 = Boolean(
+        applyDef64.ok && relHero64 &&
+        relHero64.equipment.helm === null &&
+        hasAbilityAccess(relHero64, 'fireball') &&
+        hasAbilityAccess(relHero64, 'sanctuary') &&
+        relHero64.quickSlots.tactical_dungeon[1] === 'fireball' &&
+        relHero64.quickSlots.tactical_dungeon[3] === null
+      );
+    }
+
+    // 4. Progression Gold Conservation (AR-01-01): no mint loop, no building double-spend, accurate cancel refund
+    const prog64 = ensureProgressionState(host64.state.world);
+    const pid64 = getCanonicalPlayerId(host64.state);
+    recordCurrencyTransaction(prog64.currencyLedger, { ownerId: pid64, ownerType: OWNER_TYPES.PLAYER, currencyId: 'rp_general', amount: 5.0, transactionType: TRANSACTION_TYPES.AWARD, source: 'test64', nowMs: 1000 });
+    city64.stockpile.gold = 100;
+    const r1_64 = handleStartResearchAction(host64, 'GEN_SCHOLAR_001'); // costs 25g -> 75g left
+    const goldAfterR1_64 = city64.stockpile.gold;
+    const ledgerAfterR1_64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // Complete GEN_SCHOLAR_001 Lv 1 (30s) so GEN_SPEED_001 prereq is met, keeping city gold at 75
+    host64.stepClock(35000);
+    city64.stockpile.gold = 75;
+    // Start GEN_SPEED_001 (costs 60g -> 15g left; must NOT remint 25g!)
+    const r2_64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
+    const goldAfterR2_64 = city64.stockpile.gold;
+    const ledgerAfterR2_64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // Cancel active 60g research -> refund credited back to city.stockpile.gold
+    const cancelR2_64 = handleCancelResearchAction(host64, 'GEN_SPEED_001');
+    const goldAfterCancel64 = city64.stockpile.gold;
+    // Spend all city gold externally (e.g. buildings), then verify ledger reconciles downward (no phantom double-spend!)
+    city64.stockpile.gold = 0;
+    const r3Blocked64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
+    const ledgerAfterZero64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    const goldConservationOk64 = Boolean(
+      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 75 &&
+      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 15 &&
+      cancelR2_64.ok && goldAfterCancel64 > 15 &&
+      !r3Blocked64.ok && ledgerAfterZero64 === 0
+    );
+
+    t64Checks = {
+      nullHelmPreservedOnEntry: nullHelmPreservedOnEntry64,
+      extSyncOk: extSyncOk64,
+      defeatAndSaveOk: defeatAndSaveOk64,
+      goldConservationOk: goldConservationOk64
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw64 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw64);
+    }
+  }
+  const failed64 = Object.keys(t64Checks).filter(function(k) { return !t64Checks[k]; });
+  const t64Pass = failed64.length === 0 && Object.keys(t64Checks).length > 0;
+  results.push({
+    name: '64. AR-02: Canonical Hero Round Trips (Null Gear, Grants, Quick Slots, Cooldowns) & Progression Gold Conservation',
+    pass: t64Pass,
+    detail: t64Pass
+      ? 'Intentional null equipment, multi-source ability grants, quick-slot configs, dual cooldowns round-trip across extraction/defeat/save, and progression gold conservation verified'
+      : 'Failed checks: ' + failed64.join(', ')
+  });
+
+  // =========================================================================
+  // Test 65: AR-02.1 Persistent Hero Inventory Integrity
+  //          No-City Helm Unequip -> Extract -> Overworld -> Save/Reload -> Re-enter -> Re-equip,
+  //          Multi-Slot, Stack Consumption, Defeat Surface vs Loot Split, Capacity Guard & Hero Isolation
+  // =========================================================================
+  const prevSavedRaw65 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t65Checks = {};
+  try {
+    const host65 = createWargameSimHost();
+    const dng65 = createDefaultGameState();
+    host65.attachDungeonState(dng65);
+    host65.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Inventory', worldName: 'Pack Realm', seedCode: 'STAR-6501' } });
+    host65.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Packkeep' } });
+    const city65 = getPrimaryCity(host65.state);
+    city65.stockpile.gold = 900; city65.stockpile.food = 900;
+    city65.buildings.fighters_guild = 1;
+    city65.buildings.mages_guild = 1;
+    host65.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Aldric Ironhelm' } });
+    host65.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'Seraphina Spire' } });
+    host65.stepClock(140000);
+
+    const heroA65 = host65.state.world.heroes.find(function(h) { return h.name === 'Aldric Ironhelm'; });
+    const heroB65 = host65.state.world.heroes.find(function(h) { return h.name === 'Seraphina Spire'; });
+    const unitA65 = host65.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === heroA65.id; });
+    const poi65 = host65.state.world.overworld.pois.find(function(p) { return p && p.type === 'dungeon_entrance'; });
+    if (host65.state.world.overworld && Array.isArray(host65.state.world.overworld.militaryTargets)) {
+      host65.state.world.overworld.militaryTargets.forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+    }
+
+    // Equip identifiable non-starter helm + preexisting carried gear + carried stackable keys on Hero A; distinct helm on Hero B
+    const nonStarterHelm65 = normalizeEquipmentItem({
+      uid: 'helm_star_crown_65',
+      name: 'Starforged Crown',
+      slot: 'helm',
+      rarity: 'epic',
+      def: 9,
+      ward: 4,
+      maxSockets: 2,
+      sockets: ['sapphire'],
+      temperRank: 2,
+      affixes: [{ id: 'fortified', name: 'Fortified', stat: 'vit', val: 3 }],
+      value: 180
+    });
+    const spareSword65 = normalizeEquipmentItem({
+      uid: 'wep_spare_65',
+      name: 'Backup Broadsword',
+      slot: 'weapon',
+      rarity: 'rare',
+      atk: 13,
+      value: 95
+    });
+    const heroBHelm65 = normalizeEquipmentItem({
+      uid: 'helm_heroB_65',
+      name: 'Astral Circlet',
+      slot: 'helm',
+      rarity: 'rare',
+      def: 4,
+      magicPower: 6,
+      value: 110
+    });
+    heroA65.equipment.helm = nonStarterHelm65;
+    heroA65.bagGear = [spareSword65];
+    heroA65.carriedPack = [{ id: 'iron_key', name: 'Iron Key', qty: 2, quantity: 2, isKey: true, val: 0 }];
+    heroB65.equipment.helm = heroBHelm65;
+    heroB65.bagGear = [];
+
+    // 1. Enter Dungeon with Hero A -> verify non-starter helm, preexisting bagGear, and carriedPack hydrated
+    unitA65.x = poi65.x; unitA65.y = poi65.y;
+    const entryInfo65 = {
+      heroId: heroA65.id,
+      heroClassId: heroA65.classId,
+      partyUnitId: unitA65.id,
+      dungeonPoiId: poi65.id,
+      dungeonId: poi65.dungeonId || 'dng_starfall',
+      profileId: poi65.profileId || 'starfall_vaults',
+      inProcess: true
+    };
+    const ent1_65 = host65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unitA65.id, poiId: poi65.id } });
+    const bind1_65 = ent1_65.ok ? bindCanonicalHeroToDungeonState(host65, dng65, entryInfo65) : { ok: false };
+    const entryHydrationOk65 = Boolean(
+      bind1_65.ok &&
+      dng65.hero.equipment.helm && dng65.hero.equipment.helm.uid === 'helm_star_crown_65' &&
+      dng65.hero.expeditionGear.some(function(g) { return g && g.uid === 'wep_spare_65'; }) &&
+      dng65.hero.expeditionPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 2; })
+    );
+
+    // 2. Inside Dungeon: unequip Helm + Boots, loot new ring, consume 1 Iron Key (2 -> 1)
+    const unHelm65 = unequipItem('helm', dng65);
+    const unBoots65 = unequipItem('boots', dng65);
+    const newLootRing65 = normalizeEquipmentItem({ uid: 'acc_loot_65', name: 'Vault Band', slot: 'accessory', rarity: 'uncommon', crit: 5, value: 60 });
+    dng65.hero.expeditionGear.push(newLootRing65);
+    const keyItem65 = dng65.hero.expeditionPack.find(function(p) { return p && p.id === 'iron_key'; });
+    if (keyItem65) { keyItem65.qty = 1; keyItem65.quantity = 1; }
+
+    // 3. Extract directly to Overworld WITHOUT visiting City (Astral Recall Scroll -> idle at POI, away from City!)
+    const ext1_65 = extractToGuild('Astral Recall Scroll', dng65);
+    const apply1_65 = applyDungeonOutcomeToStrategy(host65, ext1_65.returnEnvelope);
+    const helmInBagAfterExt65 = heroA65.bagGear.find(function(g) { return g && g.uid === 'helm_star_crown_65'; });
+    const helmDupCount65 =
+      (heroA65.equipment.helm && heroA65.equipment.helm.uid === 'helm_star_crown_65' ? 1 : 0) +
+      heroA65.bagGear.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length +
+      ((unitA65.cargo && Array.isArray(unitA65.cargo.gearItems)) ? unitA65.cargo.gearItems.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length : 0) +
+      ((city65.storage && Array.isArray(city65.storage.items)) ? city65.storage.items.filter(function(g) { return g && g.uid === 'helm_star_crown_65'; }).length : 0);
+    // Verify Overworld Character Sheet UI projects the unequipped helm in #wgSheetBagList
+    let sheetProjectsHelm65 = true;
+    if (typeof document !== 'undefined') {
+      host65.state._openHeroSheetId = heroA65.id;
+      renderWargameCharacterSheetModal(host65);
+      const sheetBagEl65 = document.getElementById('wgSheetBagList');
+      sheetProjectsHelm65 = Boolean(sheetBagEl65 && sheetBagEl65.innerHTML.indexOf('Starforged Crown') !== -1);
+      host65.state._openHeroSheetId = null;
+    }
+    const overworldNoCityOk65 = Boolean(
+      apply1_65.ok &&
+      unitA65.x === poi65.x && unitA65.y === poi65.y &&
+      heroA65.equipment.helm === null &&
+      heroA65.equipment.boots === null &&
+      helmInBagAfterExt65 &&
+      helmInBagAfterExt65.def === 9 &&
+      helmInBagAfterExt65.ward === 4 &&
+      helmInBagAfterExt65.temperRank === 2 &&
+      Array.isArray(helmInBagAfterExt65.sockets) && helmInBagAfterExt65.sockets[0] === 'sapphire' &&
+      Array.isArray(helmInBagAfterExt65.affixes) && helmInBagAfterExt65.affixes.length === 1 &&
+      helmDupCount65 === 1 &&
+      heroA65.bagGear.some(function(g) { return g && g.uid === 'wep_spare_65'; }) &&
+      heroA65.bagGear.some(function(g) { return g && g.uid === 'acc_loot_65'; }) &&
+      heroA65.carriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; }) &&
+      sheetProjectsHelm65
+    );
+
+    // 4. Save & Reload while away from City, then Re-enter Dungeon WITHOUT City visit & Re-equip exact Helm
+    host65.save();
+    const reload65 = createWargameSimHost();
+    const dngRel65 = createDefaultGameState();
+    reload65.attachDungeonState(dngRel65);
+    const loaded65 = reload65.load();
+    const relHeroA65 = reload65.state.world.heroes.find(function(h) { return h.id === heroA65.id; });
+    const relUnitA65 = reload65.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === heroA65.id; });
+    const ent2_65 = reload65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnitA65.id, poiId: poi65.id } });
+    const bind2_65 = ent2_65.ok ? bindCanonicalHeroToDungeonState(reload65, dngRel65, entryInfo65) : { ok: false };
+    const helmBeforeReequip65 = dngRel65.hero.expeditionGear.find(function(g) { return g && g.uid === 'helm_star_crown_65'; });
+    const keyHydratedOnReentry65 = dngRel65.hero.expeditionPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; });
+    const reEquipRes65 = equipItem('helm_star_crown_65', dngRel65);
+    const ext2_65 = extractToGuild('Astral Recall Scroll', dngRel65);
+    const apply2_65 = applyDungeonOutcomeToStrategy(reload65, ext2_65.returnEnvelope);
+    const reentryReequipOk65 = Boolean(
+      loaded65 && bind2_65.ok &&
+      helmBeforeReequip65 && helmBeforeReequip65.temperRank === 2 && helmBeforeReequip65.sockets[0] === 'sapphire' &&
+      keyHydratedOnReentry65 &&
+      reEquipRes65.ok &&
+      apply2_65.ok &&
+      relHeroA65.equipment.helm && relHeroA65.equipment.helm.uid === 'helm_star_crown_65' &&
+      !relHeroA65.bagGear.some(function(g) { return g && g.uid === 'helm_star_crown_65'; }) &&
+      relHeroA65.carriedPack.some(function(p) { return p && p.id === 'iron_key' && p.qty === 1; })
+    );
+
+    // 5. Defeat separation: surface-owned unequipped helm survives defeat, newly looted dungeon gear is forfeited
+    relUnitA65.status = 'idle'; relUnitA65.x = poi65.x; relUnitA65.y = poi65.y;
+    const ent3_65 = reload65.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnitA65.id, poiId: poi65.id } });
+    bindCanonicalHeroToDungeonState(reload65, dngRel65, entryInfo65);
+    unequipItem('helm', dngRel65);
+    dngRel65.hero.expeditionGear.push(normalizeEquipmentItem({ uid: 'loot_lost_on_defeat_65', name: 'Cursed Dagger', slot: 'weapon', rarity: 'common', atk: 6, value: 30 }));
+    const def3_65 = handleHeroDefeat('Abyssal Shade', dngRel65);
+    const apply3_65 = applyDungeonOutcomeToStrategy(reload65, def3_65.returnEnvelope);
+    const defeatSplitOk65 = Boolean(
+      ent3_65.ok && apply3_65.ok &&
+      relHeroA65.equipment.helm === null &&
+      relHeroA65.bagGear.some(function(g) { return g && g.uid === 'helm_star_crown_65'; }) &&
+      !relHeroA65.bagGear.some(function(g) { return g && g.uid === 'loot_lost_on_defeat_65'; })
+    );
+
+    // 6. Capacity-full atomic rejection (both Strategy & Dungeon) + Hero B completely unaffected
+    relHeroA65.bagCapacity = relHeroA65.bagGear.length;
+    const fullRejectStrat65 = reload65.dispatch({ type: COMMAND_TYPES.UNEQUIP_HERO_ITEM, payload: { heroId: relHeroA65.id, slot: 'armor' } });
+    const relHeroB65 = reload65.state.world.heroes.find(function(h) { return h.id === heroB65.id; });
+    const capAndIsolationOk65 = Boolean(
+      !fullRejectStrat65.ok &&
+      relHeroA65.equipment.armor !== null &&
+      relHeroB65 && relHeroB65.equipment.helm && relHeroB65.equipment.helm.uid === 'helm_heroB_65' &&
+      relHeroB65.bagGear.length === 0
+    );
+
+    t65Checks = {
+      entryHydrationOk: entryHydrationOk65,
+      unequipOk: Boolean(unHelm65.ok && unBoots65.ok),
+      overworldNoCityOk: overworldNoCityOk65,
+      reentryReequipOk: reentryReequipOk65,
+      defeatSplitOk: defeatSplitOk65,
+      capAndIsolationOk: capAndIsolationOk65
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw65 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw65);
+    }
+  }
+  const failed65 = Object.keys(t65Checks).filter(function(k) { return !t65Checks[k]; });
+  const t65Pass = failed65.length === 0 && Object.keys(t65Checks).length > 0;
+  results.push({
+    name: '65. AR-02.1: Persistent Hero Inventory Integrity (No-City Helm Unequip/Re-entry, Stacks, Defeat Split & Capacity Guard)',
+    pass: t65Pass,
+    detail: t65Pass
+      ? 'No-city helm unequip/extract/save/re-entry/re-equip, zero duplicates, stack consumption, surface-vs-loot defeat split, inventory-full atomic guard & Hero B isolation verified'
+      : 'Failed checks: ' + failed65.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 66: AR-02.2 — Persistent Loot Security (Multi-Dungeon Unsecured
+  //          Persistence, Equipped Forfeiture, Remote Vault Containment,
+  //          Authorized City Banking, Stack Separation & Save/Load)
+  // =========================================================================
+  const prevSavedRaw66 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t66Checks = {};
+  try {
+    const host66 = createWargameSimHost();
+    const dng66 = createDefaultGameState();
+    host66.attachDungeonState(dng66);
+    host66.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Bastion', worldName: 'Security Realm', seedCode: 'STAR-6601' } });
+    host66.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Ironhold' } });
+    const city66 = getPrimaryCity(host66.state);
+    city66.stockpile.gold = 9999; city66.stockpile.wood = 9999; city66.stockpile.stone = 9999;
+    city66.stockpile.food = 9999; city66.stockpile.water = 9999; city66.stockpile.ore = 9999;
+    city66.stockpile.ingots = 100;
+    city66.buildings.fighters_guild = 1;
+    city66.buildings.blacksmith = 1;
+
+    // 1. Starter gear & City Blacksmith crafted gear initialize as isSecured === true
+    host66.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Vanguard Sera' } });
+    host66.stepClock(140000);
+    const hero66 = host66.state.world.heroes[0];
+    const unit66 = host66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    const forgeRes66 = host66.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: 'helm' } });
+    const forgedHelm66 = (forgeRes66.ok && forgeRes66.data) ? forgeRes66.data.item : null;
+    const starterAndForgeOk66 = Boolean(
+      hero66 && unit66 &&
+      hero66.equipment.weapon && hero66.equipment.weapon.isSecured === true &&
+      hero66.equipment.helm && hero66.equipment.helm.isSecured === true &&
+      hero66.equipment.pickaxe && hero66.equipment.pickaxe.isSecured === true &&
+      hero66.bagGear.length > 0 && hero66.bagGear[0].isSecured === true &&
+      forgedHelm66 && forgedHelm66.isSecured === true
+    );
+    // Withdraw forged helm and equip it with a socketed gem to verify secured helm round-trip
+    host66.dispatch({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    forgedHelm66.maxSockets = 1;
+    forgedHelm66.sockets = ['sapphire'];
+    host66.dispatch({ type: COMMAND_TYPES.EQUIP_HERO_ITEM, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    // Clear any extra bag items so checks are razor-sharp
+    hero66.bagGear = [];
+
+    // Locate two dungeon POIs (or synthesize a second POI away from City if only one exists)
+    const pois66 = (host66.state.world.overworld.pois || []).filter(function(p) { return p && p.type === 'dungeon_entrance'; });
+    const poiA66 = pois66[0];
+    let poiB66 = pois66[1] || null;
+    if (!poiB66 && poiA66) {
+      poiB66 = {
+        id: 'poi_dng_second_66',
+        type: 'dungeon_entrance',
+        dungeonId: 'dng_second_66',
+        profileId: 'starfall_vaults',
+        name: 'Obsidian Crypts',
+        x: Math.max(1, (poiA66.x === city66.x ? poiA66.x + 2 : poiA66.x)),
+        y: Math.max(1, (poiA66.y === city66.y ? poiA66.y + 2 : poiA66.y)),
+        discovered: true
+      };
+      host66.state.world.overworld.pois.push(poiB66);
+    }
+    if (poiA66 && poiA66.x === city66.x && poiA66.y === city66.y) {
+      poiA66.x = Math.min((host66.state.world.overworld.width || 40) - 2, city66.x + 3);
+    }
+    if (poiB66 && poiB66.x === city66.x && poiB66.y === city66.y) {
+      poiB66.x = Math.min((host66.state.world.overworld.width || 40) - 2, city66.x + 4);
+    }
+    // Clear military target locks if any block poiA66 / poiB66
+    (host66.state.world.overworld.militaryTargets || []).forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+
+    // 2. Enter Dungeon #1 -> unequip secured helm, acquire 2 procedural unsecured items, EQUIP one unsecured blade!
+    unit66.x = poiA66.x; unit66.y = poiA66.y; unit66.status = 'idle';
+    const entryA66 = {
+      heroId: hero66.id, heroClassId: hero66.classId, partyUnitId: unit66.id,
+      dungeonPoiId: poiA66.id, dungeonId: poiA66.dungeonId || 'dng_a_66',
+      profileId: poiA66.profileId || 'starfall_vaults', inProcess: true
+    };
+    const ent1_66 = host66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(host66, dng66, entryA66);
+    unequipItem('helm', dng66);
+    const unsecBlade66 = generateProceduralEquipment(2, 'rare', 'weapon');
+    const unsecRing66 = generateProceduralEquipment(2, 'uncommon', 'accessory');
+    dng66.hero.expeditionGear.push(unsecBlade66, unsecRing66);
+    const eqBladeInDng66 = equipItem(unsecBlade66.uid, dng66);
+    // Mix secured & unsecured stackables to verify no laundering
+    dng66.hero.expeditionPack.push({ id: 'copper', name: 'Copper Ore', qty: 2, val: 10, isSecured: true });
+    addExpeditionTradeItem('copper', 'Copper Ore', 10, 4, 'Ore', dng66);
+    const stackMixOk66 = Boolean(
+      canItemsStack({ id: 'copper', isStackable: true, isSecured: true }, { id: 'copper', isStackable: true, isSecured: false }) === false &&
+      dng66.hero.expeditionPack.length === 2 &&
+      dng66.hero.expeditionPack[0].isSecured === true && dng66.hero.expeditionPack[1].isSecured === false
+    );
+
+    // 3. Extract WITHOUT City visit (Astral Recall Scroll -> idle at POI away from City)
+    const ext1_66 = extractToGuild('Astral Recall Scroll', dng66);
+    const apply1_66 = applyDungeonOutcomeToStrategy(host66, ext1_66.returnEnvelope);
+    const bagHelm1_66 = hero66.bagGear.find(function(g) { return g && g.uid === forgedHelm66.uid; });
+    const bagRing1_66 = hero66.bagGear.find(function(g) { return g && g.uid === unsecRing66.uid; });
+    let sheetUnsecBadgeOk66 = true;
+    if (typeof document !== 'undefined') {
+      host66.state._openHeroSheetId = hero66.id;
+      renderWargameCharacterSheetModal(host66);
+      const bagEl66 = document.getElementById('wgSheetBagList');
+      sheetUnsecBadgeOk66 = Boolean(bagEl66 && bagEl66.innerHTML.indexOf('Unsecured loot') !== -1);
+      host66.state._openHeroSheetId = null;
+    }
+    const extractNoCityOk66 = Boolean(
+      ent1_66.ok && eqBladeInDng66.ok && apply1_66.ok &&
+      !isHeroPresentAtCity(host66.state.world, city66, hero66) &&
+      hero66.equipment.weapon && hero66.equipment.weapon.uid === unsecBlade66.uid && hero66.equipment.weapon.isSecured === false &&
+      hero66.equipment.helm === null &&
+      bagHelm1_66 && bagHelm1_66.isSecured === true && bagHelm1_66.sockets[0] === 'sapphire' &&
+      bagRing1_66 && bagRing1_66.isSecured === false &&
+      sheetUnsecBadgeOk66
+    );
+
+    // 4. Unauthorized / remote banking attempts while away from City MUST fail and leave isSecured === false!
+    const remDepositUnsec66 = host66.dispatch({ type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: unsecRing66.uid } });
+    const remCargoBank66 = depositUnitCargoAtCity(unit66, city66, host66.state, host66.state.world.clock.simTimeMs, null);
+    // Remote dump must NOT deposit or secure the unsecured ring (only already-secured items may move; unsecured stays in bag)
+    const remDump66 = host66.dispatch({ type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY, payload: { heroId: hero66.id } });
+    // Now bag only has the unsecured ring -> second remote dump MUST reject cleanly
+    const remDumpOnlyUnsec66 = host66.dispatch({ type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY, payload: { heroId: hero66.id } });
+    // Withdraw the secured helm back to bagGear so it stays carried for the re-entry & defeat test
+    host66.dispatch({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, payload: { heroId: hero66.id, itemUid: forgedHelm66.uid } });
+    const ringAfterRem66 = hero66.bagGear.find(function(g) { return g && g.uid === unsecRing66.uid; });
+    const remoteBankingBlockedOk66 = Boolean(
+      !remDepositUnsec66.ok &&
+      remCargoBank66 === false &&
+      remDump66.ok && remDump66.data && remDump66.data.skippedUnsecuredCount === 1 &&
+      !remDumpOnlyUnsec66.ok &&
+      ringAfterRem66 && ringAfterRem66.isSecured === false &&
+      hero66.equipment.weapon && hero66.equipment.weapon.isSecured === false &&
+      !city66.storage.items.some(function(g) { return g && g.uid === unsecRing66.uid; })
+    );
+
+    // 5. Save & Reload while away from City -> secured & unsecured flags persist identically
+    host66.save();
+    const relHost66 = createWargameSimHost();
+    const relDng66 = createDefaultGameState();
+    relHost66.attachDungeonState(relDng66);
+    const relLoaded66 = relHost66.load();
+    const relHero66 = relHost66.state.world.heroes.find(function(h) { return h.id === hero66.id; });
+    const relUnit66 = relHost66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    const relCity66 = getPrimaryCity(relHost66.state);
+    normalizePersistentHeroInstance(relHero66);
+    const saveLoadPreBankOk66 = Boolean(
+      relLoaded66 && relHero66 && relUnit66 &&
+      relHero66.equipment.weapon && relHero66.equipment.weapon.uid === unsecBlade66.uid && relHero66.equipment.weapon.isSecured === false &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === unsecRing66.uid && g.isSecured === false; }) &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; })
+    );
+
+    // 6. Enter SECOND dungeon without City visit -> secured helm re-equippable (then unequipped again for defeat check),
+    //    equipped unsecured blade & carried unsecured ring remain isSecured === false, and DEFEAT forfeits BOTH ONCE!
+    relUnit66.x = poiB66.x; relUnit66.y = poiB66.y; relUnit66.status = 'idle';
+    const entryB66 = {
+      heroId: relHero66.id, heroClassId: relHero66.classId, partyUnitId: relUnit66.id,
+      dungeonPoiId: poiB66.id, dungeonId: poiB66.dungeonId || 'dng_second_66',
+      profileId: poiB66.profileId || 'starfall_vaults', inProcess: true
+    };
+    const ent2_66 = relHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnit66.id, poiId: poiB66.id } });
+    bindCanonicalHeroToDungeonState(relHost66, relDng66, entryB66);
+    const reEquipSecHelm66 = equipItem(forgedHelm66.uid, relDng66);
+    const reUnequipSecHelm66 = unequipItem('helm', relDng66);
+    const stillUnsecInDng2_66 = Boolean(
+      ent2_66.ok && reEquipSecHelm66.ok && reUnequipSecHelm66.ok &&
+      relDng66.hero.equipment.weapon && relDng66.hero.equipment.weapon.uid === unsecBlade66.uid && relDng66.hero.equipment.weapon.isSecured === false &&
+      relDng66.hero.expeditionGear.some(function(g) { return g && g.uid === unsecRing66.uid && g.isSecured === false; }) &&
+      relDng66.hero.expeditionGear.filter(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; }).length === 1
+    );
+    relDng66.guildResearch.vanguard = 1; // 20% recovery
+    const expectedSalvage66 = Math.round(((unsecBlade66.value || 20) + (unsecRing66.value || 20)) * 0.20);
+    const def2_66 = handleHeroDefeat('Abyssal Warden', relDng66);
+    const applyDef2_66 = applyDungeonOutcomeToStrategy(relHost66, def2_66.returnEnvelope);
+    const defeatForfeitOnceOk66 = Boolean(
+      applyDef2_66.ok &&
+      def2_66.lostGearCount === 2 &&
+      def2_66.salvagedGold === expectedSalvage66 &&
+      relHero66.equipment.weapon === null &&
+      relHero66.equipment.armor && relHero66.equipment.armor.isSecured === true &&
+      !relHero66.bagGear.some(function(g) { return g && (g.uid === unsecBlade66.uid || g.uid === unsecRing66.uid); }) &&
+      relHero66.bagGear.some(function(g) { return g && g.uid === forgedHelm66.uid && g.isSecured === true && g.sockets[0] === 'sapphire'; })
+    );
+
+    // 7. Legitimate City banking comparison: loot new unsecured blade, extract away, return physically to City ->
+    //    banking sets isSecured === true -> save/load -> re-enter dungeon -> defeat PRESERVES it!
+    relUnit66.x = poiA66.x; relUnit66.y = poiA66.y; relUnit66.status = 'idle';
+    relHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(relHost66, relDng66, entryA66);
+    const bankedBlade66 = generateProceduralEquipment(3, 'epic', 'weapon');
+    relDng66.hero.expeditionGear.push(bankedBlade66);
+    equipItem(bankedBlade66.uid, relDng66);
+    const ext3_66 = extractToGuild('Astral Recall Scroll', relDng66);
+    applyDungeonOutcomeToStrategy(relHost66, ext3_66.returnEnvelope);
+    const unsecBeforeCity66 = Boolean(relHero66.equipment.weapon && relHero66.equipment.weapon.uid === bankedBlade66.uid && relHero66.equipment.weapon.isSecured === false);
+
+    // Arrive physically at City and execute authorized city banking
+    relUnit66.x = relCity66.x; relUnit66.y = relCity66.y; relUnit66.status = 'idle';
+    const cityBanked66 = depositUnitCargoAtCity(relUnit66, relCity66, relHost66.state, relHost66.state.world.clock.simTimeMs, null);
+    const secAfterCity66 = Boolean(cityBanked66 && relHero66.equipment.weapon && relHero66.equipment.weapon.uid === bankedBlade66.uid && relHero66.equipment.weapon.isSecured === true);
+
+    // Save & reload after banking, then enter dungeon and suffer defeat -> banked blade SURVIVES!
+    relHost66.save();
+    const postHost66 = createWargameSimHost();
+    const postDng66 = createDefaultGameState();
+    postHost66.attachDungeonState(postDng66);
+    postHost66.load();
+    const postHero66 = postHost66.state.world.heroes.find(function(h) { return h.id === hero66.id; });
+    const postUnit66 = postHost66.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero66.id; });
+    postUnit66.x = poiA66.x; postUnit66.y = poiA66.y; postUnit66.status = 'idle';
+    postHost66.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: postUnit66.id, poiId: poiA66.id } });
+    bindCanonicalHeroToDungeonState(postHost66, postDng66, entryA66);
+    const def4_66 = handleHeroDefeat('Starfall Lich', postDng66);
+    const applyDef4_66 = applyDungeonOutcomeToStrategy(postHost66, def4_66.returnEnvelope);
+    const bankedSurvivesDefeatOk66 = Boolean(
+      unsecBeforeCity66 && secAfterCity66 &&
+      applyDef4_66.ok &&
+      def4_66.lostGearCount === 0 &&
+      postHero66.equipment.weapon && postHero66.equipment.weapon.uid === bankedBlade66.uid && postHero66.equipment.weapon.isSecured === true
+    );
+
+    t66Checks = {
+      starterAndForgeOk: starterAndForgeOk66,
+      stackMixOk: stackMixOk66,
+      extractNoCityOk: extractNoCityOk66,
+      remoteBankingBlockedOk: remoteBankingBlockedOk66,
+      saveLoadPreBankOk: saveLoadPreBankOk66,
+      stillUnsecInDng2Ok: stillUnsecInDng2_66,
+      defeatForfeitOnceOk: defeatForfeitOnceOk66,
+      bankedSurvivesDefeatOk: bankedSurvivesDefeatOk66
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw66 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw66);
+    }
+  }
+  const failed66 = Object.keys(t66Checks).filter(function(k) { return !t66Checks[k]; });
+  const t66Pass = failed66.length === 0 && Object.keys(t66Checks).length > 0;
+  results.push({
+    name: '66. AR-02.2: Persistent Loot Security (Multi-Dungeon Unsecured Persistence, Equipped Forfeiture, Remote Vault Block & City Banking)',
+    pass: t66Pass,
+    detail: t66Pass
+      ? 'Starter/forged secured, procedural unsecured across 2 dungeons & save/load, equipped+carried unsecured forfeited once, remote vault laundering blocked & legitimate City banking secures item'
+      : 'Failed checks: ' + failed66.join(', ')
   });
 
   return results;
@@ -50085,14 +51450,20 @@ function syncIntegratedDungeonInventoryModal() {
     const unequipBtn = (it && sl !== 'pickaxe')
       ? '<button onclick="window.WargameApp.handleDungeonUnequipItem(\'' + sl + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Unequip</button>'
       : '';
-    return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#8b949e] mr-2">' + sl + '</span><strong class="text-[#e6edf3]">' + (it ? it.name : '—') + '</strong><div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div>' + unequipBtn + '</div>';
+    const unsecBadge = (it && it.isSecured === false)
+      ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+      : '';
+    return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#8b949e] mr-2">' + sl + '</span><strong class="text-[#e6edf3]">' + (it ? it.name : '—') + '</strong>' + unsecBadge + '<div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div>' + unequipBtn + '</div>';
   }).join('');
 
   const bagGear = Array.isArray(h.expeditionGear) ? h.expeditionGear : [];
   const bagRows = bagGear.length > 0
     ? bagGear.map(function(it) {
         const statLine = formatDungeonItemStats(it);
-        return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#fbbf24] mr-1.5">[' + (it.slot || 'gear') + ']</span><strong class="text-[#e6edf3]">' + it.name + '</strong><div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div><div class="flex items-center gap-1.5"><button onclick="window.WargameApp.handleDungeonEquipItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] text-[10px] font-bold cursor-pointer">Equip</button><button onclick="window.WargameApp.handleDungeonDropItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Drop</button></div></div>';
+        const unsecBadge = (it && it.isSecured === false)
+          ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+          : '';
+        return '<div class="flex items-center justify-between gap-2 p-2 rounded bg-[#080b11] border border-[#283347]"><div><span class="uppercase text-[#fbbf24] mr-1.5">[' + (it.slot || 'gear') + ']</span><strong class="text-[#e6edf3]">' + it.name + '</strong>' + unsecBadge + '<div class="text-[10px] text-[#94a3b8]">' + statLine + '</div></div><div class="flex items-center gap-1.5"><button onclick="window.WargameApp.handleDungeonEquipItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] text-[10px] font-bold cursor-pointer">Equip</button><button onclick="window.WargameApp.handleDungeonDropItem(\'' + it.uid + '\')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#f87171]/40 text-[#f87171] text-[10px] cursor-pointer">Drop</button></div></div>';
       }).join('')
     : '<div class="text-[#64748b]">No unequipped gear in Expedition Bag.</div>';
 

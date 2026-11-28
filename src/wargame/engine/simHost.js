@@ -36,8 +36,8 @@ export function createWargameSimHost(initialState = null) {
     return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream);
   }
 
-  function stepClock(deltaRealMs) {
-    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream);
+  function stepClock(deltaRealMs, opts) {
+    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts);
   }
 
   function save() {
@@ -50,16 +50,20 @@ export function createWargameSimHost(initialState = null) {
     for (let i = 0; i < worldObj.overworld.units.length; i++) {
       const u = worldObj.overworld.units[i];
       if (!u || !u.alive || u.status !== 'in_dungeon') continue;
-      if (u.dungeonPoiId) {
-        const poi = pois.find(function(p) { return p && p.id === u.dungeonPoiId; });
+      const poiId = u.activeDungeonPoiId || u.dungeonPoiId || null;
+      if (poiId) {
+        const poi = pois.find(function(p) { return p && p.id === poiId; });
         if (poi && typeof poi.x === 'number' && typeof poi.y === 'number') {
           u.x = poi.x;
           u.y = poi.y;
         }
       }
       u.status = 'idle';
+      u.marchPlan = null;
       u.movePlan = null;
       u.activeJobId = null;
+      u.activeDungeonPoiId = null;
+      u.activeDungeonId = null;
       u.dungeonPoiId = null;
     }
   }

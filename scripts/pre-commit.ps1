@@ -6,22 +6,31 @@ $rootDir = [System.IO.Path]::GetFullPath("$PSScriptRoot\..")
 
 Write-Host "=== Aethelgard Pre-Commit Verification Gate ===" -ForegroundColor Cyan
 
-# 1. Run full verification suite (Module Graph, DOM IDs, API Exports, ES2017 Gates, 20/20 Self-Tests, UI Smoke)
+# 1. Run BOTH full verification suites (Roguelike + Wargame: Module Graph, DOM IDs, API Exports, ES2017 Gates, Self-Tests, UI Smoke)
 $testScript = Join-Path $rootDir "scripts\test.ps1"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testScript
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "`n[PRE-COMMIT BLOCKED] Verification failed. Fix the issues above before committing." -ForegroundColor Red
+    Write-Host "`n[PRE-COMMIT BLOCKED] Roguelike verification failed. Fix the issues above before committing." -ForegroundColor Red
     exit 1
 }
 
-# 2. Ensure dist/bundle.js is up-to-date and staged if src/ or index.html was modified
+$wgTestScript = Join-Path $rootDir "scripts\test-wargame.ps1"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wgTestScript
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "`n[PRE-COMMIT BLOCKED] Wargame verification failed. Fix the issues above before committing." -ForegroundColor Red
+    exit 1
+}
+
+# 2. Ensure dist/bundle.js and dist/wargame-bundle.js are up-to-date and staged if src/ or HTML shells were modified
 $stagedFiles = git diff --cached --name-only
-$srcStaged = $stagedFiles | Where-Object { $_ -like "src/*" -or $_ -eq "index.html" }
+$srcStaged = $stagedFiles | Where-Object { $_ -like "src/*" -or $_ -eq "index.html" -or $_ -eq "wargame.html" }
 if ($srcStaged) {
-    $bundleStatus = git status --porcelain "dist/bundle.js"
-    if ($bundleStatus -match " M ") {
-        Write-Host "Auto-staging freshly compiled dist/bundle.js..." -ForegroundColor Yellow
-        git add (Join-Path $rootDir "dist\bundle.js")
+    foreach ($bundleRel in @("dist/bundle.js", "dist/wargame-bundle.js")) {
+        $bundleStatus = git status --porcelain $bundleRel
+        if ($bundleStatus -match " M ") {
+            Write-Host "Auto-staging freshly compiled $bundleRel..." -ForegroundColor Yellow
+            git add (Join-Path $rootDir ($bundleRel -replace '/', '\'))
+        }
     }
 }
 

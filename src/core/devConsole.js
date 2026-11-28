@@ -498,15 +498,17 @@ export function createDevConsoleController(options) {
     }, 'Resource');
   }
 
-  function grantShopItem(shopItemId) {
+  function grantShopItem(shopItemId, options) {
     const id = String(shopItemId || '');
     if (!id) return recordFeedback({ ok: false, text: 'Select an item to grant.' }, 'Grant Item');
     const tpl = SHOP_ITEMS.find(function(it) { return it.id === id; });
     if (!tpl) {
       return recordFeedback({ ok: false, text: 'Unknown item "' + id + '".' }, 'Grant Item');
     }
+    const isSecuredFlag = (options && typeof options.isSecured === 'boolean') ? options.isSecured : true;
     if (getContext() === 'dungeon') {
-      return recordFeedback(commands.grant.run([id]), 'Grant Item');
+      const cmdArgs = isSecuredFlag ? [id] : [id, 'unsecured'];
+      return recordFeedback(commands.grant.run(cmdArgs), 'Grant Item');
     }
     // Strategy context: grant gear directly into selected hero's bag so testing works in Overworld/City too
     const hero = resolveStrategyHero(getSimHost(), null);
@@ -522,7 +524,8 @@ export function createDevConsoleController(options) {
       uid: nextItemUid('dev_grant'),
       affixes: [],
       sockets: [],
-      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1
+      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
+      isSecured: isSecuredFlag
     }));
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
     hero.bagGear.push(item);
@@ -530,7 +533,7 @@ export function createDevConsoleController(options) {
     return recordFeedback({
       ok: true,
       item: item,
-      text: 'Granted "' + item.name + '" [' + item.uid + '] into ' + hero.name + '\'s pack.'
+      text: 'Granted "' + item.name + '" [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
     }, 'Grant Item');
   }
 
@@ -754,7 +757,7 @@ export function createDevConsoleController(options) {
           const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
           for (let i = 0; i < eqKeys.length; i++) {
             const k = eqKeys[i];
-            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(JSON.parse(JSON.stringify(sCls.starterGear[k]))) : null;
+            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[k])), { isSecured: true })) : null;
           }
           const newHero = {
             id: heroId,
@@ -1069,18 +1072,21 @@ export function createDevConsoleController(options) {
     },
     grant: {
       category: 'Items & Resources',
-      usage: 'grant <shopItemId>',
-      params: [{ name: 'shopItemId', required: true, desc: 'Item ID from SHOP_ITEMS (or use Items tab dropdown).' }],
-      examples: ['grant buy_wep_1', 'grant buy_heal', 'grant buy_recall'],
+      usage: 'grant <shopItemId> [unsecured|secured]',
+      params: [
+        { name: 'shopItemId', required: true, desc: 'Item ID from SHOP_ITEMS (or use Items tab dropdown).' },
+        { name: 'security', required: false, desc: 'Optional: "unsecured" to create unsecured test loot (defaults to secured).' }
+      ],
+      examples: ['grant buy_wep_1', 'grant buy_wep_1 unsecured', 'grant buy_heal', 'grant buy_recall'],
       aliases: [],
       contexts: ['dungeon'],
-      desc: 'Grant a canonical item from SHOP_ITEMS (e.g. buy_wep_1, buy_heal, buy_recall).',
+      desc: 'Grant a canonical item from SHOP_ITEMS (defaults to secured; pass "unsecured" for unsecured loot testing).',
       run: function(args) {
         const dng = getDungeonState();
         if (!dng || !dng.hero) return { ok: false, text: 'No active dungeon hero.' };
         const id = args[0];
         if (!id) {
-          return { ok: false, text: 'Usage: grant <shopItemId>. Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
+          return { ok: false, text: 'Usage: grant <shopItemId> [unsecured]. Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
         }
         const tpl = SHOP_ITEMS.find(function(it) { return it.id === id; });
         if (!tpl) {
@@ -1093,19 +1099,22 @@ export function createDevConsoleController(options) {
           notifyMutated();
           return { ok: true, text: 'Granted consumable: ' + tpl.name + '.' };
         }
-        const item = Object.assign({}, tpl, {
+        const secArg = args[1] ? String(args[1]).toLowerCase() : '';
+        const isSecuredFlag = secArg !== 'unsecured' && secArg !== 'false';
+        const item = normalizeEquipmentItem(Object.assign({}, tpl, {
           uid: nextItemUid('dev_grant'),
           affixes: [],
           sockets: [],
-          maxSockets: 1
-        });
+          maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
+          isSecured: isSecuredFlag
+        }));
         if (item.slot === 'pickaxe') {
           item.curDur = item.maxDur || 50;
         }
         if (!Array.isArray(dng.hero.expeditionGear)) dng.hero.expeditionGear = [];
         dng.hero.expeditionGear.push(item);
         notifyMutated();
-        return { ok: true, text: 'Granted gear: ' + item.name + ' [' + item.uid + '] into expedition pack.' };
+        return { ok: true, item: item, text: 'Granted gear: ' + item.name + ' [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into expedition pack.' };
       }
     },
     equip: {

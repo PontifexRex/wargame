@@ -23,7 +23,7 @@ import { isClassDungeonEligible, isHeroDungeonEligible } from '../data/classes.j
 import { computeAutoLevelGrowthDelta } from '../core/heroStats.js';
 import { GEM_IDS, GEM_CATALOG, SHRINE_CATALOG, TRAP_CATALOG } from '../data/gems.js';
 import { buildProceduralBountySet } from '../data/bounties.js';
-import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade } from '../data/items.js';
+import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade, isItemSecured } from '../data/items.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
 import { buildCharteredDungeonInstance, createDungeonInstance, CURATED_DUNGEON_PROFILES } from '../data/dungeons.js';
 import { hashSeedString, randomSeedCode } from './rng.js';
@@ -171,9 +171,9 @@ export function applyStatusEffect(target, id, duration, opts) {
 
 export function addExpeditionTradeItem(id, name, val, qty = 1, type = 'Ore', state = gameState) {
   const pack = state.hero.expeditionPack;
-  const existing = pack.find(i => i.id === id);
-  if (existing) existing.qty += qty;
-  else pack.push({ id, name, val, qty, type });
+  const existing = pack.find(function(i) { return i && i.id === id && i.isSecured !== true; });
+  if (existing) { existing.qty += qty; if (typeof existing.quantity === 'number') existing.quantity += qty; existing.isSecured = false; }
+  else pack.push({ id, name, val, qty, type, isSecured: false });
 }
 
 export function gainExperience(amount, state = gameState) {
@@ -907,6 +907,13 @@ function recordDungeonDepthInCodex(state) {
   }
 }
 
+function isPersistentCarriedPackItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.preserveOnExtract === true || item.isKey === true || item.itemType === 'key') return true;
+  if (item.id && String(item.id).toLowerCase().indexOf('key') !== -1) return true;
+  return false;
+}
+
 export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameState) {
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
   const h = state.hero;
@@ -924,7 +931,10 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
   let goldEarned = 0;
   let oresBanked = 0;
   let gemsBanked = 0;
-  const gearBanked = h.expeditionGear.length;
+  const allBagGearSnapshot = (h.expeditionGear || []).map(function(gear) { return normalizeEquipmentSockets(JSON.parse(JSON.stringify(gear))); });
+  const unsecuredGearSnapshot = allBagGearSnapshot.filter(function(gear) { return !isItemSecured(gear); });
+  const gearBanked = isUnifiedInProcess ? unsecuredGearSnapshot.length : allBagGearSnapshot.length;
+  const carriedPackSnapshot = [];
 
   for (const item of h.expeditionPack) {
     if (MINERAL_IDS.includes(item.id)) {
@@ -934,16 +944,24 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
       if (!isUnifiedInProcess) state.guildVault.gems[item.id] = (state.guildVault.gems[item.id] || 0) + item.qty;
       gemsBanked += item.qty;
     } else {
-      goldEarned += Math.round(item.val * item.qty * mult);
+      if (isUnifiedInProcess && isPersistentCarriedPackItem(item)) { carriedPackSnapshot.push(JSON.parse(JSON.stringify(item))); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
     }
   }
 
-  const extractedGearSnapshot = h.expeditionGear.map(gear => normalizeEquipmentSockets(gear));
+  const extractedGearSnapshot = unsecuredGearSnapshot;
   for (const gear of h.expeditionGear) {
-    if (!isUnifiedInProcess) state.guildVault.armory.push(normalizeEquipmentSockets(gear));
+    if (!isUnifiedInProcess) { const bankedG = normalizeEquipmentSockets(gear); if (bankedG) bankedG.isSecured = true; state.guildVault.armory.push(bankedG); }
   }
 
-  if (!isUnifiedInProcess) state.guildVault.gold += goldEarned;
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += goldEarned;
+    if (h.equipment && typeof h.equipment === 'object') {
+      const sEqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let sei = 0; sei < sEqKeys.length; sei++) {
+        if (h.equipment[sEqKeys[sei]] && h.equipment[sEqKeys[sei]].isSecured === false) h.equipment[sEqKeys[sei]].isSecured = true;
+      }
+    }
+  }
   const claimedBounties = isUnifiedInProcess ? [] : payoutCompletedBounties(state);
 
   h.expeditionPack = [];
@@ -1011,7 +1029,15 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
         salvagedGold: 0
       },
       extractedGear: extractedGearSnapshot,
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? allBagGearSnapshot : null,
+      heroCarriedPack: isUnifiedInProcess ? carriedPackSnapshot : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -1053,16 +1079,55 @@ export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameSt
   codex.totalDefeats = (codex.totalDefeats || 0) + 1;
   recordDungeonDepthInCodex(state);
 
+  // AR-02.2: Security-based defeat handling applies to BOTH carried and equipped gear.
+  // Unsecured items (isSecured === false) are forfeited & tallied ONCE for Vanguard salvage;
+  // secured items (including unequipped secured helmets) survive defeat untouched.
+  const retainedSecuredGear = [];
+  const lostDungeonGear = [];
+  (h.expeditionGear || []).forEach(function(g) {
+    if (g && isItemSecured(g)) {
+      retainedSecuredGear.push(normalizeEquipmentSockets(JSON.parse(JSON.stringify(g))));
+    } else if (g) {
+      lostDungeonGear.push(g);
+    }
+  });
+  if (h.equipment && typeof h.equipment === 'object') {
+    const defeatEqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let ei = 0; ei < defeatEqSlots.length; ei++) {
+      const sl = defeatEqSlots[ei];
+      const eqIt = h.equipment[sl];
+      if (eqIt && !isItemSecured(eqIt)) {
+        lostDungeonGear.push(eqIt);
+        h.equipment[sl] = null;
+      }
+    }
+  }
+  const retainedCarriedPack = [];
+  const lostPackItems = [];
+  (h.expeditionPack || []).forEach(function(i) {
+    if (i && i.isSecured === true) {
+      retainedCarriedPack.push(JSON.parse(JSON.stringify(i)));
+    } else if (i) {
+      lostPackItems.push(i);
+    }
+  });
   let packValue = 0;
-  h.expeditionPack.forEach(i => { packValue += i.val * i.qty; });
-  h.expeditionGear.forEach(g => { packValue += (g.value || 20); });
+  lostPackItems.forEach(function(i) { packValue += (i.val || 0) * (i.qty || i.quantity || 1); });
+  lostDungeonGear.forEach(function(g) { packValue += (g.value || 20); });
+  // (packValue tallied above separating surface-owned gear from unbanked dungeon loot)
+  // (lostDungeonGear tallied above)
 
   const salvagedGold = Math.round(packValue * recoveryPct);
-  const lostGearCount = h.expeditionGear.length;
-  const lostOreCount = h.expeditionPack.reduce((s, i) => s + i.qty, 0);
+  const lostGearCount = lostDungeonGear.length;
+  const lostOreCount = lostPackItems.reduce(function(s, i) { return s + (i.qty || i.quantity || 1); }, 0);
 
-  if (!isUnifiedInProcess) state.guildVault.gold += salvagedGold;
-  h.expeditionPack = [];
+  if (!isUnifiedInProcess) {
+    state.guildVault.gold += salvagedGold;
+    if (retainedSecuredGear.length > 0 && state.guildVault && Array.isArray(state.guildVault.armory)) {
+      retainedSecuredGear.forEach(function(sg) { state.guildVault.armory.push(sg); });
+    }
+  }
+  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack;
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -1125,7 +1190,15 @@ export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameSt
         salvagedGold: salvagedGold
       },
       extractedGear: [],
-      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null
+      heroBagGear: isUnifiedInProcess ? retainedSecuredGear : null,
+      heroCarriedPack: isUnifiedInProcess ? retainedCarriedPack : null,
+      heroEquipment: h.equipment ? JSON.parse(JSON.stringify(h.equipment)) : null,
+      heroAbilityGrants: h.abilityGrants ? JSON.parse(JSON.stringify(h.abilityGrants)) : null,
+      heroQuickSlots: h.quickSlots ? JSON.parse(JSON.stringify(h.quickSlots)) : null,
+      heroQuickSlotsCustomized: Boolean(h._quickSlotsCustomized),
+      heroQuickSlotsInitialized: h._quickSlotsInitialized ? Object.assign({}, h._quickSlotsInitialized) : null,
+      heroAbilityCooldowns: h.abilityCooldowns ? Object.assign({}, h.abilityCooldowns) : {},
+      heroAbilityCooldownUntilSimMs: h.abilityCooldownUntilSimMs ? Object.assign({}, h.abilityCooldownUntilSimMs) : {}
     };
     if (state.wargameSession.inProcess) {
       returnEnvelope = returnData;
@@ -1235,8 +1308,8 @@ export function applyWargameEntryHandoff(handoff, state = gameState) {
       const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
       for (let i = 0; i < eqSlots.length; i++) {
         const sl = eqSlots[i];
-        if (handoff.hero.equipment[sl]) {
-          state.hero.equipment[sl] = normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl]));
+        if (Object.prototype.hasOwnProperty.call(handoff.hero.equipment, sl)) {
+          state.hero.equipment[sl] = handoff.hero.equipment[sl] ? normalizeEquipmentSockets(Object.assign({}, handoff.hero.equipment[sl])) : null;
         }
       }
       recomputeHeroDerivedStats(true, state);
@@ -1293,7 +1366,8 @@ export function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: 0,
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
   } else if (shopItem.type === 'gear') {
     const boughtGear = {
@@ -1309,7 +1383,8 @@ export function buyShopItem(itemId, state = gameState) {
       value: Math.round(shopItem.cost * 0.6),
       affixes: [],
       maxSockets: rollSocketCountForRarity(shopItem.rarity, shopItem.slot),
-      sockets: []
+      sockets: [],
+      isSecured: true
     };
     state.guildVault.armory.push(boughtGear);
   }
@@ -1690,11 +1765,22 @@ export function unequipItem(slot, state = gameState) {
     return { ok: false, reason: 'slot_empty' };
   }
 
+  if (!state.inGuild) {
+    if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
+    if (typeof state.hero.bagCapacity === 'number' && state.hero.bagCapacity > 0 && state.hero.expeditionGear.length >= state.hero.bagCapacity) {
+      if (state === gameState) {
+        actionCallbacks.log('Inventory is full; cannot unequip ' + item.name + '.', 'bad');
+      }
+      return { ok: false, reason: 'inventory_full' };
+    }
+  }
   state.hero.equipment[slot] = null;
 
   if (!state.inGuild) {
     if (!state.hero.expeditionGear) state.hero.expeditionGear = [];
-    state.hero.expeditionGear.push(item);
+    if (!item.uid || !state.hero.expeditionGear.some(function(g) { return g && g.uid === item.uid; })) {
+      state.hero.expeditionGear.push(item);
+    }
   } else {
     if (!state.guildVault) state.guildVault = {};
     if (!state.guildVault.armory) state.guildVault.armory = [];

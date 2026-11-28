@@ -23,7 +23,7 @@ import { generateOverworldMap, isOverworldTilePassable, createDefaultMilitaryTar
 import { isInOverworldBounds, areHexesAdjacent } from './hexSpatial.js';
 import { createInitialTasksState } from './taskEngine.js';
 import { CITY_PLOT_SLOTS, CITY_BUILDINGS_CATALOG, normalizeBuildingId } from '../data/buildings.js';
-import { normalizeEquipmentItem } from '../../data/items.js';
+import { normalizeEquipmentItem, isItemSecured } from '../../data/items.js';
 import { CLASSES, isClassDungeonEligible, normalizeHeroClassId } from '../../data/classes.js';
 import { computeHeroDerivedStats, normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
@@ -418,9 +418,28 @@ export function normalizePersistentHeroInstance(hero) {
     }
   }
   if (Array.isArray(hero.bagGear)) {
-    for (let bi = 0; bi < hero.bagGear.length; bi++) {
-      if (hero.bagGear[bi]) normalizeEquipmentItem(hero.bagGear[bi]);
+    const wornUids = {};
+    if (hero.equipment && typeof hero.equipment === 'object') {
+      const eqK = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let ei = 0; ei < eqK.length; ei++) {
+        const wIt = hero.equipment[eqK[ei]];
+        if (wIt && wIt.uid) wornUids[wIt.uid] = true;
+      }
     }
+    const seenBagUids = {};
+    const dedupBag = [];
+    for (let bi = 0; bi < hero.bagGear.length; bi++) {
+      const g = hero.bagGear[bi];
+      if (!g) continue;
+      normalizeEquipmentItem(g);
+      if (g.uid && (wornUids[g.uid] || seenBagUids[g.uid])) continue;
+      if (g.uid) seenBagUids[g.uid] = true;
+      dedupBag.push(g);
+    }
+    hero.bagGear = dedupBag;
+  }
+  if (!Array.isArray(hero.carriedPack)) {
+    hero.carriedPack = [];
   }
 
   if (typeof hero.statPoints !== 'number' || !isFinite(hero.statPoints) || hero.statPoints < 0) {
@@ -503,6 +522,24 @@ export function reconcileLoadedWorldIntegrity(parsed) {
   for (let i = 0; i < w.heroes.length; i++) {
     if (w.heroes[i]) {
       normalizePersistentHeroInstance(w.heroes[i]);
+      // AR-02.2: Conservative legacy save backfill only when isSecured is missing (never overwrites explicit booleans)
+      if (w.heroes[i].equipment && typeof w.heroes[i].equipment === 'object') {
+        const legEqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < legEqKeys.length; ei++) {
+          const it = w.heroes[i].equipment[legEqKeys[ei]];
+          if (it && typeof it.isSecured !== 'boolean') {
+            it.isSecured = isItemSecured(it);
+          }
+        }
+      }
+      if (Array.isArray(w.heroes[i].bagGear)) {
+        for (let bi = 0; bi < w.heroes[i].bagGear.length; bi++) {
+          const bg = w.heroes[i].bagGear[bi];
+          if (bg && typeof bg.isSecured !== 'boolean') {
+            bg.isSecured = isItemSecured(bg);
+          }
+        }
+      }
       if (w.heroes[i].id) {
         heroIdSet[w.heroes[i].id] = true;
         const mH = String(w.heroes[i].id).match(/^hero_(\d+)_/);
@@ -766,34 +803,57 @@ export function reconcileLoadedWorldIntegrity(parsed) {
       canonicalBuildings.meeting_hall = Math.max(1, c.level || 1);
     }
     c.buildings = canonicalBuildings;
+
+    // AR-02.2: Legacy items already banked in City Vault Storage default to isSecured = true when missing
+    if (c.storage && Array.isArray(c.storage.items)) {
+      for (let si = 0; si < c.storage.items.length; si++) {
+        const stIt = c.storage.items[si];
+        if (stIt && typeof stIt === 'object' && typeof stIt.isSecured !== 'boolean') {
+          stIt.isSecured = true;
+        }
+      }
+    }
   }
 
-  // 6. Reconcile orphaned active city build/recruitment queue items
+  // 6. Reconcile orphaned active city build/demolish/move/recruitment queue items
   for (let ci = 0; ci < cityIds.length; ci++) {
     const c = w.cities[cityIds[ci]];
     if (!c) continue;
     if (Array.isArray(c.buildQueue)) {
       for (let bi = 0; bi < c.buildQueue.length; bi++) {
         const bq = c.buildQueue[bi];
-        if (bq && bq.status === 'building' && (!bq.jobId || !jobMap[bq.jobId])) {
-          const recJobId = bq.jobId || ('job_recover_build_' + c.id + '_' + bi);
-          const dueMs = Math.max(simTimeMs + 250, bq.dueSimTimeMs || (simTimeMs + 5000));
+        const isActiveBuildOrder = Boolean(bq && (bq.status === 'building' || bq.status === 'demolishing' || bq.status === 'moving'));
+        if (isActiveBuildOrder && (!bq.jobId || !jobMap[bq.jobId])) {
+          const bqType = bq.type || bq.actionType || (bq.status === 'demolishing' ? 'demolish' : (bq.status === 'moving' ? 'move' : 'build'));
+          const isMove = bqType === 'move';
+          const isDemolish = bqType === 'demolish' || bqType === 'cleanup';
+          const recJobId = bq.jobId || ('job_recover_' + (isMove ? 'move_' : (isDemolish ? 'demolish_' : 'build_')) + c.id + '_' + bi);
+          const dueMs = Math.max(simTimeMs + 250, bq.dueSimTimeMs || (simTimeMs + (bq.durationMs || 5000)));
+          const recPayload = isMove ? {
+            cityId: c.id,
+            queueItemId: bq.queueItemId,
+            fromPlotIndex: typeof bq.fromPlotIndex === 'number' ? bq.fromPlotIndex : bq.sourcePlotIndex,
+            toPlotIndex: typeof bq.toPlotIndex === 'number' ? bq.toPlotIndex : bq.targetPlotIndex,
+            buildingId: bq.buildingId,
+            level: bq.level || bq.targetLevel || 1
+          } : {
+            cityId: c.id,
+            queueItemId: bq.queueItemId,
+            plotIndex: bq.plotIndex,
+            buildingId: bq.buildingId,
+            targetLevel: bq.targetLevel,
+            actionType: bqType,
+            previousLevel: bq.previousLevel || 0,
+            salvage: bq.salvage || null
+          };
           const recJob = {
             jobId: recJobId,
-            jobType: bq.actionType === 'demolish' ? 'BUILDING_DEMOLISH_COMPLETE' : (bq.actionType === 'move' ? 'BUILDING_MOVE_COMPLETE' : 'BUILDING_COMPLETE'),
+            jobType: isMove ? 'CITY_BUILDING_MOVE_COMPLETE' : (isDemolish ? 'CITY_BUILDING_DEMOLISH_COMPLETE' : 'CITY_BUILDING_COMPLETE'),
             ownerId: c.id,
             startSimTimeMs: bq.startSimTimeMs || simTimeMs,
             dueSimTimeMs: dueMs,
             durationMs: Math.max(1, dueMs - (bq.startSimTimeMs || simTimeMs)),
-            payload: {
-              cityId: c.id,
-              plotIndex: bq.plotIndex,
-              sourcePlotIndex: bq.sourcePlotIndex,
-              targetPlotIndex: bq.targetPlotIndex,
-              buildingId: bq.buildingId,
-              targetLevel: bq.targetLevel,
-              queueItemId: bq.queueItemId
-            }
+            payload: recPayload
           };
           bq.jobId = recJobId;
           bq.dueSimTimeMs = dueMs;

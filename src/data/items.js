@@ -281,8 +281,24 @@ export const ELITE_AFFIXES = [
   { id: 'volatile',   name: 'Volatile',      color: '#ef4444', desc: 'Detonates upon defeat for 150% ATK damage in 1-tile radius' }
 ];
 
+// Authoritative item-instance security evaluation (AR-02.2).
+// Explicit boolean isSecured is always honored directly.
+// Conservative legacy fallback ONLY when isSecured is absent (pre-AR-02.2 saves/literals):
+// dungeon-loot UID prefixes default to unsecured; unrecoverable legacy equipment defaults to
+// secured so existing development profiles are not silently destroyed on defeat.
+export function isItemSecured(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (typeof item.isSecured === 'boolean') return item.isSecured;
+  const uid = typeof item.uid === 'string' ? item.uid : '';
+  if (uid.indexOf('gear_') === 0 || uid.indexOf('chest_gear_') === 0 || uid.indexOf('loot_') === 0) {
+    return false;
+  }
+  return true;
+}
+
 // Canonical, idempotent equipment item normalizer shared by Strategy & Dungeon engines (IS-01).
 // Canonical fields: maxHp, maxMp, curDur, maxDur, maxSockets (number), sockets (string[]), affixes ([]), locked (bool).
+// Note (AR-02.2): Never promotes or alters item.isSecured during generic normalization.
 export function normalizeEquipmentItem(item) {
   if (!item || typeof item !== 'object') return null;
 

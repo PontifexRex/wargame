@@ -66,7 +66,8 @@ export function generateProceduralEquipment(depth = 1, forcedRarity = null, forc
     value: Math.round((18 + depth * 6) * rDef.mult),
     affixes: [],
     maxSockets: rollSocketCountForRarity(rarityKey, slot),
-    sockets: []
+    sockets: [],
+    isSecured: false
   };
 
   // Base stats from data-driven equipment archetype (IS-01)
