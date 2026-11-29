@@ -4,7 +4,7 @@
 
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { MONSTER_ARCHETYPES, BOSS_ARCHETYPES } from '../data/monsters.js';
-import { SHOP_ITEMS, normalizeEquipmentItem } from '../data/items.js';
+import { SHOP_ITEMS, normalizeEquipmentItem, addHeroConsumable, getHeroConsumableCount } from '../data/items.js';
 import { ABILITIES, ABILITY_IDS, getAbilityDefinition } from '../data/abilities.js';
 import {
   normalizeActorAbilityState,
@@ -514,11 +514,13 @@ export function createDevConsoleController(options) {
     const hero = resolveStrategyHero(getSimHost(), null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active strategy hero to receive item.' }, 'Grant Item');
     if (tpl.type === 'consumable') {
-      if (!hero.consumables) hero.consumables = { potions: 0, recalls: 0 };
-      if (tpl.id === 'buy_heal') hero.consumables.potions = (hero.consumables.potions || 0) + 1;
-      else if (tpl.id === 'buy_recall') hero.consumables.recalls = (hero.consumables.recalls || 0) + 1;
+      const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
+      const addRes = addHeroConsumable(hero, cKind, 1, { isSecured: isSecuredFlag });
+      if (!addRes || !addRes.ok) {
+        return recordFeedback({ ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' }, 'Grant Item');
+      }
       notifyMutated();
-      return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '" to ' + hero.name + '.' }, 'Grant Item');
+      return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '"' + (isSecuredFlag ? '' : ' (Unsecured)') + ' to ' + hero.name + '.' }, 'Grant Item');
     }
     const item = normalizeEquipmentItem(Object.assign({}, tpl, {
       uid: nextItemUid('dev_grant'),
@@ -1092,15 +1094,17 @@ export function createDevConsoleController(options) {
         if (!tpl) {
           return { ok: false, text: 'Unknown item "' + id + '". Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
         }
-        if (tpl.type === 'consumable') {
-          if (!dng.hero.consumables) dng.hero.consumables = { potions: 0, recalls: 0 };
-          if (tpl.id === 'buy_heal') dng.hero.consumables.potions += 1;
-          else if (tpl.id === 'buy_recall') dng.hero.consumables.recalls += 1;
-          notifyMutated();
-          return { ok: true, text: 'Granted consumable: ' + tpl.name + '.' };
-        }
         const secArg = args[1] ? String(args[1]).toLowerCase() : '';
         const isSecuredFlag = secArg !== 'unsecured' && secArg !== 'false';
+        if (tpl.type === 'consumable') {
+          const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
+          const addRes = addHeroConsumable(dng.hero, cKind, 1, { isSecured: isSecuredFlag });
+          if (!addRes || !addRes.ok) {
+            return { ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' };
+          }
+          notifyMutated();
+          return { ok: true, text: 'Granted consumable: ' + tpl.name + (isSecuredFlag ? '' : ' (Unsecured)') + '.' };
+        }
         const item = normalizeEquipmentItem(Object.assign({}, tpl, {
           uid: nextItemUid('dev_grant'),
           affixes: [],
@@ -1350,7 +1354,10 @@ export function createDevConsoleController(options) {
         packItems: packItems.map(function(it) {
           return { uid: it.uid, name: it.name, slot: it.slot || 'gear', atk: it.atk || 0, def: it.def || 0 };
         }),
-        consumables: activeHero.consumables || { potions: 0, recalls: 0 },
+        consumables: {
+          potions: getHeroConsumableCount(activeHero, 'potions'),
+          recalls: getHeroConsumableCount(activeHero, 'recalls')
+        },
         statuses: Array.isArray(activeHero.statuses) ? activeHero.statuses.map(function(s) { return s.name || s.id || 'status'; }) : []
       };
     }

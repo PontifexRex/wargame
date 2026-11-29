@@ -28,6 +28,7 @@ import {
 import { UNIT_ARCHETYPES } from '../data/terrain.js';
 import { getRecruitableHeroEntry } from '../data/heroRecruitment.js';
 import { CLASSES, isHeroDungeonEligible } from '../../data/classes.js';
+import { consolidateHeroConsumableStacks, syncHeroConsumablesMirror } from '../../data/items.js';
 import { computeHeroDerivedStats, createDefaultBonusStats } from '../../core/heroStats.js';
 import { createDefaultHeroKnowledge } from '../../core/knowledge.js';
 import { revealOverworldVision, findOverworldPath } from './pathfinding.js';
@@ -136,6 +137,9 @@ export function secureHeroLootAtCity(hero) {
         count++;
       }
     }
+    consolidateHeroConsumableStacks(hero);
+  } else {
+    syncHeroConsumablesMirror(hero);
   }
   return count;
 }
@@ -873,6 +877,8 @@ export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     bagGear: [
       { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45, isSecured: true }
     ],
+    carriedPack: [],
+    _consumablesMigrated: true,
     ownerPlayerId: getCanonicalPlayerId(state),
     recruitedAtSimMs: job.dueSimTimeMs
   });

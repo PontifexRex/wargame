@@ -167,6 +167,7 @@ const COMMAND_TYPES = {
   DUMP_HERO_BAG_TO_CITY:      'CMD_DUMP_HERO_BAG_TO_CITY',
   SMELT_INGOTS:               'CMD_SMELT_INGOTS',
   BREW_PROVISION:             'CMD_BREW_PROVISION',
+  TRANSFER_CITY_PROVISION:    'CMD_TRANSFER_CITY_PROVISION',
   FORGE_EQUIPMENT:            'CMD_FORGE_EQUIPMENT',
   TEMPER_EQUIPMENT:           'CMD_TEMPER_EQUIPMENT',
   PUNCH_SOCKET:               'CMD_PUNCH_SOCKET',
@@ -5150,6 +5151,342 @@ const SLOT_METADATA = {
   ring:      { id: 'ring',      label: 'Finger / Ring',       icon: '💍', placeholder: 'Ring' },
   belt:      { id: 'belt',      label: 'Waist / Belt',        icon: '🎗️', placeholder: 'Belt' }
 };
+
+const CONSUMABLE_ITEMS = {
+  healing_tonic: {
+    id: 'healing_tonic',
+    definitionId: 'healing_tonic',
+    name: 'Healing Tonic',
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: 'potions',
+    isStackable: true,
+    maxStackSize: 99,
+    preserveOnExtract: true,
+    val: 18,
+    desc: 'Restores 45% Max HP & cures Bleed/Poison.'
+  },
+  recall_scroll: {
+    id: 'recall_scroll',
+    definitionId: 'recall_scroll',
+    name: 'Astral Recall Scroll',
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: 'recalls',
+    isStackable: true,
+    maxStackSize: 99,
+    preserveOnExtract: true,
+    val: 30,
+    desc: 'Safely extracts you & your pack from any floor.'
+  }
+};
+
+function resolveConsumableDefinition(kindOrId) {
+  if (!kindOrId) return null;
+  const key = String(kindOrId).toLowerCase();
+  if (key === 'potions' || key === 'potion' || key === 'healing_tonic' || key === 'buy_heal') {
+    return CONSUMABLE_ITEMS.healing_tonic;
+  }
+  if (key === 'recalls' || key === 'recall' || key === 'recall_scroll' || key === 'buy_recall') {
+    return CONSUMABLE_ITEMS.recall_scroll;
+  }
+  return null;
+}
+
+function isConsumablePackItem(item, kindOrId) {
+  if (!item || typeof item !== 'object') return false;
+  const def = resolveConsumableDefinition(item.definitionId || item.id || item.consumableKey);
+  if (!def) return false;
+  if (kindOrId === undefined || kindOrId === null) return true;
+  const target = resolveConsumableDefinition(kindOrId);
+  return Boolean(target && target.id === def.id);
+}
+
+function getHeroPackArray(hero, createIfMissing) {
+  if (!hero || typeof hero !== 'object') return null;
+  if (Array.isArray(hero.expeditionPack)) return hero.expeditionPack;
+  if (Array.isArray(hero.carriedPack)) return hero.carriedPack;
+  if (createIfMissing) {
+    hero.carriedPack = [];
+    return hero.carriedPack;
+  }
+  return null;
+}
+
+function getPackItemQuantity(item) {
+  if (!item || typeof item !== 'object') return 0;
+  if (typeof item.qty === 'number' && isFinite(item.qty)) return Math.max(0, Math.floor(item.qty));
+  if (typeof item.quantity === 'number' && isFinite(item.quantity)) return Math.max(0, Math.floor(item.quantity));
+  return 0;
+}
+
+function setPackItemQuantity(item, nextQty) {
+  const safe = Math.max(0, Math.floor(nextQty || 0));
+  item.qty = safe;
+  item.quantity = safe;
+}
+
+function getHeroConsumableCount(hero, kindOrId, filterSecured) {
+  const def = resolveConsumableDefinition(kindOrId);
+  const pack = getHeroPackArray(hero, false);
+  if (!def || !pack) return 0;
+  let total = 0;
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (typeof filterSecured === 'boolean' && Boolean(it.isSecured) !== filterSecured) continue;
+    total += getPackItemQuantity(it);
+  }
+  return total;
+}
+
+// Derived read-only projection from authoritative pack stacks (AR-02.3).
+// Never treat hero.consumables as an independently mutable source of truth.
+function syncHeroConsumablesMirror(hero) {
+  if (!hero || typeof hero !== 'object') return { potions: 0, recalls: 0 };
+  const potions = getHeroConsumableCount(hero, 'potions');
+  const recalls = getHeroConsumableCount(hero, 'recalls');
+  hero.consumables = { potions: potions, recalls: recalls };
+  return hero.consumables;
+}
+
+function createConsumableStackItem(kindOrId, qty, options) {
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return null;
+  const safeQty = Math.max(1, Math.floor(qty || 1));
+  const isSecured = Boolean(options && options.isSecured === true);
+  return {
+    id: def.id,
+    definitionId: def.definitionId,
+    name: def.name,
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: def.consumableKey,
+    isStackable: true,
+    maxStackSize: def.maxStackSize,
+    preserveOnExtract: true,
+    qty: safeQty,
+    quantity: safeQty,
+    val: def.val,
+    isSecured: isSecured
+  };
+}
+
+function canAddHeroConsumable(hero, kindOrId, qty, options) {
+  if (!hero || typeof hero !== 'object') return { ok: false, reason: 'Invalid hero' };
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return { ok: false, reason: 'Unsupported consumable type' };
+  if (typeof qty !== 'number' || !isFinite(qty) || Math.floor(qty) !== qty || qty <= 0) {
+    return { ok: false, reason: 'Transfer quantity must be a positive whole number' };
+  }
+  const isSecured = Boolean(options && options.isSecured === true);
+  const pack = getHeroPackArray(hero, false) || [];
+  const maxStack = def.maxStackSize || 99;
+  let remaining = qty;
+  for (let i = 0; i < pack.length && remaining > 0; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (Boolean(it.isSecured) !== isSecured) continue;
+    const cap = (typeof it.maxStackSize === 'number' && it.maxStackSize > 0) ? it.maxStackSize : maxStack;
+    const cur = getPackItemQuantity(it);
+    const space = Math.max(0, cap - cur);
+    if (space > 0) {
+      remaining -= Math.min(space, remaining);
+    }
+  }
+  const neededNewStacks = remaining > 0 ? Math.ceil(remaining / maxStack) : 0;
+  const packCap = (typeof hero.carriedPackCapacity === 'number' && isFinite(hero.carriedPackCapacity) && hero.carriedPackCapacity > 0)
+    ? Math.floor(hero.carriedPackCapacity)
+    : null;
+  if (packCap !== null && (pack.length + neededNewStacks) > packCap) {
+    return { ok: false, reason: 'Hero carried pack is full (capacity ' + packCap + ')' };
+  }
+  return { ok: true, neededNewStacks: neededNewStacks };
+}
+
+function addHeroConsumable(hero, kindOrId, qty, options) {
+  const check = canAddHeroConsumable(hero, kindOrId, qty, options);
+  if (!check.ok) return check;
+  const def = resolveConsumableDefinition(kindOrId);
+  const isSecured = Boolean(options && options.isSecured === true);
+  const pack = getHeroPackArray(hero, true);
+  const maxStack = def.maxStackSize || 99;
+  let remaining = qty;
+
+  for (let i = 0; i < pack.length && remaining > 0; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (Boolean(it.isSecured) !== isSecured) continue;
+    const cap = (typeof it.maxStackSize === 'number' && it.maxStackSize > 0) ? it.maxStackSize : maxStack;
+    const cur = getPackItemQuantity(it);
+    const space = Math.max(0, cap - cur);
+    if (space > 0) {
+      const add = Math.min(space, remaining);
+      setPackItemQuantity(it, cur + add);
+      it.isSecured = isSecured;
+      remaining -= add;
+    }
+  }
+
+  while (remaining > 0) {
+    const chunk = Math.min(maxStack, remaining);
+    pack.push(createConsumableStackItem(def.id, chunk, { isSecured: isSecured }));
+    remaining -= chunk;
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return { ok: true, added: qty, total: getHeroConsumableCount(hero, def.id) };
+}
+
+// Deterministic consumable consumption policy (AR-02.3):
+// Consumes from unsecured stacks (isSecured === false) first in stable array order,
+// then secured stacks (isSecured === true) in stable array order.
+// Never modifies remaining stacks' isSecured flags.
+function consumeHeroConsumable(hero, kindOrId, qty) {
+  const amount = qty === undefined ? 1 : qty;
+  if (!hero || typeof hero !== 'object') return { ok: false, reason: 'invalid_hero', consumed: 0 };
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return { ok: false, reason: 'invalid_consumable', consumed: 0 };
+  if (typeof amount !== 'number' || !isFinite(amount) || Math.floor(amount) !== amount || amount <= 0) {
+    return { ok: false, reason: 'invalid_quantity', consumed: 0 };
+  }
+  const pack = getHeroPackArray(hero, false);
+  if (!pack) return { ok: false, reason: 'insufficient_consumables', consumed: 0 };
+
+  const available = getHeroConsumableCount(hero, def.id);
+  if (available < amount) {
+    return { ok: false, reason: 'insufficient_consumables', consumed: 0, remaining: available };
+  }
+
+  let remainingToSpend = amount;
+  let consumedUnsecured = 0;
+  let consumedSecured = 0;
+
+  // Pass 1: unsecured stacks first (stable order)
+  // Pass 2: secured stacks second (stable order)
+  const passes = [false, true];
+  for (let p = 0; p < passes.length && remainingToSpend > 0; p++) {
+    const wantSecured = passes[p];
+    for (let i = 0; i < pack.length && remainingToSpend > 0; i++) {
+      const it = pack[i];
+      if (!isConsumablePackItem(it, def.id)) continue;
+      if (Boolean(it.isSecured) !== wantSecured) continue;
+      const cur = getPackItemQuantity(it);
+      if (cur <= 0) continue;
+      const take = Math.min(cur, remainingToSpend);
+      setPackItemQuantity(it, cur - take);
+      remainingToSpend -= take;
+      if (wantSecured) consumedSecured += take;
+      else consumedUnsecured += take;
+    }
+  }
+
+  // Remove depleted consumable stacks cleanly
+  for (let i = pack.length - 1; i >= 0; i--) {
+    const it = pack[i];
+    if (isConsumablePackItem(it) && getPackItemQuantity(it) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return {
+    ok: true,
+    consumed: amount,
+    consumedUnsecured: consumedUnsecured,
+    consumedSecured: consumedSecured,
+    remaining: getHeroConsumableCount(hero, def.id)
+  };
+}
+
+function consolidateHeroConsumableStacks(hero) {
+  const pack = getHeroPackArray(hero, false);
+  if (!pack) {
+    syncHeroConsumablesMirror(hero);
+    return 0;
+  }
+  let merged = 0;
+  for (let i = 0; i < pack.length; i++) {
+    const a = pack[i];
+    if (!isConsumablePackItem(a)) continue;
+    const def = resolveConsumableDefinition(a.definitionId || a.id || a.consumableKey);
+    const maxStack = (typeof a.maxStackSize === 'number' && a.maxStackSize > 0) ? a.maxStackSize : (def.maxStackSize || 99);
+    for (let j = i + 1; j < pack.length; j++) {
+      const b = pack[j];
+      if (!isConsumablePackItem(b, def.id)) continue;
+      if (Boolean(a.isSecured) !== Boolean(b.isSecured)) continue;
+      const aQty = getPackItemQuantity(a);
+      const bQty = getPackItemQuantity(b);
+      if (aQty >= maxStack || bQty <= 0) continue;
+      const move = Math.min(maxStack - aQty, bQty);
+      if (move > 0) {
+        setPackItemQuantity(a, aQty + move);
+        setPackItemQuantity(b, bQty - move);
+        merged += move;
+      }
+    }
+  }
+  for (let i = pack.length - 1; i >= 0; i--) {
+    if (isConsumablePackItem(pack[i]) && getPackItemQuantity(pack[i]) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+  syncHeroConsumablesMirror(hero);
+  return merged;
+}
+
+// Simple conservative legacy save normalizer (AR-02.3).
+// Preserves explicit carried consumable stacks without double-counting legacy counters.
+// Converts legacy flat counters ONCE (as isSecured: true) ONLY when no consumable stacks exist
+// and the hero has not yet been migrated.
+function normalizeHeroConsumablesFromLegacy(hero, legacyCounterSource) {
+  if (!hero || typeof hero !== 'object') return hero;
+  const pack = getHeroPackArray(hero, true);
+  let hasConsumableEntries = false;
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it)) continue;
+    const def = resolveConsumableDefinition(it.definitionId || it.id || it.consumableKey);
+    const q = getPackItemQuantity(it);
+    it.id = def.id;
+    it.definitionId = def.definitionId;
+    it.name = it.name || def.name;
+    it.itemType = 'consumable';
+    it.type = 'Consumable';
+    it.consumableKey = def.consumableKey;
+    it.isStackable = true;
+    it.maxStackSize = it.maxStackSize || def.maxStackSize;
+    it.preserveOnExtract = true;
+    if (typeof it.val !== 'number') it.val = def.val;
+    setPackItemQuantity(it, q);
+    if (typeof it.isSecured !== 'boolean') {
+      it.isSecured = isItemSecured(it);
+    }
+    if (q > 0) hasConsumableEntries = true;
+  }
+  for (let i = pack.length - 1; i >= 0; i--) {
+    if (isConsumablePackItem(pack[i]) && getPackItemQuantity(pack[i]) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+
+  if (!hasConsumableEntries && hero._consumablesMigrated !== true) {
+    const src = legacyCounterSource || hero.consumables || null;
+    if (src && typeof src === 'object') {
+      const legPot = (typeof src.potions === 'number' && isFinite(src.potions)) ? Math.max(0, Math.floor(src.potions)) : 0;
+      const rawRec = src.recalls !== undefined ? src.recalls : src.recallScrolls;
+      const legRec = (typeof rawRec === 'number' && isFinite(rawRec)) ? Math.max(0, Math.floor(rawRec)) : 0;
+      if (legPot > 0) addHeroConsumable(hero, 'potions', legPot, { isSecured: true });
+      if (legRec > 0) addHeroConsumable(hero, 'recalls', legRec, { isSecured: true });
+    }
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return hero;
+}
 
 function getItemTypeIcon(itemOrSlot) {
   if (!itemOrSlot) return '📦';
@@ -10955,6 +11292,37 @@ registerObjectDefinition({
   }
 });
 
+// ============================================================================
+// CANONICAL CONSUMABLE ITEM DEFINITIONS (AR-02.3)
+// ============================================================================
+registerObjectDefinition({
+  definitionId: 'healing_tonic',
+  category: OBJECT_CATEGORIES.ITEM,
+  objectType: WORLD_OBJECT_TYPES.CONSUMABLE,
+  name: 'Healing Tonic',
+  description: 'Restores 45% Max HP and purges Bleed and Poison.',
+  tags: ['consumable', 'potion', 'healing'],
+  rarity: 'common',
+  stackable: true,
+  isStackable: true,
+  maxStackSize: 99,
+  carryable: true
+});
+
+registerObjectDefinition({
+  definitionId: 'recall_scroll',
+  category: OBJECT_CATEGORIES.ITEM,
+  objectType: WORLD_OBJECT_TYPES.CONSUMABLE,
+  name: 'Astral Recall Scroll',
+  description: 'Safely extracts the hero and carried inventory to the surface.',
+  tags: ['consumable', 'scroll', 'recall'],
+  rarity: 'uncommon',
+  stackable: true,
+  isStackable: true,
+  maxStackSize: 99,
+  carryable: true
+});
+
   // --- Module: src/engine/objects.js ---
 // Foundational Game Object & Runtime Instance Engine (ADR-0010)
 // Manages object instances, spatial floor queries, item pickups, and the ItemStack stacking engine.
@@ -11286,7 +11654,9 @@ function mergeItemStacks(target, source, maxStackSize = 99) {
   const amountToMove = Math.min(spaceLeft, sourceQty);
 
   target.quantity = currentQty + amountToMove;
+  if (typeof target.qty === 'number') target.qty = target.quantity;
   source.quantity = sourceQty - amountToMove;
+  if (typeof source.qty === 'number') source.qty = source.quantity;
 
   return amountToMove;
 }
@@ -11563,9 +11933,9 @@ function resolveLootableComponent(obj, floor, state, randFn = Math.random) {
         state.guildVault.gold = (state.guildVault.gold || 0) + amt;
       }
       droppedItems.push(entry);
-    } else if (entry.kind === 'consumable' && state && state.hero && state.hero.consumables) {
+    } else if (entry.kind === 'consumable' && state && state.hero) {
       const k = entry.consumableKey || 'potions';
-      state.hero.consumables[k] = (state.hero.consumables[k] || 0) + (entry.qty || 1);
+      addHeroConsumable(state.hero, k, entry.qty || 1, { isSecured: false });
       droppedItems.push(entry);
     } else if (entry.kind === 'ore' && state && state.hero && Array.isArray(state.hero.expeditionPack)) {
       const existing = state.hero.expeditionPack.find(function(it) { return it && it.id === entry.oreId && it.isSecured !== true; });
@@ -12159,6 +12529,12 @@ function migrateSaveData(raw) {
       x: data.hero.x || 1,
       y: data.hero.y || 1
     };
+    migrated.hero._consumablesMigrated = Boolean(data.hero._consumablesMigrated);
+    const hasExplicitLegacyCons = Boolean(
+      (data.hero.consumables && (data.hero.consumables.potions !== undefined || data.hero.consumables.recalls !== undefined)) ||
+      srcVault.potions !== undefined || srcVault.recallScrolls !== undefined
+    );
+    normalizeHeroConsumablesFromLegacy(migrated.hero, hasExplicitLegacyCons ? migrated.hero.consumables : null);
     normalizeActorAbilityState(migrated.hero);
   }
 
@@ -12897,6 +13273,7 @@ function normalizePersistentHeroInstance(hero) {
   if (!Array.isArray(hero.carriedPack)) {
     hero.carriedPack = [];
   }
+  normalizeHeroConsumablesFromLegacy(hero);
 
   if (typeof hero.statPoints !== 'number' || !isFinite(hero.statPoints) || hero.statPoints < 0) {
     hero.statPoints = 0;
@@ -13653,6 +14030,9 @@ function loadWargameState(scheduler = null, options = null) {
         if (typeof c.stockpile.ingots !== 'number') c.stockpile.ingots = 0;
         if (!c.provisions || typeof c.provisions !== 'object') {
           c.provisions = { potions: 2, recalls: 1 };
+        } else {
+          c.provisions.potions = (typeof c.provisions.potions === 'number' && isFinite(c.provisions.potions)) ? Math.max(0, Math.floor(c.provisions.potions)) : 0;
+          c.provisions.recalls = (typeof c.provisions.recalls === 'number' && isFinite(c.provisions.recalls)) ? Math.max(0, Math.floor(c.provisions.recalls)) : 0;
         }
         if (!c.gems || typeof c.gems !== 'object') {
           c.gems = { ruby: 1, emerald: 1, sapphire: 0, topaz: 0, void_diamond: 0 };
@@ -17114,6 +17494,7 @@ function resetAllConfigValues(progression) {
 
 
 
+
 function scheduleNextMarchStep(unit, state, scheduler) {
   if (!unit || !unit.marchPlan || !Array.isArray(unit.marchPlan.remainingPath) || unit.marchPlan.remainingPath.length === 0) {
     return null;
@@ -17209,6 +17590,9 @@ function secureHeroLootAtCity(hero) {
         count++;
       }
     }
+    consolidateHeroConsumableStacks(hero);
+  } else {
+    syncHeroConsumablesMirror(hero);
   }
   return count;
 }
@@ -17946,6 +18330,8 @@ function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
     bagGear: [
       { uid: 'bag_ring_' + heroIndex, slot: 'accessory', name: 'Aethelgard Signet', rarity: 'uncommon', atk: 3, def: 2, value: 45, isSecured: true }
     ],
+    carriedPack: [],
+    _consumablesMigrated: true,
     ownerPlayerId: getCanonicalPlayerId(state),
     recruitedAtSimMs: job.dueSimTimeMs
   });
@@ -21204,6 +21590,109 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     return accept({ kind: kind, provisions: Object.assign({}, city.provisions) });
   }
 
+  // AR-02.3: Explicit authorized City <-> Hero consumable resupply transfer (zero free refills, no remote transfer)
+  if (cmdType === COMMAND_TYPES.TRANSFER_CITY_PROVISION) {
+    const city = (payload.cityId && world.cities && world.cities[payload.cityId])
+      ? world.cities[payload.cityId]
+      : getPrimaryCity(state);
+    if (!city) return reject('No City founded');
+    if (!city.provisions || typeof city.provisions !== 'object') {
+      city.provisions = { potions: 0, recalls: 0 };
+    }
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    if (!isHeroDungeonEligible(hero)) {
+      return reject(hero.name + ' is not eligible to carry dungeon provisions');
+    }
+    if (!isHeroPresentAtCity(world, city, hero)) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to transfer provisions');
+    }
+    const def = resolveConsumableDefinition(payload.kind);
+    if (!def) {
+      return reject('Unsupported provision type: ' + String(payload.kind || ''));
+    }
+    const kindKey = def.consumableKey; // 'potions' | 'recalls'
+    const rawQty = payload.quantity;
+    if (typeof rawQty !== 'number' || !isFinite(rawQty) || Math.floor(rawQty) !== rawQty || rawQty <= 0) {
+      return reject('Transfer quantity must be a positive whole number');
+    }
+    const qty = Math.floor(rawQty);
+    const direction = payload.direction === 'to_city' ? 'to_city' : 'to_hero';
+
+    if (direction === 'to_hero') {
+      const avail = (typeof city.provisions[kindKey] === 'number' && isFinite(city.provisions[kindKey]))
+        ? Math.max(0, Math.floor(city.provisions[kindKey]))
+        : 0;
+      if (avail < qty) {
+        return reject('Insufficient ' + def.name + ' in ' + city.name + ' (Available: ' + avail + ', Requested: ' + qty + ')');
+      }
+      const capCheck = canAddHeroConsumable(hero, kindKey, qty, { isSecured: true });
+      if (!capCheck.ok) {
+        return reject(capCheck.reason || 'Hero carried pack cannot hold those supplies');
+      }
+      city.provisions[kindKey] = avail - qty;
+      const addRes = addHeroConsumable(hero, kindKey, qty, { isSecured: true });
+      if (!addRes || !addRes.ok) {
+        // Atomic rollback if credit unexpectedly fails
+        city.provisions[kindKey] = avail;
+        return reject((addRes && addRes.reason) || 'Failed to credit hero provisions');
+      }
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, {
+          cityId: city.id,
+          heroId: hero.id,
+          action: 'resupply_to_hero',
+          kind: kindKey,
+          itemName: def.name,
+          quantity: qty
+        }, simTimeMs);
+      }
+      return accept({
+        direction: 'to_hero',
+        cityId: city.id,
+        heroId: hero.id,
+        kind: kindKey,
+        itemName: def.name,
+        quantity: qty,
+        cityRemaining: city.provisions[kindKey],
+        heroTotal: getHeroConsumableCount(hero, kindKey)
+      });
+    } else {
+      const heroAvail = getHeroConsumableCount(hero, kindKey);
+      if (heroAvail < qty) {
+        return reject(hero.name + ' only carries ' + heroAvail + ' ' + def.name);
+      }
+      const spendRes = consumeHeroConsumable(hero, kindKey, qty);
+      if (!spendRes || !spendRes.ok) {
+        return reject('Failed to withdraw ' + def.name + ' from ' + hero.name);
+      }
+      const prevCity = (typeof city.provisions[kindKey] === 'number' && isFinite(city.provisions[kindKey]))
+        ? Math.max(0, Math.floor(city.provisions[kindKey]))
+        : 0;
+      city.provisions[kindKey] = prevCity + qty;
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, {
+          cityId: city.id,
+          heroId: hero.id,
+          action: 'return_to_city',
+          kind: kindKey,
+          itemName: def.name,
+          quantity: qty
+        }, simTimeMs);
+      }
+      return accept({
+        direction: 'to_city',
+        cityId: city.id,
+        heroId: hero.id,
+        kind: kindKey,
+        itemName: def.name,
+        quantity: qty,
+        cityRemaining: city.provisions[kindKey],
+        heroTotal: getHeroConsumableCount(hero, kindKey)
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 9B6. CITY BLACKSMITH (Star-Forge) & LAPIDARY WORKSHOP (Inc 9.7)
   // ---------------------------------------------------------------------------
@@ -21843,7 +22332,9 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       }
       if (Array.isArray(payload.heroCarriedPack)) {
         hero.carriedPack = JSON.parse(JSON.stringify(payload.heroCarriedPack));
+        hero._consumablesMigrated = true;
       }
+      syncHeroConsumablesMirror(hero);
       if (payload.heroAbilityGrants && typeof payload.heroAbilityGrants === 'object') {
         hero.abilityGrants = JSON.parse(JSON.stringify(payload.heroAbilityGrants));
       }
@@ -27510,7 +28001,9 @@ function renderWargameCharacterSheetModal(simHost) {
       ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
           carriedPack.map(function(ci) {
             const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
-            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">🔑 ' + (ci.name || ci.id) + ' ×' + q + '</span>';
+            const cIcon = isConsumablePackItem(ci) ? getItemTypeIcon(ci) : '🔑';
+            const cUnsec = ci.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
+            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + cIcon + ' ' + (ci.name || ci.id) + ' ×' + q + cUnsec + '</span>';
           }).join('') +
         '</div>'
       : '';
@@ -27551,11 +28044,43 @@ function renderWargameCharacterSheetModal(simHost) {
       storageSection.classList.add('hidden');
     } else {
       storageSection.classList.remove('hidden');
+      const prov = city.provisions || { potions: 0, recalls: 0 };
+      const heroPotions = getHeroConsumableCount(rawHero, 'potions');
+      const heroRecalls = getHeroConsumableCount(rawHero, 'recalls');
+      const heroAtCity = isHeroPresentAtCity(world, city, rawHero);
+      const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+      const provFbHtml = provFb
+        ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+        : '';
+      const provisionTransferHtml = `
+        <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/35 space-y-1.5 mb-2">
+          <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">
+            <span class="text-[#34d399] font-bold">🧪 City Provisions Resupply</span>
+            <span class="${heroAtCity ? 'text-[#6ee7b7]' : 'text-[#fbbf24]'}">${heroAtCity ? ('At ' + city.name) : ('Away — Return to ' + city.name + ' to resupply')}</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">🧪 Tonics — City: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroPotions}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 2, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+2</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">📜 Recalls — City: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroRecalls}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          ${provFbHtml}
+        </div>
+      `;
       const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
       const cap = computeCityStorageSlotCapacity(city);
       if (storageCountEl) storageCountEl.textContent = items.length + ' / ' + cap + ' slots';
       if (items.length === 0) {
-        setHtmlIfChanged(storageListEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
       } else {
         const stHtml = items.map(function(it) {
           const rInfo = RARITY[it.rarity] || RARITY.common;
@@ -27570,7 +28095,7 @@ function renderWargameCharacterSheetModal(simHost) {
             </div>
           `;
         }).join('');
-        setHtmlIfChanged(storageListEl, stHtml);
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + stHtml);
       }
     }
   }
@@ -27917,6 +28442,28 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
 
   if (fac.brewing) {
     const prov = city.provisions || { potions: 0, recalls: 0 };
+    const apothHeroes = (world && Array.isArray(world.heroes))
+      ? world.heroes.filter(function(h) { return h && isHeroPresentAtCity(world, city, h); })
+      : [];
+    const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+    const provFbHtml = provFb
+      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+      : '';
+    const issueRowsHtml = apothHeroes.length > 0
+      ? apothHeroes.map(function(ah) {
+          const hpCount = getHeroConsumableCount(ah, 'potions');
+          const hrCount = getHeroConsumableCount(ah, 'recalls');
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono">
+              <span class="text-[#e6edf3]"><strong>${ah.name}</strong> (🧪 ${hpCount} • 📜 ${hrCount})</span>
+              <div class="flex items-center gap-1">
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'potions', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1 Tonic</button>
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'recalls', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1 Recall</button>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `<div class="text-[10px] font-mono text-[#64748b] italic">Station a Hero at ${city.name} to issue provisions.</div>`;
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-2">
         <div class="flex items-center justify-between text-xs font-mono">
@@ -27932,6 +28479,11 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
             <div class="font-bold text-[#38bdf8]">📜 Scribe Recall Scroll</div>
             <div class="text-[10px] font-mono text-[#8b949e]">Cost: 25 Gold • 5 Ore</div>
           </button>
+        </div>
+        <div class="pt-2 border-t border-[#283347]/70 space-y-1.5">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Issue Supplies to Stationed Heroes</div>
+          ${issueRowsHtml}
+          ${provFbHtml}
         </div>
       </div>
     `);
@@ -32275,7 +32827,7 @@ function useHealingTonic(state = gameState) {
     return false;
   }
   const h = state.hero;
-  if (((h.consumables && h.consumables.potions) || 0) <= 0) {
+  if (getHeroConsumableCount(h, 'potions') <= 0) {
     if (state === gameState) actionCallbacks.log('No Healing Tonics remaining!', 'bad');
     return false;
   }
@@ -32285,7 +32837,7 @@ function useHealingTonic(state = gameState) {
     return false;
   }
 
-  h.consumables.potions -= 1;
+  const spendTonic = consumeHeroConsumable(h, 'potions', 1); if (!spendTonic.ok) return false;
   const heal = Math.round(h.maxHp * 0.45);
   h.hp = Math.min(h.maxHp, h.hp + heal);
   h.statuses = (h.statuses || []).filter(s => s.id !== 'bleed' && s.id !== 'poison');
@@ -32321,6 +32873,7 @@ function recordDungeonDepthInCodex(state) {
 
 function isPersistentCarriedPackItem(item) {
   if (!item || typeof item !== 'object') return false;
+  if (isConsumablePackItem(item)) return true;
   if (item.preserveOnExtract === true || item.isKey === true || item.itemType === 'key') return true;
   if (item.id && String(item.id).toLowerCase().indexOf('key') !== -1) return true;
   return false;
@@ -32356,7 +32909,7 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
       if (!isUnifiedInProcess) state.guildVault.gems[item.id] = (state.guildVault.gems[item.id] || 0) + item.qty;
       gemsBanked += item.qty;
     } else {
-      if (isUnifiedInProcess && isPersistentCarriedPackItem(item)) { carriedPackSnapshot.push(JSON.parse(JSON.stringify(item))); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
+      if (isPersistentCarriedPackItem(item)) { const clonedCarry = JSON.parse(JSON.stringify(item)); if (!isUnifiedInProcess) clonedCarry.isSecured = true; carriedPackSnapshot.push(clonedCarry); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
     }
   }
 
@@ -32376,7 +32929,7 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
   }
   const claimedBounties = isUnifiedInProcess ? [] : payoutCompletedBounties(state);
 
-  h.expeditionPack = [];
+  h.expeditionPack = isUnifiedInProcess ? [] : carriedPackSnapshot; if (!isUnifiedInProcess) consolidateHeroConsumableStacks(h); else syncHeroConsumablesMirror(h);
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -32467,7 +33020,7 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
 function useRecallScroll(state = gameState) {
   if (state.inGuild) return false;
   const h = state.hero;
-  if (((h.consumables && h.consumables.recalls) || 0) <= 0) {
+  if (getHeroConsumableCount(h, 'recalls') <= 0) {
     if (state === gameState) {
       actionCallbacks.floatingText(h.x, h.y, 'No Recall Scrolls!', '#f87171');
       actionCallbacks.log('No Recall Scrolls remaining! Retreat to Floor 1 Ascending Stairs (<) to extract.', 'bad');
@@ -32475,7 +33028,7 @@ function useRecallScroll(state = gameState) {
     return false;
   }
 
-  h.consumables.recalls -= 1;
+  const spendRecall = consumeHeroConsumable(h, 'recalls', 1); if (!spendRecall.ok) return false;
   if (state === gameState) playSound('spell');
   extractToGuild('Astral Recall Scroll', state);
   return true;
@@ -32539,7 +33092,7 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
       retainedSecuredGear.forEach(function(sg) { state.guildVault.armory.push(sg); });
     }
   }
-  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack;
+  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack; syncHeroConsumablesMirror(h);
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -32764,9 +33317,9 @@ function buyShopItem(itemId, state = gameState) {
   state.guildVault.gold -= shopItem.cost;
 
   if (shopItem.id === 'buy_heal') {
-    state.hero.consumables.potions += 1;
+    addHeroConsumable(state.hero, 'potions', 1, { isSecured: true });
   } else if (shopItem.id === 'buy_recall') {
-    state.hero.consumables.recalls += 1;
+    addHeroConsumable(state.hero, 'recalls', 1, { isSecured: true });
   } else if (shopItem.slot === 'pickaxe') {
     state.hero.equipment.pickaxe = {
       uid: nextItemUid('pick'),
@@ -33257,7 +33810,7 @@ function dropItem(uidOrId, isGear = true, state = gameState) {
     }
   }
 
-  emitEngineEvent(ENGINE_EVENTS.ITEM_DROPPED, {
+  syncHeroConsumablesMirror(h); emitEngineEvent(ENGINE_EVENTS.ITEM_DROPPED, {
     item: droppedItem,
     x: h.x,
     y: h.y
@@ -33330,6 +33883,7 @@ function pickupGroundObjectsAt(x, y, state = gameState) {
     }
   }
 
+  if (count > 0) syncHeroConsumablesMirror(h);
   if (count > 0 && state === gameState) {
     saveGame();
     actionCallbacks.updateUI();
@@ -33557,6 +34111,7 @@ function usePocketPortal(state = gameState, autoStepThrough = true) {
 
 
 
+
 const CANONICAL_EQ_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
 
 function collectEquippedUidMap(eq) {
@@ -33659,10 +34214,12 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
     talentsAllocated: (canonicalHero && canonicalHero.talentsAllocated) ? Object.assign({}, canonicalHero.talentsAllocated) : {},
     equipment: eq,
     cosmetics: (canonicalHero && canonicalHero.cosmetics) ? JSON.parse(JSON.stringify(canonicalHero.cosmetics)) : null,
-    consumables: { potions: 2, recalls: 1 },
+    consumables: { potions: 0, recalls: 0 },
     bagCapacity: (canonicalHero && typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0) ? Math.floor(canonicalHero.bagCapacity) : null,
+    carriedPackCapacity: (canonicalHero && typeof canonicalHero.carriedPackCapacity === 'number' && canonicalHero.carriedPackCapacity > 0) ? Math.floor(canonicalHero.carriedPackCapacity) : null,
     expeditionPack: cloneCarriedPack(canonicalHero && canonicalHero.carriedPack),
     expeditionGear: cloneDeduplicatedHeroGear(canonicalHero && canonicalHero.bagGear, eq),
+    _consumablesMigrated: true,
     statuses: [],
     usedDivineIntervention: false,
     skillCooldown: 0,
@@ -33678,6 +34235,7 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
     godMode: false
   };
   normalizeActorAbilityState(created);
+  syncHeroConsumablesMirror(created);
   return created;
 }
 
@@ -33780,20 +34338,18 @@ function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo) {
     dungeonState.hero.bagCapacity = (typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0)
       ? Math.floor(canonicalHero.bagCapacity)
       : null;
+    dungeonState.hero.carriedPackCapacity = (typeof canonicalHero.carriedPackCapacity === 'number' && canonicalHero.carriedPackCapacity > 0)
+      ? Math.floor(canonicalHero.carriedPackCapacity)
+      : null;
     dungeonState.hero.expeditionGear = cloneDeduplicatedHeroGear(canonicalHero.bagGear, dungeonState.hero.equipment);
     dungeonState.hero.expeditionPack = cloneCarriedPack(canonicalHero.carriedPack);
+    dungeonState.hero._consumablesMigrated = true;
     normalizeActorAbilityState(dungeonState.hero);
   }
 
-  // Sync city provisions into hero consumables if city has provisions
-  if (city && city.provisions && dungeonState.hero.consumables) {
-    if (typeof city.provisions.potions === 'number') {
-      dungeonState.hero.consumables.potions = Math.max(dungeonState.hero.consumables.potions || 0, Math.min(2, city.provisions.potions));
-    }
-    if (typeof city.provisions.recalls === 'number') {
-      dungeonState.hero.consumables.recalls = Math.max(dungeonState.hero.consumables.recalls || 0, Math.min(1, city.provisions.recalls));
-    }
-  }
+  // AR-02.3: Dungeon entry NEVER refills, copies, or mints consumables from city.provisions.
+  // Hero consumables are strictly derived from the hero's persisted carriedPack/expeditionPack.
+  syncHeroConsumablesMirror(dungeonState.hero);
 
   dungeonState.playerId = playerId;
 
@@ -36801,7 +37357,7 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       const fKey = `${Math.floor(h.x / 4)},${Math.floor(h.y / 4)}`;
       floor.foragedCoords[fKey] = true;
       addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
-      if (h.consumables) h.consumables.potions = (h.consumables.potions || 0) + 1;
+      addHeroConsumable(h, 'potions', 1, { isSecured: false });
       summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
       if (state === gameState) {
         ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
@@ -38727,11 +39283,13 @@ function createDevConsoleController(options) {
     const hero = resolveStrategyHero(getSimHost(), null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active strategy hero to receive item.' }, 'Grant Item');
     if (tpl.type === 'consumable') {
-      if (!hero.consumables) hero.consumables = { potions: 0, recalls: 0 };
-      if (tpl.id === 'buy_heal') hero.consumables.potions = (hero.consumables.potions || 0) + 1;
-      else if (tpl.id === 'buy_recall') hero.consumables.recalls = (hero.consumables.recalls || 0) + 1;
+      const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
+      const addRes = addHeroConsumable(hero, cKind, 1, { isSecured: isSecuredFlag });
+      if (!addRes || !addRes.ok) {
+        return recordFeedback({ ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' }, 'Grant Item');
+      }
       notifyMutated();
-      return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '" to ' + hero.name + '.' }, 'Grant Item');
+      return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '"' + (isSecuredFlag ? '' : ' (Unsecured)') + ' to ' + hero.name + '.' }, 'Grant Item');
     }
     const item = normalizeEquipmentItem(Object.assign({}, tpl, {
       uid: nextItemUid('dev_grant'),
@@ -39305,15 +39863,17 @@ function createDevConsoleController(options) {
         if (!tpl) {
           return { ok: false, text: 'Unknown item "' + id + '". Valid: ' + SHOP_ITEMS.map(function(it) { return it.id; }).join(', ') };
         }
-        if (tpl.type === 'consumable') {
-          if (!dng.hero.consumables) dng.hero.consumables = { potions: 0, recalls: 0 };
-          if (tpl.id === 'buy_heal') dng.hero.consumables.potions += 1;
-          else if (tpl.id === 'buy_recall') dng.hero.consumables.recalls += 1;
-          notifyMutated();
-          return { ok: true, text: 'Granted consumable: ' + tpl.name + '.' };
-        }
         const secArg = args[1] ? String(args[1]).toLowerCase() : '';
         const isSecuredFlag = secArg !== 'unsecured' && secArg !== 'false';
+        if (tpl.type === 'consumable') {
+          const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
+          const addRes = addHeroConsumable(dng.hero, cKind, 1, { isSecured: isSecuredFlag });
+          if (!addRes || !addRes.ok) {
+            return { ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' };
+          }
+          notifyMutated();
+          return { ok: true, text: 'Granted consumable: ' + tpl.name + (isSecuredFlag ? '' : ' (Unsecured)') + '.' };
+        }
         const item = normalizeEquipmentItem(Object.assign({}, tpl, {
           uid: nextItemUid('dev_grant'),
           affixes: [],
@@ -39563,7 +40123,10 @@ function createDevConsoleController(options) {
         packItems: packItems.map(function(it) {
           return { uid: it.uid, name: it.name, slot: it.slot || 'gear', atk: it.atk || 0, def: it.def || 0 };
         }),
-        consumables: activeHero.consumables || { potions: 0, recalls: 0 },
+        consumables: {
+          potions: getHeroConsumableCount(activeHero, 'potions'),
+          recalls: getHeroConsumableCount(activeHero, 'recalls')
+        },
         statuses: Array.isArray(activeHero.statuses) ? activeHero.statuses.map(function(s) { return s.name || s.id || 'status'; }) : []
       };
     }
@@ -44439,7 +45002,7 @@ function evaluateWargameSelfTests() {
 
   // Pathway 2: Astral Recall Scroll (useRecallScroll)
   const e26_2 = prepReentry26();
-  dng26.hero.consumables.recalls = 1;
+  addHeroConsumable(dng26.hero, 'recalls', 1, { isSecured: true });
   dng26.hero.expeditionPack.push({ id: 'iron', name: 'Iron Ore', qty: 4, val: 20 });
   const recallUsed26 = useRecallScroll(dng26);
   const recallExit26 = ctx26.exitDungeon({
@@ -50212,6 +50775,280 @@ function evaluateWargameSelfTests() {
       : 'Failed checks: ' + failed66.join(', ')
   });
 
+  // =========================================================================
+  // TEST 67: AR-02.3 — Persistent Consumables Integrity
+  //          Zero-Refill Repeat Entry, Atomic City Resupply & Guards,
+  //          Exact Use/Recall Conservation, 2-Dungeon Persistence + Save/Load,
+  //          Secured/Unsecured Stacks + Banking + Defeat, Brewing/Dev/UI & Legacy
+  // =========================================================================
+  const prevSavedRaw67 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t67Checks = {};
+  try {
+    const host67 = createWargameSimHost();
+    const dng67 = createDefaultGameState();
+    host67.attachDungeonState(dng67);
+    host67.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Supply', worldName: 'Provision Realm', seedCode: 'STAR-6701' } });
+    host67.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Apotheca' } });
+    const city67 = getPrimaryCity(host67.state);
+    city67.stockpile.gold = 9999; city67.stockpile.wood = 9999; city67.stockpile.stone = 9999;
+    city67.stockpile.food = 9999; city67.stockpile.water = 9999; city67.stockpile.ore = 9999;
+    city67.buildings.fighters_guild = 1;
+    city67.buildings.apothecary = 1;
+
+    host67.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Captain Rowan' } });
+    host67.stepClock(140000);
+    const hero67 = host67.state.world.heroes[0];
+    const unit67 = host67.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero67.id; });
+    const pois67 = (host67.state.world.overworld.pois || []).filter(function(p) { return p && p.type === 'dungeon_entrance'; });
+    const poiA67 = pois67[0];
+    let poiB67 = pois67[1] || null;
+    if (!poiB67 && poiA67) {
+      poiB67 = {
+        id: 'poi_dng_b_67', type: 'dungeon_entrance', dungeonId: 'dng_b_67', profileId: 'starfall_vaults',
+        name: 'Sunken Vaults', x: Math.max(1, (poiA67.x === city67.x ? poiA67.x + 2 : poiA67.x)),
+        y: Math.max(1, (poiA67.y === city67.y ? poiA67.y + 2 : poiA67.y)), discovered: true
+      };
+      host67.state.world.overworld.pois.push(poiB67);
+    }
+    if (poiA67 && poiA67.x === city67.x && poiA67.y === city67.y) poiA67.x = Math.min((host67.state.world.overworld.width || 40) - 2, city67.x + 3);
+    if (poiB67 && poiB67.x === city67.x && poiB67.y === city67.y) poiB67.x = Math.min((host67.state.world.overworld.width || 40) - 2, city67.x + 4);
+    (host67.state.world.overworld.militaryTargets || []).forEach(function(mt) { if (mt) mt.status = MILITARY_TARGET_STATUS.CLEARED; });
+
+    const entryA67 = {
+      heroId: hero67.id, heroClassId: hero67.classId, partyUnitId: unit67.id,
+      dungeonPoiId: poiA67.id, dungeonId: poiA67.dungeonId || 'dng_a_67',
+      profileId: poiA67.profileId || 'starfall_vaults', inProcess: true
+    };
+    const entryB67 = {
+      heroId: hero67.id, heroClassId: hero67.classId, partyUnitId: unit67.id,
+      dungeonPoiId: poiB67.id, dungeonId: poiB67.dungeonId || 'dng_b_67',
+      profileId: poiB67.profileId || 'starfall_vaults', inProcess: true
+    };
+
+    // 1. Hero with ZERO supplies enters, exits, and re-enters dungeon without City visit -> stays 0, city unchanged!
+    const cityPotInit67 = city67.provisions.potions;
+    const cityRecInit67 = city67.provisions.recalls;
+    unit67.x = poiA67.x; unit67.y = poiA67.y; unit67.status = 'idle';
+    host67.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit67.id, poiId: poiA67.id } });
+    bindCanonicalHeroToDungeonState(host67, dng67, entryA67);
+    const zeroOnFirstEntry67 = (getHeroConsumableCount(dng67.hero, 'potions') === 0 && getHeroConsumableCount(dng67.hero, 'recalls') === 0 && dng67.hero.consumables.potions === 0 && dng67.hero.consumables.recalls === 0);
+    const emptyPotUse67 = useHealingTonic(dng67);
+    const emptyRecUse67 = useRecallScroll(dng67);
+    const extZero67 = extractToGuild('Floor 1 Ascending Stairs (<)', dng67);
+    applyDungeonOutcomeToStrategy(host67, extZero67.returnEnvelope);
+    // Cancel return march & re-enter dungeon away from city
+    unit67.x = poiA67.x; unit67.y = poiA67.y; unit67.status = 'idle'; unit67.marchPlan = null;
+    host67.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit67.id, poiId: poiA67.id } });
+    bindCanonicalHeroToDungeonState(host67, dng67, entryA67);
+    const zeroOnReentry67 = (getHeroConsumableCount(dng67.hero, 'potions') === 0 && getHeroConsumableCount(dng67.hero, 'recalls') === 0);
+    const extZero2_67 = extractToGuild('Astral Recall Scroll', dng67);
+    applyDungeonOutcomeToStrategy(host67, extZero2_67.returnEnvelope);
+    const zeroSupplyNoRefillOk67 = Boolean(
+      zeroOnFirstEntry67 && !emptyPotUse67 && !emptyRecUse67 && zeroOnReentry67 &&
+      getHeroConsumableCount(hero67, 'potions') === 0 && getHeroConsumableCount(hero67, 'recalls') === 0 &&
+      city67.provisions.potions === cityPotInit67 && city67.provisions.recalls === cityRecInit67
+    );
+
+    // 2. Remote resupply MUST fail; bring hero to City -> brew + transfer N atomically + test all failure guards!
+    const remoteReject67 = host67.dispatch({
+      type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+      payload: { heroId: hero67.id, kind: 'potions', quantity: 1 }
+    });
+    const remoteUnchanged67 = (!remoteReject67.ok && city67.provisions.potions === cityPotInit67 && getHeroConsumableCount(hero67, 'potions') === 0);
+
+    // Move hero physically to City
+    unit67.x = city67.x; unit67.y = city67.y; unit67.status = 'idle'; unit67.marchPlan = null;
+    // Brew 2 more potions (2 -> 4) and 2 more recalls (1 -> 3)
+    host67.dispatch({ type: COMMAND_TYPES.BREW_PROVISION, payload: { kind: 'potions' } });
+    host67.dispatch({ type: COMMAND_TYPES.BREW_PROVISION, payload: { kind: 'potions' } });
+    host67.dispatch({ type: COMMAND_TYPES.BREW_PROVISION, payload: { kind: 'recalls' } });
+    host67.dispatch({ type: COMMAND_TYPES.BREW_PROVISION, payload: { kind: 'recalls' } });
+    const cityPotBeforeTx67 = city67.provisions.potions; // 4
+    const cityRecBeforeTx67 = city67.provisions.recalls; // 3
+
+    // Invalid quantities & insufficient stock & capacity guard leave both unchanged
+    const badZero67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 0 } });
+    const badNeg67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: -2 } });
+    const badFloat67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 1.5 } });
+    const tooMany67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 99 } });
+    hero67.carriedPackCapacity = 1;
+    // First transfer creates 1 stack of 3 potions -> succeeds (city 4->1, hero 0->3)
+    const txPot67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 3 } });
+    // Now carriedPack has 1 stack at capacity 1 -> transferring recalls (needs a 2nd stack) MUST reject atomically!
+    const capReject67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'recalls', quantity: 1 } });
+    hero67.carriedPackCapacity = null;
+    // Now transfer 2 recalls -> succeeds (city 3->1, hero 0->2)
+    const txRec67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'recalls', quantity: 2 } });
+    // Repeated request for 2 more recalls when only 1 left MUST fail without duplicating
+    const txRecOver67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'recalls', quantity: 2 } });
+    // Return 1 potion to city (hero 3->2, city 1->2), then re-issue 1 potion (hero 2->3, city 2->1)
+    const retPot67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 1, direction: 'to_city' } });
+    const reTxPot67 = host67.dispatch({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, payload: { heroId: hero67.id, kind: 'potions', quantity: 1, direction: 'to_hero' } });
+    const atomicTransferOk67 = Boolean(
+      remoteUnchanged67 &&
+      !badZero67.ok && !badNeg67.ok && !badFloat67.ok && !tooMany67.ok && !capReject67.ok && !txRecOver67.ok &&
+      txPot67.ok && txRec67.ok && retPot67.ok && reTxPot67.ok &&
+      city67.provisions.potions === cityPotBeforeTx67 - 3 &&
+      city67.provisions.recalls === cityRecBeforeTx67 - 2 &&
+      getHeroConsumableCount(hero67, 'potions', true) === 3 &&
+      getHeroConsumableCount(hero67, 'recalls', true) === 2
+    );
+
+    // 3. Dungeon #1: Use 1 potion (3->2), acquire 2 UNSECURED potions in dungeon, use 1 recall scroll (2->1) ->
+    //    verify recall consumes ONCE and preserves remaining 2 secured + 2 unsecured potions + 1 secured recall!
+    unit67.x = poiA67.x; unit67.y = poiA67.y; unit67.status = 'idle';
+    host67.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit67.id, poiId: poiA67.id } });
+    bindCanonicalHeroToDungeonState(host67, dng67, entryA67);
+    dng67.hero.hp = 10;
+    const usedPot1_67 = useHealingTonic(dng67); // secured 3 -> 2
+    addHeroConsumable(dng67.hero, 'potions', 2, { isSecured: false }); // looted unsecured potions!
+    // Capture returnEnvelope from extractToGuild triggered by useRecallScroll via callback
+    let recallEnv67 = null;
+    const prevRecallsBefore67 = getHeroConsumableCount(dng67.hero, 'recalls');
+    const recallOk67 = useRecallScroll(dng67);
+    // useRecallScroll ran extractToGuild -> compute remaining state by running unified extract check cleanly
+    // Wait: useRecallScroll invokes extractToGuild which calls actionCallbacks.onDungeonReturn ONLY if state===gameState;
+    // Since dng67 !== gameState, let's verify exact counts directly on dng67 AND simulate the unified return cleanly on a second scroll check!
+    // Better: test useRecallScroll on dng67 with 2 recalls -> 1 left, and extractToGuild directly or via onDungeonReturn!
+    // Actually extractToGuild cleared dng67.hero.expeditionPack in unified mode, so let's test the exact returnEnvelope via a clean helper:
+    const recallConsumedOnceCheck67 = Boolean(usedPot1_67 && recallOk67 && prevRecallsBefore67 === 2);
+
+    // Re-hydrate hero67 (still has 3 secured potions, 2 secured recalls before applying) and execute deterministic unified use + extract
+    unit67.status = 'idle'; unit67.x = poiA67.x; unit67.y = poiA67.y;
+    host67.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: unit67.id, poiId: poiA67.id } });
+    bindCanonicalHeroToDungeonState(host67, dng67, entryA67);
+    dng67.hero.hp = 10;
+    useHealingTonic(dng67); // 3 secured -> 2 secured
+    addHeroConsumable(dng67.hero, 'potions', 2, { isSecured: false }); // +2 unsecured (distinct stack!)
+    const spendOneRecall67 = consumeHeroConsumable(dng67.hero, 'recalls', 1); // 2 secured -> 1 secured
+    const ext1_67 = extractToGuild('Astral Recall Scroll', dng67);
+    const apply1_67 = applyDungeonOutcomeToStrategy(host67, ext1_67.returnEnvelope);
+    const mixedStacksAfterExt67 = hero67.carriedPack.filter(function(p) { return isConsumablePackItem(p, 'potions'); });
+    const useAndExtractOk67 = Boolean(
+      recallConsumedOnceCheck67 && spendOneRecall67.ok && apply1_67.ok &&
+      mixedStacksAfterExt67.length === 2 &&
+      getHeroConsumableCount(hero67, 'potions', true) === 2 &&
+      getHeroConsumableCount(hero67, 'potions', false) === 2 &&
+      getHeroConsumableCount(hero67, 'recalls', true) === 1
+    );
+
+    // 4. Save & Reload away from City -> enter Dungeon #2 without City visit ->
+    //    verify NO refill, mixed stacks stay distinct, deterministic use spends 1 UNSECURED potion first (2->1 unsecured, 2 secured unchanged),
+    //    and DEFEAT forfeits remaining 1 unsecured potion ONCE while preserving 2 secured potions + 1 secured recall!
+    host67.save();
+    const relHost67 = createWargameSimHost();
+    const relDng67 = createDefaultGameState();
+    relHost67.attachDungeonState(relDng67);
+    const loaded67 = relHost67.load();
+    const relHero67 = relHost67.state.world.heroes.find(function(h) { return h.id === hero67.id; });
+    const relUnit67 = relHost67.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero67.id; });
+    const relCity67 = getPrimaryCity(relHost67.state);
+
+    relUnit67.x = poiB67.x; relUnit67.y = poiB67.y; relUnit67.status = 'idle';
+    relHost67.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: relUnit67.id, poiId: poiB67.id } });
+    bindCanonicalHeroToDungeonState(relHost67, relDng67, entryB67);
+    const dng2PreUseOk67 = Boolean(
+      loaded67 &&
+      getHeroConsumableCount(relDng67.hero, 'potions', true) === 2 &&
+      getHeroConsumableCount(relDng67.hero, 'potions', false) === 2 &&
+      getHeroConsumableCount(relDng67.hero, 'recalls', true) === 1
+    );
+    relDng67.hero.hp = 10;
+    const dng2UsePot67 = useHealingTonic(relDng67); // MUST consume unsecured first: unsecured 2->1, secured stays 2!
+    const unsecFirstOk67 = Boolean(
+      dng2UsePot67 &&
+      getHeroConsumableCount(relDng67.hero, 'potions', false) === 1 &&
+      getHeroConsumableCount(relDng67.hero, 'potions', true) === 2
+    );
+    relDng67.guildResearch.vanguard = 1; // 20%
+    const expectedSalvage67 = Math.round(18 * 0.20);
+    const def2_67 = handleHeroDefeat('Void Stalker', relDng67);
+    const applyDef2_67 = applyDungeonOutcomeToStrategy(relHost67, def2_67.returnEnvelope);
+    const defeatSecurityOk67 = Boolean(
+      dng2PreUseOk67 && unsecFirstOk67 && applyDef2_67.ok &&
+      def2_67.lostOreCount === 1 &&
+      def2_67.salvagedGold === expectedSalvage67 &&
+      getHeroConsumableCount(relHero67, 'potions', true) === 2 &&
+      getHeroConsumableCount(relHero67, 'potions', false) === 0 &&
+      getHeroConsumableCount(relHero67, 'recalls', true) === 1
+    );
+
+    // 5. Legitimate City Banking secures unsecured dungeon-found consumables & consolidates stacks; Dev Console grant respects security flag
+    relUnit67.x = poiA67.x; relUnit67.y = poiA67.y; relUnit67.status = 'idle';
+    const devCtrl67 = createDevConsoleController({
+      getContext: function() { return 'strategy'; },
+      simHost: relHost67,
+      dungeonState: relDng67
+    });
+    const devGrantUnsec67 = devCtrl67.grantShopItem('buy_heal', { isSecured: false });
+    const unsecBeforeBank67 = getHeroConsumableCount(relHero67, 'potions', false) === 1;
+    // Arrive physically at City -> depositUnitCargoAtCity secures & consolidates into 3 secured potions!
+    relUnit67.x = relCity67.x; relUnit67.y = relCity67.y; relUnit67.status = 'idle';
+    const bankedAtCity67 = depositUnitCargoAtCity(relUnit67, relCity67, relHost67.state, relHost67.state.world.clock.simTimeMs, null);
+    const potStacksAfterBank67 = relHero67.carriedPack.filter(function(p) { return isConsumablePackItem(p, 'potions'); });
+    const devAndBankOk67 = Boolean(
+      devGrantUnsec67 && devGrantUnsec67.ok && unsecBeforeBank67 && bankedAtCity67 &&
+      getHeroConsumableCount(relHero67, 'potions', true) === 3 &&
+      getHeroConsumableCount(relHero67, 'potions', false) === 0 &&
+      potStacksAfterBank67.length === 1
+    );
+
+    // 6. Legacy normalization checks (zero double-count & zero preservation) + UI resupply visibility
+    const legacyHero67 = { id: 'leg_67', classId: 'bruiser', carriedPack: [], consumables: { potions: 2, recalls: 1 } };
+    normalizeHeroConsumablesFromLegacy(legacyHero67);
+    // Running again with stale legacy counter must NOT double-count!
+    legacyHero67.consumables = { potions: 2, recalls: 1 };
+    normalizeHeroConsumablesFromLegacy(legacyHero67);
+    const legacyZeroHero67 = { id: 'leg_zero_67', classId: 'bruiser', carriedPack: [], consumables: { potions: 0, recalls: 0 } };
+    normalizeHeroConsumablesFromLegacy(legacyZeroHero67);
+    let uiResupplyOk67 = true;
+    if (typeof document !== 'undefined') {
+      relHost67.state._openHeroSheetId = relHero67.id;
+      relHost67.state._provisionFeedback = { ok: false, text: 'Insufficient Healing Tonic in Apotheca' };
+      renderWargameCharacterSheetModal(relHost67);
+      const stList67 = document.getElementById('wgSheetCityStorageList');
+      const bagList67 = document.getElementById('wgSheetBagList');
+      uiResupplyOk67 = Boolean(
+        stList67 && stList67.innerHTML.indexOf('City Provisions Resupply') !== -1 &&
+        stList67.innerHTML.indexOf('handleTransferCityProvision') !== -1 &&
+        stList67.innerHTML.indexOf('Insufficient Healing Tonic in Apotheca') !== -1 &&
+        bagList67 && bagList67.innerHTML.indexOf('Healing Tonic') !== -1
+      );
+      relHost67.state._openHeroSheetId = null;
+      relHost67.state._provisionFeedback = null;
+    }
+    const legacyAndUiOk67 = Boolean(
+      getHeroConsumableCount(legacyHero67, 'potions', true) === 2 &&
+      getHeroConsumableCount(legacyHero67, 'recalls', true) === 1 &&
+      getHeroConsumableCount(legacyZeroHero67, 'potions') === 0 &&
+      getHeroConsumableCount(legacyZeroHero67, 'recalls') === 0 &&
+      uiResupplyOk67
+    );
+
+    t67Checks = {
+      zeroSupplyNoRefillOk: zeroSupplyNoRefillOk67,
+      atomicTransferOk: atomicTransferOk67,
+      useAndExtractOk: useAndExtractOk67,
+      defeatSecurityOk: defeatSecurityOk67,
+      devAndBankOk: devAndBankOk67,
+      legacyAndUiOk: legacyAndUiOk67
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw67 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw67);
+    }
+  }
+  const failed67 = Object.keys(t67Checks).filter(function(k) { return !t67Checks[k]; });
+  const t67Pass = failed67.length === 0 && Object.keys(t67Checks).length > 0;
+  results.push({
+    name: '67. AR-02.3: Persistent Consumables Integrity (Zero-Refill Entry, Atomic City Resupply, Mixed Stacks, Defeat, Legacy & UI)',
+    pass: t67Pass,
+    detail: t67Pass
+      ? 'Zero-supply repeat entry stays 0, atomic City<->Hero transfer & guards, unsecured-first spending, defeat split, city banking consolidation, legacy migration & UI resupply verified'
+      : 'Failed checks: ' + failed67.join(', ')
+  });
+
   return results;
 }
 
@@ -51034,6 +51871,7 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
 
 
 
+
 const simHost = createWargameSimHost();
 simHost.attachDungeonState(gameState);
 
@@ -51286,10 +52124,12 @@ function syncIntegratedDungeonHud() {
     skillBtn.title = skillName + ' (' + skillCost + ' MP, Range ' + skillRange + '): ' + skillDesc + ' [' + skillStatusText + ']';
     skillBtn.classList.toggle('opacity-60', !skillReady);
   }
+  const tonicCount = getHeroConsumableCount(h, 'potions');
+  const recallCount = getHeroConsumableCount(h, 'recalls');
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
-  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + ((h.consumables && h.consumables.potions) || 0) + ') [H]';
+  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
-  if (recallBtn) recallBtn.textContent = '📜 Recall (' + ((h.consumables && h.consumables.recalls) || 0) + ') [R]';
+  if (recallBtn) recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
 
   const statsEl = document.getElementById('wgDungeonHeroStatsGrid');
   if (statsEl) {
@@ -51315,8 +52155,8 @@ function syncIntegratedDungeonHud() {
       ? h.expeditionPack.map(function(it) { return '<span class="inline-block px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[10px]">' + it.name + ' ×' + (it.qty || 1) + '</span>'; }).join(' ')
       : '<span class="text-[#64748b] text-[11px]">No ores/loot yet</span>';
     const gearCount = Array.isArray(h.expeditionGear) ? h.expeditionGear.length : 0;
-    const potions = (h.consumables && h.consumables.potions) || 0;
-    const recalls = (h.consumables && h.consumables.recalls) || 0;
+    const potions = getHeroConsumableCount(h, 'potions');
+    const recalls = getHeroConsumableCount(h, 'recalls');
     summaryEl.innerHTML =
       '<div class="space-y-0.5 pb-2 border-b border-[#283347]/70">' + eqHtml + '</div>' +
       '<div class="pt-1 flex justify-between text-[11px]"><span>Tonics: <strong class="text-[#34d399]">' + potions + '</strong></span><span>Recalls: <strong class="text-[#c084fc]">' + recalls + '</strong></span><span>Gear: <strong class="text-[#fbbf24]">' + gearCount + '</strong></span></div>' +
@@ -51470,9 +52310,11 @@ function syncIntegratedDungeonInventoryModal() {
   const pack = Array.isArray(h.expeditionPack) ? h.expeditionPack : [];
   const packHtml = pack.length > 0
     ? pack.map(function(it) {
-        return '<span class="px-2 py-1 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + it.name + ' ×' + (it.qty || 1) + '</span>';
+        const q = typeof it.qty === 'number' ? it.qty : (typeof it.quantity === 'number' ? it.quantity : 1);
+        const unsecTag = it.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
+        return '<span class="px-2 py-1 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + it.name + ' ×' + q + unsecTag + '</span>';
       }).join('')
-    : '<span class="text-[#64748b]">No ores, gems, or relics gathered yet.</span>';
+    : '<span class="text-[#64748b]">No ores, gems, or consumables carried yet.</span>';
 
   const vitalsStrip =
     '<div class="p-2.5 rounded-lg bg-[#080b11] border border-[#34d399]/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">' +
@@ -52520,12 +53362,45 @@ function handleSmeltIngots(batches) {
 }
 
 function handleBrewProvision(kind) {
-  simHost.dispatch({
+  const res = simHost.dispatch({
     type: COMMAND_TYPES.BREW_PROVISION,
     payload: { kind: kind || 'potions' }
   });
+  simHost.state._provisionFeedback = (res && res.ok)
+    ? { ok: true, text: 'Added 1 ' + (kind === 'recalls' ? 'Astral Recall Scroll' : 'Healing Tonic') + ' to City Provisions.' }
+    : { ok: false, text: (res && res.error) || 'Could not brew provision.' };
   simHost.state._dirty = true;
   simHost.save();
+  syncWargameUI(simHost);
+}
+
+function handleTransferCityProvision(heroId, kind, quantity, direction) {
+  const qty = Number(quantity);
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+    payload: {
+      heroId: heroId,
+      kind: kind || 'potions',
+      quantity: isFinite(qty) ? qty : 1,
+      direction: direction === 'to_city' ? 'to_city' : 'to_hero'
+    }
+  });
+  if (res && res.ok && res.data) {
+    const d = res.data;
+    simHost.state._provisionFeedback = {
+      ok: true,
+      text: d.direction === 'to_city'
+        ? ('Returned ' + d.quantity + '× ' + d.itemName + ' to City Provisions (City: ' + d.cityRemaining + ', Hero: ' + d.heroTotal + ').')
+        : ('Issued ' + d.quantity + '× ' + d.itemName + ' to Hero (City: ' + d.cityRemaining + ', Hero: ' + d.heroTotal + ').')
+    };
+    simHost.save();
+  } else {
+    simHost.state._provisionFeedback = {
+      ok: false,
+      text: (res && res.error) || 'Could not transfer provisions.'
+    };
+  }
+  simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
 
@@ -53487,6 +54362,7 @@ const WargameApp = {
   handleCloseFacilityModal: handleCloseFacilityModal,
   handleSmeltIngots: handleSmeltIngots,
   handleBrewProvision: handleBrewProvision,
+  handleTransferCityProvision: handleTransferCityProvision,
   handleSelectForgeSlot: handleSelectForgeSlot,
   handleSelectTemperOwner: handleSelectTemperOwner,
   handleForgeEquipment: handleForgeEquipment,

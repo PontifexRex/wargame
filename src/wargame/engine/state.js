@@ -23,7 +23,7 @@ import { generateOverworldMap, isOverworldTilePassable, createDefaultMilitaryTar
 import { isInOverworldBounds, areHexesAdjacent } from './hexSpatial.js';
 import { createInitialTasksState } from './taskEngine.js';
 import { CITY_PLOT_SLOTS, CITY_BUILDINGS_CATALOG, normalizeBuildingId } from '../data/buildings.js';
-import { normalizeEquipmentItem, isItemSecured } from '../../data/items.js';
+import { normalizeEquipmentItem, isItemSecured, normalizeHeroConsumablesFromLegacy, syncHeroConsumablesMirror } from '../../data/items.js';
 import { CLASSES, isClassDungeonEligible, normalizeHeroClassId } from '../../data/classes.js';
 import { computeHeroDerivedStats, normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
@@ -441,6 +441,7 @@ export function normalizePersistentHeroInstance(hero) {
   if (!Array.isArray(hero.carriedPack)) {
     hero.carriedPack = [];
   }
+  normalizeHeroConsumablesFromLegacy(hero);
 
   if (typeof hero.statPoints !== 'number' || !isFinite(hero.statPoints) || hero.statPoints < 0) {
     hero.statPoints = 0;
@@ -1197,6 +1198,9 @@ export function loadWargameState(scheduler = null, options = null) {
         if (typeof c.stockpile.ingots !== 'number') c.stockpile.ingots = 0;
         if (!c.provisions || typeof c.provisions !== 'object') {
           c.provisions = { potions: 2, recalls: 1 };
+        } else {
+          c.provisions.potions = (typeof c.provisions.potions === 'number' && isFinite(c.provisions.potions)) ? Math.max(0, Math.floor(c.provisions.potions)) : 0;
+          c.provisions.recalls = (typeof c.provisions.recalls === 'number' && isFinite(c.provisions.recalls)) ? Math.max(0, Math.floor(c.provisions.recalls)) : 0;
         }
         if (!c.gems || typeof c.gems !== 'object') {
           c.gems = { ruby: 1, emerald: 1, sapphire: 0, topaz: 0, void_diamond: 0 };

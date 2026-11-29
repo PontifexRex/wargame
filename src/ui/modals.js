@@ -40,7 +40,7 @@ import {
 import { cancelAutoWalk } from '../engine/combat.js';
 import { updateFOV, renderMinimapCanvas, drawHeroSprite, drawPaperDollMannequin } from './renderer.js';
 import { updateAllUI, logChronicle, formatSocketPipsHtml } from './domSync.js';
-import { computeItemPowerScore, isItemUpgrade, getItemTypeIcon, SLOT_METADATA } from '../data/items.js';
+import { computeItemPowerScore, isItemUpgrade, getItemTypeIcon, SLOT_METADATA, addHeroConsumable } from '../data/items.js';
 
 let inspectedItemContext = null;
 let pendingAtlasResetId = null;
@@ -764,7 +764,7 @@ export function selectAdventurerClass(classId, targetState = gameState) {
     dodge: 5,
     talentPoints: 1,
     talentsAllocated: {},
-    consumables: { potions: 2, recalls: 1 },
+    consumables: { potions: 0, recalls: 0 },
     equipment: eqCopy,
     expeditionPack: [],
     expeditionGear: [],
@@ -773,7 +773,7 @@ export function selectAdventurerClass(classId, targetState = gameState) {
     x: 1,
     y: 1
   };
-  targetState.inGuild = true;
+  addHeroConsumable(targetState.hero, 'potions', 2, { isSecured: true }); addHeroConsumable(targetState.hero, 'recalls', 1, { isSecured: true }); targetState.inGuild = true;
   targetState.dungeon.currentFloor = 1;
   const f1 = generateFloor(1, targetState.dungeon.config, targetState.dungeon.numericSeed);
   targetState.dungeon.floors = { 1: f1 };
@@ -1204,7 +1204,7 @@ export function renderInventoryModal() {
           <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between text-xs font-mono-num">
             <div class="flex items-center gap-2 truncate">
               <span class="text-sm shrink-0 select-none">${typeIcon}</span>
-              <span class="font-bold truncate" style="color:${col}">${item.name}</span>
+              <span class="font-bold truncate" style="color:${col}">${item.name}</span>${item.isSecured === false ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] uppercase">Unsecured</span>' : ''}
               <span class="text-[#8b949e] ml-1 shrink-0">x${item.qty} (${item.val}g each)</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">

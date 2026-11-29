@@ -9,7 +9,7 @@ import {
 } from '../constants.js';
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { GEM_IDS, GEM_CATALOG } from '../data/gems.js';
-import { normalizeEquipmentItem, isItemSecured } from '../data/items.js';
+import { normalizeEquipmentItem, isItemSecured, normalizeHeroConsumablesFromLegacy } from '../data/items.js';
 import { buildProceduralBountySet } from '../data/bounties.js';
 import {
   CURATED_DUNGEON_PROFILES,
@@ -377,6 +377,12 @@ export function migrateSaveData(raw) {
       x: data.hero.x || 1,
       y: data.hero.y || 1
     };
+    migrated.hero._consumablesMigrated = Boolean(data.hero._consumablesMigrated);
+    const hasExplicitLegacyCons = Boolean(
+      (data.hero.consumables && (data.hero.consumables.potions !== undefined || data.hero.consumables.recalls !== undefined)) ||
+      srcVault.potions !== undefined || srcVault.recallScrolls !== undefined
+    );
+    normalizeHeroConsumablesFromLegacy(migrated.hero, hasExplicitLegacyCons ? migrated.hero.consumables : null);
     normalizeActorAbilityState(migrated.hero);
   }
 

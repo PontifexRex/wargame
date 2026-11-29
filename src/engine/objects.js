@@ -2,7 +2,7 @@
 // Manages object instances, spatial floor queries, item pickups, and the ItemStack stacking engine.
 
 import { rollLootTable } from '../data/lootTables.js';
-import { normalizeEquipmentItem } from '../data/items.js';
+import { normalizeEquipmentItem, addHeroConsumable } from '../data/items.js';
 import {
   OBJECT_CATEGORIES,
   WORLD_OBJECT_TYPES,
@@ -342,7 +342,9 @@ export function mergeItemStacks(target, source, maxStackSize = 99) {
   const amountToMove = Math.min(spaceLeft, sourceQty);
 
   target.quantity = currentQty + amountToMove;
+  if (typeof target.qty === 'number') target.qty = target.quantity;
   source.quantity = sourceQty - amountToMove;
+  if (typeof source.qty === 'number') source.qty = source.quantity;
 
   return amountToMove;
 }
@@ -619,9 +621,9 @@ export function resolveLootableComponent(obj, floor, state, randFn = Math.random
         state.guildVault.gold = (state.guildVault.gold || 0) + amt;
       }
       droppedItems.push(entry);
-    } else if (entry.kind === 'consumable' && state && state.hero && state.hero.consumables) {
+    } else if (entry.kind === 'consumable' && state && state.hero) {
       const k = entry.consumableKey || 'potions';
-      state.hero.consumables[k] = (state.hero.consumables[k] || 0) + (entry.qty || 1);
+      addHeroConsumable(state.hero, k, entry.qty || 1, { isSecured: false });
       droppedItems.push(entry);
     } else if (entry.kind === 'ore' && state && state.hero && Array.isArray(state.hero.expeditionPack)) {
       const existing = state.hero.expeditionPack.find(function(it) { return it && it.id === entry.oreId && it.isSecured !== true; });

@@ -77,6 +77,7 @@ import { CLASSES } from '../data/classes.js';
 import { formatAttributeDisplay, normalizeHeroBonusStats, getClassLevelGrowth } from '../core/heroStats.js';
 import { evaluateMonsterKnowledgeReveal } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
+import { getHeroConsumableCount } from '../data/items.js';
 import { gameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../engine/state.js';
 import {
   registerActionCallbacks,
@@ -377,10 +378,12 @@ function syncIntegratedDungeonHud() {
     skillBtn.title = skillName + ' (' + skillCost + ' MP, Range ' + skillRange + '): ' + skillDesc + ' [' + skillStatusText + ']';
     skillBtn.classList.toggle('opacity-60', !skillReady);
   }
+  const tonicCount = getHeroConsumableCount(h, 'potions');
+  const recallCount = getHeroConsumableCount(h, 'recalls');
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
-  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + ((h.consumables && h.consumables.potions) || 0) + ') [H]';
+  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
-  if (recallBtn) recallBtn.textContent = '📜 Recall (' + ((h.consumables && h.consumables.recalls) || 0) + ') [R]';
+  if (recallBtn) recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
 
   const statsEl = document.getElementById('wgDungeonHeroStatsGrid');
   if (statsEl) {
@@ -406,8 +409,8 @@ function syncIntegratedDungeonHud() {
       ? h.expeditionPack.map(function(it) { return '<span class="inline-block px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[10px]">' + it.name + ' ×' + (it.qty || 1) + '</span>'; }).join(' ')
       : '<span class="text-[#64748b] text-[11px]">No ores/loot yet</span>';
     const gearCount = Array.isArray(h.expeditionGear) ? h.expeditionGear.length : 0;
-    const potions = (h.consumables && h.consumables.potions) || 0;
-    const recalls = (h.consumables && h.consumables.recalls) || 0;
+    const potions = getHeroConsumableCount(h, 'potions');
+    const recalls = getHeroConsumableCount(h, 'recalls');
     summaryEl.innerHTML =
       '<div class="space-y-0.5 pb-2 border-b border-[#283347]/70">' + eqHtml + '</div>' +
       '<div class="pt-1 flex justify-between text-[11px]"><span>Tonics: <strong class="text-[#34d399]">' + potions + '</strong></span><span>Recalls: <strong class="text-[#c084fc]">' + recalls + '</strong></span><span>Gear: <strong class="text-[#fbbf24]">' + gearCount + '</strong></span></div>' +
@@ -561,9 +564,11 @@ function syncIntegratedDungeonInventoryModal() {
   const pack = Array.isArray(h.expeditionPack) ? h.expeditionPack : [];
   const packHtml = pack.length > 0
     ? pack.map(function(it) {
-        return '<span class="px-2 py-1 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + it.name + ' ×' + (it.qty || 1) + '</span>';
+        const q = typeof it.qty === 'number' ? it.qty : (typeof it.quantity === 'number' ? it.quantity : 1);
+        const unsecTag = it.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
+        return '<span class="px-2 py-1 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + it.name + ' ×' + q + unsecTag + '</span>';
       }).join('')
-    : '<span class="text-[#64748b]">No ores, gems, or relics gathered yet.</span>';
+    : '<span class="text-[#64748b]">No ores, gems, or consumables carried yet.</span>';
 
   const vitalsStrip =
     '<div class="p-2.5 rounded-lg bg-[#080b11] border border-[#34d399]/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">' +
@@ -1611,12 +1616,45 @@ export function handleSmeltIngots(batches) {
 }
 
 export function handleBrewProvision(kind) {
-  simHost.dispatch({
+  const res = simHost.dispatch({
     type: COMMAND_TYPES.BREW_PROVISION,
     payload: { kind: kind || 'potions' }
   });
+  simHost.state._provisionFeedback = (res && res.ok)
+    ? { ok: true, text: 'Added 1 ' + (kind === 'recalls' ? 'Astral Recall Scroll' : 'Healing Tonic') + ' to City Provisions.' }
+    : { ok: false, text: (res && res.error) || 'Could not brew provision.' };
   simHost.state._dirty = true;
   simHost.save();
+  syncWargameUI(simHost);
+}
+
+export function handleTransferCityProvision(heroId, kind, quantity, direction) {
+  const qty = Number(quantity);
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+    payload: {
+      heroId: heroId,
+      kind: kind || 'potions',
+      quantity: isFinite(qty) ? qty : 1,
+      direction: direction === 'to_city' ? 'to_city' : 'to_hero'
+    }
+  });
+  if (res && res.ok && res.data) {
+    const d = res.data;
+    simHost.state._provisionFeedback = {
+      ok: true,
+      text: d.direction === 'to_city'
+        ? ('Returned ' + d.quantity + '× ' + d.itemName + ' to City Provisions (City: ' + d.cityRemaining + ', Hero: ' + d.heroTotal + ').')
+        : ('Issued ' + d.quantity + '× ' + d.itemName + ' to Hero (City: ' + d.cityRemaining + ', Hero: ' + d.heroTotal + ').')
+    };
+    simHost.save();
+  } else {
+    simHost.state._provisionFeedback = {
+      ok: false,
+      text: (res && res.error) || 'Could not transfer provisions.'
+    };
+  }
+  simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
 
@@ -2578,6 +2616,7 @@ export const WargameApp = {
   handleCloseFacilityModal: handleCloseFacilityModal,
   handleSmeltIngots: handleSmeltIngots,
   handleBrewProvision: handleBrewProvision,
+  handleTransferCityProvision: handleTransferCityProvision,
   handleSelectForgeSlot: handleSelectForgeSlot,
   handleSelectTemperOwner: handleSelectTemperOwner,
   handleForgeEquipment: handleForgeEquipment,

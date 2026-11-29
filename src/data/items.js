@@ -555,6 +555,342 @@ export const SLOT_METADATA = {
   belt:      { id: 'belt',      label: 'Waist / Belt',        icon: '🎗️', placeholder: 'Belt' }
 };
 
+export const CONSUMABLE_ITEMS = {
+  healing_tonic: {
+    id: 'healing_tonic',
+    definitionId: 'healing_tonic',
+    name: 'Healing Tonic',
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: 'potions',
+    isStackable: true,
+    maxStackSize: 99,
+    preserveOnExtract: true,
+    val: 18,
+    desc: 'Restores 45% Max HP & cures Bleed/Poison.'
+  },
+  recall_scroll: {
+    id: 'recall_scroll',
+    definitionId: 'recall_scroll',
+    name: 'Astral Recall Scroll',
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: 'recalls',
+    isStackable: true,
+    maxStackSize: 99,
+    preserveOnExtract: true,
+    val: 30,
+    desc: 'Safely extracts you & your pack from any floor.'
+  }
+};
+
+export function resolveConsumableDefinition(kindOrId) {
+  if (!kindOrId) return null;
+  const key = String(kindOrId).toLowerCase();
+  if (key === 'potions' || key === 'potion' || key === 'healing_tonic' || key === 'buy_heal') {
+    return CONSUMABLE_ITEMS.healing_tonic;
+  }
+  if (key === 'recalls' || key === 'recall' || key === 'recall_scroll' || key === 'buy_recall') {
+    return CONSUMABLE_ITEMS.recall_scroll;
+  }
+  return null;
+}
+
+export function isConsumablePackItem(item, kindOrId) {
+  if (!item || typeof item !== 'object') return false;
+  const def = resolveConsumableDefinition(item.definitionId || item.id || item.consumableKey);
+  if (!def) return false;
+  if (kindOrId === undefined || kindOrId === null) return true;
+  const target = resolveConsumableDefinition(kindOrId);
+  return Boolean(target && target.id === def.id);
+}
+
+export function getHeroPackArray(hero, createIfMissing) {
+  if (!hero || typeof hero !== 'object') return null;
+  if (Array.isArray(hero.expeditionPack)) return hero.expeditionPack;
+  if (Array.isArray(hero.carriedPack)) return hero.carriedPack;
+  if (createIfMissing) {
+    hero.carriedPack = [];
+    return hero.carriedPack;
+  }
+  return null;
+}
+
+function getPackItemQuantity(item) {
+  if (!item || typeof item !== 'object') return 0;
+  if (typeof item.qty === 'number' && isFinite(item.qty)) return Math.max(0, Math.floor(item.qty));
+  if (typeof item.quantity === 'number' && isFinite(item.quantity)) return Math.max(0, Math.floor(item.quantity));
+  return 0;
+}
+
+function setPackItemQuantity(item, nextQty) {
+  const safe = Math.max(0, Math.floor(nextQty || 0));
+  item.qty = safe;
+  item.quantity = safe;
+}
+
+export function getHeroConsumableCount(hero, kindOrId, filterSecured) {
+  const def = resolveConsumableDefinition(kindOrId);
+  const pack = getHeroPackArray(hero, false);
+  if (!def || !pack) return 0;
+  let total = 0;
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (typeof filterSecured === 'boolean' && Boolean(it.isSecured) !== filterSecured) continue;
+    total += getPackItemQuantity(it);
+  }
+  return total;
+}
+
+// Derived read-only projection from authoritative pack stacks (AR-02.3).
+// Never treat hero.consumables as an independently mutable source of truth.
+export function syncHeroConsumablesMirror(hero) {
+  if (!hero || typeof hero !== 'object') return { potions: 0, recalls: 0 };
+  const potions = getHeroConsumableCount(hero, 'potions');
+  const recalls = getHeroConsumableCount(hero, 'recalls');
+  hero.consumables = { potions: potions, recalls: recalls };
+  return hero.consumables;
+}
+
+export function createConsumableStackItem(kindOrId, qty, options) {
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return null;
+  const safeQty = Math.max(1, Math.floor(qty || 1));
+  const isSecured = Boolean(options && options.isSecured === true);
+  return {
+    id: def.id,
+    definitionId: def.definitionId,
+    name: def.name,
+    itemType: 'consumable',
+    type: 'Consumable',
+    consumableKey: def.consumableKey,
+    isStackable: true,
+    maxStackSize: def.maxStackSize,
+    preserveOnExtract: true,
+    qty: safeQty,
+    quantity: safeQty,
+    val: def.val,
+    isSecured: isSecured
+  };
+}
+
+export function canAddHeroConsumable(hero, kindOrId, qty, options) {
+  if (!hero || typeof hero !== 'object') return { ok: false, reason: 'Invalid hero' };
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return { ok: false, reason: 'Unsupported consumable type' };
+  if (typeof qty !== 'number' || !isFinite(qty) || Math.floor(qty) !== qty || qty <= 0) {
+    return { ok: false, reason: 'Transfer quantity must be a positive whole number' };
+  }
+  const isSecured = Boolean(options && options.isSecured === true);
+  const pack = getHeroPackArray(hero, false) || [];
+  const maxStack = def.maxStackSize || 99;
+  let remaining = qty;
+  for (let i = 0; i < pack.length && remaining > 0; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (Boolean(it.isSecured) !== isSecured) continue;
+    const cap = (typeof it.maxStackSize === 'number' && it.maxStackSize > 0) ? it.maxStackSize : maxStack;
+    const cur = getPackItemQuantity(it);
+    const space = Math.max(0, cap - cur);
+    if (space > 0) {
+      remaining -= Math.min(space, remaining);
+    }
+  }
+  const neededNewStacks = remaining > 0 ? Math.ceil(remaining / maxStack) : 0;
+  const packCap = (typeof hero.carriedPackCapacity === 'number' && isFinite(hero.carriedPackCapacity) && hero.carriedPackCapacity > 0)
+    ? Math.floor(hero.carriedPackCapacity)
+    : null;
+  if (packCap !== null && (pack.length + neededNewStacks) > packCap) {
+    return { ok: false, reason: 'Hero carried pack is full (capacity ' + packCap + ')' };
+  }
+  return { ok: true, neededNewStacks: neededNewStacks };
+}
+
+export function addHeroConsumable(hero, kindOrId, qty, options) {
+  const check = canAddHeroConsumable(hero, kindOrId, qty, options);
+  if (!check.ok) return check;
+  const def = resolveConsumableDefinition(kindOrId);
+  const isSecured = Boolean(options && options.isSecured === true);
+  const pack = getHeroPackArray(hero, true);
+  const maxStack = def.maxStackSize || 99;
+  let remaining = qty;
+
+  for (let i = 0; i < pack.length && remaining > 0; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it, def.id)) continue;
+    if (Boolean(it.isSecured) !== isSecured) continue;
+    const cap = (typeof it.maxStackSize === 'number' && it.maxStackSize > 0) ? it.maxStackSize : maxStack;
+    const cur = getPackItemQuantity(it);
+    const space = Math.max(0, cap - cur);
+    if (space > 0) {
+      const add = Math.min(space, remaining);
+      setPackItemQuantity(it, cur + add);
+      it.isSecured = isSecured;
+      remaining -= add;
+    }
+  }
+
+  while (remaining > 0) {
+    const chunk = Math.min(maxStack, remaining);
+    pack.push(createConsumableStackItem(def.id, chunk, { isSecured: isSecured }));
+    remaining -= chunk;
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return { ok: true, added: qty, total: getHeroConsumableCount(hero, def.id) };
+}
+
+// Deterministic consumable consumption policy (AR-02.3):
+// Consumes from unsecured stacks (isSecured === false) first in stable array order,
+// then secured stacks (isSecured === true) in stable array order.
+// Never modifies remaining stacks' isSecured flags.
+export function consumeHeroConsumable(hero, kindOrId, qty) {
+  const amount = qty === undefined ? 1 : qty;
+  if (!hero || typeof hero !== 'object') return { ok: false, reason: 'invalid_hero', consumed: 0 };
+  const def = resolveConsumableDefinition(kindOrId);
+  if (!def) return { ok: false, reason: 'invalid_consumable', consumed: 0 };
+  if (typeof amount !== 'number' || !isFinite(amount) || Math.floor(amount) !== amount || amount <= 0) {
+    return { ok: false, reason: 'invalid_quantity', consumed: 0 };
+  }
+  const pack = getHeroPackArray(hero, false);
+  if (!pack) return { ok: false, reason: 'insufficient_consumables', consumed: 0 };
+
+  const available = getHeroConsumableCount(hero, def.id);
+  if (available < amount) {
+    return { ok: false, reason: 'insufficient_consumables', consumed: 0, remaining: available };
+  }
+
+  let remainingToSpend = amount;
+  let consumedUnsecured = 0;
+  let consumedSecured = 0;
+
+  // Pass 1: unsecured stacks first (stable order)
+  // Pass 2: secured stacks second (stable order)
+  const passes = [false, true];
+  for (let p = 0; p < passes.length && remainingToSpend > 0; p++) {
+    const wantSecured = passes[p];
+    for (let i = 0; i < pack.length && remainingToSpend > 0; i++) {
+      const it = pack[i];
+      if (!isConsumablePackItem(it, def.id)) continue;
+      if (Boolean(it.isSecured) !== wantSecured) continue;
+      const cur = getPackItemQuantity(it);
+      if (cur <= 0) continue;
+      const take = Math.min(cur, remainingToSpend);
+      setPackItemQuantity(it, cur - take);
+      remainingToSpend -= take;
+      if (wantSecured) consumedSecured += take;
+      else consumedUnsecured += take;
+    }
+  }
+
+  // Remove depleted consumable stacks cleanly
+  for (let i = pack.length - 1; i >= 0; i--) {
+    const it = pack[i];
+    if (isConsumablePackItem(it) && getPackItemQuantity(it) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return {
+    ok: true,
+    consumed: amount,
+    consumedUnsecured: consumedUnsecured,
+    consumedSecured: consumedSecured,
+    remaining: getHeroConsumableCount(hero, def.id)
+  };
+}
+
+export function consolidateHeroConsumableStacks(hero) {
+  const pack = getHeroPackArray(hero, false);
+  if (!pack) {
+    syncHeroConsumablesMirror(hero);
+    return 0;
+  }
+  let merged = 0;
+  for (let i = 0; i < pack.length; i++) {
+    const a = pack[i];
+    if (!isConsumablePackItem(a)) continue;
+    const def = resolveConsumableDefinition(a.definitionId || a.id || a.consumableKey);
+    const maxStack = (typeof a.maxStackSize === 'number' && a.maxStackSize > 0) ? a.maxStackSize : (def.maxStackSize || 99);
+    for (let j = i + 1; j < pack.length; j++) {
+      const b = pack[j];
+      if (!isConsumablePackItem(b, def.id)) continue;
+      if (Boolean(a.isSecured) !== Boolean(b.isSecured)) continue;
+      const aQty = getPackItemQuantity(a);
+      const bQty = getPackItemQuantity(b);
+      if (aQty >= maxStack || bQty <= 0) continue;
+      const move = Math.min(maxStack - aQty, bQty);
+      if (move > 0) {
+        setPackItemQuantity(a, aQty + move);
+        setPackItemQuantity(b, bQty - move);
+        merged += move;
+      }
+    }
+  }
+  for (let i = pack.length - 1; i >= 0; i--) {
+    if (isConsumablePackItem(pack[i]) && getPackItemQuantity(pack[i]) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+  syncHeroConsumablesMirror(hero);
+  return merged;
+}
+
+// Simple conservative legacy save normalizer (AR-02.3).
+// Preserves explicit carried consumable stacks without double-counting legacy counters.
+// Converts legacy flat counters ONCE (as isSecured: true) ONLY when no consumable stacks exist
+// and the hero has not yet been migrated.
+export function normalizeHeroConsumablesFromLegacy(hero, legacyCounterSource) {
+  if (!hero || typeof hero !== 'object') return hero;
+  const pack = getHeroPackArray(hero, true);
+  let hasConsumableEntries = false;
+  for (let i = 0; i < pack.length; i++) {
+    const it = pack[i];
+    if (!isConsumablePackItem(it)) continue;
+    const def = resolveConsumableDefinition(it.definitionId || it.id || it.consumableKey);
+    const q = getPackItemQuantity(it);
+    it.id = def.id;
+    it.definitionId = def.definitionId;
+    it.name = it.name || def.name;
+    it.itemType = 'consumable';
+    it.type = 'Consumable';
+    it.consumableKey = def.consumableKey;
+    it.isStackable = true;
+    it.maxStackSize = it.maxStackSize || def.maxStackSize;
+    it.preserveOnExtract = true;
+    if (typeof it.val !== 'number') it.val = def.val;
+    setPackItemQuantity(it, q);
+    if (typeof it.isSecured !== 'boolean') {
+      it.isSecured = isItemSecured(it);
+    }
+    if (q > 0) hasConsumableEntries = true;
+  }
+  for (let i = pack.length - 1; i >= 0; i--) {
+    if (isConsumablePackItem(pack[i]) && getPackItemQuantity(pack[i]) <= 0) {
+      pack.splice(i, 1);
+    }
+  }
+
+  if (!hasConsumableEntries && hero._consumablesMigrated !== true) {
+    const src = legacyCounterSource || hero.consumables || null;
+    if (src && typeof src === 'object') {
+      const legPot = (typeof src.potions === 'number' && isFinite(src.potions)) ? Math.max(0, Math.floor(src.potions)) : 0;
+      const rawRec = src.recalls !== undefined ? src.recalls : src.recallScrolls;
+      const legRec = (typeof rawRec === 'number' && isFinite(rawRec)) ? Math.max(0, Math.floor(rawRec)) : 0;
+      if (legPot > 0) addHeroConsumable(hero, 'potions', legPot, { isSecured: true });
+      if (legRec > 0) addHeroConsumable(hero, 'recalls', legRec, { isSecured: true });
+    }
+  }
+
+  hero._consumablesMigrated = true;
+  syncHeroConsumablesMirror(hero);
+  return hero;
+}
+
 export function getItemTypeIcon(itemOrSlot) {
   if (!itemOrSlot) return '📦';
   if (typeof itemOrSlot === 'string') {

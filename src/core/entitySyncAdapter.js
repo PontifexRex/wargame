@@ -14,6 +14,7 @@ import {
 import { normalizeHeroBonusStats } from './heroStats.js';
 import { normalizeHeroKnowledge } from './knowledge.js';
 import { normalizeActorAbilityState } from './abilityEngine.js';
+import { syncHeroConsumablesMirror } from '../data/items.js';
 import {
   normalizeEquipmentSockets,
   recomputeHeroDerivedStats
@@ -129,10 +130,12 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
     talentsAllocated: (canonicalHero && canonicalHero.talentsAllocated) ? Object.assign({}, canonicalHero.talentsAllocated) : {},
     equipment: eq,
     cosmetics: (canonicalHero && canonicalHero.cosmetics) ? JSON.parse(JSON.stringify(canonicalHero.cosmetics)) : null,
-    consumables: { potions: 2, recalls: 1 },
+    consumables: { potions: 0, recalls: 0 },
     bagCapacity: (canonicalHero && typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0) ? Math.floor(canonicalHero.bagCapacity) : null,
+    carriedPackCapacity: (canonicalHero && typeof canonicalHero.carriedPackCapacity === 'number' && canonicalHero.carriedPackCapacity > 0) ? Math.floor(canonicalHero.carriedPackCapacity) : null,
     expeditionPack: cloneCarriedPack(canonicalHero && canonicalHero.carriedPack),
     expeditionGear: cloneDeduplicatedHeroGear(canonicalHero && canonicalHero.bagGear, eq),
+    _consumablesMigrated: true,
     statuses: [],
     usedDivineIntervention: false,
     skillCooldown: 0,
@@ -148,6 +151,7 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
     godMode: false
   };
   normalizeActorAbilityState(created);
+  syncHeroConsumablesMirror(created);
   return created;
 }
 
@@ -250,20 +254,18 @@ export function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo
     dungeonState.hero.bagCapacity = (typeof canonicalHero.bagCapacity === 'number' && canonicalHero.bagCapacity > 0)
       ? Math.floor(canonicalHero.bagCapacity)
       : null;
+    dungeonState.hero.carriedPackCapacity = (typeof canonicalHero.carriedPackCapacity === 'number' && canonicalHero.carriedPackCapacity > 0)
+      ? Math.floor(canonicalHero.carriedPackCapacity)
+      : null;
     dungeonState.hero.expeditionGear = cloneDeduplicatedHeroGear(canonicalHero.bagGear, dungeonState.hero.equipment);
     dungeonState.hero.expeditionPack = cloneCarriedPack(canonicalHero.carriedPack);
+    dungeonState.hero._consumablesMigrated = true;
     normalizeActorAbilityState(dungeonState.hero);
   }
 
-  // Sync city provisions into hero consumables if city has provisions
-  if (city && city.provisions && dungeonState.hero.consumables) {
-    if (typeof city.provisions.potions === 'number') {
-      dungeonState.hero.consumables.potions = Math.max(dungeonState.hero.consumables.potions || 0, Math.min(2, city.provisions.potions));
-    }
-    if (typeof city.provisions.recalls === 'number') {
-      dungeonState.hero.consumables.recalls = Math.max(dungeonState.hero.consumables.recalls || 0, Math.min(1, city.provisions.recalls));
-    }
-  }
+  // AR-02.3: Dungeon entry NEVER refills, copies, or mints consumables from city.provisions.
+  // Hero consumables are strictly derived from the hero's persisted carriedPack/expeditionPack.
+  syncHeroConsumablesMirror(dungeonState.hero);
 
   dungeonState.playerId = playerId;
 

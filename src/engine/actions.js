@@ -23,7 +23,7 @@ import { isClassDungeonEligible, isHeroDungeonEligible } from '../data/classes.j
 import { computeAutoLevelGrowthDelta } from '../core/heroStats.js';
 import { GEM_IDS, GEM_CATALOG, SHRINE_CATALOG, TRAP_CATALOG } from '../data/gems.js';
 import { buildProceduralBountySet } from '../data/bounties.js';
-import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade, isItemSecured } from '../data/items.js';
+import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade, isItemSecured, isConsumablePackItem, getHeroConsumableCount, addHeroConsumable, consumeHeroConsumable, syncHeroConsumablesMirror, consolidateHeroConsumableStacks } from '../data/items.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
 import { buildCharteredDungeonInstance, createDungeonInstance, CURATED_DUNGEON_PROFILES } from '../data/dungeons.js';
 import { hashSeedString, randomSeedCode } from './rng.js';
@@ -863,7 +863,7 @@ export function useHealingTonic(state = gameState) {
     return false;
   }
   const h = state.hero;
-  if (((h.consumables && h.consumables.potions) || 0) <= 0) {
+  if (getHeroConsumableCount(h, 'potions') <= 0) {
     if (state === gameState) actionCallbacks.log('No Healing Tonics remaining!', 'bad');
     return false;
   }
@@ -873,7 +873,7 @@ export function useHealingTonic(state = gameState) {
     return false;
   }
 
-  h.consumables.potions -= 1;
+  const spendTonic = consumeHeroConsumable(h, 'potions', 1); if (!spendTonic.ok) return false;
   const heal = Math.round(h.maxHp * 0.45);
   h.hp = Math.min(h.maxHp, h.hp + heal);
   h.statuses = (h.statuses || []).filter(s => s.id !== 'bleed' && s.id !== 'poison');
@@ -909,6 +909,7 @@ function recordDungeonDepthInCodex(state) {
 
 function isPersistentCarriedPackItem(item) {
   if (!item || typeof item !== 'object') return false;
+  if (isConsumablePackItem(item)) return true;
   if (item.preserveOnExtract === true || item.isKey === true || item.itemType === 'key') return true;
   if (item.id && String(item.id).toLowerCase().indexOf('key') !== -1) return true;
   return false;
@@ -944,7 +945,7 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
       if (!isUnifiedInProcess) state.guildVault.gems[item.id] = (state.guildVault.gems[item.id] || 0) + item.qty;
       gemsBanked += item.qty;
     } else {
-      if (isUnifiedInProcess && isPersistentCarriedPackItem(item)) { carriedPackSnapshot.push(JSON.parse(JSON.stringify(item))); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
+      if (isPersistentCarriedPackItem(item)) { const clonedCarry = JSON.parse(JSON.stringify(item)); if (!isUnifiedInProcess) clonedCarry.isSecured = true; carriedPackSnapshot.push(clonedCarry); } else { goldEarned += Math.round((item.val || 0) * (item.qty || item.quantity || 1) * mult); }
     }
   }
 
@@ -964,7 +965,7 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
   }
   const claimedBounties = isUnifiedInProcess ? [] : payoutCompletedBounties(state);
 
-  h.expeditionPack = [];
+  h.expeditionPack = isUnifiedInProcess ? [] : carriedPackSnapshot; if (!isUnifiedInProcess) consolidateHeroConsumableStacks(h); else syncHeroConsumablesMirror(h);
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -1055,7 +1056,7 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
 export function useRecallScroll(state = gameState) {
   if (state.inGuild) return false;
   const h = state.hero;
-  if (((h.consumables && h.consumables.recalls) || 0) <= 0) {
+  if (getHeroConsumableCount(h, 'recalls') <= 0) {
     if (state === gameState) {
       actionCallbacks.floatingText(h.x, h.y, 'No Recall Scrolls!', '#f87171');
       actionCallbacks.log('No Recall Scrolls remaining! Retreat to Floor 1 Ascending Stairs (<) to extract.', 'bad');
@@ -1063,7 +1064,7 @@ export function useRecallScroll(state = gameState) {
     return false;
   }
 
-  h.consumables.recalls -= 1;
+  const spendRecall = consumeHeroConsumable(h, 'recalls', 1); if (!spendRecall.ok) return false;
   if (state === gameState) playSound('spell');
   extractToGuild('Astral Recall Scroll', state);
   return true;
@@ -1127,7 +1128,7 @@ export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameSt
       retainedSecuredGear.forEach(function(sg) { state.guildVault.armory.push(sg); });
     }
   }
-  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack;
+  h.expeditionPack = isUnifiedInProcess ? [] : retainedCarriedPack; syncHeroConsumablesMirror(h);
   h.expeditionGear = [];
   h.statuses = [];
   h.usedDivineIntervention = false;
@@ -1352,9 +1353,9 @@ export function buyShopItem(itemId, state = gameState) {
   state.guildVault.gold -= shopItem.cost;
 
   if (shopItem.id === 'buy_heal') {
-    state.hero.consumables.potions += 1;
+    addHeroConsumable(state.hero, 'potions', 1, { isSecured: true });
   } else if (shopItem.id === 'buy_recall') {
-    state.hero.consumables.recalls += 1;
+    addHeroConsumable(state.hero, 'recalls', 1, { isSecured: true });
   } else if (shopItem.slot === 'pickaxe') {
     state.hero.equipment.pickaxe = {
       uid: nextItemUid('pick'),
@@ -1845,7 +1846,7 @@ export function dropItem(uidOrId, isGear = true, state = gameState) {
     }
   }
 
-  emitEngineEvent(ENGINE_EVENTS.ITEM_DROPPED, {
+  syncHeroConsumablesMirror(h); emitEngineEvent(ENGINE_EVENTS.ITEM_DROPPED, {
     item: droppedItem,
     x: h.x,
     y: h.y
@@ -1918,6 +1919,7 @@ export function pickupGroundObjectsAt(x, y, state = gameState) {
     }
   }
 
+  if (count > 0) syncHeroConsumablesMirror(h);
   if (count > 0 && state === gameState) {
     saveGame();
     actionCallbacks.updateUI();

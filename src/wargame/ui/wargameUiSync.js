@@ -83,7 +83,7 @@ import {
 import { getActiveRenderAdapter } from '../../ui/shared/renderAdapter.js';
 import { renderCityIsoCanvas } from './cityIsoCanvas.js';
 import { RARITY } from '../../constants.js';
-import { getItemTypeIcon } from '../../data/items.js';
+import { getItemTypeIcon, getHeroConsumableCount, isConsumablePackItem } from '../../data/items.js';
 
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
@@ -485,7 +485,9 @@ export function renderWargameCharacterSheetModal(simHost) {
       ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
           carriedPack.map(function(ci) {
             const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
-            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">🔑 ' + (ci.name || ci.id) + ' ×' + q + '</span>';
+            const cIcon = isConsumablePackItem(ci) ? getItemTypeIcon(ci) : '🔑';
+            const cUnsec = ci.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
+            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + cIcon + ' ' + (ci.name || ci.id) + ' ×' + q + cUnsec + '</span>';
           }).join('') +
         '</div>'
       : '';
@@ -526,11 +528,43 @@ export function renderWargameCharacterSheetModal(simHost) {
       storageSection.classList.add('hidden');
     } else {
       storageSection.classList.remove('hidden');
+      const prov = city.provisions || { potions: 0, recalls: 0 };
+      const heroPotions = getHeroConsumableCount(rawHero, 'potions');
+      const heroRecalls = getHeroConsumableCount(rawHero, 'recalls');
+      const heroAtCity = isHeroPresentAtCity(world, city, rawHero);
+      const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+      const provFbHtml = provFb
+        ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+        : '';
+      const provisionTransferHtml = `
+        <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/35 space-y-1.5 mb-2">
+          <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">
+            <span class="text-[#34d399] font-bold">🧪 City Provisions Resupply</span>
+            <span class="${heroAtCity ? 'text-[#6ee7b7]' : 'text-[#fbbf24]'}">${heroAtCity ? ('At ' + city.name) : ('Away — Return to ' + city.name + ' to resupply')}</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">🧪 Tonics — City: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroPotions}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 2, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+2</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">📜 Recalls — City: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroRecalls}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          ${provFbHtml}
+        </div>
+      `;
       const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
       const cap = computeCityStorageSlotCapacity(city);
       if (storageCountEl) storageCountEl.textContent = items.length + ' / ' + cap + ' slots';
       if (items.length === 0) {
-        setHtmlIfChanged(storageListEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
       } else {
         const stHtml = items.map(function(it) {
           const rInfo = RARITY[it.rarity] || RARITY.common;
@@ -545,7 +579,7 @@ export function renderWargameCharacterSheetModal(simHost) {
             </div>
           `;
         }).join('');
-        setHtmlIfChanged(storageListEl, stHtml);
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + stHtml);
       }
     }
   }
@@ -892,6 +926,28 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
 
   if (fac.brewing) {
     const prov = city.provisions || { potions: 0, recalls: 0 };
+    const apothHeroes = (world && Array.isArray(world.heroes))
+      ? world.heroes.filter(function(h) { return h && isHeroPresentAtCity(world, city, h); })
+      : [];
+    const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+    const provFbHtml = provFb
+      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+      : '';
+    const issueRowsHtml = apothHeroes.length > 0
+      ? apothHeroes.map(function(ah) {
+          const hpCount = getHeroConsumableCount(ah, 'potions');
+          const hrCount = getHeroConsumableCount(ah, 'recalls');
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono">
+              <span class="text-[#e6edf3]"><strong>${ah.name}</strong> (🧪 ${hpCount} • 📜 ${hrCount})</span>
+              <div class="flex items-center gap-1">
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'potions', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1 Tonic</button>
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'recalls', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1 Recall</button>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `<div class="text-[10px] font-mono text-[#64748b] italic">Station a Hero at ${city.name} to issue provisions.</div>`;
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-2">
         <div class="flex items-center justify-between text-xs font-mono">
@@ -907,6 +963,11 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
             <div class="font-bold text-[#38bdf8]">📜 Scribe Recall Scroll</div>
             <div class="text-[10px] font-mono text-[#8b949e]">Cost: 25 Gold • 5 Ore</div>
           </button>
+        </div>
+        <div class="pt-2 border-t border-[#283347]/70 space-y-1.5">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Issue Supplies to Stationed Heroes</div>
+          ${issueRowsHtml}
+          ${provFbHtml}
         </div>
       </div>
     `);

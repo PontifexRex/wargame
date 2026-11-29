@@ -244,7 +244,9 @@ $bundleCode
   if (smokeCity) {
     smokeCity.stockpile.gold = 500;
     smokeCity.stockpile.food = 500;
+    smokeCity.stockpile.ore = 100;
     smokeCity.buildings.rangers_lodge = 1;
+    smokeCity.buildings.apothecary = 1;
     app.simHost.dispatch({ type: 'CMD_RECRUIT_HERO', payload: { classId: 'scout', heroName: 'Smoke Pathfinder' } });
     app.simHost.stepClock(70000);
   }
@@ -263,15 +265,22 @@ $bundleCode
   if (!sheetOpenedByQ || !sheetHtmlRendered || !sheetClosedByQ || smokeCdBefore !== smokeCdAfterOpen) {
     throw new Error('Smoke Hero Sheet / Overworld [Q] toggle failed (open=' + sheetOpenedByQ + ', html=' + sheetHtmlRendered + ', close=' + sheetClosedByQ + ')');
   }
-  // Exercise integrated UI helm unequip -> Recall to Overworld (no city visit) -> Hero Sheet projection -> re-enter -> re-equip (AR-02.1)
+  // Exercise integrated UI City resupply (AR-02.3) + helm unequip -> Recall to Overworld (no city visit) -> Hero Sheet projection -> re-enter -> re-equip (AR-02.1)
   var smokeUnit = app.simHost.state.world && app.simHost.state.world.overworld && app.simHost.state.world.overworld.units.find(function(u){ return u && u.leaderHeroId === smokeHero.id; });
   var smokePoi = app.simHost.state.world && app.simHost.state.world.overworld && app.simHost.state.world.overworld.pois.find(function(p){ return p && p.type === 'dungeon_entrance'; });
   if (app.simHost.state.world && app.simHost.state.world.overworld && Array.isArray(app.simHost.state.world.overworld.militaryTargets)) {
     app.simHost.state.world.overworld.militaryTargets.forEach(function(mt){ if (mt) mt.status = 'cleared'; });
   }
   if (smokeHero && smokeUnit && smokePoi) {
-    smokeHero.equipment.helm = { uid: 'smoke_crown_1', name: 'Smoke Crown', slot: 'helm', rarity: 'rare', def: 6, maxSockets: 1, sockets: ['topaz'], value: 80 };
+    // Explicitly brew 1 extra Recall Scroll at City and transfer 2 Recall Scrolls + 1 Potion to present hero via normal UI handler
+    app.handleBrewProvision('recalls');
+    app.handleTransferCityProvision(smokeHero.id, 'recalls', 2, 'to_hero');
+    app.handleTransferCityProvision(smokeHero.id, 'potions', 1, 'to_hero');
+    smokeHero.equipment.helm = { uid: 'smoke_crown_1', name: 'Smoke Crown', slot: 'helm', rarity: 'rare', def: 6, maxSockets: 1, sockets: ['topaz'], value: 80, isSecured: true };
     smokeUnit.x = smokePoi.x; smokeUnit.y = smokePoi.y;
+    // Remote UI resupply attempt while away at POI must be rejected without minting
+    app.handleTransferCityProvision(smokeHero.id, 'potions', 1, 'to_hero');
+    var smokeRemoteRejected = Boolean(app.simHost.state._provisionFeedback && app.simHost.state._provisionFeedback.ok === false);
     app.simHost.state.world.overworld.selectedUnitId = smokeUnit.id;
     app.handleEnterDungeon(smokePoi.id);
     app.handleDungeonUnequipItem('helm');
@@ -279,15 +288,18 @@ $bundleCode
     var dngInvHasCrown = document.getElementById('wgDungeonInventoryBody').innerHTML.indexOf('Smoke Crown') !== -1;
     app.handleToggleDungeonInventory(false);
     app.handleDungeonRecall();
+    var recallsAfterFirst = smokeHero.consumables ? smokeHero.consumables.recalls : -1;
     app.handleOpenHeroSheet(smokeHero.id);
     var owSheetHasCrown = document.getElementById('wgSheetBagList').innerHTML.indexOf('Smoke Crown') !== -1;
+    var owSheetHasResupply = document.getElementById('wgSheetCityStorageList').innerHTML.indexOf('City Provisions Resupply') !== -1;
     app.handleCloseHeroSheet();
     app.handleEnterDungeon(smokePoi.id);
     app.handleDungeonEquipItem('smoke_crown_1');
     app.handleDungeonRecall();
+    var recallsAfterSecond = smokeHero.consumables ? smokeHero.consumables.recalls : -1;
     var reEquippedOnHero = Boolean(smokeHero.equipment.helm && smokeHero.equipment.helm.uid === 'smoke_crown_1' && !smokeHero.bagGear.some(function(g){ return g && g.uid === 'smoke_crown_1'; }));
-    if (!dngInvHasCrown || !owSheetHasCrown || !reEquippedOnHero) {
-      throw new Error('Smoke AR-02.1 UI inventory round-trip failed (dng=' + dngInvHasCrown + ', ow=' + owSheetHasCrown + ', reEq=' + reEquippedOnHero + ')');
+    if (!dngInvHasCrown || !owSheetHasCrown || !owSheetHasResupply || !reEquippedOnHero || !smokeRemoteRejected || recallsAfterFirst !== 1 || recallsAfterSecond !== 0) {
+      throw new Error('Smoke AR-02.1/02.3 UI inventory & consumable round-trip failed (dng=' + dngInvHasCrown + ', ow=' + owSheetHasCrown + ', resup=' + owSheetHasResupply + ', reEq=' + reEquippedOnHero + ', remRej=' + smokeRemoteRejected + ', r1=' + recallsAfterFirst + ', r2=' + recallsAfterSecond + ')');
     }
   }
 

@@ -26,7 +26,7 @@ import {
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { TALENT_TREES } from '../data/talents.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { computeItemPowerScore, computeClassItemPreferenceScore, normalizeEquipmentItem, isItemUpgrade, getItemTypeIcon, SLOT_METADATA, isItemSecured } from '../data/items.js';
+import { computeItemPowerScore, computeClassItemPreferenceScore, normalizeEquipmentItem, isItemUpgrade, getItemTypeIcon, SLOT_METADATA, isItemSecured, addHeroConsumable, getHeroConsumableCount, consumeHeroConsumable } from '../data/items.js';
 import { CURATED_DUNGEON_PROFILES, BIOME_PALETTES, resolveFloorBiome } from '../data/dungeons.js';
 import { MONSTER_ARCHETYPES, BOSS_ARCHETYPES } from '../data/monsters.js';
 import { packFloorForStorage, hydrateFloorFromStorage } from '../engine/compression.js';
@@ -78,6 +78,7 @@ import {
   selectActiveDungeon,
   chartCustomExpedition,
   useHealingTonic,
+  useRecallScroll,
   autoEquipBestGear,
   toggleItemLock,
   sellAllSpareGear,
@@ -2965,6 +2966,131 @@ export function evaluateSelfTests() {
     detail: t42Pass
       ? 'Starter/shop secured, procedural unsecured, drop/pickup preservation, mixed stack separation, equipped+carried unsecured defeat forfeiture & standalone vs unified extraction verified'
       : 'Failed checks: ' + failed42.join(', ')
+  });
+
+  // =========================================================================
+  // Test 43: AR-02.3 Standalone Persistent Consumables Integrity
+  //          Zero Entry Refills, Unsecured-First Consumption, Drop/Pickup Security,
+  //          Defeat Split & Legacy Save Normalization (Zero Double-Counting)
+  // =========================================================================
+  const sb43 = createDefaultGameState();
+  selectAdventurerClass('bruiser', sb43);
+  const initGrantOk43 = Boolean(
+    getHeroConsumableCount(sb43.hero, 'potions', true) === 2 &&
+    getHeroConsumableCount(sb43.hero, 'recalls', true) === 1 &&
+    sb43.hero.consumables.potions === 2 &&
+    sb43.hero.consumables.recalls === 1
+  );
+
+  // Spend all potions & recall -> verify empty uses fail without minting & re-entering dungeon does not refill
+  sb43.inGuild = false;
+  sb43.hero.hp = 10;
+  const usePot1_43 = useHealingTonic(sb43);
+  sb43.hero.hp = 10;
+  const usePot2_43 = useHealingTonic(sb43);
+  sb43.hero.hp = 10;
+  const usePotEmpty43 = useHealingTonic(sb43);
+  const useRec1_43 = useRecallScroll(sb43); // extracts to guild -> 0 recalls left
+  sb43.inGuild = false; // re-enter dungeon
+  const useRecEmpty43 = useRecallScroll(sb43);
+  const spendAndNoRefillOk43 = Boolean(
+    usePot1_43 === true && usePot2_43 === true && usePotEmpty43 === false &&
+    useRec1_43 === true && useRecEmpty43 === false &&
+    getHeroConsumableCount(sb43.hero, 'potions') === 0 &&
+    getHeroConsumableCount(sb43.hero, 'recalls') === 0 &&
+    sb43.hero.consumables.potions === 0 &&
+    sb43.hero.consumables.recalls === 0
+  );
+
+  // Explicit purchase debits gold and creates secured stack; full-HP tonic use rejects without spending
+  sb43.inGuild = true;
+  sb43.guildVault.gold = 200;
+  buyShopItem('buy_heal', sb43);
+  buyShopItem('buy_heal', sb43);
+  buyShopItem('buy_recall', sb43);
+  sb43.inGuild = false;
+  sb43.hero.hp = sb43.hero.maxHp;
+  sb43.hero.statuses = [];
+  const fullHpReject43 = useHealingTonic(sb43);
+  const shopAndFullHpOk43 = Boolean(
+    fullHpReject43 === false &&
+    getHeroConsumableCount(sb43.hero, 'potions', true) === 2 &&
+    getHeroConsumableCount(sb43.hero, 'recalls', true) === 1 &&
+    sb43.guildVault.gold === (200 - 18 - 18 - 30)
+  );
+
+  // Add unsecured dungeon-found potion -> mixed stacks remain distinct; deterministic use spends unsecured first!
+  addHeroConsumable(sb43.hero, 'potions', 2, { isSecured: false });
+  const potStacksBefore43 = sb43.hero.expeditionPack.filter(function(p) { return p && p.id === 'healing_tonic'; });
+  sb43.hero.hp = 10;
+  useHealingTonic(sb43); // must spend 1 unsecured, leaving 1 unsecured + 2 secured untouched!
+  const mixedAndUnsecFirstOk43 = Boolean(
+    potStacksBefore43.length === 2 &&
+    getHeroConsumableCount(sb43.hero, 'potions', false) === 1 &&
+    getHeroConsumableCount(sb43.hero, 'potions', true) === 2 &&
+    sb43.hero.consumables.potions === 3
+  );
+
+  // Drop & pickup preserves security and keeps secured & unsecured stacks separate
+  const dropPot43 = dropItem('healing_tonic', false, sb43);
+  const pickPot43 = pickupGroundObjectsAt(sb43.hero.x, sb43.hero.y, sb43);
+  const dropPickupConsOk43 = Boolean(
+    dropPot43.ok && pickPot43 === 1 &&
+    getHeroConsumableCount(sb43.hero, 'potions', true) === 2 &&
+    getHeroConsumableCount(sb43.hero, 'potions', false) === 1
+  );
+
+  // Defeat forfeits remaining 1 unsecured potion ONCE (with salvage) while preserving 2 secured potions + 1 secured recall
+  sb43.guildResearch.vanguard = 1; // 20%
+  const expectedSalvage43 = Math.round(18 * 0.20);
+  const def43 = handleHeroDefeat('Crypt Fiend', sb43);
+  const defeatConsSplitOk43 = Boolean(
+    def43.salvagedGold === expectedSalvage43 &&
+    def43.lostOreCount === 1 &&
+    getHeroConsumableCount(sb43.hero, 'potions', true) === 2 &&
+    getHeroConsumableCount(sb43.hero, 'potions', false) === 0 &&
+    getHeroConsumableCount(sb43.hero, 'recalls', true) === 1
+  );
+
+  // Legacy save migration: (a) explicit zero stays zero, (b) carriedPack + legacy counter does NOT double-count
+  const migZero43 = migrateSaveData({
+    version: SCHEMA_VERSION,
+    hero: { classId: 'bruiser', consumables: { potions: 0, recalls: 0 }, expeditionPack: [] }
+  });
+  const migNoDouble43 = migrateSaveData({
+    version: SCHEMA_VERSION,
+    hero: {
+      classId: 'bruiser',
+      consumables: { potions: 3, recalls: 1 },
+      expeditionPack: [
+        { id: 'healing_tonic', definitionId: 'healing_tonic', name: 'Healing Tonic', itemType: 'consumable', consumableKey: 'potions', isStackable: true, maxStackSize: 99, preserveOnExtract: true, qty: 3, quantity: 3, val: 18, isSecured: true }
+      ]
+    }
+  });
+  const legacyMigOk43 = Boolean(
+    getHeroConsumableCount(migZero43.hero, 'potions') === 0 &&
+    getHeroConsumableCount(migZero43.hero, 'recalls') === 0 &&
+    getHeroConsumableCount(migNoDouble43.hero, 'potions') === 3 &&
+    getHeroConsumableCount(migNoDouble43.hero, 'recalls') === 0
+  );
+
+  const t43Checks = {
+    initGrantOk: initGrantOk43,
+    spendAndNoRefillOk: spendAndNoRefillOk43,
+    shopAndFullHpOk: shopAndFullHpOk43,
+    mixedAndUnsecFirstOk: mixedAndUnsecFirstOk43,
+    dropPickupConsOk: dropPickupConsOk43,
+    defeatConsSplitOk: defeatConsSplitOk43,
+    legacyMigOk: legacyMigOk43
+  };
+  const failed43 = Object.keys(t43Checks).filter(function(k) { return !t43Checks[k]; });
+  const t43Pass = failed43.length === 0;
+  results.push({
+    name: '43. AR-02.3: Standalone Persistent Consumables (No Refill, Unsecured-First Use, Drop/Pickup, Defeat Split & Legacy Save)',
+    pass: t43Pass,
+    detail: t43Pass
+      ? 'Standalone initial grant, zero entry refills, gold-debited purchase, unsecured-first spending, mixed-stack drop/pickup, defeat split & zero-double-count migration verified'
+      : 'Failed checks: ' + failed43.join(', ')
   });
 
   return results;

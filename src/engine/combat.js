@@ -36,6 +36,7 @@ import {
 } from '../core/abilityEngine.js';
 import { grantHeroKnowledge } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
+import { addHeroConsumable } from '../data/items.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
 import {
   gameState,
@@ -2273,7 +2274,7 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       const fKey = `${Math.floor(h.x / 4)},${Math.floor(h.y / 4)}`;
       floor.foragedCoords[fKey] = true;
       addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
-      if (h.consumables) h.consumables.potions = (h.consumables.potions || 0) + 1;
+      addHeroConsumable(h, 'potions', 1, { isSecured: false });
       summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
       if (state === gameState) {
         ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');

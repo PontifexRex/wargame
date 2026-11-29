@@ -1342,3 +1342,34 @@ registerObjectDefinition({
     }
   }
 });
+
+// ============================================================================
+// CANONICAL CONSUMABLE ITEM DEFINITIONS (AR-02.3)
+// ============================================================================
+registerObjectDefinition({
+  definitionId: 'healing_tonic',
+  category: OBJECT_CATEGORIES.ITEM,
+  objectType: WORLD_OBJECT_TYPES.CONSUMABLE,
+  name: 'Healing Tonic',
+  description: 'Restores 45% Max HP and purges Bleed and Poison.',
+  tags: ['consumable', 'potion', 'healing'],
+  rarity: 'common',
+  stackable: true,
+  isStackable: true,
+  maxStackSize: 99,
+  carryable: true
+});
+
+registerObjectDefinition({
+  definitionId: 'recall_scroll',
+  category: OBJECT_CATEGORIES.ITEM,
+  objectType: WORLD_OBJECT_TYPES.CONSUMABLE,
+  name: 'Astral Recall Scroll',
+  description: 'Safely extracts the hero and carried inventory to the surface.',
+  tags: ['consumable', 'scroll', 'recall'],
+  rarity: 'uncommon',
+  stackable: true,
+  isStackable: true,
+  maxStackSize: 99,
+  carryable: true
+});

@@ -35,7 +35,13 @@ import {
 import {
   normalizeEquipmentItem,
   computeClassItemPreferenceScore,
-  isItemSecured
+  isItemSecured,
+  resolveConsumableDefinition,
+  getHeroConsumableCount,
+  canAddHeroConsumable,
+  addHeroConsumable,
+  consumeHeroConsumable,
+  syncHeroConsumablesMirror
 } from '../../data/items.js';
 import { GEM_CATALOG } from '../../data/gems.js';
 import {
@@ -2085,6 +2091,109 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     return accept({ kind: kind, provisions: Object.assign({}, city.provisions) });
   }
 
+  // AR-02.3: Explicit authorized City <-> Hero consumable resupply transfer (zero free refills, no remote transfer)
+  if (cmdType === COMMAND_TYPES.TRANSFER_CITY_PROVISION) {
+    const city = (payload.cityId && world.cities && world.cities[payload.cityId])
+      ? world.cities[payload.cityId]
+      : getPrimaryCity(state);
+    if (!city) return reject('No City founded');
+    if (!city.provisions || typeof city.provisions !== 'object') {
+      city.provisions = { potions: 0, recalls: 0 };
+    }
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    if (!isHeroDungeonEligible(hero)) {
+      return reject(hero.name + ' is not eligible to carry dungeon provisions');
+    }
+    if (!isHeroPresentAtCity(world, city, hero)) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to transfer provisions');
+    }
+    const def = resolveConsumableDefinition(payload.kind);
+    if (!def) {
+      return reject('Unsupported provision type: ' + String(payload.kind || ''));
+    }
+    const kindKey = def.consumableKey; // 'potions' | 'recalls'
+    const rawQty = payload.quantity;
+    if (typeof rawQty !== 'number' || !isFinite(rawQty) || Math.floor(rawQty) !== rawQty || rawQty <= 0) {
+      return reject('Transfer quantity must be a positive whole number');
+    }
+    const qty = Math.floor(rawQty);
+    const direction = payload.direction === 'to_city' ? 'to_city' : 'to_hero';
+
+    if (direction === 'to_hero') {
+      const avail = (typeof city.provisions[kindKey] === 'number' && isFinite(city.provisions[kindKey]))
+        ? Math.max(0, Math.floor(city.provisions[kindKey]))
+        : 0;
+      if (avail < qty) {
+        return reject('Insufficient ' + def.name + ' in ' + city.name + ' (Available: ' + avail + ', Requested: ' + qty + ')');
+      }
+      const capCheck = canAddHeroConsumable(hero, kindKey, qty, { isSecured: true });
+      if (!capCheck.ok) {
+        return reject(capCheck.reason || 'Hero carried pack cannot hold those supplies');
+      }
+      city.provisions[kindKey] = avail - qty;
+      const addRes = addHeroConsumable(hero, kindKey, qty, { isSecured: true });
+      if (!addRes || !addRes.ok) {
+        // Atomic rollback if credit unexpectedly fails
+        city.provisions[kindKey] = avail;
+        return reject((addRes && addRes.reason) || 'Failed to credit hero provisions');
+      }
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, {
+          cityId: city.id,
+          heroId: hero.id,
+          action: 'resupply_to_hero',
+          kind: kindKey,
+          itemName: def.name,
+          quantity: qty
+        }, simTimeMs);
+      }
+      return accept({
+        direction: 'to_hero',
+        cityId: city.id,
+        heroId: hero.id,
+        kind: kindKey,
+        itemName: def.name,
+        quantity: qty,
+        cityRemaining: city.provisions[kindKey],
+        heroTotal: getHeroConsumableCount(hero, kindKey)
+      });
+    } else {
+      const heroAvail = getHeroConsumableCount(hero, kindKey);
+      if (heroAvail < qty) {
+        return reject(hero.name + ' only carries ' + heroAvail + ' ' + def.name);
+      }
+      const spendRes = consumeHeroConsumable(hero, kindKey, qty);
+      if (!spendRes || !spendRes.ok) {
+        return reject('Failed to withdraw ' + def.name + ' from ' + hero.name);
+      }
+      const prevCity = (typeof city.provisions[kindKey] === 'number' && isFinite(city.provisions[kindKey]))
+        ? Math.max(0, Math.floor(city.provisions[kindKey]))
+        : 0;
+      city.provisions[kindKey] = prevCity + qty;
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, {
+          cityId: city.id,
+          heroId: hero.id,
+          action: 'return_to_city',
+          kind: kindKey,
+          itemName: def.name,
+          quantity: qty
+        }, simTimeMs);
+      }
+      return accept({
+        direction: 'to_city',
+        cityId: city.id,
+        heroId: hero.id,
+        kind: kindKey,
+        itemName: def.name,
+        quantity: qty,
+        cityRemaining: city.provisions[kindKey],
+        heroTotal: getHeroConsumableCount(hero, kindKey)
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 9B6. CITY BLACKSMITH (Star-Forge) & LAPIDARY WORKSHOP (Inc 9.7)
   // ---------------------------------------------------------------------------
@@ -2724,7 +2833,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }
       if (Array.isArray(payload.heroCarriedPack)) {
         hero.carriedPack = JSON.parse(JSON.stringify(payload.heroCarriedPack));
+        hero._consumablesMigrated = true;
       }
+      syncHeroConsumablesMirror(hero);
       if (payload.heroAbilityGrants && typeof payload.heroAbilityGrants === 'object') {
         hero.abilityGrants = JSON.parse(JSON.stringify(payload.heroAbilityGrants));
       }
