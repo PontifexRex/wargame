@@ -34,10 +34,10 @@ export const CLASSES = {
     mpBase: 35,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', rarity: 'common', def: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'one_handed', weightClass: 'heavy', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', armorClass: 'heavy', weightClass: 'medium', rarity: 'common', def: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_f', name: 'Vanguard Signet', slot: 'accessory', rarity: 'common', atk: 1, crit: 2, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_f', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 30, maxDur: 30, value: 25, affixes: [] }
     },
@@ -86,19 +86,19 @@ export const CLASSES = {
     mpBase: 80,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', weaponFamily: 'staff', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_m', name: 'Vespera Shard', slot: 'accessory', rarity: 'common', maxMp: 15, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_m', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
     },
     passiveName: 'Arcane Surge',
     passiveDesc: 'Regenerates +2 MP each turn and adds INT scaling to basic attacks.',
-    skillName: 'Starfall Nova',
-    skillCost: 16,
-    skillRange: 4,
-    skillDesc: 'Unleashes an astral detonation hitting all visible enemies within 4 tiles for 200% spell damage + Burn.'
+    skillName: 'Arcane Missile',
+    skillCost: 6,
+    skillRange: 5,
+    skillDesc: 'Fires an arcane bolt at a visible enemy within 5 tiles (6 MP).'
   },
   ranger: {
     id: 'ranger',
@@ -164,19 +164,19 @@ export const CLASSES = {
     mpBase: 50,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'light', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_a', name: 'Guild Compass', slot: 'accessory', rarity: 'common', crit: 3, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_a', name: 'Reinforced Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 34, maxDur: 34, value: 25, affixes: [] }
     },
     passiveName: 'Delver Grit',
     passiveDesc: 'Balanced dungeon explorer with +1 Torchlight vision and durable mining pickaxe.',
-    skillName: 'Torch Flare',
-    skillCost: 11,
-    skillRange: 1,
-    skillDesc: 'Blasts an adjacent foe with searing torchlight for 180% damage and stuns them for 1 turn.'
+    skillName: 'Second Wind',
+    skillCost: 0,
+    skillRange: 0,
+    skillDesc: 'Recovers 22% Max HP & 15% Max MP on demand (0 MP, 5t CD).'
   },
   acolyte: {
     id: 'acolyte',
@@ -190,10 +190,10 @@ export const CLASSES = {
     mpBase: 65,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', weaponFamily: 'mace', handedness: 'one_handed', weightClass: 'medium', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_c', name: 'Blessing Charm', slot: 'accessory', rarity: 'common', maxHp: 10, maxMp: 8, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_c', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
     },
@@ -216,10 +216,10 @@ export const CLASSES = {
     mpBase: 40,
     vision: 7,
     starterGear: {
-      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_s', name: 'Trail Compass', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_s', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 26, maxDur: 26, value: 25, affixes: [] }
     },

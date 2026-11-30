@@ -104,7 +104,7 @@ export function normalizeActorAbilityState(actor) {
     const existing = actor.quickSlots[ctxKey];
     const alreadyInit = Boolean(actor._quickSlotsInitialized[ctxKey] || actor._quickSlotsCustomized || Array.isArray(existing));
     if (!alreadyInit) {
-      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey });
+      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey, excludePracticeOnly: true });
       actor.quickSlots[ctxKey] = normalizeQuickSlotArray(null, ctxDefaults, true);
       actor._quickSlotsInitialized[ctxKey] = true;
     } else {
@@ -125,7 +125,7 @@ export function getHeroQuickSlots(actor, contextId) {
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
     const id = arr[i] || null;
     const def = id ? getAbilityDefinition(id) : null;
-    const granted = Boolean(id && hasAbilityAccess(actor, id));
+    const granted = Boolean(id && hasNonPracticeAbilityAccess(actor, id));
     const ctxOk = Boolean(def && Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1);
     out.push({
       slotIndex: i,
@@ -147,6 +147,7 @@ export function assignQuickSlot(actor, contextId, slotIndex, abilityId) {
   const def = getAbilityDefinition(abilityId);
   if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
   if (!hasAbilityAccess(actor, abilityId)) return { ok: false, reason: 'not_granted' };
+  if (!hasNonPracticeAbilityAccess(actor, abilityId)) return { ok: false, reason: 'practice_trial_not_assignable' };
   if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
     return { ok: false, reason: 'invalid_context' };
   }
@@ -215,9 +216,11 @@ export function getGrantedAbilityIds(actor, opts) {
   const list = [];
   const activationFilter = (opts && opts.activation) ? opts.activation : null;
   const contextFilter = (opts && opts.context) ? opts.context : null;
+  const excludePracticeOnly = Boolean(opts && opts.excludePracticeOnly === true);
 
   for (let i = 0; i < ABILITY_ACCESS_SOURCES.length; i++) {
     const src = ABILITY_ACCESS_SOURCES[i];
+    if (excludePracticeOnly && src === 'practice_trial') continue;
     const bucket = actor.abilityGrants[src];
     if (!Array.isArray(bucket)) continue;
     for (let j = 0; j < bucket.length; j++) {
@@ -245,6 +248,14 @@ export function getGrantedAbilitySources(actor, abilityId) {
     }
   }
   return sources;
+}
+
+export function hasNonPracticeAbilityAccess(actor, abilityId) {
+  const sources = getGrantedAbilitySources(actor, abilityId);
+  for (let i = 0; i < sources.length; i++) {
+    if (sources[i] !== 'practice_trial') return true;
+  }
+  return false;
 }
 
 export function hasAbilityAccess(actor, abilityId) {
@@ -360,17 +371,29 @@ export function isAbilitySilenced(actor, abilityDef) {
 }
 
 export function getEffectiveAbilityCost(actor, abilityDef) {
-  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0 };
+  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0, disciplineDiscount: 0 };
   const baseMp = (abilityDef.costs && typeof abilityDef.costs.mp === 'number') ? abilityDef.costs.mp : 0;
   const cooldown = (abilityDef.costs && typeof abilityDef.costs.cooldown === 'number') ? abilityDef.costs.cooldown : 0;
   const isChilled = Boolean(actor && (actor.statuses || []).some(function(s) { return s && s.id === 'chilled'; }));
   // Chilled adds +2 MP to mana-using abilities (cooldown-only 0-MP martial techniques stay 0 MP)
   const chilledPenalty = (baseMp > 0 && isChilled) ? 2 : 0;
+  // Contextual discipline MP reduction (Arcane Spellcraft / Divine Devotion milestones)
+  let disciplineDiscount = 0;
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (baseMp > 0 && devMods) {
+    if (abilityDef.domain === 'arcane' && devMods.arcaneMpDiscount > 0) {
+      disciplineDiscount = devMods.arcaneMpDiscount;
+    } else if (abilityDef.domain === 'divine' && devMods.divineMpDiscount > 0) {
+      disciplineDiscount = devMods.divineMpDiscount;
+    }
+  }
+  const finalMp = baseMp > 0 ? Math.max(1, baseMp + chilledPenalty - disciplineDiscount) : 0;
   return {
-    mp: baseMp + chilledPenalty,
+    mp: finalMp,
     baseMp: baseMp,
     cooldown: cooldown,
-    chilledPenalty: chilledPenalty
+    chilledPenalty: chilledPenalty,
+    disciplineDiscount: disciplineDiscount
   };
 }
 
@@ -429,6 +452,19 @@ export function getActorMagicPower(actor) {
   return Math.max(4, Math.round(effInt * 1.1 + effSpi * 0.6));
 }
 
+function getActorDomainMagicPower(actor, domain) {
+  const base = getActorMagicPower(actor);
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (!devMods) return base;
+  if (domain === 'arcane' && devMods.arcaneMagicPower > 0) {
+    return base + devMods.arcaneMagicPower;
+  }
+  if (domain === 'divine' && devMods.divineMagicPower > 0) {
+    return base + devMods.divineMagicPower;
+  }
+  return base;
+}
+
 export function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mult = (effectDef && typeof effectDef.mult === 'number') ? effectDef.mult : 1.0;
   const bonusFlat = (effectDef && typeof effectDef.bonusFlat === 'number') ? effectDef.bonusFlat : 0;
@@ -437,19 +473,19 @@ export function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mod = (typeof extraMult === 'number' && extraMult > 0) ? extraMult : 1.0;
 
   const atk = (actor && typeof actor.atk === 'number') ? actor.atk : 10;
-  const magicPower = getActorMagicPower(actor);
+  const arcaneMagicPower = getActorDomainMagicPower(actor, 'arcane');
+  const divineMagicPower = getActorDomainMagicPower(actor, 'divine');
 
-  // Explicit single-path scaling with zero attribute double-counting:
-  // magicPower in heroStats.js already incorporates INT-primary/SPI-secondary (arcane)
-  // or SPI-primary/INT-secondary (divine) plus magical equipment bonuses.
+  // Explicit single-path domain-scoped scaling with zero cross-domain leakage:
+  // Arcane Spellcraft boosts ONLY arcane spells; Divine Devotion boosts ONLY divine prayers.
   let raw = 0;
   if (scaling === 'arcane') {
-    raw = Math.round(magicPower * 1.25 * mult + bonusFlat);
+    raw = Math.round(arcaneMagicPower * 1.25 * mult + bonusFlat);
   } else if (scaling === 'divine') {
-    raw = Math.round(magicPower * 1.20 * mult + bonusFlat);
+    raw = Math.round(divineMagicPower * 1.20 * mult + bonusFlat);
   } else if (scaling === 'hybrid_divine') {
     const mRatio = (effectDef && typeof effectDef.magicRatio === 'number') ? effectDef.magicRatio : 0.75;
-    raw = Math.round((atk * 0.85 + magicPower * mRatio) * mult + bonusFlat);
+    raw = Math.round((atk * 0.85 + divineMagicPower * mRatio) * mult + bonusFlat);
   } else {
     raw = Math.round(atk * mult + bonusFlat);
   }
@@ -472,9 +508,12 @@ export function computeAbilityDamage(actor, effectDef, target, extraMult) {
     }
   }
 
-  // Optional focused crit bonus (e.g. Scout Aimed Shot)
+  // Optional guaranteed crit (e.g. Shadowstep Strike) or focused crit bonus (e.g. Scout Aimed Shot)
   let isCrit = false;
-  if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
+  if (effectDef && effectDef.guaranteedCrit === true) {
+    raw = Math.round(raw * 1.5);
+    isCrit = true;
+  } else if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
     const critRoll = ((actor && actor.crit) || 5) + effectDef.bonusCritChance;
     if (Math.random() * 100 < critRoll) {
       raw = Math.round(raw * 1.5);
@@ -519,19 +558,27 @@ export function computeAbilityHealAmount(actor, effectDef) {
   const magicMult = effectDef.magicMult || 0;
   const maxHpPct = effectDef.maxHpPct || 0;
   const vitMult = effectDef.vitMult || 0;
-  const mp = getActorMagicPower(actor);
+  const mp = magicMult > 0 ? getActorDomainMagicPower(actor, (effectDef.domain || 'divine')) : getActorMagicPower(actor);
   const effVit = (actor.computedVit || (actor.baseStats && actor.baseStats.vit) || 10);
   const pctHeal = Math.round((actor.maxHp || 100) * maxHpPct);
-  return Math.max(1, Math.round(base + mp * magicMult + effVit * vitMult + pctHeal));
+  let total = base + mp * magicMult + effVit * vitMult + pctHeal;
+  // Contextual Divine Devotion prayer healing bonus applies only to magic-scaled prayers
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (magicMult > 0 && devMods && devMods.prayerHealPct > 0) {
+    total = total * (1 + devMods.prayerHealPct);
+  }
+  return Math.max(1, Math.round(total));
 }
 
-export function computeAbilityShieldAmount(actor, effectDef) {
+export function computeAbilityShieldAmount(actor, effectDef, abilityDomain) {
   if (!actor || !effectDef) return 0;
   const base = effectDef.baseAmount || 10;
   const defMult = effectDef.defMult || 0;
   const magicMult = effectDef.magicMult || 0;
   const cap = effectDef.maxShieldCap || 100;
-  const raw = Math.round(base + (actor.def || 0) * defMult + getActorMagicPower(actor) * magicMult);
+  const dom = abilityDomain || effectDef.domain || null;
+  const mpVal = dom ? getActorDomainMagicPower(actor, dom) : getActorMagicPower(actor);
+  const raw = Math.round(base + (actor.def || 0) * defMult + mpVal * magicMult);
   return Math.max(1, Math.min(cap, raw));
 }
 
@@ -552,4 +599,76 @@ export function applyDamageWithShield(actor, rawDamage) {
     hpLoss: hpLoss,
     remainingShield: actor.absorbShield
   };
+}
+
+// Shared cooldown duration formatter for sim-time abilities (never shows "0s" while ms > 0)
+export function formatCooldownDurationMs(ms) {
+  const remMs = Number(ms || 0);
+  if (!isFinite(remMs) || remMs <= 0) return '0s';
+  const totalSec = Math.max(1, Math.ceil(remMs / 1000));
+  if (totalSec < 60) return totalSec + 's';
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? (mins + 'm ' + secs + 's') : (mins + 'm');
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
+}
+
+// Shared canonical ability readiness evaluator for Dungeon hotlist, Spellbook, Practice Hall & Overworld
+export function evaluateAbilityReadiness(actor, abilityIdOrDef, ctx) {
+  const def = typeof abilityIdOrDef === 'string' ? getAbilityDefinition(abilityIdOrDef) : abilityIdOrDef;
+  if (!actor || !def) {
+    return { ready: false, reason: 'unknown_ability', badgeText: 'UNAVAILABLE', detailText: 'Unknown ability', cdTurns: 0, cdMs: 0, costText: '' };
+  }
+  const c = ctx || {};
+  const context = c.context || 'tactical_dungeon';
+  const nowSimTimeMs = typeof c.nowSimTimeMs === 'number' ? c.nowSimTimeMs : 0;
+  const costInfo = getEffectiveAbilityCost(actor, def);
+  const cdTurns = getAbilityCooldownRemaining(actor, def.id);
+  const cdMs = getStrategicAbilityCooldownRemainingMs(actor, def.id, nowSimTimeMs);
+  const costText = context === 'overworld'
+    ? (def.strategicCooldownMs ? (formatCooldownDurationMs(def.strategicCooldownMs) + ' CD') : 'Free')
+    : (costInfo.mp > 0
+      ? (costInfo.mp + ' MP' + (costInfo.chilledPenalty > 0 ? '❄' : '') + (costInfo.cooldown > 0 ? (' · ' + costInfo.cooldown + 't CD') : ''))
+      : (costInfo.cooldown > 0 ? (costInfo.cooldown + 't CD') : 'Free'));
+
+  if (!hasAbilityAccess(actor, def.id)) {
+    return { ready: false, reason: 'not_granted', badgeText: 'NO ACCESS', detailText: 'Ability not granted', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (def.activation !== 'active') {
+    return { ready: false, reason: 'not_active_ability', badgeText: 'REACTIVE', detailText: 'Triggers automatically', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  const contexts = Array.isArray(def.contexts) ? def.contexts : ['tactical_dungeon'];
+  if (contexts.indexOf(context) === -1) {
+    return { ready: false, reason: 'invalid_context', badgeText: 'WRONG CTX', detailText: 'Not usable in ' + context, cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (context === 'overworld') {
+    if (cdMs > 0) {
+      const durStr = formatCooldownDurationMs(cdMs);
+      return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + durStr, detailText: 'Cooldown: ' + durStr + ' remaining', cdTurns: 0, cdMs: cdMs, costText: costText };
+    }
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  const val = validateAbilityActivation(actor, def, { context: context });
+  if (val.ok) {
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'on_cooldown') {
+    const tRem = Math.max(1, cdTurns);
+    return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + tRem + 't', detailText: 'On cooldown (' + tRem + ' turn' + (tRem === 1 ? '' : 's') + ' remaining)', cdTurns: tRem, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'silenced') {
+    return { ready: false, reason: 'silenced', badgeText: 'SILENCED', detailText: 'Cannot cast while Silenced', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'no_mp') {
+    return { ready: false, reason: 'no_mp', badgeText: 'LOW MP', detailText: 'Requires ' + costInfo.mp + ' MP (have ' + Math.floor(actor.mp || 0) + ')', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'requires_ranged_weapon') {
+    return { ready: false, reason: 'requires_ranged_weapon', badgeText: 'NEED BOW', detailText: 'Requires a ranged weapon equipped', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'already_casting') {
+    return { ready: false, reason: 'already_casting', badgeText: 'CHANNELING', detailText: 'Already channeling another spell', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  return { ready: false, reason: val.reason || 'unavailable', badgeText: 'UNAVAILABLE', detailText: String(val.reason || 'Unavailable').replace(/_/g, ' '), cdTurns: cdTurns, cdMs: 0, costText: costText };
 }

@@ -128,7 +128,15 @@ const STREAM_TOPICS = {
   TASK_UNLOCKED:        'task.unlocked',
   TASK_PROGRESS:        'task.progress',
   TASK_COMPLETED:       'task.completed',
-  TASK_CLAIMED:         'task.claimed'
+  TASK_CLAIMED:         'task.claimed',
+  TRAINING_STARTED:     'training.started',
+  TRAINING_COMPLETED:   'training.completed',
+  TRAINING_CANCELLED:   'training.cancelled',
+  TRAINING_MILESTONE:   'training.milestone',
+  ABILITY_LEARNED:      'training.abilityLearned',
+  PRACTICE_QUALIFICATION_PASSED: 'training.qualificationPassed',
+  STRATEGIC_ABILITY_EXECUTED: 'ability.strategicExecuted',
+  HERO_FIELD_PROGRESS:  'hero.fieldProgress'
 };
 
 // Authoritative Command Types (Serializable Intent Envelopes)
@@ -176,6 +184,18 @@ const COMMAND_TYPES = {
   MARKET_TRADE:               'CMD_MARKET_TRADE',
   MARKET_LIQUIDATE_ITEM:      'CMD_MARKET_LIQUIDATE_ITEM',
   ACADEMY_STUDY_SESSION:      'CMD_ACADEMY_STUDY_SESSION',
+  START_RESEARCH:             'CMD_START_RESEARCH',
+  PAUSE_RESEARCH:             'CMD_PAUSE_RESEARCH',
+  RESUME_RESEARCH:            'CMD_RESUME_RESEARCH',
+  CANCEL_RESEARCH:            'CMD_CANCEL_RESEARCH',
+  REORDER_RESEARCH_QUEUE:     'CMD_REORDER_RESEARCH_QUEUE',
+  START_HERO_TRAINING:        'CMD_START_HERO_TRAINING',
+  CANCEL_HERO_TRAINING:       'CMD_CANCEL_HERO_TRAINING',
+  REORDER_HERO_TRAINING_QUEUE:'CMD_REORDER_HERO_TRAINING_QUEUE',
+  REMOVE_QUEUED_HERO_TRAINING:'CMD_REMOVE_QUEUED_HERO_TRAINING',
+  ENTER_PRACTICE_HALL:        'CMD_ENTER_PRACTICE_HALL',
+  EXIT_PRACTICE_HALL:         'CMD_EXIT_PRACTICE_HALL',
+  RESET_PRACTICE_HALL:        'CMD_RESET_PRACTICE_HALL',
   MARCH_TO_DUNGEON:           'CMD_MARCH_TO_DUNGEON',
   ENTER_DUNGEON:              'CMD_ENTER_DUNGEON',
   EXIT_DUNGEON_TO_SURFACE:    'CMD_EXIT_DUNGEON_TO_SURFACE',
@@ -1848,23 +1868,35 @@ function getBlacksmithTemperPreview(item) {
   };
 }
 
-// Conservative authoritative city-presence check for hero-owned workshop actions.
-// Returns true if hero is stationed at city (garrisoned with no overworld unit, OR party unit is alive,
-// not in_dungeon, and standing at (city.x, city.y)). Away or delving heroes return false.
+// Conservative authoritative city-presence check for hero-owned city/guild/workshop actions (TR-02).
+// Rejects heroes whose party/unit is in_dungeon, marching, or standing away from (city.x, city.y).
+// Also checks world.parties[].memberIds and unassigned hero.stationedCityId.
 function isHeroPresentAtCity(world, city, hero) {
   if (!world || !city || !hero) return false;
   const ow = world.overworld;
   const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
+  const parties = Array.isArray(world.parties) ? world.parties : [];
+
+  // Check if hero belongs to any party referencing an Overworld unit
+  const memberParty = parties.find(function(p) {
+    return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
+  }) || null;
+
   const partyUnit = units.find(function(u) {
     if (!u || !u.alive) return false;
+    if (memberParty && (u.partyId === memberParty.id || (memberParty.unitId && u.id === memberParty.unitId))) return true;
     if (u.leaderHeroId === hero.id) return true;
     return Array.isArray(u.heroIds) && u.heroIds.indexOf(hero.id) !== -1;
   }) || null;
 
   if (!partyUnit) {
-    return true; // Garrisoned / unassigned hero stationed at city
+    // Garrisoned / unassigned hero: respect explicit stationedCityId if set
+    if (hero.stationedCityId && hero.stationedCityId !== city.id) {
+      return false;
+    }
+    return true;
   }
-  if (partyUnit.status === 'in_dungeon') {
+  if (partyUnit.status === 'in_dungeon' || partyUnit.status === 'marching') {
     return false;
   }
   return partyUnit.x === city.x && partyUnit.y === city.y;
@@ -4619,6 +4651,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Obsidian Cleaver',
       profile: 'heavy_physical',
+      weaponFamily: 'heavy_blade',
+      handedness: 'two_handed',
+      weightClass: 'heavy',
       atkMult: 1.20,
       strBase: 1,
       desc: 'Heavy melee blade favoring raw physical damage.'
@@ -4628,6 +4663,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Star-Shard Blade',
       profile: 'finesse',
+      weaponFamily: 'sword',
+      handedness: 'one_handed',
+      weightClass: 'light',
       atkMult: 0.90,
       critBase: 5,
       critPerDepth: 0.8,
@@ -4639,6 +4677,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Astral Focus Staff',
       profile: 'arcane',
+      weaponFamily: 'staff',
+      handedness: 'two_handed',
+      weightClass: 'light',
       atkMult: 0.55,
       magicBase: 6,
       magicPerDepth: 2.2,
@@ -4652,6 +4693,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Sanctified Mace',
       profile: 'sacred',
+      weaponFamily: 'mace',
+      handedness: 'one_handed',
+      weightClass: 'medium',
       atkMult: 0.85,
       magicBase: 4,
       magicPerDepth: 1.6,
@@ -4664,13 +4708,16 @@ const ITEM_BASE_ARCHETYPES = {
       name: 'Hunting Shortbow',
       profile: 'ranged',
       weaponClass: 'ranged',
+      weaponFamily: 'bow',
+      handedness: 'two_handed',
+      weightClass: 'light',
       isRanged: true,
       range: 5,
       atkMult: 0.92,
       critBase: 4,
       critPerDepth: 0.7,
       dexBase: 2,
-      desc: 'Ranged bow enabling Scout Aimed Shot and precision skirmishing.'
+      desc: 'Ranged bow enabling basic ranged attacks, Scout Aimed Shot, and precision skirmishing.'
     }
   ],
   armor: [
@@ -4679,6 +4726,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Star-Forged Plate',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.25,
       maxHpBase: 12,
       maxHpPerDepth: 4.5,
@@ -4689,6 +4738,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Deepwood Brigandine',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       dodgeBase: 4,
       dodgePerDepth: 0.7,
@@ -4700,6 +4751,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Astral Vestments',
       profile: 'mystic_vestments',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.65,
       wardBase: 2,
       wardPerDepth: 0.5,
@@ -4715,6 +4768,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Ironbound Sallet',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.15,
       maxHpBase: 10,
       maxHpPerDepth: 4.0,
@@ -4725,6 +4780,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Starweaver Hood',
       profile: 'arcane',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.70,
       magicBase: 3,
       magicPerDepth: 1.1,
@@ -4737,6 +4794,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Stalker Mask',
       profile: 'finesse',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       critBase: 3,
       critPerDepth: 0.6,
@@ -4750,6 +4809,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Dwarven Marchers',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.30,
       maxHpBase: 8,
       maxHpPerDepth: 3.0,
@@ -4762,6 +4823,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Windrunner Boots',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.80,
       dodgeBase: 3,
       dodgePerDepth: 1.1,
@@ -4858,12 +4921,12 @@ const SHOP_ITEMS = [
   { id: 'buy_heal',   name: 'Healing Tonic',             type: 'consumable', cost: 18,  reqQM: 0, desc: 'Restores 45% Max HP & cures Bleed/Poison.' },
   { id: 'buy_recall', name: 'Astral Recall Scroll',      type: 'consumable', cost: 30,  reqQM: 0, desc: 'Safely extracts you & your pack from any floor.' },
   { id: 'buy_pick_1', name: 'Dwarven Steel Pickaxe',     type: 'gear', slot: 'pickaxe',   rarity: 'uncommon', maxDur: 50,  cost: 65,  reqQM: 0, desc: '50 Base Durability.' },
-  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
-  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
+  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'medium', rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
+  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     armorClass: 'heavy', weightClass: 'heavy', rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
   { id: 'buy_pick_2', name: 'Mithril Star-Pickaxe',      type: 'gear', slot: 'pickaxe',   rarity: 'rare',     maxDur: 85,  cost: 145, reqQM: 1, desc: '85 Base Durability.' },
   { id: 'buy_acc_2',  name: 'Amulet of the Fallen Star', type: 'gear', slot: 'accessory', rarity: 'epic',     atk: 6, magicPower: 8, maxHp: 35, crit: 8, cost: 240, reqQM: 2, desc: '+6 ATK, +8 MAG, +35 HP, +8% Crit.' },
   { id: 'buy_pick_3', name: 'Titanium Master Pick',      type: 'gear', slot: 'pickaxe',   rarity: 'epic',     maxDur: 140, cost: 260, reqQM: 2, desc: '140 Base Durability.' },
-  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
+  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
   { id: 'buy_pick_4', name: 'Void Astralite Drill',      type: 'gear', slot: 'pickaxe',   rarity: 'relic',    maxDur: 240, cost: 450, reqQM: 3, desc: '240 Base Durability.' }
 ];
 
@@ -5001,6 +5064,49 @@ function normalizeEquipmentItem(item) {
   }
   if (item.sockets.length > item.maxSockets) {
     item.maxSockets = item.sockets.length;
+  }
+
+  // 4. Conservative item taxonomy backfill (TR-02) from archetype or explicit weapon/armor clues
+  const arch = item.archetypeId ? getItemBaseArchetype(item.archetypeId) : null;
+  if (item.slot === 'weapon') {
+    if (!item.weaponFamily) {
+      if (arch && arch.weaponFamily) {
+        item.weaponFamily = arch.weaponFamily;
+      } else if (isRangedWeaponItem(item)) {
+        item.weaponFamily = 'bow';
+      } else {
+        const nm = String(item.name || '').toLowerCase();
+        if (nm.indexOf('staff') !== -1 || nm.indexOf('rod') !== -1 || nm.indexOf('wand') !== -1) item.weaponFamily = 'staff';
+        else if (nm.indexOf('mace') !== -1 || nm.indexOf('hammer') !== -1) item.weaponFamily = 'mace';
+        else if (nm.indexOf('cleaver') !== -1 || nm.indexOf('greatsword') !== -1 || nm.indexOf('axe') !== -1 || nm.indexOf('broadsword') !== -1) item.weaponFamily = 'heavy_blade';
+        else if (nm.indexOf('dagger') !== -1 || nm.indexOf('stiletto') !== -1) item.weaponFamily = 'dagger';
+        else item.weaponFamily = 'sword';
+      }
+    }
+    if (!item.handedness) {
+      item.handedness = (arch && arch.handedness) ? arch.handedness : ((item.weaponFamily === 'bow' || item.weaponFamily === 'staff' || item.weaponFamily === 'heavy_blade') ? 'two_handed' : 'one_handed');
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.weaponFamily === 'heavy_blade' ? 'heavy' : (item.weaponFamily === 'mace' ? 'medium' : 'light'));
+    }
+  } else if (item.slot === 'armor' || item.slot === 'helm' || item.slot === 'boots') {
+    if (!item.armorClass) {
+      if (arch && arch.armorClass) {
+        item.armorClass = arch.armorClass;
+      } else {
+        const anm = String(item.name || '').toLowerCase();
+        if (anm.indexOf('plate') !== -1 || anm.indexOf('mail') !== -1 || anm.indexOf('hauberk') !== -1 || anm.indexOf('sallet') !== -1 || anm.indexOf('sabatons') !== -1 || anm.indexOf('greaves') !== -1 || anm.indexOf('carapace') !== -1 || anm.indexOf('cuirass') !== -1 || anm.indexOf('coif') !== -1) {
+          item.armorClass = 'heavy';
+        } else if (anm.indexOf('robe') !== -1 || anm.indexOf('vestment') !== -1 || anm.indexOf('circlet') !== -1 || anm.indexOf('slipper') !== -1 || anm.indexOf('sandal') !== -1 || anm.indexOf('hood') !== -1) {
+          item.armorClass = 'cloth';
+        } else {
+          item.armorClass = 'light';
+        }
+      }
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.armorClass === 'heavy' ? 'heavy' : 'light');
+    }
   }
 
   return item;
@@ -5542,10 +5648,10 @@ const CLASSES = {
     mpBase: 35,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', rarity: 'common', def: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'one_handed', weightClass: 'heavy', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', armorClass: 'heavy', weightClass: 'medium', rarity: 'common', def: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_f', name: 'Vanguard Signet', slot: 'accessory', rarity: 'common', atk: 1, crit: 2, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_f', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 30, maxDur: 30, value: 25, affixes: [] }
     },
@@ -5594,19 +5700,19 @@ const CLASSES = {
     mpBase: 80,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', weaponFamily: 'staff', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_m', name: 'Vespera Shard', slot: 'accessory', rarity: 'common', maxMp: 15, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_m', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
     },
     passiveName: 'Arcane Surge',
     passiveDesc: 'Regenerates +2 MP each turn and adds INT scaling to basic attacks.',
-    skillName: 'Starfall Nova',
-    skillCost: 16,
-    skillRange: 4,
-    skillDesc: 'Unleashes an astral detonation hitting all visible enemies within 4 tiles for 200% spell damage + Burn.'
+    skillName: 'Arcane Missile',
+    skillCost: 6,
+    skillRange: 5,
+    skillDesc: 'Fires an arcane bolt at a visible enemy within 5 tiles (6 MP).'
   },
   ranger: {
     id: 'ranger',
@@ -5672,19 +5778,19 @@ const CLASSES = {
     mpBase: 50,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'light', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_a', name: 'Guild Compass', slot: 'accessory', rarity: 'common', crit: 3, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_a', name: 'Reinforced Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 34, maxDur: 34, value: 25, affixes: [] }
     },
     passiveName: 'Delver Grit',
     passiveDesc: 'Balanced dungeon explorer with +1 Torchlight vision and durable mining pickaxe.',
-    skillName: 'Torch Flare',
-    skillCost: 11,
-    skillRange: 1,
-    skillDesc: 'Blasts an adjacent foe with searing torchlight for 180% damage and stuns them for 1 turn.'
+    skillName: 'Second Wind',
+    skillCost: 0,
+    skillRange: 0,
+    skillDesc: 'Recovers 22% Max HP & 15% Max MP on demand (0 MP, 5t CD).'
   },
   acolyte: {
     id: 'acolyte',
@@ -5698,10 +5804,10 @@ const CLASSES = {
     mpBase: 65,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', weaponFamily: 'mace', handedness: 'one_handed', weightClass: 'medium', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_c', name: 'Blessing Charm', slot: 'accessory', rarity: 'common', maxHp: 10, maxMp: 8, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_c', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
     },
@@ -5724,10 +5830,10 @@ const CLASSES = {
     mpBase: 40,
     vision: 7,
     starterGear: {
-      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_s', name: 'Trail Compass', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_s', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 26, maxDur: 26, value: 25, affixes: [] }
     },
@@ -5762,269 +5868,6 @@ function isHeroDungeonEligible(hero) {
   if (!hero || typeof hero !== 'object') return false;
   if (hero.canEnterDungeon === false) return false;
   return isClassDungeonEligible(hero.classId);
-}
-
-  // --- Module: src/core/heroStats.js ---
-// Shared Authoritative Hero Derived-Stat Calculator (HR-13)
-// Used by BOTH the Turn-Based Dungeon Engine and Macro Wargame Engine.
-// Preserves fractional internal attribute values during calculation;
-// presentation layers display whole numbers via formatAttributeDisplay (Math.floor).
-
-
-
-function roundFrac(val) {
-  return Math.round(val * 10000) / 10000;
-}
-
-function getClassLevelGrowth(classId) {
-  const normId = normalizeHeroClassId(classId);
-  const cls = (normId && CLASSES[normId]) ? CLASSES[normId] : null;
-  const src = (cls && cls.levelGrowth && typeof cls.levelGrowth === 'object') ? cls.levelGrowth : DEFAULT_LEVEL_GROWTH;
-  return {
-    str: typeof src.str === 'number' && isFinite(src.str) ? src.str : DEFAULT_LEVEL_GROWTH.str,
-    dex: typeof src.dex === 'number' && isFinite(src.dex) ? src.dex : DEFAULT_LEVEL_GROWTH.dex,
-    int: typeof src.int === 'number' && isFinite(src.int) ? src.int : DEFAULT_LEVEL_GROWTH.int,
-    vit: typeof src.vit === 'number' && isFinite(src.vit) ? src.vit : DEFAULT_LEVEL_GROWTH.vit,
-    spi: typeof src.spi === 'number' && isFinite(src.spi) ? src.spi : DEFAULT_LEVEL_GROWTH.spi
-  };
-}
-
-function computeAutoLevelGrowthDelta(classId, levelsGained) {
-  const lvls = Math.max(0, Number(levelsGained) || 0);
-  const g = getClassLevelGrowth(classId);
-  return {
-    str: roundFrac(g.str * lvls),
-    dex: roundFrac(g.dex * lvls),
-    int: roundFrac(g.int * lvls),
-    vit: roundFrac(g.vit * lvls),
-    spi: roundFrac(g.spi * lvls)
-  };
-}
-
-function formatAttributeDisplay(value) {
-  const num = Number(value);
-  if (!isFinite(num)) return 0;
-  return Math.floor(num);
-}
-
-function createDefaultBonusStats() {
-  return { str: 0, dex: 0, int: 0, vit: 0, spi: 0 };
-}
-
-function normalizeHeroBonusStats(rawBonus) {
-  const out = createDefaultBonusStats();
-  if (!rawBonus || typeof rawBonus !== 'object' || Array.isArray(rawBonus)) {
-    return out;
-  }
-  for (let i = 0; i < HERO_ATTRIBUTE_KEYS.length; i++) {
-    const k = HERO_ATTRIBUTE_KEYS[i];
-    const v = rawBonus[k];
-    if (typeof v === 'number' && isFinite(v)) {
-      out[k] = v; // Preserve fractional values!
-    }
-  }
-  return out;
-}
-
-// Pure, authoritative derived-stat calculation from canonical class baselines, level,
-// fractional bonusStats, 6-slot equipment + socketed Astral Gems, talents, active statuses,
-// and optional externalModifiers (e.g. future Track F training / civic modifiers).
-// Returns null if hero or classId is invalid (no silent Fighter substitution).
-function computeHeroDerivedStats(hero, externalModifiers) {
-  if (!hero || typeof hero !== 'object') return null;
-  const classId = normalizeHeroClassId(hero.classId);
-  const cls = (classId && CLASSES[classId]) ? CLASSES[classId] : null;
-  if (!cls) return null;
-
-  const level = (typeof hero.level === 'number' && isFinite(hero.level) && hero.level >= 1) ? hero.level : 1;
-  const bonus = normalizeHeroBonusStats(hero.bonusStats);
-  const clsBase = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10, spi: DEFAULT_HERO_SPI };
-  const ext = (externalModifiers && typeof externalModifiers === 'object') ? externalModifiers : {};
-
-  const growth = getClassLevelGrowth(classId);
-  const autoLvls = level - 1;
-
-  // Fractional internal attribute totals (never floored prior to derived calculations; HR-14.1)
-  let str = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str + (ext.str || 0));
-  let dex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex + (ext.dex || 0));
-  let intel = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int + (ext.int || 0));
-  let vit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit + (ext.vit || 0));
-  let spi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi + (ext.spi || 0));
-
-  let flatAtk = ext.atk || 0;
-  let flatDef = ext.def || 0;
-  let flatCrit = ext.crit || 0;
-  let flatDodge = ext.dodge || 0;
-  let flatHp = ext.maxHp || 0;
-  let flatMp = ext.maxMp || 0;
-  let flatMagic = ext.magicPower || 0;
-  let visionBonus = ext.visionBonus || 0;
-  let flatThorns = ext.thorns || 0;
-  let flatLeech = ext.leech || 0;
-  let flatWard = ext.ward || 0;
-
-  // Passive Class Bonuses
-  if (classId === 'bruiser') flatHp += 10;
-  if (classId === 'thief')   flatCrit += 15;
-  if (classId === 'ranger')  flatDodge += 15;
-  if (classId === 'paladin') flatDef += 10;
-  if (classId === 'acolyte') flatDef += 5;
-
-  // Talent Bonuses
-  const t = (hero.talentsAllocated && typeof hero.talentsAllocated === 'object') ? hero.talentsAllocated : {};
-  if (t.f_a1) flatHp += t.f_a1 * 12;
-  if (t.f_a2) flatAtk += t.f_a2 * 3;
-  if (t.t_b1) flatCrit += t.t_b1 * 5;
-  if (t.t_b3) flatDodge += t.t_b3 * 10;
-  if (t.m_c1) flatMp += t.m_c1 * 15;
-  if (t.r_d1) { flatDodge += t.r_d1 * 4; visionBonus += t.r_d1; }
-  if (t.p_e1) { flatDef += t.p_e1 * 4; flatHp += t.p_e1 * 8; }
-  if (t.p_e2) flatAtk += t.p_e2 * 4;
-
-  // Sum 6-Slot Equipment & Socketed Astral Gems
-  const eq = (hero.equipment && typeof hero.equipment === 'object') ? hero.equipment : {};
-  const equipSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
-  for (let si = 0; si < equipSlots.length; si++) {
-    const it = eq[equipSlots[si]];
-    if (!it) continue;
-    if (it.str) str += it.str;
-    if (it.dex) dex += it.dex;
-    if (it.int) intel += it.int;
-    if (it.vit) vit += it.vit;
-    if (it.spi) spi += it.spi;
-    if (it.atk) flatAtk += it.atk;
-    if (it.def) flatDef += it.def;
-    if (it.crit) flatCrit += it.crit;
-    if (it.dodge) flatDodge += it.dodge;
-    if (it.maxHp) flatHp += it.maxHp;
-    if (it.maxMp) flatMp += it.maxMp;
-    if (it.magicPower) flatMagic += it.magicPower;
-    if (it.visionBonus) visionBonus += it.visionBonus;
-    if (it.thorns) flatThorns += it.thorns;
-    if (it.leech) flatLeech += it.leech;
-    if (it.ward) flatWard += it.ward;
-
-    if (Array.isArray(it.sockets)) {
-      for (let gIdx = 0; gIdx < it.sockets.length; gIdx++) {
-        const gem = GEM_CATALOG[it.sockets[gIdx]];
-        if (!gem || !gem.bonuses) continue;
-        const gb = gem.bonuses;
-        if (gb.str) str += gb.str;
-        if (gb.dex) dex += gb.dex;
-        if (gb.int) intel += gb.int;
-        if (gb.vit) vit += gb.vit;
-        if (gb.spi) spi += gb.spi;
-        if (gb.atk) flatAtk += gb.atk;
-        if (gb.def) flatDef += gb.def;
-        if (gb.crit) flatCrit += gb.crit;
-        if (gb.dodge) flatDodge += gb.dodge;
-        if (gb.maxHp) flatHp += gb.maxHp;
-        if (gb.maxMp) flatMp += gb.maxMp;
-        if (gb.magicPower) flatMagic += gb.magicPower;
-        if (gb.visionBonus) visionBonus += gb.visionBonus;
-      }
-    }
-  }
-
-  // Active Status & Shrine Buffs
-  let heroGuarding = false;
-  if (Array.isArray(hero.statuses)) {
-    for (let i = 0; i < hero.statuses.length; i++) {
-      const st = hero.statuses[i];
-      if (!st) continue;
-      if (st.id === 'shrine_starfire') {
-        flatAtk += 6;
-        flatCrit += 12;
-      } else if (st.id === 'shrine_aegis') {
-        flatDef += 6;
-        visionBonus += 1;
-      } else if (st.id === 'chilled') {
-        flatDodge -= 15;
-      } else if (st.id === 'slow') {
-        flatDodge -= 10;
-      } else if (st.id === 'ward_buff') {
-        flatWard += 4;
-      } else if (st.id === 'sanctuary_ward') {
-        flatWard += 4;
-        flatDef += 3;
-      } else if (st.id === 'battle_cry') {
-        flatAtk += 4;
-        flatCrit += 10;
-      } else if (st.id === 'blessed') {
-        flatAtk += 3;
-        flatMagic += 3;
-        flatDef += 3;
-        flatWard += 3;
-      } else if (st.id === 'disengaged') {
-        flatDodge += 25;
-      } else if (st.id === 'disrupted') {
-        flatAtk -= 4;
-      } else if (st.id === 'guarding') {
-        heroGuarding = true;
-      }
-    }
-  }
-
-  // Provisional SPI contributions (justified for divine/spiritual & arcane classes;
-  // fractional attributes are preserved until final rounding)
-  const spiMpBonus = classId === 'acolyte'
-    ? (spi * 1.5)
-    : classId === 'paladin'
-      ? (spi * 1.0)
-      : classId === 'mage'
-        ? (spi * 0.5)
-        : 0;
-
-  const maxHp = Math.round((cls.hpBase || 100) + (vit * 4) + flatHp);
-  const maxMp = Math.round((cls.mpBase || 40) + (intel * 3) + spiMpBonus + flatMp);
-
-  const primaryOffensive = classId === 'mage'
-    ? (intel * 1.1 + str * 0.3)
-    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
-      ? (dex * 0.9 + str * 0.4)
-      : classId === 'acolyte'
-        ? (str * 0.65 + spi * 0.55)
-        : (str * 0.95 + dex * 0.35);
-
-  const magicBase = (classId === 'acolyte' || classId === 'paladin')
-    ? (spi * 1.35 + intel * 0.65)
-    : (intel * 1.2 + spi * 0.35);
-
-  const atk = Math.round(primaryOffensive + flatAtk);
-  const magicPower = Math.round(magicBase + flatMagic);
-  const baseDef = Math.round(vit * 0.45) + flatDef;
-  const def = heroGuarding ? Math.round(baseDef * 1.6) : baseDef;
-  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit));
-  const dodge = Math.max(0, Math.min(60, Math.round(4 + (dex * 0.35) + flatDodge)));
-  const visionRadius = (cls.vision || 5) + visionBonus;
-
-  return {
-    attributes: {
-      str: str,
-      dex: dex,
-      int: intel,
-      vit: vit,
-      spi: spi
-    },
-    displayAttributes: {
-      str: formatAttributeDisplay(str),
-      dex: formatAttributeDisplay(dex),
-      int: formatAttributeDisplay(intel),
-      vit: formatAttributeDisplay(vit),
-      spi: formatAttributeDisplay(spi)
-    },
-    maxHp: maxHp,
-    maxMp: maxMp,
-    atk: atk,
-    magicPower: magicPower,
-    def: def,
-    crit: crit,
-    dodge: dodge,
-    visionRadius: visionRadius,
-    thorns: flatThorns,
-    leech: flatLeech,
-    ward: flatWard
-  };
 }
 
   // --- Module: src/data/monsters.js ---
@@ -6319,6 +6162,67 @@ const MONSTER_ARCHETYPES = {
     xpMult: 1.3,
     color: '#cbd5e1',
     desc: 'Ancient shield-bearer guarding royal vaults with Shield Brace.'
+  },
+  training_dummy: {
+    id: 'training_dummy',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Guild Training Dummy',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 1,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#d97706',
+    desc: 'Reinforced guild practice dummy. Yields zero XP, loot, or codex progress.'
+  },
+  undead_effigy: {
+    id: 'undead_effigy',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Consecrated Undead Effigy',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 2,
+    traits: ['undead'],
+    spiritualSignature: true,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#a78bfa',
+    desc: 'Temple practice effigy carrying an undead spiritual signature for prayer drills.'
+  },
+  arcane_focus_pylon: {
+    id: 'arcane_focus_pylon',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Arcane Focus Pylon',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 2,
+    traits: ['magical'],
+    magicalSignature: true,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#38bdf8',
+    desc: 'Mages Guild practice crystal emitting an arcane signature for spell drills.'
   }
 };
 
@@ -6366,6 +6270,10 @@ const BOSS_ARCHETYPES = {
     hp: 210,
     atk: 18,
     def: 12,
+    magicDefBase: 6,
+    traits: ['undead', 'magical'],
+    magicalSignature: true,
+    spiritualSignature: true,
     xp: 240,
     dropRarity: 'epic',
     onHitStatus: 'burn',
@@ -6411,6 +6319,10 @@ const BOSS_ARCHETYPES = {
     hp: 1050,
     atk: 48,
     def: 26,
+    magicDefBase: 14,
+    traits: ['corrupted', 'magical'],
+    magicalSignature: true,
+    spiritualSignature: true,
     xp: 1500,
     dropRarity: 'relic',
     onHitStatus: 'weakened',
@@ -6438,10 +6350,1959 @@ function getMonsterAbilityDefinition(idOrMonster) {
   return abId && MONSTER_ABILITIES[abId] ? MONSTER_ABILITIES[abId] : null;
 }
 
+  // --- Module: src/progression/heroDevelopment.js ---
+// =============================================================================
+// CANONICAL HERO DEVELOPMENT, TRAINING COURSES, DISCIPLINES & LORE ENGINE (TR-02)
+// Single source of truth for:
+//   - Level-based Disciplines, 9 Broad Lore Subjects & Capability Masteries
+//   - Fractional internal credit, finite caps, campaign-phase cap input, milestones
+//   - Formal Courses & Practice Hall / Assigned Qualification State Machine
+//   - Contextual weapon/armor/spell/prayer modifiers (never generic unrelated boosts)
+//   - Functional Lore identification & independent factual discoveries
+// =============================================================================
+
+
+
+const DEVELOPMENT_SUBJECT_KINDS = {
+  DISCIPLINE: 'discipline',
+  LORE: 'lore',
+  STUDY: 'study'
+};
+
+const QUALIFICATION_OBJECTIVE_TYPES = {
+  PRACTICE_HITS: 'practice_hits',
+  PRACTICE_CASTS: 'practice_casts',
+  PRACTICE_KILLS_OR_RESETS: 'practice_resets',
+  PRACTICE_STUN_OR_CONTROL: 'practice_control',
+  PRACTICE_DEFENSE_OR_MOVE: 'practice_defense',
+  PRACTICE_HEAL_OR_CLEANSE: 'practice_support',
+  PRACTICE_DETECT: 'practice_detect',
+  PRACTICE_SNARE: 'practice_snare',
+  PRACTICE_DISARM: 'practice_disarm',
+  PRACTICE_LOCKPICK: 'practice_lockpick',
+  PRACTICE_APPRAISE: 'practice_appraise',
+  ASSIGNED_ACTIVITY: 'assigned_activity'
+};
+
+// Provisional phase cap multipliers/ceilings (input hook only; no full campaign engine)
+const PHASE_CAP_LIMITS = {
+  settler_pioneer: { discipline: 3, lore: 5, study: 1 },
+  city_founded: { discipline: 6, lore: 12, study: 2 },
+  frontier_expansion: { discipline: 10, lore: 20, study: 3 },
+  endgame: { discipline: 10, lore: 20, study: 3 }
+};
+
+// =============================================================================
+// 1. PRACTICAL DISCIPLINES, ASSIGNED STUDY TRACKS & 9 BROAD LORE SUBJECTS
+// =============================================================================
+const HERO_DEVELOPMENT_SUBJECTS = {
+  // --- 7 Practical Disciplines (functional contextual modifiers + milestones) ---
+  disc_melee_arms: {
+    id: 'disc_melee_arms',
+    name: 'Melee Arms',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '⚔️',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Close-quarters weapon handling. Improves ATK and Crit while wielding melee weapons.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Melee ATK', effect: { meleeAtk: 2 } },
+      { level: 3, label: '+3 Melee ATK, +3% Melee Crit', effect: { meleeAtk: 3, meleeCrit: 3 } },
+      { level: 5, label: '+4 Melee ATK, +4% Melee Crit', effect: { meleeAtk: 4, meleeCrit: 4 } },
+      { level: 8, label: '+5 Melee ATK, +5% Melee Crit', effect: { meleeAtk: 5, meleeCrit: 5 } },
+      { level: 10, label: 'Master of Arms (+6 Melee ATK, +6% Crit)', effect: { meleeAtk: 6, meleeCrit: 6 } }
+    ]
+  },
+  disc_heavy_blades: {
+    id: 'disc_heavy_blades',
+    name: 'Heavy Blades & Cleavers',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🪓',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Specialized leverage for heavy swords and cleavers. Applies ONLY when wielding heavy melee blades.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+3 Heavy Blade ATK', effect: { heavyBladeAtk: 3 } },
+      { level: 3, label: '+4 Heavy Blade ATK, +4% Crit', effect: { heavyBladeAtk: 4, heavyBladeCrit: 4 } },
+      { level: 5, label: '+5 Heavy Blade ATK, +4% Crit', effect: { heavyBladeAtk: 5, heavyBladeCrit: 4 } },
+      { level: 8, label: '+6 Heavy Blade ATK, +5% Crit', effect: { heavyBladeAtk: 6, heavyBladeCrit: 5 } },
+      { level: 10, label: 'Executioner Edge (+8 Heavy Blade ATK)', effect: { heavyBladeAtk: 8 } }
+    ]
+  },
+  disc_archery: {
+    id: 'disc_archery',
+    name: 'Archery & Marksmanship',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🏹',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Draw discipline and ranged precision. Applies ONLY when wielding bows or ranged weapons.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Ranged ATK, +3% Ranged Crit', effect: { rangedAtk: 2, rangedCrit: 3 } },
+      { level: 3, label: '+3 Ranged ATK, +4% Ranged Crit', effect: { rangedAtk: 3, rangedCrit: 4 } },
+      { level: 5, label: '+4 Ranged ATK, +5% Ranged Crit', effect: { rangedAtk: 4, rangedCrit: 5 } },
+      { level: 8, label: '+5 Ranged ATK, +5% Ranged Crit', effect: { rangedAtk: 5, rangedCrit: 5 } },
+      { level: 10, label: 'Deadeye Mastery (+7 Ranged ATK, +6% Crit)', effect: { rangedAtk: 7, rangedCrit: 6 } }
+    ]
+  },
+  disc_armor_conditioning: {
+    id: 'disc_armor_conditioning',
+    name: 'Armor & Conditioning',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🦺',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Hardens stamina and armor deflection. Grants DEF while armored and permanent Max HP milestones.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Armored DEF, +10 Max HP', effect: { armoredDef: 2, maxHp: 10 } },
+      { level: 3, label: '+2 Armored DEF, +15 Max HP', effect: { armoredDef: 2, maxHp: 15 } },
+      { level: 5, label: '+3 Armored DEF, +20 Max HP', effect: { armoredDef: 3, maxHp: 20 } },
+      { level: 8, label: '+3 Armored DEF, +25 Max HP', effect: { armoredDef: 3, maxHp: 25 } },
+      { level: 10, label: 'Ironclad Bastion (+4 Armored DEF, +30 Max HP)', effect: { armoredDef: 4, maxHp: 30 } }
+    ]
+  },
+  disc_arcane_spellcraft: {
+    id: 'disc_arcane_spellcraft',
+    name: 'Arcane Spellcraft',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '✨',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Disciplined arcane channeling. Increases Magic Power, Max MP, and reduces arcane MP cost at milestones.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Arcane MAG, +6 Max MP', effect: { arcaneMagic: 2, maxMp: 6 } },
+      { level: 3, label: '+3 Arcane MAG, -1 Arcane MP Cost', effect: { arcaneMagic: 3, arcaneMpDiscount: 1 } },
+      { level: 5, label: '+4 Arcane MAG, +12 Max MP', effect: { arcaneMagic: 4, maxMp: 12 } },
+      { level: 8, label: '+5 Arcane MAG, -1 Arcane MP Cost', effect: { arcaneMagic: 5, arcaneMpDiscount: 1 } },
+      { level: 10, label: 'Archmage Control (+6 Arcane MAG, +16 Max MP)', effect: { arcaneMagic: 6, maxMp: 16 } }
+    ]
+  },
+  disc_divine_devotion: {
+    id: 'disc_divine_devotion',
+    name: 'Divine Devotion',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    icon: '☀️',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Sacred focus for prayers. Enhances divine healing, Ward, and sacred spell power.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Divine MAG, +1 Ward', effect: { divineMagic: 2, ward: 1 } },
+      { level: 3, label: '+10% Prayer Heal, +2 Ward', effect: { prayerHealPct: 0.10, ward: 2 } },
+      { level: 5, label: '+4 Divine MAG, -1 Divine MP Cost', effect: { divineMagic: 4, divineMpDiscount: 1 } },
+      { level: 8, label: '+12% Prayer Heal, +2 Ward', effect: { prayerHealPct: 0.12, ward: 2 } },
+      { level: 10, label: 'Radiant Conduit (+6 Divine MAG, +3 Ward)', effect: { divineMagic: 6, ward: 3 } }
+    ]
+  },
+  disc_fieldcraft: {
+    id: 'disc_fieldcraft',
+    name: 'Delving & Fieldcraft',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '🧭',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Subterranean survival, footing, trap awareness, and mechanical deftness.',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+3% Dodge, +10 Max HP', effect: { dodge: 3, maxHp: 10 } },
+      { level: 3, label: '+3% Dodge, +1 Trap Detection Range', effect: { dodge: 3, trapDetectBonus: 1 } },
+      { level: 5, label: '+4% Dodge, +15 Max HP', effect: { dodge: 4, maxHp: 15 } },
+      { level: 8, label: '+4% Dodge, +1 Vision Radius', effect: { dodge: 4, visionBonus: 1 } },
+      { level: 10, label: 'Master Delver (+5% Dodge, +20 Max HP)', effect: { dodge: 5, maxHp: 20 } }
+    ]
+  },
+
+  // --- 2 Bounded Physical/Scholarly Conditioning Tracks (Assigned courses, cap Lv 3) ---
+  study_martial_conditioning: {
+    id: 'study_martial_conditioning',
+    name: 'Martial Conditioning',
+    kind: DEVELOPMENT_SUBJECT_KINDS.STUDY,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '💪',
+    maxLevel: 3,
+    baseThreshold: 10,
+    desc: 'Structured physical conditioning via assigned drills. Capped at Lv 3 (+1 STR, +1 VIT per level).',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } },
+      { level: 2, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } },
+      { level: 3, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } }
+    ]
+  },
+  study_scholarly_focus: {
+    id: 'study_scholarly_focus',
+    name: 'Scholarly Focus',
+    kind: DEVELOPMENT_SUBJECT_KINDS.STUDY,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '📖',
+    maxLevel: 3,
+    baseThreshold: 10,
+    desc: 'Disciplined arcane & contemplative study. Capped at Lv 3 (+1 INT, +1 SPI per level).',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } },
+      { level: 2, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } },
+      { level: 3, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } }
+    ]
+  },
+
+  // --- 9 Explicit Broad Level-Based Lore Subjects (NO arbitrary combat/loot boosts!) ---
+  lore_weapon: {
+    id: 'lore_weapon',
+    name: 'Weapon Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🗡️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of weapon families, balance, handedness, and construction. Unlocks physical weapon identification details.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Weapon Family & Handedness' },
+      { level: 4, label: 'Identifies Weight Class & Profile' },
+      { level: 8, label: 'Identifies Socket & Temper Quality' }
+    ]
+  },
+  lore_armor: {
+    id: 'lore_armor',
+    name: 'Armor Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🛡️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of plate, brigandine, vestments, and protective construction. Unlocks physical armor identification details.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Armor Class & Weight' },
+      { level: 4, label: 'Identifies Defensive Profile & Ward Craft' },
+      { level: 8, label: 'Identifies Socket & Reinforcement Structure' }
+    ]
+  },
+  lore_object: {
+    id: 'lore_object',
+    name: 'Object Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '🏺',
+    legacyKnowledgeKey: 'object_item_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of artifacts, relics, mechanisms, and locks. Deepens Appraise reports and mechanism/relic disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Item Value & Rarity Context' },
+      { level: 4, label: 'Identifies Affix Composition & Lock Tier' },
+      { level: 8, label: 'Reveals Deep Relic Provenance Notes' }
+    ]
+  },
+  lore_monster: {
+    id: 'lore_monster',
+    name: 'Monster Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '👁️',
+    legacyKnowledgeKey: 'monster_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of subterranean foes, traits, magic defense, and tactical counters. Powers progressive Monster Inspection.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Tier 1: Threat Role & Family' },
+      { level: 3, label: 'Tier 2: Traits, Abilities & Magic DEF' },
+      { level: 6, label: 'Tier 3: Tactical Counter & Weaknesses' }
+    ]
+  },
+  lore_fauna: {
+    id: 'lore_fauna',
+    name: 'Fauna Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🐺',
+    legacyKnowledgeKey: 'fauna_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of beast tracks, territories, and predatory habits. Enriches Tracking clue reports.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Beast Family on Tracking' },
+      { level: 4, label: 'Reveals Hostile Behavior & Range Clues' }
+    ]
+  },
+  lore_flora: {
+    id: 'lore_flora',
+    name: 'Flora Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🌿',
+    legacyKnowledgeKey: 'flora_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of cavern fungi, wild herbs, and natural biomes. Enriches Forage specimen identification.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Biome Flora & Medicinal Herbs' },
+      { level: 4, label: 'Reveals Alchemical Reagent Notes' }
+    ]
+  },
+  lore_mineral: {
+    id: 'lore_mineral',
+    name: 'Mineral Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '💎',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of subterranean ore veins, strata depth, and Astral Gems. Reveals vein composition and gem resonance.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Ore Tier & Strata Value' },
+      { level: 4, label: 'Identifies Astral Gem Resonance & Bonuses' }
+    ]
+  },
+  lore_magical: {
+    id: 'lore_magical',
+    name: 'Magical Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '🔮',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of arcane seals, runic traps, portals, and astral signatures. Enriches Detect Magic disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Classifies Arcane Signatures & Runic Traps' },
+      { level: 4, label: 'Reveals Seal Complexity & Arcane Traits' }
+    ]
+  },
+  lore_divine: {
+    id: 'lore_divine',
+    name: 'Divine Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    icon: '🕊️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of consecrated shrines, undead corruption, and spiritual wards. Enriches Divine Sight disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Classifies Undead & Corrupted Signatures' },
+      { level: 4, label: 'Identifies Cursed Shrines & Sacred Vulnerability' }
+    ]
+  }
+};
+
+const LORE_SUBJECT_IDS = [
+  'lore_weapon', 'lore_armor', 'lore_object', 'lore_monster',
+  'lore_fauna', 'lore_flora', 'lore_mineral', 'lore_magical', 'lore_divine'
+];
+
+const DISCIPLINE_SUBJECT_IDS = [
+  'disc_melee_arms', 'disc_heavy_blades', 'disc_archery', 'disc_armor_conditioning',
+  'disc_arcane_spellcraft', 'disc_divine_devotion', 'disc_fieldcraft',
+  'study_martial_conditioning', 'study_scholarly_focus'
+];
+
+// Map legacy 4 knowledge keys <-> broad Lore subject IDs
+const LEGACY_KNOWLEDGE_TO_LORE = {
+  monster_knowledge: 'lore_monster',
+  object_item_knowledge: 'lore_object',
+  flora_knowledge: 'lore_flora',
+  fauna_knowledge: 'lore_fauna'
+};
+
+// =============================================================================
+// 2. TRAINING TREES & FUNCTIONAL COURSE CATALOG (5 GUILDS + LORE)
+// Covers all 21 trainable class capabilities + Resilient Grit + 7 disciplines +
+// 2 bounded conditioning/study courses + functional Lore study courses.
+// =============================================================================
+const HERO_TRAINING_TREES = {
+  tr_tree_fighters: {
+    treeId: 'tr_tree_fighters',
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    name: 'Fighters Guild — Martial Mastery',
+    shortDescription: 'Combat yard techniques, melee arms, heavy blade drills, armor conditioning, and Weapon/Armor Lore.',
+    icon: '⚔️',
+    trainingIds: [
+      'course_cleave', 'course_overpower', 'course_charge', 'course_battle_cry', 'course_resilient_grit',
+      'train_heavy_weapons', 'train_crushing_blows', 'train_armor_conditioning',
+      'course_martial_conditioning', 'course_lore_weapon', 'course_lore_armor'
+    ]
+  },
+  tr_tree_mages: {
+    treeId: 'tr_tree_mages',
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    name: 'Mages Guild — Arcane Arts',
+    shortDescription: 'Arcane spell instruction, spellcraft control, scholarly focus, and Magical Lore.',
+    icon: '🔮',
+    trainingIds: [
+      'course_fireball', 'course_frost_nova', 'course_arcane_ward', 'course_blink',
+      'course_arcane_spellcraft', 'course_scholarly_focus', 'course_lore_magical'
+    ]
+  },
+  tr_tree_temple: {
+    treeId: 'tr_tree_temple',
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    name: 'Temple Chapterhouse — Sacred Arts',
+    shortDescription: 'Divine prayers, purification, sanctuary wards, devotion drills, and Divine Lore.',
+    icon: '☀️',
+    trainingIds: [
+      'course_blessing', 'course_purification', 'course_sanctuary', 'course_divine_sight',
+      'course_divine_devotion', 'course_lore_divine'
+    ]
+  },
+  tr_tree_rangers: {
+    treeId: 'tr_tree_rangers',
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    name: 'Rangers Lodge — Frontier & Archery',
+    shortDescription: 'Marksmanship, snares, stealth, overworld reconnaissance, forced pace, and Fauna/Flora Lore.',
+    icon: '🏹',
+    trainingIds: [
+      'course_snare', 'course_camouflage', 'course_reconnaissance', 'course_forced_pace',
+      'course_archery_drills', 'course_lore_fauna', 'course_lore_flora'
+    ]
+  },
+  tr_tree_adventurers: {
+    treeId: 'tr_tree_adventurers',
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    name: 'Adventurers Guild — Delving & Lore',
+    shortDescription: 'Universal delving skills (Disengage, Dirty Fighting, Disarm, Lockpicking, Appraise), Fieldcraft, and Monster/Object/Mineral Lore.',
+    icon: '🧭',
+    trainingIds: [
+      'course_disengage', 'course_dirty_fighting', 'course_appraise', 'course_disarm_trap', 'course_lockpicking',
+      'train_dungeon_survival', 'course_lore_monster', 'course_lore_object', 'course_lore_mineral'
+    ]
+  }
+};
+
+function _hdBuildAbilityCourse(cfg) {
+  return {
+    trainingDefinitionId: cfg.id,
+    treeId: cfg.treeId,
+    domain: cfg.domain,
+    guildId: cfg.facilityId,
+    originFacilityId: cfg.facilityId,
+    nodePos: cfg.nodePos,
+    parentIds: cfg.parentIds || [],
+    icon: cfg.icon || '🎯',
+    name: cfg.name,
+    description: cfg.desc,
+    courseKind: 'capability',
+    category: 'capability',
+    subjectType: 'hero',
+    requireUnlock: Boolean(cfg.requireUnlock),
+    abilityId: cfg.abilityId,
+    abilityGrant: cfg.abilityId,
+    classRestriction: cfg.classRestriction || null, // null = broadly accessible to eligible heroes
+    prerequisites: cfg.prerequisites || null,
+    qualification: cfg.qualification || null,
+    queueType: 'hero_training',
+    levels: [
+      {
+        level: 1,
+        durationSec: cfg.durationSec || 35,
+        costs: [{ kind: 'stockpile', resourceId: 'gold', amount: cfg.goldCost || 45 }],
+        benefits: [{ effectType: 'ability_unlock', target: cfg.abilityId, op: 'unlock', value: 1 }]
+      }
+    ],
+    version: '2.0.0'
+  };
+}
+
+function _hdBuildSubjectCourse(cfg) {
+  const lvls = [];
+  for (let i = 0; i < cfg.levels.length; i++) {
+    const l = cfg.levels[i];
+    lvls.push({
+      level: l.level,
+      durationSec: l.durationSec,
+      costs: [{ kind: 'stockpile', resourceId: 'gold', amount: l.goldCost }],
+      prerequisites: l.prerequisites || null,
+      subjectGrant: { subjectId: cfg.subjectId, targetLevel: l.subjectLevel || l.level, creditBonus: l.creditBonus || 0 },
+      benefits: l.benefits || [{ effectType: 'skill_modifier', target: cfg.subjectId, op: 'additive', value: 1 }]
+    });
+  }
+  return {
+    trainingDefinitionId: cfg.id,
+    treeId: cfg.treeId,
+    domain: cfg.domain,
+    guildId: cfg.facilityId,
+    originFacilityId: cfg.facilityId,
+    nodePos: cfg.nodePos,
+    parentIds: cfg.parentIds || [],
+    icon: cfg.icon || '📘',
+    name: cfg.name,
+    description: cfg.desc,
+    courseKind: cfg.courseKind || 'discipline',
+    category: cfg.courseKind || 'discipline',
+    subjectType: 'hero',
+    subjectId: cfg.subjectId,
+    subjectGrant: { subjectId: cfg.subjectId, credit: 100 },
+    requireUnlock: Boolean(cfg.requireUnlock),
+    classRestriction: cfg.classRestriction || null,
+    prerequisites: cfg.prerequisites || null,
+    qualification: cfg.qualification || null,
+    queueType: 'hero_training',
+    levels: lvls,
+    version: '2.0.0'
+  };
+}
+
+const HERO_TRAINING_COURSES = {
+  // === FIGHTERS GUILD (4 Bruiser capabilities + Resilient Grit + Disciplines + Lore) ===
+  course_cleave: _hdBuildAbilityCourse({
+    id: 'course_cleave', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 0 }, icon: '🪓', name: 'Cleave Technique', abilityId: 'cleave',
+    desc: 'Learn sweeping arcs that strike all adjacent enemies. Broadly accessible to melee heroes at Fighters Guild.',
+    durationSec: 30, goldCost: 40,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'cleave', target: 4, mode: 'practice_hall',
+      label: 'Land 4 Cleave hits on Practice Hall dummies'
+    }
+  }),
+  course_overpower: _hdBuildAbilityCourse({
+    id: 'course_overpower', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 0 }, parentIds: ['course_cleave'], icon: '💥', name: 'Overpower Technique', abilityId: 'overpower',
+    desc: 'Learn crushing knockback blows that stun targets slammed into stone walls.',
+    durationSec: 40, goldCost: 60,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+        { type: 'qualification_completed', courseId: 'course_cleave', label: 'Cleave Technique' }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'overpower', target: 3, mode: 'practice_hall',
+      label: 'Execute 3 Overpower strikes on Practice Hall dummies'
+    }
+  }),
+  course_charge: _hdBuildAbilityCourse({
+    id: 'course_charge', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 1 }, icon: '🏃', name: 'Vanguard Charge', abilityId: 'charge',
+    desc: 'Learn gap-closing shock charges that stun enemies on impact.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'charge', target: 3, mode: 'practice_hall',
+      label: 'Complete 3 Charge impacts in the Practice Hall'
+    }
+  }),
+  course_battle_cry: _hdBuildAbilityCourse({
+    id: 'course_battle_cry', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 1 }, parentIds: ['course_charge'], icon: '📣', name: 'Battle Cry', abilityId: 'battle_cry',
+    desc: 'Learn a fierce warcry boosting ATK and Crit for 3 turns.',
+    durationSec: 35, goldCost: 50,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: null // Direct-completion formal course (no forced practice required!)
+  }),
+  course_resilient_grit: _hdBuildAbilityCourse({
+    id: 'course_resilient_grit', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 2, row: 1 }, parentIds: ['course_battle_cry'], icon: '🛡️', name: 'Resilient Grit (Reactive)', abilityId: 'second_wind_reactive',
+    desc: 'Reactive survival instinct: triggers automatically at <=35% HP to heal and raise an absorb shield.',
+    durationSec: 60, goldCost: 95,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+        { type: 'hero_level', operator: '>=', value: 2, label: 'Hero Level 2' }
+      ]
+    },
+    qualification: null // Reactive ability — assigned/direct completion
+  }),
+  course_martial_conditioning: _hdBuildSubjectCourse({
+    id: 'course_martial_conditioning', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 2, row: 0 }, icon: '💪', name: 'Martial Conditioning',
+    courseKind: 'study', subjectId: 'study_martial_conditioning',
+    desc: 'Assigned conditioning regimen granting permanent +1 STR and +1 VIT per rank (strictly capped at Lv 3).',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 45, goldCost: 60, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 120, subjectLevel: 2 },
+      { level: 3, durationSec: 150, goldCost: 220, subjectLevel: 3 }
+    ]
+  }),
+  course_lore_weapon: _hdBuildSubjectCourse({
+    id: 'course_lore_weapon', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 2 }, icon: '🗡️', name: 'Weapon Lore Study',
+    courseKind: 'lore', subjectId: 'lore_weapon',
+    desc: 'Study weapon families, balance, and smithing marks to deepen physical weapon identification.',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 },
+      { level: 3, durationSec: 120, goldCost: 150, subjectLevel: 8 }
+    ]
+  }),
+  course_lore_armor: _hdBuildSubjectCourse({
+    id: 'course_lore_armor', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 2 }, icon: '🛡️', name: 'Armor Lore Study',
+    courseKind: 'lore', subjectId: 'lore_armor',
+    desc: 'Study plate articulation, light brigandine, and mystic weaves to identify armor properties.',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 },
+      { level: 3, durationSec: 120, goldCost: 150, subjectLevel: 8 }
+    ]
+  }),
+
+  // === MAGES GUILD (4 Mage capabilities + Arcane Spellcraft + Study + Magical Lore) ===
+  course_fireball: _hdBuildAbilityCourse({
+    id: 'course_fireball', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 0 }, icon: '🔥', name: 'Fireball Evocation', abilityId: 'fireball',
+    desc: 'Learn delayed 3x3 explosive evocation with Burn. Selective arcane restriction: Mage or INT >= 12.',
+    durationSec: 45, goldCost: 65,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' },
+            { type: 'hero_attribute', attribute: 'int', operator: '>=', value: 12, label: 'INT 12+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'fireball', target: 3, mode: 'practice_hall',
+      label: 'Hit Practice Hall targets 3 times with Fireball'
+    }
+  }),
+  course_frost_nova: _hdBuildAbilityCourse({
+    id: 'course_frost_nova', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 1, row: 0 }, icon: '❄️', name: 'Frost Nova Invocation', abilityId: 'frost_nova',
+    desc: 'Learn radial frost bursts that Slow and Chill nearby foes.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' },
+            { type: 'hero_attribute', attribute: 'int', operator: '>=', value: 11, label: 'INT 11+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'frost_nova', target: 3, mode: 'practice_hall',
+      label: 'Chill 3 targets with Frost Nova in the Practice Hall'
+    }
+  }),
+  course_arcane_ward: _hdBuildAbilityCourse({
+    id: 'course_arcane_ward', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 1 }, icon: '💠', name: 'Arcane Ward Weaving', abilityId: 'arcane_ward',
+    desc: 'Learn protective arcane barriers granting an Absorb Shield and Ward bonus.',
+    durationSec: 35, goldCost: 50,
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'arcane_ward', target: 2, mode: 'practice_hall',
+      label: 'Channel Arcane Ward twice in the Practice Hall'
+    }
+  }),
+  course_blink: _hdBuildAbilityCourse({
+    id: 'course_blink', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 1, row: 1 }, parentIds: ['course_arcane_ward'], icon: '⚡', name: 'Astral Blink', abilityId: 'blink',
+    desc: 'Learn short-range line-of-sight translocation across dungeon floors.',
+    durationSec: 50, goldCost: 75,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'blink', target: 3, mode: 'practice_hall',
+      label: 'Teleport 3 times using Blink in the Practice Hall'
+    }
+  }),
+  course_arcane_spellcraft: _hdBuildSubjectCourse({
+    id: 'course_arcane_spellcraft', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 2, row: 0 }, icon: '✨', name: 'Arcane Spellcraft Drills',
+    courseKind: 'discipline', subjectId: 'disc_arcane_spellcraft',
+    desc: 'Advance Arcane Spellcraft discipline for stronger arcane MAG, Max MP, and MP efficiency.',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_scholarly_focus: _hdBuildSubjectCourse({
+    id: 'course_scholarly_focus', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 2, row: 1 }, icon: '📖', name: 'Scholarly Focus',
+    courseKind: 'study', subjectId: 'study_scholarly_focus',
+    desc: 'Assigned arcane & contemplative study granting permanent +1 INT and +1 SPI per rank (capped at Lv 3).',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 45, goldCost: 60, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 120, subjectLevel: 2 },
+      { level: 3, durationSec: 150, goldCost: 220, subjectLevel: 3 }
+    ]
+  }),
+  course_lore_magical: _hdBuildSubjectCourse({
+    id: 'course_lore_magical', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 2 }, icon: '🔮', name: 'Magical Lore Study',
+    courseKind: 'lore', subjectId: 'lore_magical',
+    desc: 'Study arcane seals, runic traps, and astral resonance to sharpen Detect Magic disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === TEMPLE CHAPTERHOUSE (4 Acolyte capabilities + Divine Devotion + Divine Lore) ===
+  course_blessing: _hdBuildAbilityCourse({
+    id: 'course_blessing', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 0 }, icon: '🌟', name: 'Rite of Blessing', abilityId: 'blessing',
+    desc: 'Learn sacred benedictions boosting ATK, MAG, DEF, and Ward.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: null // Direct completion
+  }),
+  course_purification: _hdBuildAbilityCourse({
+    id: 'course_purification', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 1, row: 0 }, icon: '💧', name: 'Rite of Purification', abilityId: 'purification',
+    desc: 'Learn cleansing prayers that purge up to 3 negative afflictions and restore health.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE,
+      abilityId: 'purification', target: 2, mode: 'practice_hall',
+      label: 'Channel Purification twice in the Practice Hall'
+    }
+  }),
+  course_sanctuary: _hdBuildAbilityCourse({
+    id: 'course_sanctuary', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 1 }, icon: '⛪', name: 'Consecrate Sanctuary', abilityId: 'sanctuary',
+    desc: 'Learn consecrated ground wards healing and bolstering Ward/DEF for 3 turns. Requires Acolyte/Paladin or SPI 12+.',
+    durationSec: 50, goldCost: 70,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['acolyte', 'paladin'], label: 'Acolyte/Paladin' },
+            { type: 'hero_attribute', attribute: 'spi', operator: '>=', value: 12, label: 'SPI 12+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE,
+      abilityId: 'sanctuary', target: 2, mode: 'practice_hall',
+      label: 'Consecrate 2 Sanctuary zones in the Practice Hall'
+    }
+  }),
+  course_divine_sight: _hdBuildAbilityCourse({
+    id: 'course_divine_sight', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 1, row: 1 }, icon: '👁️', name: 'Divine Sight', abilityId: 'divine_sight',
+    desc: 'Learn spiritual discernment detecting undead, corrupted foes, and cursed shrines.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT,
+      abilityId: 'divine_sight', target: 2, mode: 'practice_hall',
+      label: 'Use Divine Sight twice to discern Practice Hall effigies'
+    }
+  }),
+  course_divine_devotion: _hdBuildSubjectCourse({
+    id: 'course_divine_devotion', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 2, row: 0 }, icon: '☀️', name: 'Divine Devotion Drills',
+    courseKind: 'discipline', subjectId: 'disc_divine_devotion',
+    desc: 'Advance Divine Devotion for stronger divine MAG, prayer healing, and Ward.',
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_lore_divine: _hdBuildSubjectCourse({
+    id: 'course_lore_divine', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 2 }, icon: '🕊️', name: 'Divine Lore Study',
+    courseKind: 'lore', subjectId: 'lore_divine',
+    desc: 'Study sacred liturgy, undead weakness, and consecrated shrines for deeper Divine Sight disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === RANGERS LODGE (4 Scout capabilities + Archery + Fauna/Flora Lore) ===
+  course_snare: _hdBuildAbilityCourse({
+    id: 'course_snare', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 0 }, icon: '🕸️', name: 'Snare Craft', abilityId: 'snare',
+    desc: 'Learn to set concealed dungeon snares that damage and root pursuing foes.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE,
+      abilityId: 'snare', target: 2, mode: 'practice_hall',
+      label: 'Set 2 Snares in the Practice Hall'
+    }
+  }),
+  course_camouflage: _hdBuildAbilityCourse({
+    id: 'course_camouflage', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 0 }, icon: '🌿', name: 'Wilderness Camouflage', abilityId: 'camouflage',
+    desc: 'Learn concealment reducing enemy dungeon detection radius and evading Overworld ambushes.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'camouflage', target: 2, mode: 'practice_hall',
+      label: 'Activate Camouflage twice in the Practice Hall'
+    }
+  }),
+  course_reconnaissance: _hdBuildAbilityCourse({
+    id: 'course_reconnaissance', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 1 }, icon: '🔭', name: 'Overworld Reconnaissance', abilityId: 'reconnaissance',
+    desc: 'Assigned strategic scouting course unlocking expanded Overworld survey vision.',
+    durationSec: 45, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.ASSIGNED_ACTIVITY,
+      abilityId: 'reconnaissance', target: 1, mode: 'assigned_activity',
+      activityKey: 'overworld_march_or_tracking',
+      label: 'Complete 1 Overworld Tracking scan or field march'
+    }
+  }),
+  course_forced_pace: _hdBuildAbilityCourse({
+    id: 'course_forced_pace', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 1 }, icon: '🥾', name: 'Forced Pace', abilityId: 'forced_pace',
+    desc: 'Assigned logistics drill unlocking +25% Overworld march speed for hero parties.',
+    durationSec: 45, goldCost: 60,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: null // Direct completion assigned drill
+  }),
+  course_archery_drills: _hdBuildSubjectCourse({
+    id: 'course_archery_drills', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 2, row: 0 }, icon: '🏹', name: 'Archery & Marksmanship',
+    courseKind: 'discipline', subjectId: 'disc_archery',
+    desc: 'Advance Archery discipline for contextual bow ATK and Crit bonuses.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_lore_fauna: _hdBuildSubjectCourse({
+    id: 'course_lore_fauna', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 2 }, icon: '🐺', name: 'Fauna Lore Study',
+    courseKind: 'lore', subjectId: 'lore_fauna',
+    desc: 'Study creature tracks and habitats to deepen Tracking disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+  course_lore_flora: _hdBuildSubjectCourse({
+    id: 'course_lore_flora', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 2 }, icon: '🌿', name: 'Flora Lore Study',
+    courseKind: 'lore', subjectId: 'lore_flora',
+    desc: 'Study subterranean mosses and medicinal herbs to enrich Forage identifications.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === ADVENTURERS GUILD (5 Adventurer capabilities + Fieldcraft + Monster/Object/Mineral Lore) ===
+  course_disengage: _hdBuildAbilityCourse({
+    id: 'course_disengage', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 0 }, icon: '💨', name: 'Tactical Disengage', abilityId: 'disengage',
+    desc: 'Universal footwork skill: step away cleanly with +25% Dodge for 2 turns.',
+    durationSec: 30, goldCost: 35,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'disengage', target: 2, mode: 'practice_hall',
+      label: 'Perform 2 Disengage maneuvers in the Practice Hall'
+    }
+  }),
+  course_dirty_fighting: _hdBuildAbilityCourse({
+    id: 'course_dirty_fighting', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 0 }, icon: '🥊', name: 'Dirty Fighting', abilityId: 'dirty_fighting',
+    desc: 'Opportunistic strike that Disrupts (-4 ATK) and Stuns a nearby foe.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'dirty_fighting', target: 3, mode: 'practice_hall',
+      label: 'Land 3 Dirty Fighting strikes in the Practice Hall'
+    }
+  }),
+  course_appraise: _hdBuildAbilityCourse({
+    id: 'course_appraise', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 2, row: 0 }, icon: '🔍', name: 'Item Appraisal', abilityId: 'appraise',
+    desc: 'Universal Guild skill: examine equipment to unlock appraisal notes and earn Object Lore.',
+    durationSec: 30, goldCost: 35,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: null // Direct completion (usable immediately in dungeon & overworld)
+  }),
+  course_disarm_trap: _hdBuildAbilityCourse({
+    id: 'course_disarm_trap', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 1 }, icon: '🔧', name: 'Trap Disarming', abilityId: 'disarm_trap',
+    desc: 'Universal delving skill: safely neutralize discovered mechanical traps.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM,
+      abilityId: 'disarm_trap', target: 2, mode: 'practice_hall',
+      label: 'Disarm 2 practice traps in the Practice Hall (use Reset Station)'
+    }
+  }),
+  course_lockpicking: _hdBuildAbilityCourse({
+    id: 'course_lockpicking', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 1 }, icon: '🗝️', name: 'Lockpicking', abilityId: 'lockpicking',
+    desc: 'Universal delving skill: open standard mechanical locks without keys.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK,
+      abilityId: 'lockpicking', target: 2, mode: 'practice_hall',
+      label: 'Pick 2 practice locks in the Practice Hall (use Reset Station)'
+    }
+  }),
+  course_lore_monster: _hdBuildSubjectCourse({
+    id: 'course_lore_monster', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 2 }, icon: '👁️', name: 'Monster Lore Study',
+    courseKind: 'lore', subjectId: 'lore_monster',
+    desc: 'Study subterranean bestiaries to unlock Tier 1–3 enemy role, trait, Magic DEF, and tactical weakness reveals.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 3 },
+      { level: 3, durationSec: 120, goldCost: 140, subjectLevel: 6 }
+    ]
+  }),
+  course_lore_object: _hdBuildSubjectCourse({
+    id: 'course_lore_object', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 2 }, icon: '🏺', name: 'Object Lore Study',
+    courseKind: 'lore', subjectId: 'lore_object',
+    desc: 'Study ancient locks, relics, and appraisal marks to deepen Object & Item identification.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+  course_lore_mineral: _hdBuildSubjectCourse({
+    id: 'course_lore_mineral', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 2, row: 2 }, icon: '💎', name: 'Mineral Lore Study',
+    courseKind: 'lore', subjectId: 'lore_mineral',
+    desc: 'Study deep-strata ores and uncut Astral Gems to identify vein value and gem resonance.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  })
+};
+
+// =============================================================================
+// 3. HERO DEVELOPMENT STATE INITIALIZATION, MIGRATION & CREDIT/LEVEL ENGINE
+// =============================================================================
+function createDefaultHeroDevelopment() {
+  return {
+    subjects: {},
+    qualifications: {},
+    completedCourses: {},
+    activityLock: null,
+    factualDiscoveries: {
+      monsters: {},
+      items: {},
+      minerals: {}
+    },
+    processedFieldEvents: [],
+    _tr02Migrated: true
+  };
+}
+
+function getSubjectThresholdForNextLevel(subjectId, currentLevel) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  const base = (def && typeof def.baseThreshold === 'number' && def.baseThreshold > 0) ? def.baseThreshold : 10;
+  return base * (Math.max(0, Math.floor(currentLevel || 0)) + 1);
+}
+
+function getEffectiveSubjectCap(subjectId, campaignPhase) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!def) return 0;
+  const hardCap = def.maxLevel || 10;
+  if (!campaignPhase || !PHASE_CAP_LIMITS[campaignPhase]) {
+    return hardCap;
+  }
+  const phaseLimits = PHASE_CAP_LIMITS[campaignPhase];
+  const kindCap = phaseLimits[def.kind];
+  if (typeof kindCap === 'number' && kindCap > 0) {
+    return Math.min(hardCap, kindCap);
+  }
+  return hardCap;
+}
+
+function ensureHeroSubjectEntry(hero, subjectId) {
+  if (!hero || !subjectId || !HERO_DEVELOPMENT_SUBJECTS[subjectId]) return null;
+  normalizeHeroDevelopment(hero);
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero.development.subjects[subjectId]) {
+    hero.development.subjects[subjectId] = {
+      level: 0,
+      credit: 0,
+      cap: def.maxLevel,
+      completedMilestones: [],
+      lastUpdatedSimMs: 0
+    };
+  }
+  return hero.development.subjects[subjectId];
+}
+
+function syncHeroKnowledgeMirrorFromDevelopment(hero) {
+  if (!hero || typeof hero !== 'object') return;
+  if (!hero.development || !hero.development.subjects) return;
+  const subj = hero.development.subjects;
+  const out = {};
+  const legacyKeys = Object.keys(LEGACY_KNOWLEDGE_TO_LORE);
+  for (let i = 0; i < legacyKeys.length; i++) {
+    const lk = legacyKeys[i];
+    const loreId = LEGACY_KNOWLEDGE_TO_LORE[lk];
+    const entry = subj[loreId];
+    if (entry) {
+      const thresh = getSubjectThresholdForNextLevel(loreId, entry.level || 0);
+      const frac = thresh > 0 ? Math.min(0.999, (entry.credit || 0) / thresh) : 0;
+      out[lk] = Math.round(((entry.level || 0) + frac) * 1000) / 1000;
+    } else {
+      out[lk] = 0;
+    }
+  }
+  hero.knowledge = out;
+}
+
+function normalizeHeroDevelopment(hero) {
+  if (!hero || typeof hero !== 'object') return null;
+  if (!hero.development || typeof hero.development !== 'object' || Array.isArray(hero.development)) {
+    hero.development = createDefaultHeroDevelopment();
+    hero.development._tr02Migrated = false;
+  }
+  const dev = hero.development;
+  if (!dev.subjects || typeof dev.subjects !== 'object' || Array.isArray(dev.subjects)) dev.subjects = {};
+  if (!dev.qualifications || typeof dev.qualifications !== 'object' || Array.isArray(dev.qualifications)) dev.qualifications = {};
+  if (!dev.completedCourses || typeof dev.completedCourses !== 'object' || Array.isArray(dev.completedCourses)) dev.completedCourses = {};
+  if (dev.activityLock && typeof dev.activityLock !== 'object') dev.activityLock = null;
+  if (!dev.factualDiscoveries || typeof dev.factualDiscoveries !== 'object') {
+    dev.factualDiscoveries = { monsters: {}, items: {}, minerals: {} };
+  }
+  if (!dev.factualDiscoveries.monsters) dev.factualDiscoveries.monsters = {};
+  if (!dev.factualDiscoveries.items) dev.factualDiscoveries.items = {};
+  if (!dev.factualDiscoveries.minerals) dev.factualDiscoveries.minerals = {};
+  if (!Array.isArray(dev.processedFieldEvents)) dev.processedFieldEvents = [];
+
+  // Normalize all existing subject entries
+  const sKeys = Object.keys(dev.subjects);
+  for (let i = 0; i < sKeys.length; i++) {
+    const sid = sKeys[i];
+    const def = HERO_DEVELOPMENT_SUBJECTS[sid];
+    const e = dev.subjects[sid];
+    if (!e || typeof e !== 'object') {
+      delete dev.subjects[sid];
+      continue;
+    }
+    const maxL = def ? def.maxLevel : 20;
+    e.level = (typeof e.level === 'number' && isFinite(e.level)) ? Math.max(0, Math.min(maxL, Math.floor(e.level))) : 0;
+    e.credit = (typeof e.credit === 'number' && isFinite(e.credit) && e.level < maxL) ? Math.max(0, Math.round(e.credit * 10000) / 10000) : 0;
+    e.cap = maxL;
+    if (!Array.isArray(e.completedMilestones)) e.completedMilestones = [];
+    if (typeof e.lastUpdatedSimMs !== 'number') e.lastUpdatedSimMs = 0;
+  }
+
+  // One-time legacy migration from pre-TR-02 hero.knowledge (no double-counting!)
+  if (dev._tr02Migrated !== true && hero.knowledge && typeof hero.knowledge === 'object') {
+    const lKeys = Object.keys(LEGACY_KNOWLEDGE_TO_LORE);
+    for (let i = 0; i < lKeys.length; i++) {
+      const lk = lKeys[i];
+      const loreId = LEGACY_KNOWLEDGE_TO_LORE[lk];
+      const rawVal = Number(hero.knowledge[lk] || 0);
+      if (isFinite(rawVal) && rawVal > 0 && !dev.subjects[loreId]) {
+        const def = HERO_DEVELOPMENT_SUBJECTS[loreId];
+        const whole = Math.min(def.maxLevel, Math.floor(rawVal));
+        const remFrac = whole < def.maxLevel ? (rawVal - whole) : 0;
+        const thresh = getSubjectThresholdForNextLevel(loreId, whole);
+        const msEarned = [];
+        if (Array.isArray(def.milestones)) {
+          for (let m = 0; m < def.milestones.length; m++) {
+            if (def.milestones[m].level <= whole) msEarned.push(def.milestones[m].level);
+          }
+        }
+        dev.subjects[loreId] = {
+          level: whole,
+          credit: Math.round((remFrac * thresh) * 10000) / 10000,
+          cap: def.maxLevel,
+          completedMilestones: msEarned,
+          lastUpdatedSimMs: 0
+        };
+      }
+    }
+  }
+
+  dev._tr02Migrated = true;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+  return dev;
+}
+
+function getHeroSubjectLevel(hero, subjectId) {
+  if (!hero || !hero.development || !hero.development.subjects) return 0;
+  const e = hero.development.subjects[subjectId];
+  return (e && typeof e.level === 'number') ? e.level : 0;
+}
+
+function getHeroSubjectSnapshot(hero, subjectId, campaignPhase) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!def) return null;
+  const dev = normalizeHeroDevelopment(hero);
+  const e = (dev && dev.subjects && dev.subjects[subjectId]) ? dev.subjects[subjectId] : { level: 0, credit: 0, completedMilestones: [] };
+  const cap = getEffectiveSubjectCap(subjectId, campaignPhase);
+  const level = Math.min(cap, e.level || 0);
+  const nextThreshold = level >= cap ? 0 : getSubjectThresholdForNextLevel(subjectId, level);
+  let nextMilestone = null;
+  if (Array.isArray(def.milestones)) {
+    for (let i = 0; i < def.milestones.length; i++) {
+      if (def.milestones[i].level > level && def.milestones[i].level <= cap) {
+        nextMilestone = def.milestones[i];
+        break;
+      }
+    }
+  }
+  return {
+    id: def.id,
+    name: def.name,
+    kind: def.kind,
+    icon: def.icon,
+    level: level,
+    credit: level >= cap ? 0 : (e.credit || 0),
+    nextThreshold: nextThreshold,
+    cap: cap,
+    hardCap: def.maxLevel,
+    pctToNext: (level >= cap || nextThreshold <= 0) ? 100 : Math.min(99, Math.floor(((e.credit || 0) / nextThreshold) * 100)),
+    completedMilestones: Array.isArray(e.completedMilestones) ? e.completedMilestones.slice() : [],
+    nextMilestone: nextMilestone
+  };
+}
+
+// Award fractional credit to a specific subject with finite cap & idempotent milestone resolution.
+// Never overflows hidden credit beyond cap.
+function grantHeroSubjectCredit(hero, subjectId, creditDelta, options) {
+  const opts = options || {};
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero || !def) return { ok: false, reason: 'invalid_subject' };
+  const delta = Number(creditDelta);
+  if (!isFinite(delta) || delta <= 0) return { ok: false, reason: 'invalid_credit' };
+
+  const entry = ensureHeroSubjectEntry(hero, subjectId);
+  const effectiveCap = getEffectiveSubjectCap(subjectId, opts.campaignPhase);
+  entry.cap = effectiveCap;
+
+  if (entry.level >= effectiveCap) {
+    entry.credit = 0;
+    syncHeroKnowledgeMirrorFromDevelopment(hero);
+    return { ok: true, capped: true, leveledUp: false, levelsGained: 0, newLevel: entry.level, milestonesUnlocked: [] };
+  }
+
+  const prevLevel = entry.level;
+  entry.credit = Math.round((entry.credit + delta) * 10000) / 10000;
+  let levelsGained = 0;
+  const milestonesUnlocked = [];
+
+  while (entry.level < effectiveCap) {
+    const need = getSubjectThresholdForNextLevel(subjectId, entry.level);
+    if (entry.credit + 1e-9 < need) break;
+    entry.credit = Math.max(0, Math.round((entry.credit - need) * 10000) / 10000);
+    entry.level += 1;
+    levelsGained += 1;
+    if (Array.isArray(def.milestones)) {
+      for (let m = 0; m < def.milestones.length; m++) {
+        const ms = def.milestones[m];
+        if (ms.level === entry.level && entry.completedMilestones.indexOf(ms.level) === -1) {
+          entry.completedMilestones.push(ms.level);
+          milestonesUnlocked.push(ms);
+        }
+      }
+    }
+  }
+
+  if (entry.level >= effectiveCap) {
+    entry.credit = 0; // Strictly no hidden overflow beyond cap!
+  }
+  entry.lastUpdatedSimMs = typeof opts.nowMs === 'number' ? opts.nowMs : entry.lastUpdatedSimMs;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+
+  return {
+    ok: true,
+    subjectId: subjectId,
+    subjectName: def.name,
+    capped: entry.level >= effectiveCap,
+    leveledUp: levelsGained > 0,
+    prevLevel: prevLevel,
+    newLevel: entry.level,
+    levelsGained: levelsGained,
+    credit: entry.credit,
+    milestonesUnlocked: milestonesUnlocked
+  };
+}
+
+function setHeroSubjectLevel(hero, subjectId, targetLevel, options) {
+  const opts = options || {};
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero || !def) return { ok: false, reason: 'invalid_subject' };
+  const entry = ensureHeroSubjectEntry(hero, subjectId);
+  const cap = getEffectiveSubjectCap(subjectId, opts.campaignPhase);
+  const clamped = Math.max(0, Math.min(cap, Math.floor(Number(targetLevel) || 0)));
+  entry.level = clamped;
+  entry.credit = 0;
+  entry.cap = cap;
+  entry.completedMilestones = [];
+  if (Array.isArray(def.milestones)) {
+    for (let m = 0; m < def.milestones.length; m++) {
+      if (def.milestones[m].level <= clamped) {
+        entry.completedMilestones.push(def.milestones[m].level);
+      }
+    }
+  }
+  entry.lastUpdatedSimMs = typeof opts.nowMs === 'number' ? opts.nowMs : entry.lastUpdatedSimMs;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+  return { ok: true, subjectId: subjectId, level: entry.level, cap: cap };
+}
+
+// =============================================================================
+// 4. CONTEXTUAL & PERMANENT BENEFIT RESOLVER (ZERO DOUBLE-COUNTING)
+// Shared identically by Strategy (refreshHeroDerivedStats) & Dungeon (recomputeHeroDerivedStats).
+// Specialized weapon/armor expertise ONLY applies when matching equipment is actually worn!
+// =============================================================================
+function isHeavyBladeWeapon(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  if (isRangedWeaponItem(weapon)) return false;
+  if (weapon.weaponFamily === 'heavy_blade' || weapon.weaponFamily === 'cleaver' || weapon.weaponFamily === 'greatsword') return true;
+  if (weapon.weightClass === 'heavy' && (weapon.weaponFamily === 'sword' || weapon.weaponFamily === 'cleaver' || weapon.weaponFamily === 'axe')) return true;
+  if (weapon.archetypeId === 'wep_cleaver' || weapon.profile === 'heavy_physical') return true;
+  const nm = String(weapon.name || '').toLowerCase();
+  return nm.indexOf('cleaver') !== -1 || nm.indexOf('greatsword') !== -1 || nm.indexOf('broadsword') !== -1;
+}
+
+function isMeleeWeaponEquipped(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  return !isRangedWeaponItem(weapon);
+}
+
+function isArmorWorn(hero) {
+  const eq = hero && hero.equipment ? hero.equipment : null;
+  return Boolean(eq && (eq.armor || eq.helm || eq.boots));
+}
+
+function computeHeroDevelopmentModifiers(hero, progression) {
+  const out = {
+    str: 0, dex: 0, int: 0, vit: 0, spi: 0,
+    atk: 0, def: 0, crit: 0, dodge: 0,
+    maxHp: 0, maxMp: 0, magicPower: 0,
+    arcaneMagicPower: 0, divineMagicPower: 0,
+    visionBonus: 0, ward: 0, thorns: 0, leech: 0,
+    atkPct: 0, defPct: 0, critPct: 0,
+    // Action-specific contextual modifiers read by abilityEngine / combat / actions
+    arcaneMpDiscount: 0,
+    divineMpDiscount: 0,
+    prayerHealPct: 0,
+    trapDetectBonus: 0,
+    sources: []
+  };
+  if (!hero || typeof hero !== 'object') return out;
+  const dev = normalizeHeroDevelopment(hero);
+  const subjects = dev ? dev.subjects : {};
+  const weapon = hero.equipment ? hero.equipment.weapon : null;
+  const hasMelee = isMeleeWeaponEquipped(weapon);
+  const hasHeavyBlade = isHeavyBladeWeapon(weapon);
+  const hasRanged = isRangedWeaponItem(weapon);
+  const hasArmor = isArmorWorn(hero);
+
+  // 1. Collect milestone effects from canonical hero.development.subjects
+  const sKeys = Object.keys(subjects);
+  for (let i = 0; i < sKeys.length; i++) {
+    const sid = sKeys[i];
+    const def = HERO_DEVELOPMENT_SUBJECTS[sid];
+    const entry = subjects[sid];
+    if (!def || !entry || (entry.level || 0) <= 0) continue;
+    // Lore subjects intentionally grant ZERO arbitrary combat stat boosts!
+    if (def.kind === DEVELOPMENT_SUBJECT_KINDS.LORE) continue;
+
+    // Small gradual per-level contextual improvement (1/2 point per level) + milestone jumps
+    const lvl = entry.level;
+    if (sid === 'disc_melee_arms' && hasMelee) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_heavy_blades' && hasHeavyBlade) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_archery' && hasRanged) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_armor_conditioning' && hasArmor) {
+      out.def += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_arcane_spellcraft') {
+      out.arcaneMagicPower += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_divine_devotion') {
+      out.divineMagicPower += Math.floor(lvl * 0.5);
+    }
+
+    if (Array.isArray(def.milestones)) {
+      for (let m = 0; m < def.milestones.length; m++) {
+        const ms = def.milestones[m];
+        if (lvl < ms.level || !ms.effect) continue;
+        const ef = ms.effect;
+        if (ef.str) out.str += ef.str;
+        if (ef.dex) out.dex += ef.dex;
+        if (ef.int) out.int += ef.int;
+        if (ef.vit) out.vit += ef.vit;
+        if (ef.spi) out.spi += ef.spi;
+        if (ef.maxHp) out.maxHp += ef.maxHp;
+        if (ef.maxMp) out.maxMp += ef.maxMp;
+        if (ef.dodge) out.dodge += ef.dodge;
+        if (ef.ward) out.ward += ef.ward;
+        if (ef.visionBonus) out.visionBonus += ef.visionBonus;
+        if (ef.trapDetectBonus) out.trapDetectBonus += ef.trapDetectBonus;
+        if (ef.arcaneMpDiscount) out.arcaneMpDiscount += ef.arcaneMpDiscount;
+        if (ef.divineMpDiscount) out.divineMpDiscount += ef.divineMpDiscount;
+        if (ef.prayerHealPct) out.prayerHealPct += ef.prayerHealPct;
+        // Contextual weapon/armor/school checks
+        if (ef.meleeAtk && hasMelee) out.atk += ef.meleeAtk;
+        if (ef.meleeCrit && hasMelee) out.crit += ef.meleeCrit;
+        if (ef.heavyBladeAtk && hasHeavyBlade) out.atk += ef.heavyBladeAtk;
+        if (ef.heavyBladeCrit && hasHeavyBlade) out.crit += ef.heavyBladeCrit;
+        if (ef.rangedAtk && hasRanged) out.atk += ef.rangedAtk;
+        if (ef.rangedCrit && hasRanged) out.crit += ef.rangedCrit;
+        if (ef.armoredDef && hasArmor) out.def += ef.armoredDef;
+        if (ef.arcaneMagic) out.arcaneMagicPower += ef.arcaneMagic;
+        if (ef.divineMagic) out.divineMagicPower += ef.divineMagic;
+        out.sources.push({ subjectId: sid, level: ms.level, label: ms.label });
+      }
+    }
+  }
+
+  // 2. Wire supported personal warrior research modifiers (no display-only dead nodes!)
+  if (progression && progression.researchProgress) {
+    const rKeys = Object.keys(progression.researchProgress);
+    for (let i = 0; i < rKeys.length; i++) {
+      const rp = progression.researchProgress[rKeys[i]];
+      if (!rp || (rp.currentLevel || 0) <= 0) continue;
+      const rid = rp.researchItemId;
+      const rl = rp.currentLevel;
+      if (rid === 'WAR_BLADE_BALANCE_001' && hasMelee) {
+        out.crit += (rl >= 3 ? 13 : (rl === 2 ? 8 : 4));
+      } else if (rid === 'WAR_FLANKING_001') {
+        out.atkPct += rl * 0.05;
+      } else if (rid === 'WAR_MASTER_001') {
+        out.atkPct += 0.08;
+      } else if (rid === 'WAR_WARLORD_APEX_001') {
+        out.atkPct += 0.15;
+      }
+    }
+  }
+
+  return out;
+}
+
+// =============================================================================
+// 5. QUALIFICATION STATE MACHINE HELPERS (Idempotent Permanent Unlock)
+// =============================================================================
+function ensureQualificationRecord(hero, courseDef, simNowMs) {
+  if (!hero || !courseDef) return null;
+  normalizeHeroDevelopment(hero);
+  const cid = courseDef.trainingDefinitionId || courseDef.id;
+  if (!hero.development.qualifications[cid]) {
+    const q = courseDef.qualification || null;
+    hero.development.qualifications[cid] = {
+      courseId: cid,
+      courseName: courseDef.name || cid,
+      guildId: courseDef.guildId || courseDef.originFacilityId || null,
+      courseCompleted: false,
+      qualified: false,
+      objectiveType: q ? q.type : null,
+      objectiveLabel: q ? q.label : null,
+      mode: q ? q.mode : null,
+      abilityId: courseDef.abilityId || courseDef.abilityGrant || (q ? q.abilityId : null),
+      activityKey: q ? (q.activityKey || null) : null,
+      progress: 0,
+      target: q ? Math.max(1, q.target || 1) : 0,
+      rewardGranted: false,
+      completedAtSimMs: null
+    };
+  }
+  const rec = hero.development.qualifications[cid];
+  if (typeof simNowMs === 'number') {
+    rec.courseCompleted = true;
+    if (!rec.courseCompletedAtSimMs) rec.courseCompletedAtSimMs = simNowMs;
+  }
+  return rec;
+}
+
+function recordQualificationProgress(hero, courseId, delta, simNowMs) {
+  if (!hero || !courseId) return { ok: false, reason: 'invalid_params' };
+  normalizeHeroDevelopment(hero);
+  const rec = hero.development.qualifications[courseId];
+  if (!rec || !rec.courseCompleted) return { ok: false, reason: 'course_not_completed' };
+  if (rec.qualified) return { ok: true, alreadyQualified: true, record: rec };
+  const inc = Math.max(0, Math.floor(Number(delta || 0)));
+  if (inc > 0) {
+    rec.progress = Math.min(rec.target || 1, (rec.progress || 0) + inc);
+    if (typeof simNowMs === 'number') rec.lastProgressAtSimMs = simNowMs;
+  }
+  return {
+    ok: true,
+    progress: rec.progress,
+    target: rec.target,
+    readyToQualify: rec.progress >= (rec.target || 1),
+    record: rec
+  };
+}
+
+function completeQualification(hero, courseId, simNowMs) {
+  if (!hero || !courseId) return { ok: false, reason: 'invalid_params' };
+  normalizeHeroDevelopment(hero);
+  const rec = hero.development.qualifications[courseId];
+  if (!rec || !rec.courseCompleted) return { ok: false, reason: 'course_not_completed' };
+  if (rec.qualified) {
+    return { ok: true, newlyQualified: false, record: rec };
+  }
+  if ((rec.progress || 0) < (rec.target || 1)) {
+    return { ok: false, reason: 'objective_incomplete', progress: rec.progress, target: rec.target };
+  }
+  rec.qualified = true;
+  rec.rewardGranted = true;
+  rec.completedAtSimMs = typeof simNowMs === 'number' ? simNowMs : 0;
+  return { ok: true, newlyQualified: true, record: rec };
+}
+
+function getHeroCampaignPhase(world) {
+  if (!world) return 'city_founded';
+  if (world.campaignPhaseOverride && PHASE_CAP_LIMITS[world.campaignPhaseOverride]) {
+    return world.campaignPhaseOverride;
+  }
+  const prog = world.progression;
+  if (prog && prog.configOverrides && prog.configOverrides.campaign_phase_override && PHASE_CAP_LIMITS[prog.configOverrides.campaign_phase_override]) {
+    return prog.configOverrides.campaign_phase_override;
+  }
+  const cityCount = world.cities ? Object.keys(world.cities).length : 0;
+  if (cityCount === 0) return 'settler_pioneer';
+  const maxHeroLvl = Array.isArray(world.heroes)
+    ? world.heroes.reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1)
+    : 1;
+  if (maxHeroLvl >= 8) return 'endgame';
+  if (maxHeroLvl >= 4 || (world.stats && (world.stats.dungeonsEntered || 0) >= 2)) return 'frontier_expansion';
+  return 'city_founded';
+}
+
+function isHeroQualifiedForCourse(hero, courseId) {
+  if (!hero || !hero.development || !hero.development.qualifications) return false;
+  const rec = hero.development.qualifications[courseId];
+  return Boolean(rec && rec.qualified === true);
+}
+
+function getHeroPendingQualifications(hero) {
+  if (!hero || !hero.development || !hero.development.qualifications) return [];
+  const qMap = hero.development.qualifications;
+  const keys = Object.keys(qMap);
+  const list = [];
+  for (let i = 0; i < keys.length; i++) {
+    const rec = qMap[keys[i]];
+    if (rec && rec.courseCompleted && !rec.qualified) {
+      list.push(rec);
+    }
+  }
+  return list;
+}
+
+// =============================================================================
+// 6. FUNCTIONAL LORE IDENTIFICATION & PROGRESSIVE DISCLOSURE
+// Separates broad Lore level from independent factual discoveries!
+// =============================================================================
+function evaluateEquipmentLoreIdentification(hero, item) {
+  if (!item || typeof item !== 'object') return null;
+  const isWeapon = item.slot === 'weapon';
+  const isArmorSlot = item.slot === 'armor' || item.slot === 'helm' || item.slot === 'boots';
+  const loreId = isWeapon ? 'lore_weapon' : (isArmorSlot ? 'lore_armor' : 'lore_object');
+  const subjectLvl = getHeroSubjectLevel(hero, loreId);
+  const objLvl = getHeroSubjectLevel(hero, 'lore_object');
+  const dev = hero && hero.development ? hero.development : null;
+  const factKey = item.uid || item.archetypeId || item.name;
+  const factDisc = Boolean(dev && dev.factualDiscoveries && dev.factualDiscoveries.items && dev.factualDiscoveries.items[factKey]);
+  const appraised = Boolean(item.appraised || factDisc);
+
+  const disclosures = [];
+  if (isWeapon) {
+    if (subjectLvl >= 1 || appraised) {
+      const fam = item.weaponFamily || (isRangedWeaponItem(item) ? 'bow' : 'blade');
+      const hand = item.handedness || 'one_handed';
+      disclosures.push('Family: ' + fam + ' (' + hand.replace('_', '-') + ')');
+    } else {
+      disclosures.push('Weapon Family: Unknown (Weapon Lore Lv 1 or Appraise)');
+    }
+    if (subjectLvl >= 4 || appraised) {
+      disclosures.push('Weight/Profile: ' + (item.weightClass || 'medium') + ' / ' + (item.profile || 'standard'));
+    }
+    if (subjectLvl >= 8 || appraised) {
+      disclosures.push('Craftsmanship: ' + (item.maxSockets || 0) + ' socket(s), Temper +' + (item.temperRank || 0));
+    }
+  } else if (isArmorSlot) {
+    if (subjectLvl >= 1 || appraised) {
+      disclosures.push('Armor Class: ' + (item.armorClass || item.weightClass || 'medium'));
+    } else {
+      disclosures.push('Armor Class: Unknown (Armor Lore Lv 1 or Appraise)');
+    }
+    if (subjectLvl >= 4 || appraised) {
+      disclosures.push('Construction: ' + (item.profile || 'standard') + (item.ward ? (' • Ward +' + item.ward) : ''));
+    }
+    if (subjectLvl >= 8 || appraised) {
+      disclosures.push('Sockets/Temper: ' + (item.maxSockets || 0) + ' socket(s), Temper +' + (item.temperRank || 0));
+    }
+  } else {
+    if (objLvl >= 1 || appraised) {
+      disclosures.push('Est. Value: ' + (item.value || 0) + 'g • Rarity: ' + String(item.rarity || 'common').toUpperCase());
+    } else {
+      disclosures.push('Relic Details: Unidentified (Object Lore Lv 1 or Appraise)');
+    }
+  }
+
+  return {
+    loreSubjectId: loreId,
+    loreLevel: subjectLvl,
+    objectLoreLevel: objLvl,
+    appraised: appraised,
+    appraisalNotes: item.appraisalNotes || null,
+    disclosures: disclosures
+  };
+}
+
+function evaluateEnhancedMonsterLore(hero, monster) {
+  if (!monster || typeof monster !== 'object') return null;
+  const monsterLoreLvl = getHeroSubjectLevel(hero, 'lore_monster');
+  const dev = hero && hero.development ? hero.development : null;
+  const mId = monster.id || monster.archetypeId || null;
+  const factRec = (mId && dev && dev.factualDiscoveries && dev.factualDiscoveries.monsters)
+    ? dev.factualDiscoveries.monsters[mId]
+    : null;
+  const def = getMonsterDefinition(monster);
+  const ab = getMonsterAbilityDefinition(monster);
+  const traits = Array.isArray(monster.traits) ? monster.traits : (def && Array.isArray(def.traits) ? def.traits : []);
+  const family = monster.family || (def && def.family) || null;
+  const magicDef = typeof monster.magicDef === 'number' ? monster.magicDef : (def && typeof def.magicDefBase === 'number' ? def.magicDefBase : 0);
+  const kites = Boolean((def && def.behavior === 'kiteWhenAdjacent') || monster.behavior === 'kiteWhenAdjacent');
+
+  const showRoleFamily = monsterLoreLvl >= 1 || Boolean(factRec && factRec.seen);
+  const showTraitsAndMDef = monsterLoreLvl >= 3 || Boolean(factRec && factRec.traitsRevealed);
+  const showTacticalCounter = monsterLoreLvl >= 6 || Boolean(factRec && factRec.weaknessRevealed);
+
+  const lines = [];
+  if (showRoleFamily && family) lines.push('Family: ' + family.replace(/_/g, ' '));
+  if (showTraitsAndMDef) {
+    if (traits.length > 0) lines.push('Traits: ' + traits.join(', '));
+    if (magicDef > 0) lines.push('Magic DEF: ' + magicDef);
+    if (ab) lines.push('Special: ' + ab.name);
+  }
+  if (showTacticalCounter) {
+    if (traits.indexOf('undead') !== -1 || traits.indexOf('corrupted') !== -1) {
+      lines.push('Weakness: Sacred/Divine attacks deal +35% damage');
+    } else if (kites) {
+      lines.push('Habit: Kites away when cornered in melee');
+    }
+  }
+
+  const tier = showTacticalCounter ? 3 : (showTraitsAndMDef ? 2 : (showRoleFamily ? 1 : 0));
+
+  return {
+    tier: tier,
+    monsterLoreLevel: monsterLoreLvl,
+    showRoleFamily: showRoleFamily,
+    showTraitsAndMDef: showTraitsAndMDef,
+    showTacticalCounter: showTacticalCounter,
+    traits: showTraitsAndMDef ? traits.slice() : [],
+    magicDef: showTraitsAndMDef ? magicDef : null,
+    family: showRoleFamily ? family : null,
+    kiteWhenAdjacent: showTacticalCounter ? kites : false,
+    factualDiscovered: Boolean(factRec),
+    disclosures: lines,
+    summary: lines.join(' • ')
+  };
+}
+
+  // --- Module: src/core/heroStats.js ---
+// Shared Authoritative Hero Derived-Stat Calculator (HR-13)
+// Used by BOTH the Turn-Based Dungeon Engine and Macro Wargame Engine.
+// Preserves fractional internal attribute values during calculation;
+// presentation layers display whole numbers via formatAttributeDisplay (Math.floor).
+
+
+
+
+function roundFrac(val) {
+  return Math.round(val * 10000) / 10000;
+}
+
+function getClassLevelGrowth(classId) {
+  const normId = normalizeHeroClassId(classId);
+  const cls = (normId && CLASSES[normId]) ? CLASSES[normId] : null;
+  const src = (cls && cls.levelGrowth && typeof cls.levelGrowth === 'object') ? cls.levelGrowth : DEFAULT_LEVEL_GROWTH;
+  return {
+    str: typeof src.str === 'number' && isFinite(src.str) ? src.str : DEFAULT_LEVEL_GROWTH.str,
+    dex: typeof src.dex === 'number' && isFinite(src.dex) ? src.dex : DEFAULT_LEVEL_GROWTH.dex,
+    int: typeof src.int === 'number' && isFinite(src.int) ? src.int : DEFAULT_LEVEL_GROWTH.int,
+    vit: typeof src.vit === 'number' && isFinite(src.vit) ? src.vit : DEFAULT_LEVEL_GROWTH.vit,
+    spi: typeof src.spi === 'number' && isFinite(src.spi) ? src.spi : DEFAULT_LEVEL_GROWTH.spi
+  };
+}
+
+function computeAutoLevelGrowthDelta(classId, levelsGained) {
+  const lvls = Math.max(0, Number(levelsGained) || 0);
+  const g = getClassLevelGrowth(classId);
+  return {
+    str: roundFrac(g.str * lvls),
+    dex: roundFrac(g.dex * lvls),
+    int: roundFrac(g.int * lvls),
+    vit: roundFrac(g.vit * lvls),
+    spi: roundFrac(g.spi * lvls)
+  };
+}
+
+function formatAttributeDisplay(value) {
+  const num = Number(value);
+  if (!isFinite(num)) return 0;
+  return Math.floor(num);
+}
+
+function createDefaultBonusStats() {
+  return { str: 0, dex: 0, int: 0, vit: 0, spi: 0 };
+}
+
+function normalizeHeroBonusStats(rawBonus) {
+  const out = createDefaultBonusStats();
+  if (!rawBonus || typeof rawBonus !== 'object' || Array.isArray(rawBonus)) {
+    return out;
+  }
+  for (let i = 0; i < HERO_ATTRIBUTE_KEYS.length; i++) {
+    const k = HERO_ATTRIBUTE_KEYS[i];
+    const v = rawBonus[k];
+    if (typeof v === 'number' && isFinite(v)) {
+      out[k] = v; // Preserve fractional values!
+    }
+  }
+  return out;
+}
+
+// Pure, authoritative derived-stat calculation from canonical class baselines, level,
+// fractional bonusStats, 6-slot equipment + socketed Astral Gems, talents, active statuses,
+// and optional externalModifiers (e.g. future Track F training / civic modifiers).
+// Returns null if hero or classId is invalid (no silent Fighter substitution).
+function computeHeroDerivedStats(hero, externalModifiers) {
+  if (!hero || typeof hero !== 'object') return null;
+  const classId = normalizeHeroClassId(hero.classId);
+  const cls = (classId && CLASSES[classId]) ? CLASSES[classId] : null;
+  if (!cls) return null;
+
+  const level = (typeof hero.level === 'number' && isFinite(hero.level) && hero.level >= 1) ? hero.level : 1;
+  const bonus = normalizeHeroBonusStats(hero.bonusStats);
+  const clsBase = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10, spi: DEFAULT_HERO_SPI };
+  const ext = (externalModifiers && typeof externalModifiers === 'object') ? externalModifiers : {};
+
+  const growth = getClassLevelGrowth(classId);
+  const autoLvls = level - 1;
+
+  // Fractional internal PERMANENT attribute totals (base + auto-level growth + permanent bonusStats; pre-gear/pre-status)
+  const permStr = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str);
+  const permDex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex);
+  const permInt = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int);
+  const permVit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit);
+  const permSpi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi);
+
+  // Contextual Hero Development modifiers (disciplines/study/warrior research — strictly conditional on active weapon/armor/school)
+  const devMods = ext._skipDevMods ? null : computeHeroDevelopmentModifiers(hero, ext.progression || null);
+  const devFlat = devMods || {};
+
+  // Fractional internal EFFECTIVE attribute totals (never floored prior to derived calculations; HR-14.1)
+  let str = roundFrac(permStr + (ext.str || 0) + (devFlat.str || 0));
+  let dex = roundFrac(permDex + (ext.dex || 0) + (devFlat.dex || 0));
+  let intel = roundFrac(permInt + (ext.int || 0) + (devFlat.int || 0));
+  let vit = roundFrac(permVit + (ext.vit || 0) + (devFlat.vit || 0));
+  let spi = roundFrac(permSpi + (ext.spi || 0) + (devFlat.spi || 0));
+
+  let flatAtk = (ext.atk || 0) + (devFlat.atk || 0);
+  let flatDef = (ext.def || 0) + (devFlat.def || 0);
+  let flatCrit = (ext.crit || 0) + (devFlat.crit || 0);
+  let flatDodge = (ext.dodge || 0) + (devFlat.dodge || 0);
+  let flatHp = (ext.maxHp || 0) + (devFlat.maxHp || 0);
+  let flatMp = (ext.maxMp || 0) + (devFlat.maxMp || 0);
+  let flatMagic = (ext.magicPower || 0) + (devFlat.magicPower || 0);
+  let visionBonus = (ext.visionBonus || 0) + (devFlat.visionBonus || 0);
+  let flatThorns = ext.thorns || 0;
+  let flatLeech = ext.leech || 0;
+  let flatWard = (ext.ward || 0) + (devFlat.ward || 0);
+  const atkPct = (ext.atkPct || 0) + (devFlat.atkPct || 0);
+  const defPct = (ext.defPct || 0) + (devFlat.defPct || 0);
+  const critPct = (ext.critPct || 0) + (devFlat.critPct || 0);
+
+  // Passive Class Bonuses
+  if (classId === 'bruiser') flatHp += 10;
+  if (classId === 'thief')   flatCrit += 15;
+  if (classId === 'ranger')  flatDodge += 15;
+  if (classId === 'paladin') flatDef += 10;
+  if (classId === 'acolyte') flatDef += 5;
+
+  // Talent Bonuses
+  const t = (hero.talentsAllocated && typeof hero.talentsAllocated === 'object') ? hero.talentsAllocated : {};
+  if (t.f_a1) flatHp += t.f_a1 * 12;
+  if (t.f_a2) flatAtk += t.f_a2 * 3;
+  if (t.t_b1) flatCrit += t.t_b1 * 5;
+  if (t.t_b3) flatDodge += t.t_b3 * 10;
+  if (t.m_c1) flatMp += t.m_c1 * 15;
+  if (t.r_d1) { flatDodge += t.r_d1 * 4; visionBonus += t.r_d1; }
+  if (t.p_e1) { flatDef += t.p_e1 * 4; flatHp += t.p_e1 * 8; }
+  if (t.p_e2) flatAtk += t.p_e2 * 4;
+
+  // Sum 6-Slot Equipment & Socketed Astral Gems
+  const eq = (hero.equipment && typeof hero.equipment === 'object') ? hero.equipment : {};
+  const equipSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
+  for (let si = 0; si < equipSlots.length; si++) {
+    const it = eq[equipSlots[si]];
+    if (!it) continue;
+    if (it.str) str += it.str;
+    if (it.dex) dex += it.dex;
+    if (it.int) intel += it.int;
+    if (it.vit) vit += it.vit;
+    if (it.spi) spi += it.spi;
+    if (it.atk) flatAtk += it.atk;
+    if (it.def) flatDef += it.def;
+    if (it.crit) flatCrit += it.crit;
+    if (it.dodge) flatDodge += it.dodge;
+    if (it.maxHp) flatHp += it.maxHp;
+    if (it.maxMp) flatMp += it.maxMp;
+    if (it.magicPower) flatMagic += it.magicPower;
+    if (it.visionBonus) visionBonus += it.visionBonus;
+    if (it.thorns) flatThorns += it.thorns;
+    if (it.leech) flatLeech += it.leech;
+    if (it.ward) flatWard += it.ward;
+
+    if (Array.isArray(it.sockets)) {
+      for (let gIdx = 0; gIdx < it.sockets.length; gIdx++) {
+        const gem = GEM_CATALOG[it.sockets[gIdx]];
+        if (!gem || !gem.bonuses) continue;
+        const gb = gem.bonuses;
+        if (gb.str) str += gb.str;
+        if (gb.dex) dex += gb.dex;
+        if (gb.int) intel += gb.int;
+        if (gb.vit) vit += gb.vit;
+        if (gb.spi) spi += gb.spi;
+        if (gb.atk) flatAtk += gb.atk;
+        if (gb.def) flatDef += gb.def;
+        if (gb.crit) flatCrit += gb.crit;
+        if (gb.dodge) flatDodge += gb.dodge;
+        if (gb.maxHp) flatHp += gb.maxHp;
+        if (gb.maxMp) flatMp += gb.maxMp;
+        if (gb.magicPower) flatMagic += gb.magicPower;
+        if (gb.visionBonus) visionBonus += gb.visionBonus;
+      }
+    }
+  }
+
+  // Active Status & Shrine Buffs
+  let heroGuarding = false;
+  if (Array.isArray(hero.statuses)) {
+    for (let i = 0; i < hero.statuses.length; i++) {
+      const st = hero.statuses[i];
+      if (!st) continue;
+      if (st.id === 'shrine_starfire') {
+        flatAtk += 6;
+        flatCrit += 12;
+      } else if (st.id === 'shrine_aegis') {
+        flatDef += 6;
+        visionBonus += 1;
+      } else if (st.id === 'chilled') {
+        flatDodge -= 15;
+      } else if (st.id === 'slow') {
+        flatDodge -= 10;
+      } else if (st.id === 'ward_buff') {
+        flatWard += 4;
+      } else if (st.id === 'sanctuary_ward') {
+        flatWard += 4;
+        flatDef += 3;
+      } else if (st.id === 'battle_cry') {
+        flatAtk += 4;
+        flatCrit += 10;
+      } else if (st.id === 'blessed') {
+        flatAtk += 3;
+        flatMagic += 3;
+        flatDef += 3;
+        flatWard += 3;
+      } else if (st.id === 'disengaged') {
+        flatDodge += 25;
+      } else if (st.id === 'disrupted') {
+        flatAtk -= 4;
+      } else if (st.id === 'guarding') {
+        heroGuarding = true;
+      }
+    }
+  }
+
+  // Provisional SPI contributions (justified for divine/spiritual & arcane classes;
+  // fractional attributes are preserved until final rounding)
+  const spiMpBonus = classId === 'acolyte'
+    ? (spi * 1.5)
+    : classId === 'paladin'
+      ? (spi * 1.0)
+      : classId === 'mage'
+        ? (spi * 0.5)
+        : 0;
+
+  const maxHp = Math.round((cls.hpBase || 100) + (vit * 4) + flatHp);
+  const maxMp = Math.round((cls.mpBase || 40) + (intel * 3) + spiMpBonus + flatMp);
+
+  const primaryOffensive = classId === 'mage'
+    ? (intel * 1.1 + str * 0.3)
+    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
+      ? (dex * 0.9 + str * 0.4)
+      : classId === 'acolyte'
+        ? (str * 0.65 + spi * 0.55)
+        : (str * 0.95 + dex * 0.35);
+
+  const magicBase = (classId === 'acolyte' || classId === 'paladin')
+    ? (spi * 1.35 + intel * 0.65)
+    : (intel * 1.2 + spi * 0.35);
+
+  const atkRaw = primaryOffensive + flatAtk;
+  const atk = Math.round(atkPct > 0 ? (atkRaw * (1 + atkPct)) : atkRaw);
+  const magicPower = Math.round(magicBase + flatMagic);
+  const baseDefRaw = Math.round(vit * 0.45) + flatDef;
+  const baseDef = defPct > 0 ? Math.round(baseDefRaw * (1 + defPct)) : baseDefRaw;
+  const def = heroGuarding ? Math.round(baseDef * 1.6) : baseDef;
+  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit + (critPct * 100)));
+  const dodge = Math.max(0, Math.min(60, Math.round(4 + (dex * 0.35) + flatDodge)));
+  const visionRadius = (cls.vision || 5) + visionBonus;
+
+  // Permanent (unequipped / unbuffed) baseline derived values for clear Perm vs. Effective UI & prerequisite checks
+  const permSpiMp = classId === 'acolyte' ? (permSpi * 1.5) : classId === 'paladin' ? (permSpi * 1.0) : classId === 'mage' ? (permSpi * 0.5) : 0;
+  const permOff = classId === 'mage'
+    ? (permInt * 1.1 + permStr * 0.3)
+    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
+      ? (permDex * 0.9 + permStr * 0.4)
+      : classId === 'acolyte'
+        ? (permStr * 0.65 + permSpi * 0.55)
+        : (permStr * 0.95 + permDex * 0.35);
+  const permMag = (classId === 'acolyte' || classId === 'paladin') ? (permSpi * 1.35 + permInt * 0.65) : (permInt * 1.2 + permSpi * 0.35);
+  const permanentDerived = {
+    maxHp: Math.round((cls.hpBase || 100) + (permVit * 4) + (classId === 'bruiser' ? 10 : 0)),
+    maxMp: Math.round((cls.mpBase || 40) + (permInt * 3) + permSpiMp),
+    atk: Math.round(permOff),
+    magicPower: Math.round(permMag),
+    def: Math.round(permVit * 0.45) + (classId === 'paladin' ? 10 : classId === 'acolyte' ? 5 : 0),
+    crit: Math.min(75, Math.round(5 + (permDex * 0.45) + (classId === 'thief' ? 15 : 0))),
+    dodge: Math.max(0, Math.min(60, Math.round(4 + (permDex * 0.35) + (classId === 'ranger' ? 15 : 0))))
+  };
+
+  return {
+    attributes: {
+      str: str,
+      dex: dex,
+      int: intel,
+      vit: vit,
+      spi: spi
+    },
+    permanentAttributes: {
+      str: permStr,
+      dex: permDex,
+      int: permInt,
+      vit: permVit,
+      spi: permSpi
+    },
+    displayAttributes: {
+      str: formatAttributeDisplay(str),
+      dex: formatAttributeDisplay(dex),
+      int: formatAttributeDisplay(intel),
+      vit: formatAttributeDisplay(vit),
+      spi: formatAttributeDisplay(spi)
+    },
+    displayPermanentAttributes: {
+      str: formatAttributeDisplay(permStr),
+      dex: formatAttributeDisplay(permDex),
+      int: formatAttributeDisplay(permInt),
+      vit: formatAttributeDisplay(permVit),
+      spi: formatAttributeDisplay(permSpi)
+    },
+    permanentDerived: permanentDerived,
+    devModifiers: devMods,
+    maxHp: maxHp,
+    maxMp: maxMp,
+    atk: atk,
+    magicPower: magicPower,
+    def: def,
+    crit: crit,
+    dodge: dodge,
+    visionRadius: visionRadius,
+    thorns: flatThorns,
+    leech: flatLeech,
+    ward: flatWard
+  };
+}
+
   // --- Module: src/core/knowledge.js ---
 // Categorized Hero Knowledge Foundation & Monster Knowledge Reveal (HR-13 / MS-01)
 // Knowledge is a developable capability family, NOT a sixth foundational attribute.
 // INT supports reasoning/checks without substituting for topic expertise.
+
 
 
 const KNOWLEDGE_CATEGORIES = [
@@ -6481,6 +8342,33 @@ function grantHeroKnowledge(hero, categoryKey, delta) {
   if (!hero || typeof hero !== 'object' || !categoryKey) return 0;
   const amount = Number(delta);
   if (!isFinite(amount) || amount <= 0) return 0;
+
+  // Single-source-of-truth routing (TR-02): map the 4 legacy categories into hero.development.subjects
+  // so there are ZERO duplicate mutable counters; hero.knowledge is synchronized as a read mirror.
+  const mappedLoreId = LEGACY_KNOWLEDGE_TO_LORE[categoryKey] || null;
+  if (mappedLoreId) {
+    normalizeHeroDevelopment(hero);
+    const subj = ensureHeroSubjectEntry(hero, mappedLoreId);
+    const def = HERO_DEVELOPMENT_SUBJECTS[mappedLoreId];
+    if (subj && def) {
+      const curThresh = getSubjectThresholdForNextLevel(mappedLoreId, subj.level || 0);
+      const curRank = (subj.level || 0) + (curThresh > 0 ? ((subj.credit || 0) / curThresh) : 0);
+      const maxLvl = def.maxLevel || 20;
+      const nextRank = Math.min(maxLvl, Math.round((curRank + amount) * 1000) / 1000);
+      const nextLvl = Math.floor(nextRank);
+      const nextFrac = Math.max(0, nextRank - nextLvl);
+      subj.level = nextLvl;
+      if (nextLvl >= maxLvl) {
+        subj.credit = 0;
+      } else {
+        const nextThresh = getSubjectThresholdForNextLevel(mappedLoreId, nextLvl);
+        subj.credit = Math.round(nextFrac * nextThresh * 10000) / 10000;
+      }
+      syncHeroKnowledgeMirrorFromDevelopment(hero);
+    }
+    return (hero.knowledge && typeof hero.knowledge[categoryKey] === 'number') ? hero.knowledge[categoryKey] : 0;
+  }
+
   hero.knowledge = normalizeHeroKnowledge(hero.knowledge);
   const prev = typeof hero.knowledge[categoryKey] === 'number' ? hero.knowledge[categoryKey] : 0;
   hero.knowledge[categoryKey] = Math.round((prev + amount) * 1000) / 1000;
@@ -6579,14 +8467,29 @@ function evaluateMonsterKnowledgeReveal(hero, monster) {
   if (traitNote) parts.push(traitNote);
   if (tacticalTip) parts.push(tacticalTip);
 
+  // Enrich with structured Monster Lore fields (traits, magicDef, family, kiteWhenAdjacent)
+  const enhanced = evaluateEnhancedMonsterLore(hero, monster);
+  if (enhanced && enhanced.tier >= 2 && enhanced.disclosures && enhanced.disclosures.length > 0) {
+    const extraBits = [];
+    if (enhanced.traits && enhanced.traits.length > 0) extraBits.push('Traits: ' + enhanced.traits.join(', '));
+    if (typeof enhanced.magicDef === 'number') extraBits.push('MDEF ' + enhanced.magicDef);
+    if (enhanced.kiteWhenAdjacent) extraBits.push('Kites if cornered');
+    if (extraBits.length > 0) parts.push(extraBits.join(' • '));
+  }
+
   return {
-    tier: tier,
+    tier: Math.max(tier, enhanced ? enhanced.tier : 0),
     topicRank: topicRank,
     intSupport: intSupport,
     effectiveScore: effectiveScore,
     threatLabel: tier >= 1 ? threatLabel : null,
     traitNote: traitNote,
     tacticalTip: tacticalTip,
+    family: enhanced ? enhanced.family : null,
+    traits: enhanced ? enhanced.traits : null,
+    magicDef: enhanced ? enhanced.magicDef : null,
+    kiteWhenAdjacent: enhanced ? enhanced.kiteWhenAdjacent : false,
+    factualDiscovered: enhanced ? enhanced.factualDiscovered : false,
     summary: parts.join(' • ')
   };
 }
@@ -6616,7 +8519,8 @@ const ABILITY_ACCESS_SOURCES = Object.freeze([
   'class',
   'learned',
   'item',
-  'temporary'
+  'temporary',
+  'practice_trial'
 ]);
 
 const CLEANSEABLE_STATUS_IDS = Object.freeze([
@@ -7897,17 +9801,36 @@ const ABILITIES = Object.freeze({
 
 const ABILITY_IDS = Object.freeze(Object.keys(ABILITIES));
 
-// Complete 32-entry approved entry-tier default bindings + preserved legacy classes
+// Approved TR-02 Starting Kits (11 starting abilities for new recruits across 5 primary classes)
+// Existing saved heroes preserve their saved abilityGrants.class on load.
 const CLASS_DEFAULT_ABILITIES = Object.freeze({
-  bruiser:    Object.freeze(['power_strike', 'cleave', 'overpower', 'brace', 'charge', 'battle_cry']),
-  mage:       Object.freeze(['arcane_missile', 'fireball', 'frost_nova', 'arcane_ward', 'blink', 'detect_magic']),
-  acolyte:    Object.freeze(['sacred_flame', 'healing_light', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
-  scout:      Object.freeze(['aimed_shot', 'tracking', 'camouflage', 'snare', 'forage', 'reconnaissance', 'forced_pace']),
-  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking']),
+  bruiser:    Object.freeze(['power_strike', 'brace']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic']),
+  acolyte:    Object.freeze(['sacred_flame', 'healing_light']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage']),
+  adventurer: Object.freeze(['second_wind', 'careful_search']),
   // Legacy prototype classes preserved until deliberate roster progression pass
   paladin:    Object.freeze(['holy_smite', 'brace', 'purification']),
   thief:      Object.freeze(['shadowstep_strike']),
   ranger:     Object.freeze(['starfall_volley', 'aimed_shot'])
+});
+
+// Approved 21 Trainable Entry-Tier Class Abilities (learned via Guild Instruction & Practice Qualification)
+const CLASS_TRAINABLE_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
+});
+
+// Full 32-entry entry-tier class catalog (11 starting + 21 trainable)
+const CLASS_FULL_CATALOG_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['power_strike', 'brace', 'cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic', 'fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['healing_light', 'sacred_flame', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage', 'camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
 });
 
 function getAbilityDefinition(abilityId) {
@@ -8022,7 +9945,7 @@ function normalizeActorAbilityState(actor) {
     const existing = actor.quickSlots[ctxKey];
     const alreadyInit = Boolean(actor._quickSlotsInitialized[ctxKey] || actor._quickSlotsCustomized || Array.isArray(existing));
     if (!alreadyInit) {
-      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey });
+      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey, excludePracticeOnly: true });
       actor.quickSlots[ctxKey] = normalizeQuickSlotArray(null, ctxDefaults, true);
       actor._quickSlotsInitialized[ctxKey] = true;
     } else {
@@ -8043,7 +9966,7 @@ function getHeroQuickSlots(actor, contextId) {
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
     const id = arr[i] || null;
     const def = id ? getAbilityDefinition(id) : null;
-    const granted = Boolean(id && hasAbilityAccess(actor, id));
+    const granted = Boolean(id && hasNonPracticeAbilityAccess(actor, id));
     const ctxOk = Boolean(def && Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1);
     out.push({
       slotIndex: i,
@@ -8065,6 +9988,7 @@ function assignQuickSlot(actor, contextId, slotIndex, abilityId) {
   const def = getAbilityDefinition(abilityId);
   if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
   if (!hasAbilityAccess(actor, abilityId)) return { ok: false, reason: 'not_granted' };
+  if (!hasNonPracticeAbilityAccess(actor, abilityId)) return { ok: false, reason: 'practice_trial_not_assignable' };
   if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
     return { ok: false, reason: 'invalid_context' };
   }
@@ -8133,9 +10057,11 @@ function getGrantedAbilityIds(actor, opts) {
   const list = [];
   const activationFilter = (opts && opts.activation) ? opts.activation : null;
   const contextFilter = (opts && opts.context) ? opts.context : null;
+  const excludePracticeOnly = Boolean(opts && opts.excludePracticeOnly === true);
 
   for (let i = 0; i < ABILITY_ACCESS_SOURCES.length; i++) {
     const src = ABILITY_ACCESS_SOURCES[i];
+    if (excludePracticeOnly && src === 'practice_trial') continue;
     const bucket = actor.abilityGrants[src];
     if (!Array.isArray(bucket)) continue;
     for (let j = 0; j < bucket.length; j++) {
@@ -8163,6 +10089,14 @@ function getGrantedAbilitySources(actor, abilityId) {
     }
   }
   return sources;
+}
+
+function hasNonPracticeAbilityAccess(actor, abilityId) {
+  const sources = getGrantedAbilitySources(actor, abilityId);
+  for (let i = 0; i < sources.length; i++) {
+    if (sources[i] !== 'practice_trial') return true;
+  }
+  return false;
 }
 
 function hasAbilityAccess(actor, abilityId) {
@@ -8278,17 +10212,29 @@ function isAbilitySilenced(actor, abilityDef) {
 }
 
 function getEffectiveAbilityCost(actor, abilityDef) {
-  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0 };
+  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0, disciplineDiscount: 0 };
   const baseMp = (abilityDef.costs && typeof abilityDef.costs.mp === 'number') ? abilityDef.costs.mp : 0;
   const cooldown = (abilityDef.costs && typeof abilityDef.costs.cooldown === 'number') ? abilityDef.costs.cooldown : 0;
   const isChilled = Boolean(actor && (actor.statuses || []).some(function(s) { return s && s.id === 'chilled'; }));
   // Chilled adds +2 MP to mana-using abilities (cooldown-only 0-MP martial techniques stay 0 MP)
   const chilledPenalty = (baseMp > 0 && isChilled) ? 2 : 0;
+  // Contextual discipline MP reduction (Arcane Spellcraft / Divine Devotion milestones)
+  let disciplineDiscount = 0;
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (baseMp > 0 && devMods) {
+    if (abilityDef.domain === 'arcane' && devMods.arcaneMpDiscount > 0) {
+      disciplineDiscount = devMods.arcaneMpDiscount;
+    } else if (abilityDef.domain === 'divine' && devMods.divineMpDiscount > 0) {
+      disciplineDiscount = devMods.divineMpDiscount;
+    }
+  }
+  const finalMp = baseMp > 0 ? Math.max(1, baseMp + chilledPenalty - disciplineDiscount) : 0;
   return {
-    mp: baseMp + chilledPenalty,
+    mp: finalMp,
     baseMp: baseMp,
     cooldown: cooldown,
-    chilledPenalty: chilledPenalty
+    chilledPenalty: chilledPenalty,
+    disciplineDiscount: disciplineDiscount
   };
 }
 
@@ -8347,6 +10293,19 @@ function getActorMagicPower(actor) {
   return Math.max(4, Math.round(effInt * 1.1 + effSpi * 0.6));
 }
 
+function getActorDomainMagicPower(actor, domain) {
+  const base = getActorMagicPower(actor);
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (!devMods) return base;
+  if (domain === 'arcane' && devMods.arcaneMagicPower > 0) {
+    return base + devMods.arcaneMagicPower;
+  }
+  if (domain === 'divine' && devMods.divineMagicPower > 0) {
+    return base + devMods.divineMagicPower;
+  }
+  return base;
+}
+
 function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mult = (effectDef && typeof effectDef.mult === 'number') ? effectDef.mult : 1.0;
   const bonusFlat = (effectDef && typeof effectDef.bonusFlat === 'number') ? effectDef.bonusFlat : 0;
@@ -8355,19 +10314,19 @@ function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mod = (typeof extraMult === 'number' && extraMult > 0) ? extraMult : 1.0;
 
   const atk = (actor && typeof actor.atk === 'number') ? actor.atk : 10;
-  const magicPower = getActorMagicPower(actor);
+  const arcaneMagicPower = getActorDomainMagicPower(actor, 'arcane');
+  const divineMagicPower = getActorDomainMagicPower(actor, 'divine');
 
-  // Explicit single-path scaling with zero attribute double-counting:
-  // magicPower in heroStats.js already incorporates INT-primary/SPI-secondary (arcane)
-  // or SPI-primary/INT-secondary (divine) plus magical equipment bonuses.
+  // Explicit single-path domain-scoped scaling with zero cross-domain leakage:
+  // Arcane Spellcraft boosts ONLY arcane spells; Divine Devotion boosts ONLY divine prayers.
   let raw = 0;
   if (scaling === 'arcane') {
-    raw = Math.round(magicPower * 1.25 * mult + bonusFlat);
+    raw = Math.round(arcaneMagicPower * 1.25 * mult + bonusFlat);
   } else if (scaling === 'divine') {
-    raw = Math.round(magicPower * 1.20 * mult + bonusFlat);
+    raw = Math.round(divineMagicPower * 1.20 * mult + bonusFlat);
   } else if (scaling === 'hybrid_divine') {
     const mRatio = (effectDef && typeof effectDef.magicRatio === 'number') ? effectDef.magicRatio : 0.75;
-    raw = Math.round((atk * 0.85 + magicPower * mRatio) * mult + bonusFlat);
+    raw = Math.round((atk * 0.85 + divineMagicPower * mRatio) * mult + bonusFlat);
   } else {
     raw = Math.round(atk * mult + bonusFlat);
   }
@@ -8390,9 +10349,12 @@ function computeAbilityDamage(actor, effectDef, target, extraMult) {
     }
   }
 
-  // Optional focused crit bonus (e.g. Scout Aimed Shot)
+  // Optional guaranteed crit (e.g. Shadowstep Strike) or focused crit bonus (e.g. Scout Aimed Shot)
   let isCrit = false;
-  if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
+  if (effectDef && effectDef.guaranteedCrit === true) {
+    raw = Math.round(raw * 1.5);
+    isCrit = true;
+  } else if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
     const critRoll = ((actor && actor.crit) || 5) + effectDef.bonusCritChance;
     if (Math.random() * 100 < critRoll) {
       raw = Math.round(raw * 1.5);
@@ -8437,19 +10399,27 @@ function computeAbilityHealAmount(actor, effectDef) {
   const magicMult = effectDef.magicMult || 0;
   const maxHpPct = effectDef.maxHpPct || 0;
   const vitMult = effectDef.vitMult || 0;
-  const mp = getActorMagicPower(actor);
+  const mp = magicMult > 0 ? getActorDomainMagicPower(actor, (effectDef.domain || 'divine')) : getActorMagicPower(actor);
   const effVit = (actor.computedVit || (actor.baseStats && actor.baseStats.vit) || 10);
   const pctHeal = Math.round((actor.maxHp || 100) * maxHpPct);
-  return Math.max(1, Math.round(base + mp * magicMult + effVit * vitMult + pctHeal));
+  let total = base + mp * magicMult + effVit * vitMult + pctHeal;
+  // Contextual Divine Devotion prayer healing bonus applies only to magic-scaled prayers
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (magicMult > 0 && devMods && devMods.prayerHealPct > 0) {
+    total = total * (1 + devMods.prayerHealPct);
+  }
+  return Math.max(1, Math.round(total));
 }
 
-function computeAbilityShieldAmount(actor, effectDef) {
+function computeAbilityShieldAmount(actor, effectDef, abilityDomain) {
   if (!actor || !effectDef) return 0;
   const base = effectDef.baseAmount || 10;
   const defMult = effectDef.defMult || 0;
   const magicMult = effectDef.magicMult || 0;
   const cap = effectDef.maxShieldCap || 100;
-  const raw = Math.round(base + (actor.def || 0) * defMult + getActorMagicPower(actor) * magicMult);
+  const dom = abilityDomain || effectDef.domain || null;
+  const mpVal = dom ? getActorDomainMagicPower(actor, dom) : getActorMagicPower(actor);
+  const raw = Math.round(base + (actor.def || 0) * defMult + mpVal * magicMult);
   return Math.max(1, Math.min(cap, raw));
 }
 
@@ -8470,6 +10440,78 @@ function applyDamageWithShield(actor, rawDamage) {
     hpLoss: hpLoss,
     remainingShield: actor.absorbShield
   };
+}
+
+// Shared cooldown duration formatter for sim-time abilities (never shows "0s" while ms > 0)
+function formatCooldownDurationMs(ms) {
+  const remMs = Number(ms || 0);
+  if (!isFinite(remMs) || remMs <= 0) return '0s';
+  const totalSec = Math.max(1, Math.ceil(remMs / 1000));
+  if (totalSec < 60) return totalSec + 's';
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? (mins + 'm ' + secs + 's') : (mins + 'm');
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
+}
+
+// Shared canonical ability readiness evaluator for Dungeon hotlist, Spellbook, Practice Hall & Overworld
+function evaluateAbilityReadiness(actor, abilityIdOrDef, ctx) {
+  const def = typeof abilityIdOrDef === 'string' ? getAbilityDefinition(abilityIdOrDef) : abilityIdOrDef;
+  if (!actor || !def) {
+    return { ready: false, reason: 'unknown_ability', badgeText: 'UNAVAILABLE', detailText: 'Unknown ability', cdTurns: 0, cdMs: 0, costText: '' };
+  }
+  const c = ctx || {};
+  const context = c.context || 'tactical_dungeon';
+  const nowSimTimeMs = typeof c.nowSimTimeMs === 'number' ? c.nowSimTimeMs : 0;
+  const costInfo = getEffectiveAbilityCost(actor, def);
+  const cdTurns = getAbilityCooldownRemaining(actor, def.id);
+  const cdMs = getStrategicAbilityCooldownRemainingMs(actor, def.id, nowSimTimeMs);
+  const costText = context === 'overworld'
+    ? (def.strategicCooldownMs ? (formatCooldownDurationMs(def.strategicCooldownMs) + ' CD') : 'Free')
+    : (costInfo.mp > 0
+      ? (costInfo.mp + ' MP' + (costInfo.chilledPenalty > 0 ? '❄' : '') + (costInfo.cooldown > 0 ? (' · ' + costInfo.cooldown + 't CD') : ''))
+      : (costInfo.cooldown > 0 ? (costInfo.cooldown + 't CD') : 'Free'));
+
+  if (!hasAbilityAccess(actor, def.id)) {
+    return { ready: false, reason: 'not_granted', badgeText: 'NO ACCESS', detailText: 'Ability not granted', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (def.activation !== 'active') {
+    return { ready: false, reason: 'not_active_ability', badgeText: 'REACTIVE', detailText: 'Triggers automatically', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  const contexts = Array.isArray(def.contexts) ? def.contexts : ['tactical_dungeon'];
+  if (contexts.indexOf(context) === -1) {
+    return { ready: false, reason: 'invalid_context', badgeText: 'WRONG CTX', detailText: 'Not usable in ' + context, cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (context === 'overworld') {
+    if (cdMs > 0) {
+      const durStr = formatCooldownDurationMs(cdMs);
+      return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + durStr, detailText: 'Cooldown: ' + durStr + ' remaining', cdTurns: 0, cdMs: cdMs, costText: costText };
+    }
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  const val = validateAbilityActivation(actor, def, { context: context });
+  if (val.ok) {
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'on_cooldown') {
+    const tRem = Math.max(1, cdTurns);
+    return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + tRem + 't', detailText: 'On cooldown (' + tRem + ' turn' + (tRem === 1 ? '' : 's') + ' remaining)', cdTurns: tRem, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'silenced') {
+    return { ready: false, reason: 'silenced', badgeText: 'SILENCED', detailText: 'Cannot cast while Silenced', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'no_mp') {
+    return { ready: false, reason: 'no_mp', badgeText: 'LOW MP', detailText: 'Requires ' + costInfo.mp + ' MP (have ' + Math.floor(actor.mp || 0) + ')', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'requires_ranged_weapon') {
+    return { ready: false, reason: 'requires_ranged_weapon', badgeText: 'NEED BOW', detailText: 'Requires a ranged weapon equipped', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'already_casting') {
+    return { ready: false, reason: 'already_casting', badgeText: 'CHANNELING', detailText: 'Already channeling another spell', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  return { ready: false, reason: val.reason || 'unavailable', badgeText: 'UNAVAILABLE', detailText: String(val.reason || 'Unavailable').replace(/_/g, ' '), cdTurns: cdTurns, cdMs: 0, costText: costText };
 }
 
   // --- Module: src/progression/currencyService.js ---
@@ -8647,6 +10689,24 @@ function formatCurrencyAmount(scaledInt, currencyDef) {
   const val = fromScaledInt(scaledInt, p);
   if (p === 0) return String(Math.round(val));
   return val.toFixed(Math.min(p, 5));
+}
+
+// Human-readable fractional RP formatter: never misleadingly displays "0.0" for non-zero fractional balances
+function formatRpDisplay(val) {
+  const num = Number(val || 0);
+  if (!isFinite(num) || Math.abs(num) < 1e-9) return '0';
+  const abs = Math.abs(num);
+  let str;
+  if (abs >= 100) {
+    str = num.toFixed(1);
+  } else if (abs >= 1) {
+    str = num.toFixed(2);
+  } else if (abs >= 0.01) {
+    str = num.toFixed(3);
+  } else {
+    str = num.toFixed(5);
+  }
+  return str.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
 }
 
 function makeAccountKey(ownerType, ownerId, currencyId) {
@@ -8828,7 +10888,19 @@ function validateAtomicPayment(ledger, costs, ctx) {
     const amt = Number(cost.amount || 0);
     if (amt <= 0) continue;
 
-    if (kind === 'currency') {
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile') {
+      const stockpileGold = context.stockpile ? Number(context.stockpile.gold || 0) : 0;
+      if (stockpileGold < amt) {
+        shortfalls.push({
+          kind: 'stockpile',
+          resourceId: 'gold',
+          currencyId: 'gold',
+          required: amt,
+          available: stockpileGold,
+          reason: 'insufficient_gold'
+        });
+      }
+    } else if (kind === 'currency') {
       const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
       const oId = cost.ownerId || context.ownerId || 'player_1';
       const def = getCurrencyDefinition(ledger, cost.currencyId);
@@ -8889,7 +10961,9 @@ function executeAtomicPayment(ledger, costs, ctx) {
     const amt = Number(cost.amount || 0);
     if (amt <= 0) continue;
 
-    if (kind === 'currency') {
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile' && context.stockpile) {
+      context.stockpile.gold = Math.max(0, Number(context.stockpile.gold || 0) - amt);
+    } else if (kind === 'currency') {
       const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
       const oId = cost.ownerId || context.ownerId || 'player_1';
       const res = recordCurrencyTransaction(ledger, {
@@ -8991,6 +11065,757 @@ function ensureProgressionState(world) {
   if (typeof p.lastWallClockAtMs !== 'number') p.lastWallClockAtMs = Date.now();
   if (!p.antiAbuseCounters) p.antiAbuseCounters = {};
   return p;
+}
+
+  // --- Module: src/progression/researchCatalog.js ---
+// =============================================================================
+// VERSIONED RESEARCH & TRAINING CATALOG SERVICE (Inc 10.1 / ADR-0015 / Spec §6, §7, §14, §22)
+// Defines the 15 Research Domains, 5 Representative Prototype Trees (General Knowledge,
+// Adventurer Basics, Weapon Proficiency incl. WAR_WEAPON_HEAVY_001, City Development,
+// Divine Knowledge), Starter Hero Training Definitions, and Catalog Validator.
+// =============================================================================
+
+
+
+const RESEARCH_DOMAINS = {
+  adventuring:       { domainId: 'adventuring',       name: 'Adventuring',       icon: '🧭', sortOrder: 1,  enabled: true, version: '1.0.0' },
+  dungeon:           { domainId: 'dungeon',           name: 'Dungeon',           icon: '🗝️', sortOrder: 2,  enabled: true, version: '1.0.0' },
+  warrior:           { domainId: 'warrior',           name: 'Warrior',           icon: '⚔️', sortOrder: 3,  enabled: true, version: '1.0.0' },
+  military:          { domainId: 'military',          name: 'Military',          icon: '🛡️', sortOrder: 4,  enabled: true, version: '1.0.0' },
+  city:              { domainId: 'city',              name: 'City',              icon: '🏛️', sortOrder: 5,  enabled: true, version: '1.0.0' },
+  economy:           { domainId: 'economy',           name: 'Economy',           icon: '💰', sortOrder: 6,  enabled: true, version: '1.0.0' },
+  influence:         { domainId: 'influence',         name: 'Influence',         icon: '👑', sortOrder: 7,  enabled: true, version: '1.0.0' },
+  constructs:        { domainId: 'constructs',        name: 'Constructs',        icon: '⚙️', sortOrder: 8,  enabled: true, version: '1.0.0' },
+  religion:          { domainId: 'religion',          name: 'Religion',          icon: '☀️', sortOrder: 9,  enabled: true, version: '1.0.0' },
+  priesthood:        { domainId: 'priesthood',        name: 'Priesthood',        icon: '✝️', sortOrder: 10, enabled: true, version: '1.0.0' },
+  exploration:       { domainId: 'exploration',       name: 'Exploration',       icon: '🗺️', sortOrder: 11, enabled: true, version: '1.0.0' },
+  magic:             { domainId: 'magic',             name: 'Magic',             icon: '✨', sortOrder: 12, enabled: true, version: '1.0.0' },
+  crafting:          { domainId: 'crafting',          name: 'Crafting',          icon: '🔨', sortOrder: 13, enabled: true, version: '1.0.0' },
+  logistics:         { domainId: 'logistics',         name: 'Logistics',         icon: '📦', sortOrder: 14, enabled: true, version: '1.0.0' },
+  general_knowledge: { domainId: 'general_knowledge', name: 'General Knowledge', icon: '📘', sortOrder: 15, enabled: true, version: '1.0.0' }
+};
+
+const PROTOTYPE_RESEARCH_TREES = {
+  tree_general_knowledge: {
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    name: 'General Knowledge',
+    shortDescription: 'Foundational literacy, scholarly methods, and passive research acceleration.',
+    icon: '📘',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_scholars', name: 'Scholarly Methods' },
+      { branchId: 'br_efficiency', name: 'Research Efficiency' }
+    ],
+    itemIds: ['GEN_SCHOLAR_001', 'GEN_SPEED_001'],
+    milestones: [
+      { milestoneId: 'ms_gen_1', requiredCompletions: 2, rewardTitle: 'Curious Mind', rewardGold: 100 }
+    ],
+    sortOrder: 1,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_adventurer_basics: {
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    name: 'Adventurer Basics',
+    shortDescription: 'Field survival, torchcraft, and dungeon delving mastery funded by Adventurer RP.',
+    icon: '🧭',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_survival', name: 'Dungeon Survival' },
+      { branchId: 'br_assay', name: 'Treasure Recovery' }
+    ],
+    itemIds: ['ADV_SURVIVAL_001', 'ADV_TREASURE_001'],
+    milestones: [
+      { milestoneId: 'ms_adv_1', requiredCompletions: 2, rewardTitle: 'Vault Pathfinder', rewardGold: 120 }
+    ],
+    sortOrder: 2,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_weapon_proficiency: {
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    name: 'Weapon Proficiency',
+    shortDescription: '10-node martial doctrine spanning Heavy Arms, Polearms & Shields, and Battlefield Tactics.',
+    icon: '⚔️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_heavy_arms', name: 'Heavy Arms' },
+      { branchId: 'br_shields', name: 'Polearms & Shields' },
+      { branchId: 'br_tactics', name: 'Battlefield Tactics' }
+    ],
+    itemIds: [
+      'WAR_WEAPON_HEAVY_001',
+      'WAR_BLADE_BALANCE_001',
+      'WAR_CRUSHING_BLOW_001',
+      'WAR_SHIELD_WALL_001',
+      'WAR_POLEARM_REACH_001',
+      'WAR_ARMOR_FITTING_001',
+      'WAR_FIELD_DRILLS_001',
+      'WAR_FLANKING_001',
+      'WAR_MASTER_001',
+      'WAR_WARLORD_APEX_001'
+    ],
+    milestones: [
+      { milestoneId: 'ms_war_1', requiredCompletions: 4, rewardTitle: 'Master of Arms', rewardGold: 200 },
+      { milestoneId: 'ms_war_2', requiredCompletions: 10, rewardTitle: 'Grand Marshal of Steel', rewardGold: 600 }
+    ],
+    sortOrder: 3,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_city_development: {
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    name: 'City Development',
+    shortDescription: 'Civic engineering, masonry standards, and resource production multipliers.',
+    icon: '🏛️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_masonry', name: 'Civic Masonry' },
+      { branchId: 'br_harvest', name: 'Agrarian Yield' }
+    ],
+    itemIds: ['CITY_MASONRY_001', 'CITY_HARVEST_001'],
+    milestones: [
+      { milestoneId: 'ms_city_1', requiredCompletions: 2, rewardTitle: 'Bastion Architect', rewardGold: 150 }
+    ],
+    sortOrder: 4,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_divine_knowledge: {
+    treeId: 'tree_divine_knowledge',
+    domainId: 'religion',
+    name: 'Divine Knowledge',
+    shortDescription: 'Sacred liturgy and blessings gated by multi-tag Pantheon alignment.',
+    icon: '☀️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_radiance', name: 'Solar Liturgy' }
+    ],
+    itemIds: ['REL_LITURGY_001'],
+    milestones: [
+      { milestoneId: 'ms_rel_1', requiredCompletions: 1, rewardTitle: 'Initiate of the Dawn', rewardGold: 150 }
+    ],
+    sortOrder: 5,
+    version: '1.0.0',
+    status: 'active'
+  }
+};
+
+const PROTOTYPE_RESEARCH_ITEMS = {
+  GEN_SCHOLAR_001: {
+    researchItemId: 'GEN_SCHOLAR_001',
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    branchId: 'br_scholars',
+    name: 'Foundational Scholarship',
+    description: 'Establishes systematic note-taking, increasing passive General RP accrual by +25% per level.',
+    icon: '📘',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.01 }, { kind: 'currency', currencyId: 'gold', amount: 25 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
+      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 75 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
+      { level: 3, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.15 }, { kind: 'currency', currencyId: 'gold', amount: 200 }], benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  GEN_SPEED_001: {
+    researchItemId: 'GEN_SPEED_001',
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    branchId: 'br_efficiency',
+    name: 'Structured Research Methods',
+    description: 'Improves personal research completion speed by +10% per level.',
+    icon: '⏱️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'GEN_SCHOLAR_001', operator: '>=', value: 1, label: 'Foundational Scholarship' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 60 }],  benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.12 }, { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  ADV_SURVIVAL_001: {
+    researchItemId: 'ADV_SURVIVAL_001',
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    branchId: 'br_survival',
+    name: 'Subterranean Survival',
+    description: 'Unlocks Dungeon Survival Drills for individual heroes and improves torchlight preparation.',
+    icon: '🔥',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 0.5 }, { kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 2.0 }, { kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  ADV_TREASURE_001: {
+    researchItemId: 'ADV_TREASURE_001',
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    branchId: 'br_assay',
+    name: 'Antiquarian Field Appraisal',
+    description: 'Increases gold value of extracted dungeon relics by +12% per level.',
+    icon: '💎',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 1.0 }, { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 3.0 }, { kind: 'currency', currencyId: 'gold', amount: 150 }], benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  // Spec §14 Reference Research Item (Root of Heavy Arms branch)
+  WAR_WEAPON_HEAVY_001: {
+    researchItemId: 'WAR_WEAPON_HEAVY_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    name: 'Wield Heavier Weapons',
+    description: 'Unlocks Heavy Weapon Proficiency training for individual heroes (does not auto-grant skill without hero training).',
+    icon: '⚔️',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,   costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 5 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],   benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 600,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 250 }],  benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 2 }] },
+      { level: 3, durationSec: 6000, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 25 }, { kind: 'currency', currencyId: 'gold', amount: 2000 }], benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 3 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_BLADE_BALANCE_001: {
+    researchItemId: 'WAR_BLADE_BALANCE_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 1, row: 0 },
+    parentIds: ['WAR_WEAPON_HEAVY_001'],
+    name: 'Counterweight Tempering',
+    description: 'Balances greatswords and warhammers for +4% critical strike chance per level.',
+    icon: '🗡️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 6 },  { kind: 'currency', currencyId: 'gold', amount: 90 },  { kind: 'stockpile', resourceId: 'ore', amount: 10 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
+      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 240 }, { kind: 'stockpile', resourceId: 'ingots', amount: 5 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
+      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 600 }, { kind: 'stockpile', resourceId: 'ingots', amount: 12 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.05 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_CRUSHING_BLOW_001: {
+    researchItemId: 'WAR_CRUSHING_BLOW_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 2, row: 0 },
+    parentIds: ['WAR_BLADE_BALANCE_001'],
+    name: 'Shattering Strikes',
+    description: 'Requires Blacksmith Lv 1 and Counterweight Tempering. Unlocks Crushing Blow hero training.',
+    icon: '🔨',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' },
+        { type: 'building_level', buildingId: 'blacksmith', operator: '>=', value: 1 }
+      ]
+    },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 14 }, { kind: 'currency', currencyId: 'gold', amount: 320 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 720, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 28 }, { kind: 'currency', currencyId: 'gold', amount: 750 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_SHIELD_WALL_001: {
+    researchItemId: 'WAR_SHIELD_WALL_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 0, row: 1 },
+    parentIds: [],
+    name: 'Tower Shield Foundations',
+    description: 'Legacy display-only prototype node (retired from active UI until off-hand shield equipment is implemented).',
+    icon: '🛡️',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    deprecated: true,
+    hiddenInUi: true,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 4 },  { kind: 'currency', currencyId: 'gold', amount: 45 }],  benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 9 },  { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 2 }] },
+      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 520 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 3 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_POLEARM_REACH_001: {
+    researchItemId: 'WAR_POLEARM_REACH_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 1, row: 1 },
+    parentIds: ['WAR_SHIELD_WALL_001'],
+    name: 'Phalanx Polearm Reach',
+    description: 'Legacy display-only prototype node (retired from active UI until polearm weapon reach is implemented).',
+    icon: '🔱',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
+    deprecated: true,
+    hiddenInUi: true,
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 150, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 7 },  { kind: 'currency', currencyId: 'gold', amount: 110 }, { kind: 'stockpile', resourceId: 'wood', amount: 20 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] },
+      { level: 2, durationSec: 420, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 15 }, { kind: 'currency', currencyId: 'gold', amount: 300 }, { kind: 'stockpile', resourceId: 'wood', amount: 45 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_ARMOR_FITTING_001: {
+    researchItemId: 'WAR_ARMOR_FITTING_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 2, row: 1 },
+    parentIds: ['WAR_POLEARM_REACH_001', 'WAR_BLADE_BALANCE_001'],
+    name: 'Articulated Plate Fitting',
+    description: 'Converging mastery: requires either Phalanx Polearm Reach OR Counterweight Tempering. Unlocks Armor Conditioning.',
+    icon: '🥋',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'OR',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_POLEARM_REACH_001', operator: '>=', value: 1, label: 'Phalanx Polearm Reach' },
+        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' }
+      ]
+    },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 210, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 11 }, { kind: 'currency', currencyId: 'gold', amount: 260 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 640 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_FIELD_DRILLS_001: {
+    researchItemId: 'WAR_FIELD_DRILLS_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 0, row: 2 },
+    parentIds: [],
+    name: 'Standardized Yard Drills',
+    description: 'Streamlines martial instruction, accelerating Hero Training speed by +10% per level.',
+    icon: '📯',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 75,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 3 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 160 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
+      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 450 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_FLANKING_001: {
+    researchItemId: 'WAR_FLANKING_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 1, row: 2 },
+    parentIds: ['WAR_FIELD_DRILLS_001'],
+    name: 'Squad Flanking Maneuvers',
+    description: 'Coordinated vanguard formations increasing Overworld skirmish victory odds & party ATK by +5%.',
+    icon: '🚩',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_FIELD_DRILLS_001', operator: '>=', value: 1, label: 'Standardized Yard Drills' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 140 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] },
+      { level: 2, durationSec: 480, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 16 }, { kind: 'currency', currencyId: 'gold', amount: 360 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_MASTER_001: {
+    researchItemId: 'WAR_MASTER_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 2, row: 2 },
+    parentIds: ['WAR_WEAPON_HEAVY_001'],
+    name: 'Vanguard Arms Doctrine',
+    description: 'Advanced combat doctrine requiring a veteran hero and prior martial or survival research.',
+    icon: '🏅',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'hero_level', operator: 'greater_than_or_equal', value: 5 },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: 'greater_than_or_equal', value: 1, label: 'Wield Heavier Weapons' },
+            { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: 'greater_than_or_equal', value: 2, label: 'Subterranean Survival' }
+          ]
+        }
+      ]
+    },
+    levelLimit: 1,
+    levelDefinitions: [
+      { level: 1, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 400 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.08 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_WARLORD_APEX_001: {
+    researchItemId: 'WAR_WARLORD_APEX_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 3, row: 1 },
+    parentIds: ['WAR_CRUSHING_BLOW_001', 'WAR_ARMOR_FITTING_001', 'WAR_MASTER_001'],
+    name: 'Grandmaster of Arms',
+    description: 'Capstone martial synthesis requiring Shattering Strikes, Articulated Plate Fitting, and Vanguard Arms Doctrine.',
+    icon: '👑',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
+        { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
+        { type: 'research_level', research_item_id: 'WAR_MASTER_001', operator: '>=', value: 1, label: 'Vanguard Arms Doctrine' }
+      ]
+    },
+    levelLimit: 1,
+    levelDefinitions: [
+      { level: 1, durationSec: 1800, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 45 }, { kind: 'currency', currencyId: 'gold', amount: 2500 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_MASONRY_001: {
+    researchItemId: 'CITY_MASONRY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_masonry',
+    name: 'Ashlar Masonry Standards',
+    description: 'Reduces city construction duration by 8% per level and improves quarry stone output.',
+    icon: '🪨',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'building_level', buildingId: 'quarry', operator: '>=', value: 1 },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'stone', amount: 30 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'stone', amount: 80 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_HARVEST_001: {
+    researchItemId: 'CITY_HARVEST_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_harvest',
+    name: 'Crop Rotation & Irrigation',
+    description: 'Boosts Garden food and Well water output by +15% per level.',
+    icon: '🌾',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'building_level', buildingId: 'garden', operator: '>=', value: 1 },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'wood', amount: 25 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'wood', amount: 70 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  REL_LITURGY_001: {
+    researchItemId: 'REL_LITURGY_001',
+    treeId: 'tree_divine_knowledge',
+    domainId: 'religion',
+    branchId: 'br_radiance',
+    name: 'Solar Sanctuary Rites',
+    description: 'Sacred rites available to players aligned with a Solar or Order deity.',
+    icon: '☀️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'divine_alignment_tag', operator: 'contains_any', value: ['solar', 'order'] },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 100 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.20 }] },
+      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 30 }, { kind: 'currency', currencyId: 'gold', amount: 300 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.25 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  }
+};
+
+const PROTOTYPE_TRAINING_TREES = {
+  tr_tree_martial: {
+    treeId: 'tr_tree_martial',
+    name: 'Martial Arms & Conditioning',
+    shortDescription: 'Combat yard drills building an individual Hero\'s weapon mastery, shields, and armor endurance.',
+    icon: '⚔️',
+    trainingIds: ['train_heavy_weapons', 'train_crushing_blows', 'train_shield_wall', 'train_armor_conditioning']
+  },
+  tr_tree_delving: {
+    treeId: 'tr_tree_delving',
+    name: 'Dungeon Survival & Delving',
+    shortDescription: 'Subterranean endurance and vault survival drills tailored for deep Starfall expeditions.',
+    icon: '🧭',
+    trainingIds: ['train_dungeon_survival']
+  }
+};
+
+const PROTOTYPE_TRAINING_DEFINITIONS = {
+  train_heavy_weapons: {
+    trainingDefinitionId: 'train_heavy_weapons',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    icon: '⚔️',
+    name: 'Heavy Weapon Proficiency',
+    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level and Heavy Blades mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'heavy_weapon_proficiency',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 150 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
+      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'gold', amount: 500 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_crushing_blows: {
+    trainingDefinitionId: 'train_crushing_blows',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 1, row: 0 },
+    parentIds: ['train_heavy_weapons'],
+    icon: '🔨',
+    name: 'Crushing Blow Drills',
+    description: 'Armor-breaking heavy strike drills granting +6 ATK per level and Heavy Blades mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'crushing_blows',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 15 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 350 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 8 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_shield_wall: {
+    trainingDefinitionId: 'train_shield_wall',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 0, row: 1 },
+    parentIds: [],
+    icon: '🛡️',
+    name: 'Shield Wall Conditioning',
+    description: 'Legacy display-only prototype training node (retired from active UI until off-hand shield equipment is implemented).',
+    subjectType: 'hero',
+    skillRef: 'shield_wall',
+    deprecated: true,
+    hiddenInUi: true,
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 140 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
+      { level: 3, durationSec: 540, costs: [{ kind: 'currency', currencyId: 'gold', amount: 420 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 4 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_armor_conditioning: {
+    trainingDefinitionId: 'train_armor_conditioning',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 1, row: 1 },
+    parentIds: [],
+    icon: '🥋',
+    name: 'Heavy Plate Conditioning',
+    description: 'Endurance drills in full plate granting +20 Max HP, +2 DEF per level, and Armor Conditioning mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'armor_conditioning',
+    subjectGrant: { subjectId: 'disc_armor_conditioning', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 2 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 320 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 25 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_dungeon_survival: {
+    trainingDefinitionId: 'train_dungeon_survival',
+    treeId: 'tr_tree_delving',
+    guildId: 'guild_adventurers',
+    domain: 'adventuring',
+    category: 'discipline',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    icon: '🔥',
+    name: 'Dungeon Survival Drills',
+    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level and Fieldcraft mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'dungeon_survival',
+    subjectGrant: { subjectId: 'disc_fieldcraft', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 15 }] },
+      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }] }
+    ],
+    version: '1.0.0'
+  }
+};
+
+function getAllTrainingTrees() {
+  return Object.assign({}, HERO_TRAINING_TREES, PROTOTYPE_TRAINING_TREES);
+}
+
+function getAllTrainingDefinitions() {
+  return Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, HERO_TRAINING_COURSES);
+}
+
+function validateResearchCatalog(trees, items, currencies) {
+  const errors = [];
+  const tMap = trees || PROTOTYPE_RESEARCH_TREES;
+  const iMap = items || PROTOTYPE_RESEARCH_ITEMS;
+  const cMap = currencies || DEFAULT_CURRENCY_DEFINITIONS;
+
+  const treeIds = Object.keys(tMap);
+  for (let i = 0; i < treeIds.length; i++) {
+    const tr = tMap[treeIds[i]];
+    if (!RESEARCH_DOMAINS[tr.domainId]) {
+      errors.push('Tree ' + tr.treeId + ' references unknown domain ' + tr.domainId);
+    }
+    if (!Array.isArray(tr.itemIds) || tr.itemIds.length === 0) {
+      errors.push('Tree ' + tr.treeId + ' has no itemIds');
+    } else {
+      for (let j = 0; j < tr.itemIds.length; j++) {
+        if (!iMap[tr.itemIds[j]]) {
+          errors.push('Tree ' + tr.treeId + ' references missing item ' + tr.itemIds[j]);
+        }
+      }
+    }
+  }
+
+  const itemIds = Object.keys(iMap);
+  for (let k = 0; k < itemIds.length; k++) {
+    const it = iMap[itemIds[k]];
+    if (!tMap[it.treeId]) errors.push('Item ' + it.researchItemId + ' references missing tree ' + it.treeId);
+    if (!it.version) errors.push('Item ' + it.researchItemId + ' missing version');
+    const lvls = Array.isArray(it.levelDefinitions) ? it.levelDefinitions : [];
+    if (lvls.length !== it.levelLimit) {
+      errors.push('Item ' + it.researchItemId + ' levelDefinitions count mismatch');
+    }
+    for (let li = 0; li < lvls.length; li++) {
+      const ld = lvls[li];
+      if (ld.level !== li + 1) errors.push('Item ' + it.researchItemId + ' non-sequential level ' + ld.level);
+      const costs = Array.isArray(ld.costs) ? ld.costs : [];
+      for (let ci = 0; ci < costs.length; ci++) {
+        if (costs[ci].kind === 'currency' && !cMap[costs[ci].currencyId]) {
+          errors.push('Item ' + it.researchItemId + ' L' + ld.level + ' references unknown currency ' + costs[ci].currencyId);
+        }
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors: errors,
+    domainCount: Object.keys(RESEARCH_DOMAINS).length,
+    treeCount: treeIds.length,
+    itemCount: itemIds.length
+  };
 }
 
   // --- Module: src/core/canonicalIdentity.js ---
@@ -10079,6 +12904,7 @@ registerObjectDefinition({
   objectType: WORLD_OBJECT_TYPES.PICKUP,
   name: 'Item Pickup',
   description: 'An item resting upon the dungeon floor.',
+  stackable: true,
   tags: ['pickup', 'ground_loot'],
   defaultPermeability: {
     movement: true,
@@ -11323,6 +14149,46 @@ registerObjectDefinition({
   carryable: true
 });
 
+registerObjectDefinition({
+  definitionId: 'mech_practice_reset',
+  category: OBJECT_CATEGORIES.WORLD_OBJECT,
+  objectType: WORLD_OBJECT_TYPES.MECHANISM,
+  name: 'Practice Reset Station',
+  description: 'Guild training console that resets practice dummies, traps, doors, cooldowns, HP, and MP.',
+  tags: ['practice', 'mechanism', 'reset_station'],
+  stackable: false,
+  carryable: false,
+  defaultState: {
+    mechanical: 'closed',
+    security: 'unlocked',
+    discovery: 'revealed',
+    structural: 'intact',
+    power: 'powered'
+  },
+  defaultPermeability: {
+    movement: false,
+    lineOfSight: true,
+    light: true,
+    sound: true,
+    projectiles: true,
+    magic: true
+  },
+  defaultComponents: {
+    interactable: {
+      prompt: 'Reset Practice Hall',
+      actions: {
+        activate: {
+          id: 'activate',
+          name: 'Reset Practice Hall',
+          requirements: null,
+          costs: null,
+          effects: []
+        }
+      }
+    }
+  }
+});
+
   // --- Module: src/engine/objects.js ---
 // Foundational Game Object & Runtime Instance Engine (ADR-0010)
 // Manages object instances, spatial floor queries, item pickups, and the ItemStack stacking engine.
@@ -12176,6 +15042,7 @@ function resolveHazardStepEffects(actor, x, y, floor) {
 
 
 
+
 let itemSeq = 1000;
 
 function nextItemUid(prefix = 'gear') {
@@ -12486,6 +15353,7 @@ function migrateSaveData(raw) {
       statPoints: data.hero.statPoints || 0,
       bonusStats: normalizeHeroBonusStats(data.hero.bonusStats),
       knowledge: normalizeHeroKnowledge(data.hero.knowledge),
+      development: data.hero.development ? JSON.parse(JSON.stringify(data.hero.development)) : null,
       hp: data.hero.hp || cls.hpBase,
       maxHp: data.hero.maxHp || cls.hpBase,
       mp: data.hero.mp || cls.mpBase,
@@ -12535,6 +15403,7 @@ function migrateSaveData(raw) {
       srcVault.potions !== undefined || srcVault.recallScrolls !== undefined
     );
     normalizeHeroConsumablesFromLegacy(migrated.hero, hasExplicitLegacyCons ? migrated.hero.consumables : null);
+    normalizeHeroDevelopment(migrated.hero);
     normalizeActorAbilityState(migrated.hero);
   }
 
@@ -12595,6 +15464,12 @@ function migrateSaveData(raw) {
     ensureCodexState(migrated);
   }
 
+  if (migrated.dungeons && migrated.dungeons.guild_practice_hall) {
+    delete migrated.dungeons.guild_practice_hall;
+  }
+  if (migrated.hero && migrated.hero.abilityGrants && Array.isArray(migrated.hero.abilityGrants.practice_trial)) {
+    migrated.hero.abilityGrants.practice_trial = [];
+  }
   migrated.version = SCHEMA_VERSION;
   return migrated;
 }
@@ -12609,10 +15484,14 @@ function getPickaxeMaxDurability(state = gameState) {
 function recomputeHeroDerivedStats(fullRestore = false, state = gameState) {
   const h = state.hero;
   if (!h) return;
+  normalizeHeroDevelopment(h);
   normalizeActorAbilityState(h);
   const derived = computeHeroDerivedStats(h);
   if (!derived) return;
 
+  h._devModifiers = derived.devModifiers || null;
+  h.permanentAttributes = derived.permanentAttributes || null;
+  h.permanentDerived = derived.permanentDerived || null;
   h.computedStr = derived.attributes.str;
   h.computedDex = derived.attributes.dex;
   h.computedInt = derived.attributes.int;
@@ -12645,6 +15524,7 @@ function serializeStateForStorage(state = gameState) {
   const packedDungeons = {};
   const srcDungeons = state.dungeons || {};
   Object.keys(srcDungeons).forEach(dId => {
+    if (dId === 'guild_practice_hall') return;
     const dng = srcDungeons[dId];
     if (!dng) return;
     const packedFloors = {};
@@ -12677,9 +15557,16 @@ function serializeStateForStorage(state = gameState) {
     inGuild: state.inGuild !== false,
     audioEnabled: state.audioEnabled !== false,
     maxCharteredDungeons: state.maxCharteredDungeons || DEFAULT_MAX_CHARTERED_DUNGEONS,
-    activeDungeonId: state.activeDungeonId,
+    activeDungeonId: (state.activeDungeonId === 'guild_practice_hall') ? (Object.keys(packedDungeons)[0] || 'dng_starfall') : state.activeDungeonId,
     dungeons: packedDungeons,
-    hero: state.hero,
+    hero: (function() {
+      if (!state.hero) return null;
+      const clonedHero = JSON.parse(JSON.stringify(state.hero));
+      if (clonedHero.abilityGrants && Array.isArray(clonedHero.abilityGrants.practice_trial)) {
+        clonedHero.abilityGrants.practice_trial = [];
+      }
+      return clonedHero;
+    })(),
     guildVault: state.guildVault,
     guildResearch: state.guildResearch,
     guildBounties: state.guildBounties,
@@ -12728,6 +15615,7 @@ function loadGame() {
 
 function packDungeonWorldSnapshot(state = gameState) {
   if (!state || typeof state !== 'object') return null;
+  if (state.practiceSession && state.practiceSession.active) return null;
   const serialized = serializeStateForStorage(state);
   const hasActiveSession = Boolean(
     state.wargameSession &&
@@ -12858,6 +15746,8 @@ function hydrateDungeonWorldSnapshot(snapshot, targetState = gameState) {
 
   // --- Module: src/wargame/engine/state.js ---
 // Wargame Authoritative State Store, Universe -> World -> Cities -> Units Hierarchy & Save Serialization
+
+
 
 
 
@@ -13192,10 +16082,14 @@ const DEFAULT_PERSISTENT_HERO_MAX_XP = 60;
 
 // Recomputes authoritative derived stats onto a persistent Wargame hero instance
 // using the shared src/core/heroStats.js calculator (HR-13).
-function refreshHeroDerivedStats(hero) {
+function refreshHeroDerivedStats(hero, progression) {
   if (!hero || typeof hero !== 'object') return null;
-  const derived = computeHeroDerivedStats(hero);
+  normalizeHeroDevelopment(hero);
+  const derived = computeHeroDerivedStats(hero, progression ? { progression: progression } : undefined);
   if (!derived) return null;
+  hero._devModifiers = derived.devModifiers || null;
+  hero.permanentAttributes = derived.permanentAttributes || null;
+  hero.permanentDerived = derived.permanentDerived || null;
   hero.stats = {
     str: derived.attributes.str,
     dex: derived.attributes.dex,
@@ -13242,7 +16136,11 @@ function normalizePersistentHeroInstance(hero) {
 
   hero.bonusStats = normalizeHeroBonusStats(hero.bonusStats);
   hero.knowledge = normalizeHeroKnowledge(hero.knowledge);
+  normalizeHeroDevelopment(hero);
   normalizeActorAbilityState(hero);
+  if (hero.abilityGrants && Array.isArray(hero.abilityGrants.practice_trial) && hero.abilityGrants.practice_trial.length > 0) {
+    hero.abilityGrants.practice_trial = [];
+  }
   if (hero.equipment && typeof hero.equipment === 'object') {
     const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
     for (let ei = 0; ei < eqKeys.length; ei++) {
@@ -13928,6 +16826,73 @@ function reconcileLoadedWorldIntegrity(parsed) {
     }
   }
 
+  // 8. Reconcile Hero Development, Training Queue & Activity Locks (TR-02)
+  const prog = ensureProgressionState(w);
+  const tq = prog && prog.trainingQueue ? prog.trainingQueue : null;
+  const activeTrainingByHero = {};
+  if (tq) {
+    if (Array.isArray(tq.activeItems)) {
+      tq.activeItems = tq.activeItems.filter(function(item) {
+        if (!item) return false;
+        if (item.subjectType === 'hero' && !heroIdSet[item.subjectId]) return false;
+        if (item.subjectType === 'hero') activeTrainingByHero[item.subjectId] = item;
+        return true;
+      });
+    }
+    if (Array.isArray(tq.pendingItems)) {
+      tq.pendingItems = tq.pendingItems.filter(function(item) {
+        if (!item) return false;
+        if (item.subjectType === 'hero' && !heroIdSet[item.subjectId]) return false;
+        return true;
+      });
+    }
+  }
+  const trainInstMap = (prog && prog.trainingInstances) ? prog.trainingInstances : {};
+  const heroById = {};
+  for (let hi = 0; hi < w.heroes.length; hi++) {
+    const h = w.heroes[hi];
+    if (!h) continue;
+    heroById[h.id] = h;
+    normalizeHeroDevelopment(h);
+    const activeEntry = activeTrainingByHero[h.id] || null;
+    if (activeEntry) {
+      h.development.activityLock = {
+        type: 'formal_training',
+        queueEntryId: activeEntry.queueEntryId || null,
+        courseId: activeEntry.trainingDefinitionId,
+        courseName: activeEntry.courseName || activeEntry.trainingDefinitionId,
+        cityId: w.activeCityId || null,
+        startedAtSimMs: activeEntry.startedAt || simTimeMs
+      };
+    } else if (h.development.activityLock && h.development.activityLock.type === 'formal_training') {
+      h.development.activityLock = null;
+    }
+  }
+  // Idempotent legacy prototype training -> Hero Development subject backfill
+  const tKeys = Object.keys(trainInstMap);
+  for (let ti = 0; ti < tKeys.length; ti++) {
+    const inst = trainInstMap[tKeys[ti]];
+    if (!inst || inst.subjectType !== 'hero' || !(inst.currentLevel > 0)) continue;
+    const targetHero = heroById[inst.subjectId];
+    if (!targetHero) continue;
+    const legDef = PROTOTYPE_TRAINING_DEFINITIONS[inst.trainingDefinitionId];
+    if (legDef && legDef.subjectGrant && legDef.subjectGrant.subjectId) {
+      const migKey = 'legacy_train:' + inst.trainingDefinitionId + ':' + inst.currentLevel;
+      if (!targetHero.development.completedCourses[migKey]) {
+        grantHeroSubjectCredit(targetHero, legDef.subjectGrant.subjectId, (legDef.subjectGrant.credit || 100) * inst.currentLevel, {
+          source: 'legacy_training_migration'
+        });
+        targetHero.development.completedCourses[migKey] = {
+          migratedAt: simTimeMs,
+          level: inst.currentLevel
+        };
+      }
+    }
+  }
+  for (let hi = 0; hi < w.heroes.length; hi++) {
+    if (w.heroes[hi]) refreshHeroDerivedStats(w.heroes[hi], prog);
+  }
+
   w.scheduledJobs = cleanJobs;
   return cleanJobs;
 }
@@ -13944,7 +16909,8 @@ function saveWargameState(state, scheduler = null, dungeonState = null) {
       scheduledJobs: jobs,
       clock: Object.assign({}, payload.world.clock, { lastRealTimestamp: nowTs })
     });
-    if (dungeonState && dungeonState.dungeons) {
+    const isInPractice = Boolean(dungeonState && dungeonState.practiceSession && dungeonState.practiceSession.active);
+    if (dungeonState && dungeonState.dungeons && !isInPractice) {
       const dngSnap = packDungeonWorldSnapshot(dungeonState);
       if (dngSnap) {
         worldCopy.dungeonWorld = dngSnap;
@@ -14461,723 +17427,6 @@ function evaluateHeroRecruitmentEligibility(city, world, classId) {
   };
 }
 
-  // --- Module: src/progression/researchCatalog.js ---
-// =============================================================================
-// VERSIONED RESEARCH & TRAINING CATALOG SERVICE (Inc 10.1 / ADR-0015 / Spec §6, §7, §14, §22)
-// Defines the 15 Research Domains, 5 Representative Prototype Trees (General Knowledge,
-// Adventurer Basics, Weapon Proficiency incl. WAR_WEAPON_HEAVY_001, City Development,
-// Divine Knowledge), Starter Hero Training Definitions, and Catalog Validator.
-// =============================================================================
-
-
-const RESEARCH_DOMAINS = {
-  adventuring:       { domainId: 'adventuring',       name: 'Adventuring',       icon: '🧭', sortOrder: 1,  enabled: true, version: '1.0.0' },
-  dungeon:           { domainId: 'dungeon',           name: 'Dungeon',           icon: '🗝️', sortOrder: 2,  enabled: true, version: '1.0.0' },
-  warrior:           { domainId: 'warrior',           name: 'Warrior',           icon: '⚔️', sortOrder: 3,  enabled: true, version: '1.0.0' },
-  military:          { domainId: 'military',          name: 'Military',          icon: '🛡️', sortOrder: 4,  enabled: true, version: '1.0.0' },
-  city:              { domainId: 'city',              name: 'City',              icon: '🏛️', sortOrder: 5,  enabled: true, version: '1.0.0' },
-  economy:           { domainId: 'economy',           name: 'Economy',           icon: '💰', sortOrder: 6,  enabled: true, version: '1.0.0' },
-  influence:         { domainId: 'influence',         name: 'Influence',         icon: '👑', sortOrder: 7,  enabled: true, version: '1.0.0' },
-  constructs:        { domainId: 'constructs',        name: 'Constructs',        icon: '⚙️', sortOrder: 8,  enabled: true, version: '1.0.0' },
-  religion:          { domainId: 'religion',          name: 'Religion',          icon: '☀️', sortOrder: 9,  enabled: true, version: '1.0.0' },
-  priesthood:        { domainId: 'priesthood',        name: 'Priesthood',        icon: '✝️', sortOrder: 10, enabled: true, version: '1.0.0' },
-  exploration:       { domainId: 'exploration',       name: 'Exploration',       icon: '🗺️', sortOrder: 11, enabled: true, version: '1.0.0' },
-  magic:             { domainId: 'magic',             name: 'Magic',             icon: '✨', sortOrder: 12, enabled: true, version: '1.0.0' },
-  crafting:          { domainId: 'crafting',          name: 'Crafting',          icon: '🔨', sortOrder: 13, enabled: true, version: '1.0.0' },
-  logistics:         { domainId: 'logistics',         name: 'Logistics',         icon: '📦', sortOrder: 14, enabled: true, version: '1.0.0' },
-  general_knowledge: { domainId: 'general_knowledge', name: 'General Knowledge', icon: '📘', sortOrder: 15, enabled: true, version: '1.0.0' }
-};
-
-const PROTOTYPE_RESEARCH_TREES = {
-  tree_general_knowledge: {
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    name: 'General Knowledge',
-    shortDescription: 'Foundational literacy, scholarly methods, and passive research acceleration.',
-    icon: '📘',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_scholars', name: 'Scholarly Methods' },
-      { branchId: 'br_efficiency', name: 'Research Efficiency' }
-    ],
-    itemIds: ['GEN_SCHOLAR_001', 'GEN_SPEED_001'],
-    milestones: [
-      { milestoneId: 'ms_gen_1', requiredCompletions: 2, rewardTitle: 'Curious Mind', rewardGold: 100 }
-    ],
-    sortOrder: 1,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_adventurer_basics: {
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    name: 'Adventurer Basics',
-    shortDescription: 'Field survival, torchcraft, and dungeon delving mastery funded by Adventurer RP.',
-    icon: '🧭',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_survival', name: 'Dungeon Survival' },
-      { branchId: 'br_assay', name: 'Treasure Recovery' }
-    ],
-    itemIds: ['ADV_SURVIVAL_001', 'ADV_TREASURE_001'],
-    milestones: [
-      { milestoneId: 'ms_adv_1', requiredCompletions: 2, rewardTitle: 'Vault Pathfinder', rewardGold: 120 }
-    ],
-    sortOrder: 2,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_weapon_proficiency: {
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    name: 'Weapon Proficiency',
-    shortDescription: '10-node martial doctrine spanning Heavy Arms, Polearms & Shields, and Battlefield Tactics.',
-    icon: '⚔️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_heavy_arms', name: 'Heavy Arms' },
-      { branchId: 'br_shields', name: 'Polearms & Shields' },
-      { branchId: 'br_tactics', name: 'Battlefield Tactics' }
-    ],
-    itemIds: [
-      'WAR_WEAPON_HEAVY_001',
-      'WAR_BLADE_BALANCE_001',
-      'WAR_CRUSHING_BLOW_001',
-      'WAR_SHIELD_WALL_001',
-      'WAR_POLEARM_REACH_001',
-      'WAR_ARMOR_FITTING_001',
-      'WAR_FIELD_DRILLS_001',
-      'WAR_FLANKING_001',
-      'WAR_MASTER_001',
-      'WAR_WARLORD_APEX_001'
-    ],
-    milestones: [
-      { milestoneId: 'ms_war_1', requiredCompletions: 4, rewardTitle: 'Master of Arms', rewardGold: 200 },
-      { milestoneId: 'ms_war_2', requiredCompletions: 10, rewardTitle: 'Grand Marshal of Steel', rewardGold: 600 }
-    ],
-    sortOrder: 3,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_city_development: {
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    name: 'City Development',
-    shortDescription: 'Civic engineering, masonry standards, and resource production multipliers.',
-    icon: '🏛️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_masonry', name: 'Civic Masonry' },
-      { branchId: 'br_harvest', name: 'Agrarian Yield' }
-    ],
-    itemIds: ['CITY_MASONRY_001', 'CITY_HARVEST_001'],
-    milestones: [
-      { milestoneId: 'ms_city_1', requiredCompletions: 2, rewardTitle: 'Bastion Architect', rewardGold: 150 }
-    ],
-    sortOrder: 4,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_divine_knowledge: {
-    treeId: 'tree_divine_knowledge',
-    domainId: 'religion',
-    name: 'Divine Knowledge',
-    shortDescription: 'Sacred liturgy and blessings gated by multi-tag Pantheon alignment.',
-    icon: '☀️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_radiance', name: 'Solar Liturgy' }
-    ],
-    itemIds: ['REL_LITURGY_001'],
-    milestones: [
-      { milestoneId: 'ms_rel_1', requiredCompletions: 1, rewardTitle: 'Initiate of the Dawn', rewardGold: 150 }
-    ],
-    sortOrder: 5,
-    version: '1.0.0',
-    status: 'active'
-  }
-};
-
-const PROTOTYPE_RESEARCH_ITEMS = {
-  GEN_SCHOLAR_001: {
-    researchItemId: 'GEN_SCHOLAR_001',
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    branchId: 'br_scholars',
-    name: 'Foundational Scholarship',
-    description: 'Establishes systematic note-taking, increasing passive General RP accrual by +25% per level.',
-    icon: '📘',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.01 }, { kind: 'currency', currencyId: 'gold', amount: 25 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
-      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 75 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
-      { level: 3, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.15 }, { kind: 'currency', currencyId: 'gold', amount: 200 }], benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  GEN_SPEED_001: {
-    researchItemId: 'GEN_SPEED_001',
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    branchId: 'br_efficiency',
-    name: 'Structured Research Methods',
-    description: 'Improves personal research completion speed by +10% per level.',
-    icon: '⏱️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'GEN_SCHOLAR_001', operator: '>=', value: 1, label: 'Foundational Scholarship' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 60 }],  benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.12 }, { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  ADV_SURVIVAL_001: {
-    researchItemId: 'ADV_SURVIVAL_001',
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    branchId: 'br_survival',
-    name: 'Subterranean Survival',
-    description: 'Unlocks Dungeon Survival Drills for individual heroes and improves torchlight preparation.',
-    icon: '🔥',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 0.5 }, { kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 2.0 }, { kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  ADV_TREASURE_001: {
-    researchItemId: 'ADV_TREASURE_001',
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    branchId: 'br_assay',
-    name: 'Antiquarian Field Appraisal',
-    description: 'Increases gold value of extracted dungeon relics by +12% per level.',
-    icon: '💎',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 1.0 }, { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 3.0 }, { kind: 'currency', currencyId: 'gold', amount: 150 }], benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  // Spec §14 Reference Research Item (Root of Heavy Arms branch)
-  WAR_WEAPON_HEAVY_001: {
-    researchItemId: 'WAR_WEAPON_HEAVY_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    name: 'Wield Heavier Weapons',
-    description: 'Unlocks Heavy Weapon Proficiency training for individual heroes (does not auto-grant skill without hero training).',
-    icon: '⚔️',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,   costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 5 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],   benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 600,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 250 }],  benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 2 }] },
-      { level: 3, durationSec: 6000, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 25 }, { kind: 'currency', currencyId: 'gold', amount: 2000 }], benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 3 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_BLADE_BALANCE_001: {
-    researchItemId: 'WAR_BLADE_BALANCE_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 1, row: 0 },
-    parentIds: ['WAR_WEAPON_HEAVY_001'],
-    name: 'Counterweight Tempering',
-    description: 'Balances greatswords and warhammers for +4% critical strike chance per level.',
-    icon: '🗡️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 6 },  { kind: 'currency', currencyId: 'gold', amount: 90 },  { kind: 'stockpile', resourceId: 'ore', amount: 10 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
-      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 240 }, { kind: 'stockpile', resourceId: 'ingots', amount: 5 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
-      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 600 }, { kind: 'stockpile', resourceId: 'ingots', amount: 12 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.05 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_CRUSHING_BLOW_001: {
-    researchItemId: 'WAR_CRUSHING_BLOW_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 2, row: 0 },
-    parentIds: ['WAR_BLADE_BALANCE_001'],
-    name: 'Shattering Strikes',
-    description: 'Requires Blacksmith Lv 1 and Counterweight Tempering. Unlocks Crushing Blow hero training.',
-    icon: '🔨',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' },
-        { type: 'building_level', buildingId: 'blacksmith', operator: '>=', value: 1 }
-      ]
-    },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 14 }, { kind: 'currency', currencyId: 'gold', amount: 320 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 720, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 28 }, { kind: 'currency', currencyId: 'gold', amount: 750 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_SHIELD_WALL_001: {
-    researchItemId: 'WAR_SHIELD_WALL_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 0, row: 1 },
-    parentIds: [],
-    name: 'Tower Shield Foundations',
-    description: 'Unlocks Shield Wall Conditioning for individual heroes (+3 DEF per training rank).',
-    icon: '🛡️',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 4 },  { kind: 'currency', currencyId: 'gold', amount: 45 }],  benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 9 },  { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 2 }] },
-      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 520 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 3 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_POLEARM_REACH_001: {
-    researchItemId: 'WAR_POLEARM_REACH_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 1, row: 1 },
-    parentIds: ['WAR_SHIELD_WALL_001'],
-    name: 'Phalanx Polearm Reach',
-    description: 'Extends melee formation discipline, granting +6% defense in dungeon corridors.',
-    icon: '🔱',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 150, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 7 },  { kind: 'currency', currencyId: 'gold', amount: 110 }, { kind: 'stockpile', resourceId: 'wood', amount: 20 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] },
-      { level: 2, durationSec: 420, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 15 }, { kind: 'currency', currencyId: 'gold', amount: 300 }, { kind: 'stockpile', resourceId: 'wood', amount: 45 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_ARMOR_FITTING_001: {
-    researchItemId: 'WAR_ARMOR_FITTING_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 2, row: 1 },
-    parentIds: ['WAR_POLEARM_REACH_001', 'WAR_BLADE_BALANCE_001'],
-    name: 'Articulated Plate Fitting',
-    description: 'Converging mastery: requires either Phalanx Polearm Reach OR Counterweight Tempering. Unlocks Armor Conditioning.',
-    icon: '🥋',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'OR',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_POLEARM_REACH_001', operator: '>=', value: 1, label: 'Phalanx Polearm Reach' },
-        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' }
-      ]
-    },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 210, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 11 }, { kind: 'currency', currencyId: 'gold', amount: 260 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 640 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_FIELD_DRILLS_001: {
-    researchItemId: 'WAR_FIELD_DRILLS_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 0, row: 2 },
-    parentIds: [],
-    name: 'Standardized Yard Drills',
-    description: 'Streamlines martial instruction, accelerating Hero Training speed by +10% per level.',
-    icon: '📯',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 75,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 3 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 160 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
-      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 450 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_FLANKING_001: {
-    researchItemId: 'WAR_FLANKING_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 1, row: 2 },
-    parentIds: ['WAR_FIELD_DRILLS_001'],
-    name: 'Squad Flanking Maneuvers',
-    description: 'Coordinated vanguard formations increasing Overworld skirmish victory odds & party ATK by +5%.',
-    icon: '🚩',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_FIELD_DRILLS_001', operator: '>=', value: 1, label: 'Standardized Yard Drills' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 140 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] },
-      { level: 2, durationSec: 480, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 16 }, { kind: 'currency', currencyId: 'gold', amount: 360 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_MASTER_001: {
-    researchItemId: 'WAR_MASTER_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 2, row: 2 },
-    parentIds: ['WAR_WEAPON_HEAVY_001'],
-    name: 'Vanguard Arms Doctrine',
-    description: 'Advanced combat doctrine requiring a veteran hero and prior martial or survival research.',
-    icon: '🏅',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'hero_level', operator: 'greater_than_or_equal', value: 5 },
-        {
-          operator: 'OR',
-          conditions: [
-            { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: 'greater_than_or_equal', value: 1, label: 'Wield Heavier Weapons' },
-            { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: 'greater_than_or_equal', value: 2, label: 'Subterranean Survival' }
-          ]
-        }
-      ]
-    },
-    levelLimit: 1,
-    levelDefinitions: [
-      { level: 1, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 400 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.08 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_WARLORD_APEX_001: {
-    researchItemId: 'WAR_WARLORD_APEX_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 3, row: 1 },
-    parentIds: ['WAR_CRUSHING_BLOW_001', 'WAR_ARMOR_FITTING_001', 'WAR_MASTER_001'],
-    name: 'Grandmaster of Arms',
-    description: 'Capstone martial synthesis requiring Shattering Strikes, Articulated Plate Fitting, and Vanguard Arms Doctrine.',
-    icon: '👑',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
-        { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
-        { type: 'research_level', research_item_id: 'WAR_MASTER_001', operator: '>=', value: 1, label: 'Vanguard Arms Doctrine' }
-      ]
-    },
-    levelLimit: 1,
-    levelDefinitions: [
-      { level: 1, durationSec: 1800, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 45 }, { kind: 'currency', currencyId: 'gold', amount: 2500 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  CITY_MASONRY_001: {
-    researchItemId: 'CITY_MASONRY_001',
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    branchId: 'br_masonry',
-    name: 'Ashlar Masonry Standards',
-    description: 'Reduces city construction duration by 8% per level and improves quarry stone output.',
-    icon: '🪨',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'building_level', buildingId: 'quarry', operator: '>=', value: 1 },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'stone', amount: 30 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'stone', amount: 80 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  CITY_HARVEST_001: {
-    researchItemId: 'CITY_HARVEST_001',
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    branchId: 'br_harvest',
-    name: 'Crop Rotation & Irrigation',
-    description: 'Boosts Garden food and Well water output by +15% per level.',
-    icon: '🌾',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'building_level', buildingId: 'garden', operator: '>=', value: 1 },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'wood', amount: 25 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'wood', amount: 70 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  REL_LITURGY_001: {
-    researchItemId: 'REL_LITURGY_001',
-    treeId: 'tree_divine_knowledge',
-    domainId: 'religion',
-    branchId: 'br_radiance',
-    name: 'Solar Sanctuary Rites',
-    description: 'Sacred rites available to players aligned with a Solar or Order deity.',
-    icon: '☀️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'divine_alignment_tag', operator: 'contains_any', value: ['solar', 'order'] },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 100 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.20 }] },
-      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 30 }, { kind: 'currency', currencyId: 'gold', amount: 300 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.25 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  }
-};
-
-const PROTOTYPE_TRAINING_TREES = {
-  tr_tree_martial: {
-    treeId: 'tr_tree_martial',
-    name: 'Martial Arms & Conditioning',
-    shortDescription: 'Combat yard drills building an individual Hero\'s weapon mastery, shields, and armor endurance.',
-    icon: '⚔️',
-    trainingIds: ['train_heavy_weapons', 'train_crushing_blows', 'train_shield_wall', 'train_armor_conditioning']
-  },
-  tr_tree_delving: {
-    treeId: 'tr_tree_delving',
-    name: 'Dungeon Survival & Delving',
-    shortDescription: 'Subterranean endurance and vault survival drills tailored for deep Starfall expeditions.',
-    icon: '🧭',
-    trainingIds: ['train_dungeon_survival']
-  }
-};
-
-const PROTOTYPE_TRAINING_DEFINITIONS = {
-  train_heavy_weapons: {
-    trainingDefinitionId: 'train_heavy_weapons',
-    treeId: 'tr_tree_martial',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    icon: '⚔️',
-    name: 'Heavy Weapon Proficiency',
-    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level.',
-    subjectType: 'hero',
-    skillRef: 'heavy_weapon_proficiency',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 150 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
-      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'gold', amount: 500 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_crushing_blows: {
-    trainingDefinitionId: 'train_crushing_blows',
-    treeId: 'tr_tree_martial',
-    nodePos: { col: 1, row: 0 },
-    parentIds: ['train_heavy_weapons'],
-    icon: '🔨',
-    name: 'Crushing Blow Drills',
-    description: 'Armor-breaking heavy strike drills granting +6 ATK per level to this Hero.',
-    subjectType: 'hero',
-    skillRef: 'crushing_blows',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 350 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 8 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_shield_wall: {
-    trainingDefinitionId: 'train_shield_wall',
-    treeId: 'tr_tree_martial',
-    nodePos: { col: 0, row: 1 },
-    parentIds: [],
-    icon: '🛡️',
-    name: 'Shield Wall Conditioning',
-    description: 'Defensive stance training granting +3 DEF per level to this Hero.',
-    subjectType: 'hero',
-    skillRef: 'shield_wall',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 140 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
-      { level: 3, durationSec: 540, costs: [{ kind: 'currency', currencyId: 'gold', amount: 420 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 4 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_armor_conditioning: {
-    trainingDefinitionId: 'train_armor_conditioning',
-    treeId: 'tr_tree_martial',
-    nodePos: { col: 1, row: 1 },
-    parentIds: ['train_shield_wall'],
-    icon: '🥋',
-    name: 'Heavy Plate Conditioning',
-    description: 'Endurance drills in full plate granting +20 Max HP and +2 DEF per level.',
-    subjectType: 'hero',
-    skillRef: 'armor_conditioning',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 2 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 320 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 25 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_dungeon_survival: {
-    trainingDefinitionId: 'train_dungeon_survival',
-    treeId: 'tr_tree_delving',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    icon: '🔥',
-    name: 'Dungeon Survival Drills',
-    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level.',
-    subjectType: 'hero',
-    skillRef: 'dungeon_survival',
-    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 15 }] },
-      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }] }
-    ],
-    version: '1.0.0'
-  }
-};
-
-function validateResearchCatalog(trees, items, currencies) {
-  const errors = [];
-  const tMap = trees || PROTOTYPE_RESEARCH_TREES;
-  const iMap = items || PROTOTYPE_RESEARCH_ITEMS;
-  const cMap = currencies || DEFAULT_CURRENCY_DEFINITIONS;
-
-  const treeIds = Object.keys(tMap);
-  for (let i = 0; i < treeIds.length; i++) {
-    const tr = tMap[treeIds[i]];
-    if (!RESEARCH_DOMAINS[tr.domainId]) {
-      errors.push('Tree ' + tr.treeId + ' references unknown domain ' + tr.domainId);
-    }
-    if (!Array.isArray(tr.itemIds) || tr.itemIds.length === 0) {
-      errors.push('Tree ' + tr.treeId + ' has no itemIds');
-    } else {
-      for (let j = 0; j < tr.itemIds.length; j++) {
-        if (!iMap[tr.itemIds[j]]) {
-          errors.push('Tree ' + tr.treeId + ' references missing item ' + tr.itemIds[j]);
-        }
-      }
-    }
-  }
-
-  const itemIds = Object.keys(iMap);
-  for (let k = 0; k < itemIds.length; k++) {
-    const it = iMap[itemIds[k]];
-    if (!tMap[it.treeId]) errors.push('Item ' + it.researchItemId + ' references missing tree ' + it.treeId);
-    if (!it.version) errors.push('Item ' + it.researchItemId + ' missing version');
-    const lvls = Array.isArray(it.levelDefinitions) ? it.levelDefinitions : [];
-    if (lvls.length !== it.levelLimit) {
-      errors.push('Item ' + it.researchItemId + ' levelDefinitions count mismatch');
-    }
-    for (let li = 0; li < lvls.length; li++) {
-      const ld = lvls[li];
-      if (ld.level !== li + 1) errors.push('Item ' + it.researchItemId + ' non-sequential level ' + ld.level);
-      const costs = Array.isArray(ld.costs) ? ld.costs : [];
-      for (let ci = 0; ci < costs.length; ci++) {
-        if (costs[ci].kind === 'currency' && !cMap[costs[ci].currencyId]) {
-          errors.push('Item ' + it.researchItemId + ' L' + ld.level + ' references unknown currency ' + costs[ci].currencyId);
-        }
-      }
-    }
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors: errors,
-    domainCount: Object.keys(RESEARCH_DOMAINS).length,
-    treeCount: treeIds.length,
-    itemCount: itemIds.length
-  };
-}
-
   // --- Module: src/progression/eligibilityService.js ---
 // =============================================================================
 // GENERIC NESTED PREREQUISITE & ELIGIBILITY ENGINE (Inc 10.1 / ADR-0015 / Spec §8)
@@ -15335,7 +17584,113 @@ function evaluateLeafCondition(cond, ctx) {
     };
   }
 
-  return { passed: true, restriction: null, unmet: null };
+  if (type === 'hero_present_at_city') {
+    const present = c.heroPresentAtCity === true || (c.heroPresentAtCity === undefined && c.subjectAvailable === true);
+    const ok = present === (expected !== false);
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.SUBJECT_UNAVAILABLE,
+      unmet: ok ? null : { type: type, expected: expected !== false, actual: present, reason: cond.label || 'Hero must be physically present in the city' }
+    };
+  }
+
+  if (type === 'hero_not_busy') {
+    const busy = Boolean(c.heroBusy) || Boolean(c.hero && c.hero.development && c.hero.development.activityLock);
+    const ok = (!busy) === (expected !== false);
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.SUBJECT_UNAVAILABLE,
+      unmet: ok ? null : { type: type, expected: expected !== false, actual: !busy, reason: cond.label || 'Hero is currently busy with another committed activity' }
+    };
+  }
+
+  if (type === 'hero_class' || type === 'hero_class_in') {
+    const cls = c.hero ? String(c.hero.classId || '') : String(c.heroClassId || '');
+    let ok = false;
+    if (type === 'hero_class_in' || Array.isArray(expected)) {
+      ok = compareValues(cls, 'in', Array.isArray(expected) ? expected : [expected]);
+    } else {
+      ok = compareValues(cls, op === 'greater_than_or_equal' ? 'equals' : op, expected);
+    }
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.LOCKED,
+      unmet: ok ? null : { type: type, expected: expected, actual: cls, reason: cond.label || ('Requires hero class: ' + (Array.isArray(expected) ? expected.join(' or ') : String(expected))) }
+    };
+  }
+
+  if (type === 'training_level') {
+    const trMap = c.trainingProgress || {};
+    const tid = cond.trainingDefinitionId || cond.training_definition_id;
+    const inst = trMap[tid];
+    const actual = inst ? (inst.currentLevel || 0) : 0;
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, trainingDefinitionId: tid, expected: expected, actual: actual, reason: 'Requires ' + (cond.label || tid) + ' Lv ' + expected + ' (have Lv ' + actual + ')' }
+    };
+  }
+
+  if (type === 'subject_level') {
+    const sid = cond.subjectId || cond.subject_id;
+    const devSubjects = (c.hero && c.hero.development && c.hero.development.subjects) ? c.hero.development.subjects : (c.subjectLevels || {});
+    const entry = devSubjects[sid];
+    const actual = typeof entry === 'number' ? entry : (entry ? (entry.level || 0) : 0);
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, subjectId: sid, expected: expected, actual: actual, reason: 'Requires ' + (cond.label || sid) + ' Lv ' + expected + ' (have Lv ' + actual + ')' }
+    };
+  }
+
+  if (type === 'qualification_completed') {
+    const cid = cond.courseId || cond.trainingDefinitionId;
+    const quals = (c.hero && c.hero.development && c.hero.development.qualifications) ? c.hero.development.qualifications : {};
+    const qualified = Boolean(quals[cid] && quals[cid].qualified === true);
+    const ok = qualified === (expected !== false);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, courseId: cid, expected: expected !== false, actual: qualified, reason: cond.label || ('Must complete qualification for ' + cid) }
+    };
+  }
+
+  if (type === 'hero_attribute') {
+    const attr = cond.attribute || cond.stat;
+    const perm = (c.hero && c.hero.permanentAttributes) ? c.hero.permanentAttributes : ((c.hero && c.hero.attributes) ? c.hero.attributes : {});
+    const actual = Number(perm[attr] || 0);
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, attribute: attr, expected: expected, actual: actual, reason: 'Requires permanent ' + String(attr).toUpperCase() + ' ' + expected + ' (have ' + actual + ')' }
+    };
+  }
+
+  if (type === 'campaign_phase') {
+    const phaseOrder = { settler_pioneer: 1, city_founded: 2, frontier_expansion: 3, endgame: 4 };
+    const actualPhase = c.campaignPhase || 'city_founded';
+    const ok = typeof expected === 'string' && phaseOrder[actualPhase] && phaseOrder[expected]
+      ? compareValues(phaseOrder[actualPhase], op, phaseOrder[expected])
+      : compareValues(actualPhase, op === 'greater_than_or_equal' ? 'equals' : op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, expected: expected, actual: actualPhase, reason: cond.label || ('Requires campaign phase: ' + String(expected)) }
+    };
+  }
+
+  // Fail-closed for unsupported eligibility leaf types (TR-02 security requirement)
+  return {
+    passed: false,
+    restriction: EVALUATION_STATUS.LOCKED,
+    unmet: {
+      type: type || 'unknown',
+      reason: 'Unsupported eligibility condition: ' + String(type || 'unknown')
+    }
+  };
 }
 
 function evaluateConditionNode(node, ctx) {
@@ -15545,8 +17900,12 @@ function startOrEnqueueResearch(progression, params) {
   if (!itemDef) return { ok: false, reason: 'unknown_research_item' };
 
   // Prevent duplicate active or pending entries for same item
+  const ignorePendingId = params.ignorePendingEntryId || null;
   const isDupActive = queue.activeItems.some(function(a) { return a.researchItemId === researchItemId; });
-  const isDupPending = queue.pendingItems.some(function(p) { return p.researchItemId === researchItemId; });
+  const isDupPending = queue.pendingItems.some(function(p) {
+    if (ignorePendingId && p.queueEntryId === ignorePendingId) return false;
+    return p.researchItemId === researchItemId;
+  });
   if (isDupActive || isDupPending) {
     return { ok: false, reason: 'already_in_queue' };
   }
@@ -15596,6 +17955,7 @@ function startOrEnqueueResearch(progression, params) {
     ownerId: ownerId,
     ownerType: ownerType,
     stockpile: params.stockpile || null,
+    goldTreasury: params.goldTreasury || null,
     nowMs: nowMs,
     source: 'research_start:' + researchItemId,
     referenceId: researchItemId + ':L' + targetLevel,
@@ -15712,7 +18072,9 @@ function cancelResearchItem(progression, researchItemId, options) {
       if (c.consumed === false) continue;
       const refundAmt = Number(c.amount || 0) * ratio;
       if (refundAmt <= 0) continue;
-      if ((c.kind || 'currency') === 'currency') {
+      if ((c.kind || 'currency') === 'currency' && c.currencyId === 'gold' && opts.goldTreasury === 'stockpile' && opts.stockpile) {
+        opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(refundAmt);
+      } else if ((c.kind || 'currency') === 'currency') {
         recordCurrencyTransaction(progression.currencyLedger, {
           ownerId: c.ownerId || entry.ownerId,
           ownerType: c.ownerType || entry.ownerType,
@@ -15774,9 +18136,11 @@ function advanceResearchProgress(progression, nowMs, options) {
     }
   }
 
-  // Auto-promote eligible pending items into freed active queue slots
+  const blockedItems = [];
+
+  // Auto-promote eligible pending items into freed active queue slots (peek head — NEVER shift-and-drop!)
   while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
-    const nextPending = queue.pendingItems.shift();
+    const nextPending = queue.pendingItems[0];
     const startRes = startOrEnqueueResearch(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
@@ -15784,19 +18148,38 @@ function advanceResearchProgress(progression, nowMs, options) {
       nowMs: nowMs,
       queue: queue,
       allowPending: false,
+      ignorePendingEntryId: nextPending.queueEntryId,
       stockpile: opts.stockpile || null,
+      goldTreasury: opts.goldTreasury || null,
       eligibilityCtx: opts.eligibilityCtx || {},
       speedBonus: opts.speedBonus || 0,
       catalog: opts.catalog
     });
     if (startRes.ok) {
+      queue.pendingItems.shift();
       promotedItems.push(startRes.entry);
+    } else {
+      let reasonMsg = String(startRes.reason || 'blocked');
+      if (startRes.reason === EVALUATION_STATUS.UNAFFORDABLE && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0) {
+        reasonMsg = 'Insufficient funds (' + startRes.shortfalls.map(function(s) {
+          return (s.resourceId || s.currencyId || 'cost') + ' ' + Math.ceil(s.required || 0);
+        }).join(', ') + ')';
+      } else if (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions.length > 0) {
+        reasonMsg = startRes.unmetConditions[0].reason || reasonMsg;
+      }
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = startRes.reason || 'blocked';
+      nextPending.blockedReason = reasonMsg;
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
     }
   }
 
   return {
     completedItems: completedItems,
-    promotedItems: promotedItems
+    promotedItems: promotedItems,
+    blockedItems: blockedItems
   };
 }
 
@@ -16292,7 +18675,7 @@ function collectActiveEffects(progression, context) {
   const playerId = String(ctx.playerId || ctx.ownerId || 'player_1');
   const researchCatalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, ctx.researchCatalog || {});
   const orgCatalog = Object.assign({}, PROTOTYPE_ORG_RESEARCH_ITEMS, ctx.orgCatalog || {});
-  const trainingCatalog = Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, ctx.trainingCatalog || {});
+  const trainingCatalog = Object.assign({}, getAllTrainingDefinitions(), ctx.trainingCatalog || {});
 
   const allEffects = [];
 
@@ -16481,6 +18864,446 @@ function resolveUnlockState(target, effects, options) {
   };
 }
 
+  // --- Module: src/progression/accrualService.js ---
+// =============================================================================
+// RESEARCH POINT ACCRUAL & ANTI-ABUSE SERVICE (Inc 10.2 / ADR-0015 / Spec §5)
+// Handles passive time-based accrual (with authoritative offline catch-up) and
+// event-driven fractional activity awards with idempotency, cooldowns, caps,
+// diminishing returns, and strict separation of RP-generation vs. speed modifiers.
+// =============================================================================
+
+
+const DEFAULT_ACCRUAL_CONFIG = {
+  passiveCurrencyId: 'rp_general',
+  passiveBaseRatePerSec: 0.00001 // Spec §5.1 illustrative baseline (configurable)
+};
+
+const DEFAULT_ACTIVITY_AWARD_RULES = {
+  dungeon_move: {
+    activityType: 'dungeon_move',
+    currencyId: 'rp_adventurer',
+    baseAmount: 0.001,
+    cooldownMs: 500,
+    windowMs: 86400000,
+    windowCapCount: 500,
+    diminishingAfter: 200,
+    diminishingFactor: 0.5,
+    version: '1.0.0'
+  },
+  monster_defeated: {
+    activityType: 'monster_defeated',
+    currencyId: 'rp_warrior',
+    baseAmount: 0.005,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 300,
+    diminishingAfter: 150,
+    diminishingFactor: 0.5,
+    version: '1.0.0'
+  },
+  warrior_class_action: {
+    activityType: 'warrior_class_action',
+    currencyId: 'rp_warrior',
+    baseAmount: 0.002,
+    cooldownMs: 500,
+    windowMs: 86400000,
+    windowCapCount: 500,
+    diminishingAfter: 200,
+    diminishingFactor: 0.5,
+    version: '1.0.0'
+  },
+  chest_opened: {
+    activityType: 'chest_opened',
+    currencyId: 'rp_adventurer',
+    baseAmount: 0.002,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 200,
+    diminishingAfter: 100,
+    diminishingFactor: 0.5,
+    version: '1.0.0'
+  },
+  location_discovered: {
+    activityType: 'location_discovered',
+    currencyId: 'rp_adventurer',
+    baseAmount: 0.010,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 100,
+    version: '1.0.0'
+  },
+  dungeon_completed: {
+    activityType: 'dungeon_completed',
+    currencyId: 'rp_adventurer',
+    baseAmount: 0.050,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 50,
+    version: '1.0.0'
+  },
+  major_expedition: {
+    activityType: 'major_expedition',
+    currencyId: 'rp_adventurer',
+    baseAmount: 0.100,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 20,
+    version: '1.0.0'
+  },
+  research_quest: {
+    activityType: 'research_quest',
+    currencyId: 'rp_adventurer',
+    baseAmount: 5.000,
+    cooldownMs: 0,
+    windowMs: 86400000,
+    windowCapCount: 20,
+    version: '1.0.0'
+  }
+};
+
+function computeEffectiveGenerationMultiplier(modifiers) {
+  const m = modifiers || {};
+  const additive = typeof m.additiveBonus === 'number' ? m.additiveBonus : 0;
+  const multiplicative = typeof m.multiplicativeFactor === 'number' ? m.multiplicativeFactor : 1.0;
+  return Math.max(0, (1 + additive) * multiplicative);
+}
+
+// Passive time-based RP accrual (works seamlessly for offline elapsed-time catch-up)
+function processPassiveAccrual(progression, ownerId, nowMs, options) {
+  if (!progression || !progression.currencyLedger) return { ok: false, reason: 'missing_progression' };
+  const opts = options || {};
+  const currencyId = opts.currencyId || DEFAULT_ACCRUAL_CONFIG.passiveCurrencyId;
+  const baseRate = typeof opts.baseRatePerSec === 'number' ? opts.baseRatePerSec : DEFAULT_ACCRUAL_CONFIG.passiveBaseRatePerSec;
+  const lastMs = typeof progression.lastAccrualAtMs === 'number' ? progression.lastAccrualAtMs : nowMs;
+  const elapsedMs = Math.max(0, nowMs - lastMs);
+
+  if (elapsedMs <= 0) {
+    return { ok: true, elapsedSec: 0, awardedScaled: 0, awarded: 0 };
+  }
+
+  const def = getCurrencyDefinition(progression.currencyLedger, currencyId);
+  const precision = def ? def.decimalPrecision : 5;
+  const mult = computeEffectiveGenerationMultiplier(opts.generationModifiers);
+  const elapsedSec = elapsedMs / 1000;
+  const rawAward = elapsedSec * baseRate * mult;
+  const awardedScaled = Math.floor(rawAward * Math.pow(10, precision));
+
+  if (awardedScaled <= 0) {
+    return { ok: true, elapsedSec: elapsedSec, awardedScaled: 0, awarded: 0 };
+  }
+
+  // Only advance lastAccrualAtMs by the exact time consumed so sub-unit remainders are never lost
+  const consumedSec = (awardedScaled / Math.pow(10, precision)) / (baseRate * mult);
+  progression.lastAccrualAtMs = lastMs + Math.floor(consumedSec * 1000);
+
+  const txRes = recordCurrencyTransaction(progression.currencyLedger, {
+    ownerId: ownerId || 'player_1',
+    ownerType: opts.ownerType || OWNER_TYPES.PLAYER,
+    currencyId: currencyId,
+    amountScaled: awardedScaled,
+    transactionType: TRANSACTION_TYPES.AWARD,
+    source: 'passive_accrual',
+    referenceId: 'passive_' + String(lastMs) + '_' + String(nowMs),
+    idempotencyKey: 'passive:' + String(ownerId || 'player_1') + ':' + String(lastMs) + ':' + String(nowMs),
+    nowMs: nowMs
+  });
+
+  return {
+    ok: txRes.ok,
+    elapsedSec: elapsedSec,
+    awardedScaled: awardedScaled,
+    awarded: awardedScaled / Math.pow(10, precision),
+    transaction: txRes.transaction || null
+  };
+}
+
+// Event-driven fractional activity accrual with idempotency, cooldowns, caps & diminishing returns
+function awardActivityResearchPoints(progression, params) {
+  if (!progression || !progression.currencyLedger || !params) {
+    return { ok: false, reason: 'invalid_params' };
+  }
+
+  const rules = params.customRules || DEFAULT_ACTIVITY_AWARD_RULES;
+  const rule = rules[params.activityType];
+  if (!rule) {
+    return { ok: false, reason: 'unknown_activity_type' };
+  }
+
+  const ownerId = params.ownerId || 'player_1';
+  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
+  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
+  const eventId = params.eventId || null;
+  const idempotencyKey = eventId
+    ? ('act:' + ownerType + ':' + ownerId + ':' + rule.activityType + ':' + eventId)
+    : null;
+
+  // Duplicate event check before incrementing anti-abuse counters
+  if (idempotencyKey && progression.currencyLedger.idempotencyIndex[idempotencyKey]) {
+    return { ok: true, duplicate: true, awardedScaled: 0, awarded: 0, throttledReason: null };
+  }
+
+  if (!progression.antiAbuseCounters) progression.antiAbuseCounters = {};
+  const counterKey = ownerType + ':' + ownerId + ':' + rule.activityType;
+  let counter = progression.antiAbuseCounters[counterKey];
+  if (!counter || (rule.windowMs && (nowMs - counter.windowStartMs) >= rule.windowMs)) {
+    counter = { windowStartMs: nowMs, count: 0, lastAwardMs: -Infinity };
+    progression.antiAbuseCounters[counterKey] = counter;
+  }
+
+  // Cooldown check
+  if (rule.cooldownMs > 0 && (nowMs - counter.lastAwardMs) < rule.cooldownMs) {
+    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'cooldown_active' };
+  }
+
+  // Window cap check
+  if (typeof rule.windowCapCount === 'number' && counter.count >= rule.windowCapCount) {
+    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'window_cap_reached' };
+  }
+
+  // Diminishing returns check
+  let amount = rule.baseAmount;
+  if (typeof rule.diminishingAfter === 'number' && counter.count >= rule.diminishingAfter) {
+    amount = amount * (typeof rule.diminishingFactor === 'number' ? rule.diminishingFactor : 0.5);
+  }
+
+  const mult = computeEffectiveGenerationMultiplier(params.generationModifiers);
+  amount = amount * mult;
+
+  const def = getCurrencyDefinition(progression.currencyLedger, rule.currencyId);
+  const precision = def ? def.decimalPrecision : 5;
+  const amountScaled = toScaledInt(amount, precision);
+  if (amountScaled <= 0) {
+    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'below_min_unit' };
+  }
+
+  const txRes = recordCurrencyTransaction(progression.currencyLedger, {
+    ownerId: ownerId,
+    ownerType: ownerType,
+    currencyId: rule.currencyId,
+    amountScaled: amountScaled,
+    transactionType: TRANSACTION_TYPES.AWARD,
+    source: 'activity:' + rule.activityType,
+    referenceId: eventId,
+    idempotencyKey: idempotencyKey,
+    nowMs: nowMs
+  });
+
+  if (txRes.ok && !txRes.duplicate) {
+    counter.count += 1;
+    counter.lastAwardMs = nowMs;
+  }
+
+  return {
+    ok: txRes.ok,
+    duplicate: Boolean(txRes.duplicate),
+    currencyId: rule.currencyId,
+    awardedScaled: txRes.ok ? amountScaled : 0,
+    awarded: txRes.ok ? (amountScaled / Math.pow(10, precision)) : 0,
+    throttledReason: null,
+    transaction: txRes.transaction || null
+  };
+}
+
+  // --- Module: src/progression/configRegistry.js ---
+// =============================================================================
+// CENTRALIZED KEY CONFIGURATION REGISTRY (Auto-Surfaced in Developer Portal)
+// Rule: Whenever a new key gameplay configuration is introduced, register it here
+// so it automatically appears in the Developer Portal for live tuning & testing.
+// =============================================================================
+
+const CONFIG_CATEGORIES = {
+  ACCRUAL: 'RP Accrual & Rates',
+  QUEUES: 'Research & Training Queues',
+  REFUNDS: 'Cancellation & Refunds',
+  TRAINING: 'Hero & Subject Training'
+};
+
+const DEV_CONFIG_REGISTRY = [
+  {
+    key: 'passive_rp_general_per_sec',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Base General RP / sec (Online & Offline)',
+    type: 'number',
+    step: 0.00001,
+    min: 0,
+    max: 10,
+    defaultValue: 0.00001,
+    desc: 'Base passive General RP earned per real-world second (before Building & Research modifiers).'
+  },
+  {
+    key: 'activity_rp_dungeon_move',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Adventurer RP per Dungeon Action',
+    type: 'number',
+    step: 0.0001,
+    min: 0,
+    max: 10,
+    defaultValue: 0.001,
+    desc: 'Base Adventurer RP awarded per qualifying dungeon movement/exploration action.'
+  },
+  {
+    key: 'activity_rp_monster_defeat',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Warrior RP per Monster Defeated (Any Class)',
+    type: 'number',
+    step: 0.001,
+    min: 0,
+    max: 50,
+    defaultValue: 0.005,
+    desc: 'Base Warrior RP awarded for defeating a monster with any class.'
+  },
+  {
+    key: 'activity_rp_warrior_action',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Warrior RP per Warrior Class Action',
+    type: 'number',
+    step: 0.0005,
+    min: 0,
+    max: 10,
+    defaultValue: 0.002,
+    desc: 'Base Warrior RP awarded for any qualifying action performed by a Warrior class.'
+  },
+  {
+    key: 'activity_rp_research_quest',
+    category: CONFIG_CATEGORIES.ACCRUAL,
+    label: 'Adventurer RP per Research Quest',
+    type: 'number',
+    step: 0.5,
+    min: 0,
+    max: 500,
+    defaultValue: 5.0,
+    desc: 'Adventurer RP granted upon completing a dedicated research quest.'
+  },
+  {
+    key: 'research_queue_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Personal Research Queue Capacity',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 5,
+    defaultValue: 1,
+    desc: 'Concurrent active Personal Research slots (1 free baseline, 2 subscriber).'
+  },
+  {
+    key: 'training_queue_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Hero Training Active Slot Capacity',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 5,
+    defaultValue: 1,
+    desc: 'Concurrent active Hero Training slots on the combined player Training Queue (baseline 1 across all heroes).'
+  },
+  {
+    key: 'training_pending_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Hero Training Pending Queue Cap',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 20,
+    defaultValue: 5,
+    desc: 'Maximum finite number of pending Hero Training courses queued across all heroes (provisional default 5).'
+  },
+  {
+    key: 'global_research_speed_mult',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Global Research Speed Multiplier',
+    type: 'number',
+    step: 0.1,
+    min: 0.1,
+    max: 100,
+    defaultValue: 1.0,
+    desc: 'Testing multiplier applied to Personal Research completion speed.'
+  },
+  {
+    key: 'global_training_speed_mult',
+    category: CONFIG_CATEGORIES.TRAINING,
+    label: 'Global Training Speed Multiplier',
+    type: 'number',
+    step: 0.1,
+    min: 0.1,
+    max: 100,
+    defaultValue: 1.0,
+    desc: 'Testing multiplier applied to Hero Training completion speed.'
+  },
+  {
+    key: 'cancel_refund_ratio',
+    category: CONFIG_CATEGORIES.REFUNDS,
+    label: 'Active Research Cancel Refund Ratio (0.0 - 1.0)',
+    type: 'number',
+    step: 0.05,
+    min: 0,
+    max: 1,
+    defaultValue: 0.5,
+    desc: 'Fraction of costs refunded when cancelling an active Research item.'
+  },
+  {
+    key: 'training_active_cancel_refund',
+    category: CONFIG_CATEGORIES.REFUNDS,
+    label: 'Active Hero Training Cancel Refund Ratio (0.0 - 1.0)',
+    type: 'number',
+    step: 0.05,
+    min: 0,
+    max: 1,
+    defaultValue: 0,
+    desc: 'Fraction of gold refunded when cancelling an active formal Hero Training course (policy default: 0.0 / no refund).'
+  }
+];
+
+const _configByKey = {};
+for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
+  _configByKey[DEV_CONFIG_REGISTRY[i].key] = DEV_CONFIG_REGISTRY[i];
+}
+
+function getConfigDefinition(key) {
+  return _configByKey[key] || null;
+}
+
+function getConfigValue(progression, key) {
+  const def = _configByKey[key];
+  const overrides = (progression && progression.configOverrides) ? progression.configOverrides : {};
+  if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+    return overrides[key];
+  }
+  return def ? def.defaultValue : null;
+}
+
+function setConfigValue(progression, key, rawValue) {
+  if (!progression) return { ok: false, reason: 'invalid_progression' };
+  const def = _configByKey[key];
+  if (!def) return { ok: false, reason: 'unknown_config_key' };
+
+  let val = Number(rawValue);
+  if (!isFinite(val)) return { ok: false, reason: 'invalid_number' };
+  if (def.type === 'integer') val = Math.round(val);
+  if (typeof def.min === 'number' && val < def.min) val = def.min;
+  if (typeof def.max === 'number' && val > def.max) val = def.max;
+
+  if (!progression.configOverrides) progression.configOverrides = {};
+  progression.configOverrides[key] = val;
+
+  // Apply immediate side-effects for queue capacities
+  if (key === 'research_queue_capacity' && progression.researchQueue) {
+    progression.researchQueue.capacity = val;
+  }
+  if (key === 'training_queue_capacity' && progression.trainingQueue) {
+    progression.trainingQueue.capacity = val;
+  }
+
+  return { ok: true, key: key, value: val };
+}
+
+function resetAllConfigValues(progression) {
+  if (!progression) return { ok: false };
+  progression.configOverrides = {};
+  if (progression.researchQueue) progression.researchQueue.capacity = 1;
+  if (progression.trainingQueue) progression.trainingQueue.capacity = 1;
+  return { ok: true };
+}
+
   // --- Module: src/progression/trainingService.js ---
 // =============================================================================
 // SEPARATE HERO & SUBJECT TRAINING QUEUE SERVICE (Inc 10.4 / Spec §3.4, §7, §14)
@@ -16488,6 +19311,7 @@ function resolveUnlockState(target, effects, options) {
 // dedicated Training Queue completely independent of the Personal Research Queue.
 // Personal Research unlocks training options; each subject trains independently.
 // =============================================================================
+
 
 
 
@@ -16506,8 +19330,44 @@ function makeTrainingKey(subjectType, subjectId, trainingDefinitionId) {
 }
 
 function getTrainingDefinition(trainingDefinitionId, customCatalog) {
-  const cat = customCatalog || PROTOTYPE_TRAINING_DEFINITIONS;
+  const cat = customCatalog || getAllTrainingDefinitions();
   return cat[trainingDefinitionId] || null;
+}
+
+function buildSubjectTrainingLookup(progression, subjectType, subjectId) {
+  const map = {};
+  const prefix = String(subjectType) + ':' + String(subjectId) + ':';
+  const instMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
+  const keys = Object.keys(instMap);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(prefix) === 0) {
+      const tid = keys[i].slice(prefix.length);
+      map[tid] = instMap[keys[i]];
+    }
+  }
+  return map;
+}
+
+function peekTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
+  const key = makeTrainingKey(subjectType, subjectId, trainingDefinitionId);
+  if (progression && progression.trainingInstances && progression.trainingInstances[key]) {
+    return progression.trainingInstances[key];
+  }
+  return {
+    trainingInstanceId: 'trn_' + key,
+    trainingDefinitionId: String(trainingDefinitionId),
+    subjectId: String(subjectId),
+    subjectType: String(subjectType),
+    currentLevel: 0,
+    targetLevel: 0,
+    status: 'not_started',
+    startedAt: null,
+    completedAt: null,
+    totalTimeSpentMs: 0,
+    completionCount: 0,
+    definitionVersion: '1.0.0',
+    lastUpdated: 0
+  };
 }
 
 function getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
@@ -16557,7 +19417,7 @@ function evaluateTrainingEligibility(progression, params) {
     return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Training requires subject type ' + def.subjectType }] };
   }
 
-  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
+  const inst = peekTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
   const targetLevel = typeof params.targetLevel === 'number' ? params.targetLevel : ((inst.currentLevel || 0) + 1);
   const lvlDef = Array.isArray(def.levels)
     ? def.levels.find(function(l) { return l.level === targetLevel; })
@@ -16569,7 +19429,8 @@ function evaluateTrainingEligibility(progression, params) {
   const unmet = [];
 
   // 1. Verify capability unlock via BenefitService (if unlocked via research)
-  if (params.requireUnlock !== false) {
+  const needsResearchUnlock = params.requireUnlock !== false && def.requireUnlock !== false;
+  if (needsResearchUnlock) {
     const activeEffects = collectActiveEffects(progression, {
       playerId: ownerId,
       researchCatalog: params.researchCatalog,
@@ -16597,6 +19458,8 @@ function evaluateTrainingEligibility(progression, params) {
     ownerType: ownerType,
     ledger: progression.currencyLedger,
     researchProgress: buildOwnerProgressLookup(progression, ownerType, ownerId),
+    trainingProgress: buildSubjectTrainingLookup(progression, subjectType, subjectId),
+    subjectAvailable: params.subjectAvailable !== false,
     alignment: progression.alignment,
     discoveries: progression.discoveries
   });
@@ -16651,10 +19514,12 @@ function startOrEnqueueTraining(progression, params) {
   if (!subjectId) return { ok: false, reason: EVALUATION_STATUS.SUBJECT_UNAVAILABLE };
 
   // Prevent duplicate active or pending training of the same definition for the same subject
+  const ignorePendingId = params.ignorePendingEntryId || null;
   const isDupActive = queue.activeItems.some(function(a) {
     return a.subjectType === subjectType && a.subjectId === subjectId && a.trainingDefinitionId === trainingDefinitionId;
   });
   const isDupPending = queue.pendingItems.some(function(p) {
+    if (ignorePendingId && p.queueEntryId === ignorePendingId) return false;
     return p.subjectType === subjectType && p.subjectId === subjectId && p.trainingDefinitionId === trainingDefinitionId;
   });
   if (isDupActive || isDupPending) {
@@ -16669,24 +19534,42 @@ function startOrEnqueueTraining(progression, params) {
   const def = elig.definition;
   const lvlDef = elig.levelDefinition;
   const targetLevel = elig.targetLevel;
-  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1);
+  const isSubjectActive = queue.activeItems.some(function(a) {
+    return a.subjectType === subjectType && a.subjectId === subjectId;
+  });
+  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1) || isSubjectActive;
 
   if (isQueueFull && !allowPending) {
-    return { ok: false, reason: EVALUATION_STATUS.QUEUE_FULL };
+    return { ok: false, reason: isSubjectActive ? 'subject_already_training' : EVALUATION_STATUS.QUEUE_FULL };
   }
 
-  // Pending entries do not deduct costs until promoted to active
+  // Pending entries do not deduct costs until promoted to active; enforce finite configurable cap
   if (isQueueFull) {
+    const pendingCap = typeof params.pendingCapacity === 'number'
+      ? Math.max(1, Math.floor(params.pendingCapacity))
+      : Math.max(1, Math.floor(Number(getConfigValue(progression, 'training_pending_capacity') || 5)));
+    if (queue.pendingItems.length >= pendingCap) {
+      return {
+        ok: false,
+        reason: EVALUATION_STATUS.QUEUE_FULL,
+        pendingCapacity: pendingCap,
+        unmetConditions: [{ reason: 'Training pending queue is full (' + queue.pendingItems.length + '/' + pendingCap + ')' }]
+      };
+    }
     const pendingEntry = {
-      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
+      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs + '_' + queue.pendingItems.length,
       trainingDefinitionId: trainingDefinitionId,
+      courseName: def.name || trainingDefinitionId,
+      guildId: def.guildId || null,
       ownerId: ownerId,
       ownerType: String(ownerType),
       subjectType: subjectType,
       subjectId: subjectId,
       targetLevel: targetLevel,
       enqueuedAt: nowMs,
-      status: 'pending'
+      status: 'pending',
+      blockedReason: null,
+      blockedCode: null
     };
     queue.pendingItems.push(pendingEntry);
     return { ok: true, queuedAs: 'pending', entry: pendingEntry };
@@ -16697,6 +19580,7 @@ function startOrEnqueueTraining(progression, params) {
     ownerId: ownerId,
     ownerType: ownerType,
     stockpile: params.stockpile || null,
+    goldTreasury: params.goldTreasury || null,
     nowMs: nowMs,
     source: 'training_start:' + trainingDefinitionId + ':' + subjectId,
     referenceId: subjectId + ':' + trainingDefinitionId + ':L' + targetLevel,
@@ -16715,6 +19599,8 @@ function startOrEnqueueTraining(progression, params) {
   const activeEntry = {
     queueEntryId: 'tact_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
     trainingDefinitionId: trainingDefinitionId,
+    courseName: def.name || trainingDefinitionId,
+    guildId: def.guildId || null,
     ownerId: ownerId,
     ownerType: String(ownerType),
     subjectType: subjectType,
@@ -16729,7 +19615,11 @@ function startOrEnqueueTraining(progression, params) {
       definitionVersion: def.version || '1.0.0',
       durationSec: lvlDef.durationSec,
       costs: JSON.parse(JSON.stringify(lvlDef.costs || [])),
-      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || []))
+      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || [])),
+      abilityGrant: def.abilityGrant || null,
+      subjectGrant: def.subjectGrant ? JSON.parse(JSON.stringify(def.subjectGrant)) : null,
+      qualification: def.qualification ? JSON.parse(JSON.stringify(def.qualification)) : null,
+      guildId: def.guildId || null
     }
   };
 
@@ -16779,8 +19669,10 @@ function cancelTrainingItem(progression, subjectId, trainingDefinitionId, option
   const queue = opts.queue || progression.trainingQueue;
   const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
   const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
+  const queueEntryId = opts.queueEntryId || null;
 
   const pIdx = queue.pendingItems.findIndex(function(p) {
+    if (queueEntryId && p.queueEntryId === queueEntryId) return true;
     return p.subjectType === subjectType && p.subjectId === String(subjectId) && p.trainingDefinitionId === trainingDefinitionId;
   });
   if (pIdx !== -1) {
@@ -16789,6 +19681,7 @@ function cancelTrainingItem(progression, subjectId, trainingDefinitionId, option
   }
 
   const aIdx = queue.activeItems.findIndex(function(a) {
+    if (queueEntryId && a.queueEntryId === queueEntryId) return true;
     return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
   });
   if (aIdx === -1) return { ok: false, reason: 'not_found_in_queue' };
@@ -16800,7 +19693,9 @@ function cancelTrainingItem(progression, subjectId, trainingDefinitionId, option
 
   const policy = opts.refundPolicy || REFUND_POLICIES.FIXED_PERCENT;
   let ratio = 0;
-  if (policy === REFUND_POLICIES.FULL) {
+  if (policy === REFUND_POLICIES.NONE) {
+    ratio = 0;
+  } else if (policy === REFUND_POLICIES.FULL) {
     ratio = 1.0;
   } else if (policy === REFUND_POLICIES.FIXED_PERCENT) {
     ratio = typeof opts.refundRatio === 'number' ? opts.refundRatio : 0.5;
@@ -16815,14 +19710,16 @@ function cancelTrainingItem(progression, subjectId, trainingDefinitionId, option
       if (c.consumed === false) continue;
       const refundAmt = Number(c.amount || 0) * ratio;
       if (refundAmt <= 0) continue;
-      if ((c.kind || 'currency') === 'currency') {
+      if ((c.kind || 'currency') === 'currency' && c.currencyId === 'gold' && opts.goldTreasury === 'stockpile' && opts.stockpile) {
+        opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(refundAmt);
+      } else if ((c.kind || 'currency') === 'currency') {
         recordCurrencyTransaction(progression.currencyLedger, {
           ownerId: c.ownerId || entry.ownerId,
           ownerType: c.ownerType || entry.ownerType,
           currencyId: c.currencyId,
           amount: refundAmt,
           transactionType: TRANSACTION_TYPES.REFUND,
-          source: 'training_cancel:' + trainingDefinitionId,
+          source: 'training_cancel:' + entry.trainingDefinitionId,
           referenceId: entry.queueEntryId,
           idempotencyKey: 'tcancel:' + entry.queueEntryId + ':c' + i,
           nowMs: nowMs
@@ -16833,7 +19730,7 @@ function cancelTrainingItem(progression, subjectId, trainingDefinitionId, option
     }
   }
 
-  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, trainingDefinitionId);
+  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, entry.trainingDefinitionId);
   inst.status = inst.currentLevel > 0 ? 'completed' : 'not_started';
   inst.targetLevel = inst.currentLevel;
   inst.lastUpdated = nowMs;
@@ -16846,6 +19743,7 @@ function advanceTrainingProgress(progression, nowMs, options) {
   const queue = opts.queue || progression.trainingQueue;
   const completedItems = [];
   const promotedItems = [];
+  const blockedItems = [];
 
   for (let i = queue.activeItems.length - 1; i >= 0; i--) {
     const entry = queue.activeItems[i];
@@ -16867,7 +19765,10 @@ function advanceTrainingProgress(progression, nowMs, options) {
       inst.lastUpdated = nowMs;
 
       completedItems.push({
+        queueEntryId: entry.queueEntryId,
         trainingDefinitionId: entry.trainingDefinitionId,
+        courseName: entry.courseName || entry.trainingDefinitionId,
+        guildId: entry.guildId || (entry.snapshot ? entry.snapshot.guildId : null),
         completedLevel: entry.targetLevel,
         subjectType: entry.subjectType,
         subjectId: entry.subjectId,
@@ -16878,8 +19779,35 @@ function advanceTrainingProgress(progression, nowMs, options) {
     }
   }
 
+  if (opts.skipAutoPromote === true) {
+    return {
+      completedItems: completedItems,
+      promotedItems: promotedItems,
+      blockedItems: blockedItems
+    };
+  }
+
+  const promRes = promotePendingTrainingQueue(progression, nowMs, opts);
+  return {
+    completedItems: completedItems,
+    promotedItems: promRes.promotedItems,
+    blockedItems: promRes.blockedItems
+  };
+}
+
+function promotePendingTrainingQueue(progression, nowMs, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const promotedItems = [];
+  const blockedItems = [];
+
+  // Auto-promote eligible pending items (peek head — NEVER shift-and-drop!)
   while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
-    const nextPending = queue.pendingItems.shift();
+    const nextPending = queue.pendingItems[0];
+    const resolved = typeof opts.resolveTrainingContext === 'function'
+      ? (opts.resolveTrainingContext(nextPending) || {})
+      : {};
+
     const startRes = startOrEnqueueTraining(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
@@ -16889,22 +19817,47 @@ function advanceTrainingProgress(progression, nowMs, options) {
       nowMs: nowMs,
       queue: queue,
       allowPending: false,
-      stockpile: opts.stockpile || null,
-      eligibilityCtx: opts.eligibilityCtx || {},
-      speedBonus: opts.speedBonus || 0,
+      ignorePendingEntryId: nextPending.queueEntryId,
+      subjectAvailable: resolved.subjectAvailable !== undefined ? resolved.subjectAvailable : opts.subjectAvailable,
+      stockpile: resolved.stockpile !== undefined ? resolved.stockpile : (opts.stockpile || null),
+      goldTreasury: resolved.goldTreasury !== undefined ? resolved.goldTreasury : (opts.goldTreasury || null),
+      eligibilityCtx: resolved.eligibilityCtx || opts.eligibilityCtx || {},
+      speedBonus: typeof resolved.speedBonus === 'number' ? resolved.speedBonus : (opts.speedBonus || 0),
       researchCatalog: opts.researchCatalog,
       orgCatalog: opts.orgCatalog,
       trainingCatalog: opts.trainingCatalog,
       requireUnlock: opts.requireUnlock
     });
     if (startRes.ok) {
+      queue.pendingItems.shift();
       promotedItems.push(startRes.entry);
+    } else {
+      let reasonMsg = String(startRes.reason || 'blocked');
+      if (startRes.reason === EVALUATION_STATUS.UNAFFORDABLE && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0) {
+        reasonMsg = 'Insufficient funds (' + startRes.shortfalls.map(function(s) {
+          return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0);
+        }).join(', ') + ')';
+      } else if (startRes.reason === EVALUATION_STATUS.SUBJECT_UNAVAILABLE) {
+        reasonMsg = (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions[0] && startRes.unmetConditions[0].reason)
+          ? startRes.unmetConditions[0].reason
+          : 'Hero is unavailable or away from city';
+      } else if (startRes.reason === 'subject_already_training') {
+        reasonMsg = 'Hero is already in an active course';
+      } else if (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions.length > 0) {
+        reasonMsg = startRes.unmetConditions[0].reason || reasonMsg;
+      }
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = startRes.reason || 'blocked';
+      nextPending.blockedReason = reasonMsg;
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
     }
   }
 
   return {
-    completedItems: completedItems,
-    promotedItems: promotedItems
+    promotedItems: promotedItems,
+    blockedItems: blockedItems
   };
 }
 
@@ -17044,11 +19997,18 @@ function isTreeCompleted(progression, treeId, ownerId, options) {
   const tree = trees[treeId];
   if (!tree || !Array.isArray(tree.itemIds) || tree.itemIds.length === 0) return false;
 
+  const catalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.catalog || {});
+  const activeItemIds = tree.itemIds.filter(function(id) {
+    const def = catalog[id];
+    return !def || def.deprecated !== true;
+  });
+  if (activeItemIds.length === 0) return false;
+
   const ownerType = opts.ownerType || tree.ownershipType || OWNER_TYPES.PLAYER;
   const lookup = buildOwnerProgressLookup(progression, ownerType, ownerId || 'player_1');
 
-  for (let i = 0; i < tree.itemIds.length; i++) {
-    const inst = lookup[tree.itemIds[i]];
+  for (let i = 0; i < activeItemIds.length; i++) {
+    const inst = lookup[activeItemIds[i]];
     if (!inst || (inst.currentLevel || 0) < 1) return false;
   }
   return true;
@@ -17094,8 +20054,12 @@ function evaluateTreeMilestones(progression, ownerId, options) {
     const milestones = Array.isArray(tree.milestones) ? tree.milestones : [];
     if (milestones.length === 0) continue;
 
+    const catalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.catalog || {});
     let completedItemsInTree = 0;
-    const itemIds = Array.isArray(tree.itemIds) ? tree.itemIds : [];
+    const itemIds = (Array.isArray(tree.itemIds) ? tree.itemIds : []).filter(function(id) {
+      const def = catalog[id];
+      return !def || def.deprecated !== true;
+    });
     for (let j = 0; j < itemIds.length; j++) {
       const inst = lookup[itemIds[j]];
       if (inst && (inst.currentLevel || 0) >= 1) completedItemsInTree++;
@@ -17104,7 +20068,8 @@ function evaluateTreeMilestones(progression, ownerId, options) {
     for (let m = 0; m < milestones.length; m++) {
       const ms = milestones[m];
       if (progression.completedMilestones[ms.milestoneId]) continue;
-      if (completedItemsInTree < (ms.requiredCompletions || 1)) continue;
+      const reqCount = Math.min(ms.requiredCompletions || 1, Math.max(1, itemIds.length));
+      if (completedItemsInTree < reqCount) continue;
 
       const rewardSummary = {
         gold: ms.rewardGold || 0,
@@ -17112,17 +20077,21 @@ function evaluateTreeMilestones(progression, ownerId, options) {
       };
 
       if (ms.rewardGold && ms.rewardGold > 0) {
-        recordCurrencyTransaction(progression.currencyLedger, {
-          ownerId: pid,
-          ownerType: OWNER_TYPES.PLAYER,
-          currencyId: 'gold',
-          amount: ms.rewardGold,
-          transactionType: TRANSACTION_TYPES.AWARD,
-          source: 'milestone:' + ms.milestoneId,
-          referenceId: tree.treeId,
-          idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
-          nowMs: nowMs
-        });
+        if (opts.goldTreasury === 'stockpile' && opts.stockpile) {
+          opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(ms.rewardGold);
+        } else {
+          recordCurrencyTransaction(progression.currencyLedger, {
+            ownerId: pid,
+            ownerType: OWNER_TYPES.PLAYER,
+            currencyId: 'gold',
+            amount: ms.rewardGold,
+            transactionType: TRANSACTION_TYPES.AWARD,
+            source: 'milestone:' + ms.milestoneId,
+            referenceId: tree.treeId,
+            idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
+            nowMs: nowMs
+          });
+        }
       }
 
       if (ms.rewardTitle) {
@@ -17299,184 +20268,6 @@ function computeProgressionAnalytics(progression, ownerId, options) {
     domainBreakdown: domainBreakdown,
     tutorial: evaluateTutorialProgress(progression, pid)
   };
-}
-
-  // --- Module: src/progression/configRegistry.js ---
-// =============================================================================
-// CENTRALIZED KEY CONFIGURATION REGISTRY (Auto-Surfaced in Developer Portal)
-// Rule: Whenever a new key gameplay configuration is introduced, register it here
-// so it automatically appears in the Developer Portal for live tuning & testing.
-// =============================================================================
-
-const CONFIG_CATEGORIES = {
-  ACCRUAL: 'RP Accrual & Rates',
-  QUEUES: 'Research & Training Queues',
-  REFUNDS: 'Cancellation & Refunds',
-  TRAINING: 'Hero & Subject Training'
-};
-
-const DEV_CONFIG_REGISTRY = [
-  {
-    key: 'passive_rp_general_per_sec',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Base General RP / sec (Online & Offline)',
-    type: 'number',
-    step: 0.00001,
-    min: 0,
-    max: 10,
-    defaultValue: 0.00001,
-    desc: 'Base passive General RP earned per real-world second (before Building & Research modifiers).'
-  },
-  {
-    key: 'activity_rp_dungeon_move',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Adventurer RP per Dungeon Action',
-    type: 'number',
-    step: 0.0001,
-    min: 0,
-    max: 10,
-    defaultValue: 0.001,
-    desc: 'Base Adventurer RP awarded per qualifying dungeon movement/exploration action.'
-  },
-  {
-    key: 'activity_rp_monster_defeat',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Warrior RP per Monster Defeated (Any Class)',
-    type: 'number',
-    step: 0.001,
-    min: 0,
-    max: 50,
-    defaultValue: 0.005,
-    desc: 'Base Warrior RP awarded for defeating a monster with any class.'
-  },
-  {
-    key: 'activity_rp_warrior_action',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Warrior RP per Warrior Class Action',
-    type: 'number',
-    step: 0.0005,
-    min: 0,
-    max: 10,
-    defaultValue: 0.002,
-    desc: 'Base Warrior RP awarded for any qualifying action performed by a Warrior class.'
-  },
-  {
-    key: 'activity_rp_research_quest',
-    category: CONFIG_CATEGORIES.ACCRUAL,
-    label: 'Adventurer RP per Research Quest',
-    type: 'number',
-    step: 0.5,
-    min: 0,
-    max: 500,
-    defaultValue: 5.0,
-    desc: 'Adventurer RP granted upon completing a dedicated research quest.'
-  },
-  {
-    key: 'research_queue_capacity',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Personal Research Queue Capacity',
-    type: 'integer',
-    step: 1,
-    min: 1,
-    max: 5,
-    defaultValue: 1,
-    desc: 'Concurrent active Personal Research slots (1 free baseline, 2 subscriber).'
-  },
-  {
-    key: 'training_queue_capacity',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Hero Training Queue Capacity',
-    type: 'integer',
-    step: 1,
-    min: 1,
-    max: 5,
-    defaultValue: 1,
-    desc: 'Concurrent active Hero Training slots on the separate Training Queue.'
-  },
-  {
-    key: 'global_research_speed_mult',
-    category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Global Research Speed Multiplier',
-    type: 'number',
-    step: 0.1,
-    min: 0.1,
-    max: 100,
-    defaultValue: 1.0,
-    desc: 'Testing multiplier applied to Personal Research completion speed.'
-  },
-  {
-    key: 'global_training_speed_mult',
-    category: CONFIG_CATEGORIES.TRAINING,
-    label: 'Global Training Speed Multiplier',
-    type: 'number',
-    step: 0.1,
-    min: 0.1,
-    max: 100,
-    defaultValue: 1.0,
-    desc: 'Testing multiplier applied to Hero Training completion speed.'
-  },
-  {
-    key: 'cancel_refund_ratio',
-    category: CONFIG_CATEGORIES.REFUNDS,
-    label: 'Active Cancel Refund Ratio (0.0 - 1.0)',
-    type: 'number',
-    step: 0.05,
-    min: 0,
-    max: 1,
-    defaultValue: 0.5,
-    desc: 'Fraction of costs refunded when cancelling an active Research or Training item.'
-  }
-];
-
-const _configByKey = {};
-for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
-  _configByKey[DEV_CONFIG_REGISTRY[i].key] = DEV_CONFIG_REGISTRY[i];
-}
-
-function getConfigDefinition(key) {
-  return _configByKey[key] || null;
-}
-
-function getConfigValue(progression, key) {
-  const def = _configByKey[key];
-  const overrides = (progression && progression.configOverrides) ? progression.configOverrides : {};
-  if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-    return overrides[key];
-  }
-  return def ? def.defaultValue : null;
-}
-
-function setConfigValue(progression, key, rawValue) {
-  if (!progression) return { ok: false, reason: 'invalid_progression' };
-  const def = _configByKey[key];
-  if (!def) return { ok: false, reason: 'unknown_config_key' };
-
-  let val = Number(rawValue);
-  if (!isFinite(val)) return { ok: false, reason: 'invalid_number' };
-  if (def.type === 'integer') val = Math.round(val);
-  if (typeof def.min === 'number' && val < def.min) val = def.min;
-  if (typeof def.max === 'number' && val > def.max) val = def.max;
-
-  if (!progression.configOverrides) progression.configOverrides = {};
-  progression.configOverrides[key] = val;
-
-  // Apply immediate side-effects for queue capacities
-  if (key === 'research_queue_capacity' && progression.researchQueue) {
-    progression.researchQueue.capacity = val;
-  }
-  if (key === 'training_queue_capacity' && progression.trainingQueue) {
-    progression.trainingQueue.capacity = val;
-  }
-
-  return { ok: true, key: key, value: val };
-}
-
-function resetAllConfigValues(progression) {
-  if (!progression) return { ok: false };
-  progression.configOverrides = {};
-  if (progression.researchQueue) progression.researchQueue.capacity = 1;
-  if (progression.trainingQueue) progression.trainingQueue.capacity = 1;
-  return { ok: true };
 }
 
   // --- Module: src/wargame/engine/queues.js ---
@@ -17823,18 +20614,23 @@ function resolveMarchStepJob(job, state, scheduler, eventStream) {
   revealOverworldVision(ow, unit.x, unit.y, unit.visionRadius || 4, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
   checkAndDiscoverDungeonsInVision(ow, job.dueSimTimeMs, eventStream);
 
-  // Check for Wandering Hostile interception for Hero Parties
+  // Check for Wandering Hostile interception for Hero Parties (respects Overworld Camouflage!)
   if (unit.unitType === 'hero_party' && Array.isArray(ow.hostiles)) {
     const encountered = ow.hostiles.find(function(h) {
       return h.alive && h.x === unit.x && h.y === unit.y;
     });
     if (encountered) {
-      const skirmishRes = resolveOverworldSkirmish(unit, encountered, state, scheduler, job.dueSimTimeMs, eventStream);
-      if (!skirmishRes.victory) {
-        state._dirty = true;
-        saveWargameState(state, scheduler);
-        evaluateTaskDAG(state, eventStream);
-        return;
+      const isCamouflaged = typeof unit.camouflagedUntilSimTimeMs === 'number' && unit.camouflagedUntilSimTimeMs > (job.dueSimTimeMs || 0);
+      if (isCamouflaged) {
+        state._lastStrategicFeedback = unit.shortName + ' slipped past ' + encountered.name + ' under Camouflage!';
+      } else {
+        const skirmishRes = resolveOverworldSkirmish(unit, encountered, state, scheduler, job.dueSimTimeMs, eventStream);
+        if (!skirmishRes.victory) {
+          state._dirty = true;
+          saveWargameState(state, scheduler);
+          evaluateTaskDAG(state, eventStream);
+          return;
+        }
       }
     }
   }
@@ -19638,6 +22434,9 @@ function consumeBridgeHandoff(expectedDirection) {
 
 
 
+
+
+
 function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) {
   if (!commandEnvelope || !commandEnvelope.type) {
     return { ok: false, reason: 'Malformed command envelope' };
@@ -19704,6 +22503,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     const unit = (ow.units || []).find(function(u) { return u.id === unitId && u.alive; });
     if (!unit) return reject('No active unit selected for march');
     if (unit.status === 'in_dungeon') return reject('Unit is currently delving inside a dungeon');
+    const marchLockedHero = _cbGetUnitLockedHero(world, unit);
+    if (marchLockedHero) {
+      return reject(marchLockedHero.name + ' is committed to active formal training and cannot march');
+    }
 
     const targetX = Number(payload.targetX);
     const targetY = Number(payload.targetY);
@@ -21319,6 +24122,27 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     if (heroIdx === -1) return reject('Hero not found in roster');
     const hero = world.heroes[heroIdx];
     const city = getPrimaryCity(state);
+    const activeLock = _cbGetHeroActivityLock(world, hero);
+    if (activeLock && payload.confirmCancelTraining !== true) {
+      return reject(hero.name + ' is currently committed to active training (' + (activeLock.courseName || activeLock.courseId) + '). Confirm training cancellation (0% refund) before dismissing.');
+    }
+    const progDismiss = ensureProgressionState(world);
+    if (activeLock && progDismiss && progDismiss.trainingQueue) {
+      cancelTrainingItem(progDismiss, hero.id, activeLock.courseId, {
+        queueEntryId: activeLock.queueEntryId || null,
+        nowMs: simTimeMs,
+        refundPolicy: REFUND_POLICIES.NONE,
+        refundRatio: 0,
+        stockpile: city ? city.stockpile : null,
+        goldTreasury: 'stockpile'
+      });
+      if (hero.development) hero.development.activityLock = null;
+    }
+    if (progDismiss && progDismiss.trainingQueue && Array.isArray(progDismiss.trainingQueue.pendingItems)) {
+      progDismiss.trainingQueue.pendingItems = progDismiss.trainingQueue.pendingItems.filter(function(p) {
+        return !(p && p.subjectType === 'hero' && p.subjectId === hero.id);
+      });
+    }
 
     // Safely deposit all hero equipment & bag gear into City Vault Storage!
     if (city) {
@@ -21421,6 +24245,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     if (!party) return reject('Party not found');
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    const assignLock = _cbGetHeroActivityLock(world, hero);
+    if (assignLock) {
+      return reject(hero.name + ' is committed to active formal training and cannot join a field party');
+    }
     if (!Array.isArray(party.memberIds)) party.memberIds = [];
     if (party.memberIds.indexOf(hero.id) !== -1) return reject('Hero is already in this party');
     if (party.memberIds.length >= maxSize) {
@@ -21944,17 +24772,8 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       }
       const levelMult = 1 + (Math.max(0, mktLvl - 1) * 0.05);
       const goldEarned = Math.round(rate.sellGold * levelMult);
+      // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
       city.stockpile.gold = (city.stockpile.gold || 0) + goldEarned;
-      recordCurrencyTransaction(prog.currencyLedger, {
-        ownerId: pid,
-        ownerType: OWNER_TYPES.PLAYER,
-        currencyId: 'gold',
-        amount: goldEarned,
-        transactionType: TRANSACTION_TYPES.AWARD,
-        source: 'market_sell:' + resId,
-        referenceId: city.id,
-        nowMs: simTimeMs
-      });
       if (eventStream) {
         eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
           cityId: city.id,
@@ -22015,17 +24834,8 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     const appraisalMult = resolveNumericStat(1 + (Math.max(0, mktLvl - 1) * 0.05), 'relic_gold_mult', activeEffs.modifiers).finalValue;
     const payoutGold = Math.max(1, Math.round((baseVal + temperBonus + gemBonus) * appraisalMult));
 
+    // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
     city.stockpile.gold = (city.stockpile.gold || 0) + payoutGold;
-    recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: 'gold',
-      amount: payoutGold,
-      transactionType: TRANSACTION_TYPES.AWARD,
-      source: 'market_liquidate:' + item.uid,
-      referenceId: item.name,
-      nowMs: simTimeMs
-    });
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
@@ -22097,6 +24907,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     if (marchLeaderHero ? !isHeroDungeonEligible(marchLeaderHero) : !isClassDungeonEligible(unit.heroClassId)) {
       return reject('Selected unit leader is not eligible to enter a Dungeon');
     }
+    const dngMarchLockHero = _cbGetUnitLockedHero(world, unit);
+    if (dngMarchLockHero) {
+      return reject(dngMarchLockHero.name + ' is committed to active formal training and cannot march on a dungeon');
+    }
     if (unit.status === 'in_dungeon') {
       return reject('Party is already delving inside a dungeon');
     }
@@ -22147,6 +24961,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       }
     } else if (!isClassDungeonEligible(unit.heroClassId)) {
       return reject('Party leader class (' + (unit.heroClassId || 'unknown') + ') is not eligible to enter a Dungeon');
+    }
+    const enterDngLockedHero = _cbGetUnitLockedHero(world, unit);
+    if (enterDngLockedHero) {
+      return reject(enterDngLockedHero.name + ' is committed to active formal training and cannot enter a Dungeon');
     }
 
     const poi = (ow.pois || []).find(function(p) {
@@ -22292,6 +25110,14 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
       if (payload.heroKnowledge && typeof payload.heroKnowledge === 'object') {
         hero.knowledge = normalizeHeroKnowledge(payload.heroKnowledge);
       }
+      if (payload.heroDevelopment && typeof payload.heroDevelopment === 'object') {
+        const preservedLock = (hero.development && hero.development.activityLock) ? hero.development.activityLock : null;
+        hero.development = JSON.parse(JSON.stringify(payload.heroDevelopment));
+        if (preservedLock && !hero.development.activityLock) {
+          hero.development.activityLock = preservedLock;
+        }
+        normalizeHeroDevelopment(hero);
+      }
       if (typeof payload.heroStatPoints === 'number' && payload.heroStatPoints >= 0) {
         hero.statPoints = payload.heroStatPoints;
       }
@@ -22354,7 +25180,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
         hero.abilityCooldownUntilSimMs = Object.assign({}, hero.abilityCooldownUntilSimMs || {}, payload.heroAbilityCooldownUntilSimMs);
       }
       normalizeActorAbilityState(hero);
-      refreshHeroDerivedStats(hero);
+      refreshHeroDerivedStats(hero, world.progression);
     }
 
     const poiId = payload.dungeonPoiId || unit.activeDungeonPoiId;
@@ -22568,12 +25394,628 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     return accept({ activeView: state.activeView });
   }
 
+  // ---------------------------------------------------------------------------
+  // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.START_RESEARCH) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before conducting Personal Research');
+    const prog = ensureProgressionState(world);
+    const pid = getCanonicalPlayerId(state);
+    const researchItemId = String(payload.researchItemId || '');
+    const itemDef = PROTOTYPE_RESEARCH_ITEMS[researchItemId] || null;
+    if (!itemDef) return reject('Unknown research project: ' + researchItemId);
+    if (itemDef.deprecated === true && payload.allowDeprecated !== true) {
+      return reject(itemDef.name + ' is retired from active research');
+    }
+    const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+    const acadEffects = getCityAcademyBenefitEffects(city);
+    const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+    const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+    const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+    const speedBonus = ((1 + speedAdditive) * globalResMult) - 1;
+    const res = startOrEnqueueResearch(prog, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      researchItemId: researchItemId,
+      nowMs: simTimeMs,
+      stockpile: city.stockpile,
+      goldTreasury: 'stockpile',
+      speedBonus: speedBonus,
+      eligibilityCtx: {
+        city: city,
+        buildings: city.buildings || {},
+        heroLevel: maxHeroLvl,
+        playerLevel: maxHeroLvl
+      }
+    });
+    if (!res.ok) {
+      const msg = (Array.isArray(res.unmetConditions) && res.unmetConditions[0] && res.unmetConditions[0].reason)
+        ? res.unmetConditions[0].reason
+        : (res.reason === 'unaffordable' && Array.isArray(res.shortfalls) && res.shortfalls.length > 0
+          ? ('Insufficient funds: ' + res.shortfalls.map(function(s) { return (s.resourceId || s.currencyId) + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          : ('Cannot start research: ' + res.reason));
+      return reject(msg);
+    }
+    return accept({ queuedAs: res.queuedAs, entry: res.entry });
+  }
+
+  if (cmdType === COMMAND_TYPES.PAUSE_RESEARCH) {
+    const prog = ensureProgressionState(world);
+    const res = pauseResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    if (!res.ok) return reject('Cannot pause research: ' + res.reason);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.RESUME_RESEARCH) {
+    const prog = ensureProgressionState(world);
+    const res = resumeResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    if (!res.ok) return reject('Cannot resume research: ' + res.reason);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.CANCEL_RESEARCH) {
+    const city = getPrimaryCity(state);
+    const prog = ensureProgressionState(world);
+    const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
+    const res = cancelResearchItem(prog, String(payload.researchItemId || ''), {
+      nowMs: simTimeMs,
+      refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
+      refundRatio: typeof refundRatio === 'number' ? refundRatio : 0.5,
+      stockpile: city ? city.stockpile : null,
+      goldTreasury: 'stockpile'
+    });
+    if (!res.ok) return reject('Cannot cancel research: ' + res.reason);
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.REORDER_RESEARCH_QUEUE) {
+    const prog = ensureProgressionState(world);
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.researchQueue);
+    if (!res.ok) return reject('Cannot reorder research queue: ' + res.reason);
+    if (prog.researchQueue && prog.researchQueue.pendingItems[0]) {
+      prog.researchQueue.pendingItems[0].status = 'pending';
+      prog.researchQueue.pendingItems[0].blockedReason = null;
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.START_HERO_TRAINING) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before enrolling a Hero in formal training');
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+
+    const courseId = String(payload.trainingDefinitionId || payload.courseId || '');
+    const catalog = getAllTrainingDefinitions();
+    const courseDef = catalog[courseId] || null;
+    if (!courseDef) return reject('Unknown training course: ' + courseId);
+    if (courseDef.deprecated === true && payload.allowDeprecated !== true) {
+      return reject(courseDef.name + ' is retired from active training');
+    }
+
+    const presentAtCity = isHeroPresentAtCity(world, city, hero);
+    if (!presentAtCity) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to enroll in formal training');
+    }
+
+    const prog = ensureProgressionState(world);
+    const pid = getCanonicalPlayerId(state);
+    const acadEffects = getCityAcademyBenefitEffects(city);
+    const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+    const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+    const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
+    const speedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+
+    // Prevent enrolling a course whose qualification is already pending or already qualified
+    const existingQual = hero.development && hero.development.qualifications && hero.development.qualifications[courseId];
+    if (existingQual && existingQual.courseCompleted && !existingQual.qualified) {
+      return reject(hero.name + ' already completed instruction for ' + courseDef.name + ' — complete the Guild Practice Hall trial to qualify');
+    }
+    if (courseDef.abilityGrant && hero.abilityGrants && Array.isArray(hero.abilityGrants.learned) && hero.abilityGrants.learned.indexOf(courseDef.abilityGrant) !== -1) {
+      return reject(hero.name + ' has already learned ' + courseDef.name);
+    }
+
+    const eligCtx = _cbBuildTrainingEligContext(state, hero, city);
+    const startRes = startOrEnqueueTraining(prog, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      subjectType: SUBJECT_TYPES.HERO,
+      subjectId: hero.id,
+      trainingDefinitionId: courseId,
+      nowMs: simTimeMs,
+      subjectAvailable: presentAtCity,
+      stockpile: city.stockpile,
+      goldTreasury: 'stockpile',
+      speedBonus: speedBonus,
+      eligibilityCtx: eligCtx,
+      trainingCatalog: catalog,
+      allowPending: payload.allowPending !== false
+    });
+
+    if (!startRes.ok) {
+      const msg = (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions[0] && startRes.unmetConditions[0].reason)
+        ? startRes.unmetConditions[0].reason
+        : (startRes.reason === 'unaffordable' && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0
+          ? ('Insufficient funds: ' + startRes.shortfalls.map(function(s) { return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          : (startRes.reason === 'already_in_training_queue'
+            ? (hero.name + ' already has ' + courseDef.name + ' in the Training Queue')
+            : ('Cannot enroll ' + courseDef.name + ': ' + startRes.reason)));
+      return reject(msg);
+    }
+
+    if (startRes.queuedAs === 'active') {
+      hero.development.activityLock = {
+        type: 'formal_training',
+        queueEntryId: startRes.entry.queueEntryId,
+        courseId: courseId,
+        courseName: courseDef.name,
+        guildId: courseDef.guildId || null,
+        cityId: city.id,
+        startedAtSimMs: simTimeMs
+      };
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+          heroId: hero.id,
+          heroName: hero.name,
+          courseId: courseId,
+          courseName: courseDef.name,
+          guildId: courseDef.guildId || null,
+          queuedAs: 'active',
+          durationMs: startRes.entry.effectiveDurationMs
+        }, simTimeMs);
+      }
+    } else if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: courseId,
+        courseName: courseDef.name,
+        guildId: courseDef.guildId || null,
+        queuedAs: 'pending'
+      }, simTimeMs);
+    }
+
+    return accept({ queuedAs: startRes.queuedAs, entry: startRes.entry, goldRemaining: city.stockpile.gold });
+  }
+
+  if (cmdType === COMMAND_TYPES.CANCEL_HERO_TRAINING || cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
+    const city = getPrimaryCity(state);
+    const prog = ensureProgressionState(world);
+    const heroId = payload.heroId ? String(payload.heroId) : null;
+    const courseId = payload.trainingDefinitionId || payload.courseId || null;
+    const queueEntryId = payload.queueEntryId || null;
+
+    if (cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
+      const pIdx = (prog.trainingQueue && Array.isArray(prog.trainingQueue.pendingItems))
+        ? prog.trainingQueue.pendingItems.findIndex(function(p) {
+          if (queueEntryId && p.queueEntryId === queueEntryId) return true;
+          return p.subjectId === heroId && p.trainingDefinitionId === courseId;
+        })
+        : -1;
+      if (pIdx === -1) return reject('Queued training entry not found');
+      const removed = prog.trainingQueue.pendingItems.splice(pIdx, 1)[0];
+      if (prog.trainingQueue.pendingItems[0]) {
+        prog.trainingQueue.pendingItems[0].status = 'pending';
+        prog.trainingQueue.pendingItems[0].blockedReason = null;
+      }
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.TRAINING_CANCELLED, {
+          heroId: removed.subjectId,
+          courseId: removed.trainingDefinitionId,
+          courseName: removed.courseName || removed.trainingDefinitionId,
+          removedFrom: 'pending',
+          refundedRatio: 0
+        }, simTimeMs);
+      }
+      advanceSimClockProgression(state, eventStream);
+      return accept({ removedFrom: 'pending', entry: removed, refundedRatio: 0 });
+    }
+
+    // Active cancellation: NO REFUND policy default (TR-02 §2.1), unfinished instruction lost, slot freed
+    const refundRatioCfg = Number(getConfigValue(prog, 'training_active_cancel_refund') || 0);
+    const cancelRes = cancelTrainingItem(prog, heroId, courseId, {
+      queueEntryId: queueEntryId,
+      nowMs: simTimeMs,
+      refundPolicy: refundRatioCfg > 0 ? REFUND_POLICIES.FIXED_PERCENT : REFUND_POLICIES.NONE,
+      refundRatio: refundRatioCfg,
+      stockpile: city ? city.stockpile : null,
+      goldTreasury: 'stockpile'
+    });
+    if (!cancelRes.ok) return reject('Cannot cancel training: ' + cancelRes.reason);
+
+    const affectedHeroId = (cancelRes.entry && cancelRes.entry.subjectId) || heroId;
+    const affectedHero = (world.heroes || []).find(function(h) { return h && h.id === affectedHeroId; }) || null;
+    if (affectedHero && cancelRes.removedFrom === 'active') {
+      normalizeHeroDevelopment(affectedHero);
+      affectedHero.development.activityLock = null;
+    }
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_CANCELLED, {
+        heroId: affectedHeroId,
+        heroName: affectedHero ? affectedHero.name : affectedHeroId,
+        courseId: cancelRes.entry ? cancelRes.entry.trainingDefinitionId : courseId,
+        courseName: (cancelRes.entry && cancelRes.entry.courseName) || courseId,
+        removedFrom: cancelRes.removedFrom,
+        refundedRatio: cancelRes.refundedRatio || 0
+      }, simTimeMs);
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(cancelRes);
+  }
+
+  if (cmdType === COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE) {
+    const prog = ensureProgressionState(world);
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.trainingQueue);
+    if (!res.ok) return reject('Cannot reorder training queue: ' + res.reason);
+    if (prog.trainingQueue && prog.trainingQueue.pendingItems[0]) {
+      prog.trainingQueue.pendingItems[0].status = 'pending';
+      prog.trainingQueue.pendingItems[0].blockedReason = null;
+      prog.trainingQueue.pendingItems[0].blockedCode = null;
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.ENTER_PRACTICE_HALL) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before entering a Guild Practice Hall');
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+    if (!isHeroPresentAtCity(world, city, hero)) {
+      return reject(hero.name + ' must be at ' + city.name + ' to enter the Guild Practice Hall');
+    }
+    const lock = _cbGetHeroActivityLock(world, hero);
+    if (lock) {
+      return reject(hero.name + ' is currently committed to active instruction (' + (lock.courseName || lock.courseId) + ')');
+    }
+    const courseId = String(payload.courseId || '');
+    const courseDef = getAllTrainingDefinitions()[courseId] || null;
+    if (!courseDef || !courseDef.qualification) {
+      return reject('Selected course does not require a Practice Hall qualification');
+    }
+    if (courseDef.qualification.type === 'assigned_activity') {
+      return reject(courseDef.name + ' qualifies through Overworld field activity rather than the indoor Practice Hall');
+    }
+    const qual = hero.development.qualifications && hero.development.qualifications[courseId];
+    if (!qual || !qual.courseCompleted) {
+      return reject(hero.name + ' must finish formal instruction for ' + courseDef.name + ' before entering the Practice Hall');
+    }
+    if (qual.qualified) {
+      return reject(hero.name + ' has already passed qualification for ' + courseDef.name);
+    }
+    return accept({
+      heroId: hero.id,
+      courseId: courseId,
+      courseName: courseDef.name,
+      abilityGrant: courseDef.abilityGrant || null,
+      guildId: courseDef.guildId || null,
+      qualification: JSON.parse(JSON.stringify(qual))
+    });
+  }
+
+  if (cmdType === COMMAND_TYPES.EXIT_PRACTICE_HALL) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+    const courseId = String(payload.courseId || '');
+    const courseDef = getAllTrainingDefinitions()[courseId] || null;
+    if (!courseDef) return reject('Unknown training course: ' + courseId);
+
+    // Strictly revoke any temporary practice_trial grant on exit (never leaks!)
+    if (courseDef.abilityGrant) {
+      revokeAbilityAccess(hero, courseDef.abilityGrant, 'practice_trial');
+    }
+
+    const qual = hero.development.qualifications && hero.development.qualifications[courseId];
+    if (!qual || !qual.courseCompleted) {
+      return accept({ heroId: hero.id, courseId: courseId, qualified: false, progress: 0, target: 0 });
+    }
+
+    // Merge ONLY authorized qualification progress (never accepts XP/loot/gold/codex from Practice Hall!)
+    const reportedProgress = Math.max(0, Math.floor(Number(payload.progress || 0)));
+    const delta = Math.max(0, reportedProgress - (qual.progress || 0));
+    if (delta > 0 && !qual.qualified) {
+      recordQualificationProgress(hero, courseId, delta, simTimeMs);
+    }
+
+    let newlyQualified = false;
+    if (!qual.qualified && qual.progress >= (qual.target || 1)) {
+      const doneRes = completeQualification(hero, courseId, simTimeMs);
+      if (doneRes.ok && doneRes.newlyQualified) {
+        newlyQualified = true;
+        hero.development.completedCourses[courseId] = {
+          completedAt: simTimeMs,
+          qualifiedAt: simTimeMs
+        };
+        if (courseDef.abilityGrant) {
+          grantAbilityAccess(hero, courseDef.abilityGrant, 'learned');
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+              heroId: hero.id,
+              heroName: hero.name,
+              abilityId: courseDef.abilityGrant,
+              courseId: courseId,
+              courseName: courseDef.name
+            }, simTimeMs);
+          }
+          _cbPushProgressionNotice(state, {
+            kind: 'ability_learned',
+            heroId: hero.id,
+            heroName: hero.name,
+            courseId: courseId,
+            courseName: courseDef.name,
+            abilityId: courseDef.abilityGrant,
+            simTimeMs: simTimeMs
+          });
+        }
+        if (courseDef.subjectGrant && courseDef.subjectGrant.subjectId) {
+          grantHeroSubjectCredit(hero, courseDef.subjectGrant.subjectId, courseDef.subjectGrant.credit || 100, {
+            campaignPhase: getHeroCampaignPhase(world),
+            source: 'practice_qualification:' + courseId
+          });
+        }
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED, {
+            heroId: hero.id,
+            heroName: hero.name,
+            courseId: courseId,
+            courseName: courseDef.name,
+            abilityId: courseDef.abilityGrant || null
+          }, simTimeMs);
+        }
+        refreshHeroDerivedStats(hero, world.progression);
+      }
+    }
+
+    return accept({
+      heroId: hero.id,
+      courseId: courseId,
+      qualified: Boolean(qual.qualified),
+      newlyQualified: newlyQualified,
+      progress: qual.progress,
+      target: qual.target
+    });
+  }
+
+  if (cmdType === COMMAND_TYPES.RESET_PRACTICE_HALL) {
+    return accept({ resetAtSimMs: simTimeMs });
+  }
+
   return reject('Unsupported command type: ' + cmdType);
 }
 
 const MAX_CLOCK_STEPS_PER_ADVANCE = 500;
+const MAX_OFFLINE_CATCHUP_MS = 24 * 60 * 60 * 1000;
+const MAX_OFFLINE_CATCHUP_ITERATIONS = 20;
 
-function advanceSimClockProgression(state) {
+function _cbGetHeroActivityLock(world, hero) {
+  if (!world || !hero) return null;
+  const prog = world.progression;
+  if (prog && prog.trainingQueue && Array.isArray(prog.trainingQueue.activeItems)) {
+    const active = prog.trainingQueue.activeItems.find(function(a) {
+      return a && a.subjectType === 'hero' && a.subjectId === hero.id;
+    });
+    if (active) {
+      return {
+        type: 'formal_training',
+        queueEntryId: active.queueEntryId || null,
+        courseId: active.trainingDefinitionId,
+        courseName: active.courseName || active.trainingDefinitionId
+      };
+    }
+  }
+  if (hero.development && hero.development.activityLock) {
+    return hero.development.activityLock;
+  }
+  return null;
+}
+
+function _cbGetUnitLockedHero(world, unit) {
+  if (!world || !unit || !Array.isArray(world.heroes)) return null;
+  const candidateIds = {};
+  if (unit.leaderHeroId) candidateIds[unit.leaderHeroId] = true;
+  if (Array.isArray(unit.heroIds)) {
+    for (let i = 0; i < unit.heroIds.length; i++) {
+      if (unit.heroIds[i]) candidateIds[unit.heroIds[i]] = true;
+    }
+  }
+  if (Array.isArray(world.parties)) {
+    for (let p = 0; p < world.parties.length; p++) {
+      const pt = world.parties[p];
+      if (!pt) continue;
+      if (pt.id === unit.partyId || pt.unitId === unit.id || (unit.leaderHeroId && pt.leaderHeroId === unit.leaderHeroId)) {
+        const mids = Array.isArray(pt.memberIds) ? pt.memberIds : [];
+        for (let m = 0; m < mids.length; m++) {
+          if (mids[m]) candidateIds[mids[m]] = true;
+        }
+      }
+    }
+  }
+  const ids = Object.keys(candidateIds);
+  for (let k = 0; k < ids.length; k++) {
+    const h = world.heroes.find(function(hero) { return hero && hero.id === ids[k]; });
+    if (h && _cbGetHeroActivityLock(world, h)) return h;
+  }
+  return null;
+}
+
+function _cbPushProgressionNotice(state, notice) {
+  if (!state || !notice) return;
+  if (!Array.isArray(state._pendingProgressionNotices)) {
+    state._pendingProgressionNotices = [];
+  }
+  state._pendingProgressionNotices.push(notice);
+  if (state._pendingProgressionNotices.length > 24) {
+    state._pendingProgressionNotices.splice(0, state._pendingProgressionNotices.length - 24);
+  }
+}
+
+function _cbBuildTrainingEligContext(state, hero, city) {
+  const world = state && state.world ? state.world : null;
+  const presentAtCity = Boolean(world && city && hero && isHeroPresentAtCity(world, city, hero));
+  const locked = Boolean(world && hero && _cbGetHeroActivityLock(world, hero));
+  return {
+    hero: hero,
+    heroLevel: hero ? (hero.level || 1) : 1,
+    heroClassId: hero ? hero.classId : '',
+    heroPresentAtCity: presentAtCity,
+    heroBusy: locked,
+    city: city,
+    buildings: (city && city.buildings) ? city.buildings : {},
+    campaignPhase: getHeroCampaignPhase(world)
+  };
+}
+
+function _cbApplyCompletedTraining(state, completedItem, simNowMs, eventStream) {
+  if (!state || !state.world || !completedItem || completedItem.subjectType !== 'hero') return;
+  const world = state.world;
+  const hero = (world.heroes || []).find(function(h) { return h && h.id === completedItem.subjectId; }) || null;
+  if (!hero) return;
+  normalizeHeroDevelopment(hero);
+  hero.development.activityLock = null;
+
+  const catalog = getAllTrainingDefinitions();
+  const courseDef = catalog[completedItem.trainingDefinitionId] || null;
+  const courseName = (courseDef && courseDef.name) || completedItem.courseName || completedItem.trainingDefinitionId;
+  const phase = getHeroCampaignPhase(world);
+
+  if (courseDef && courseDef.qualification) {
+    ensureQualificationRecord(hero, courseDef, simNowMs);
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_COMPLETED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        requiresQualification: true,
+        qualificationType: courseDef.qualification.type || 'practice_hall'
+      }, simNowMs);
+    }
+    _cbPushProgressionNotice(state, {
+      kind: 'training_completed',
+      heroId: hero.id,
+      heroName: hero.name,
+      courseId: completedItem.trainingDefinitionId,
+      courseName: courseName,
+      requiresQualification: true,
+      qualificationType: courseDef.qualification.type || 'practice_hall',
+      simTimeMs: simNowMs
+    });
+  } else {
+    hero.development.completedCourses[completedItem.trainingDefinitionId] = {
+      completedAt: simNowMs,
+      level: completedItem.completedLevel || 1
+    };
+    if (courseDef && courseDef.abilityGrant) {
+      grantAbilityAccess(hero, courseDef.abilityGrant, 'learned');
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+          heroId: hero.id,
+          heroName: hero.name,
+          abilityId: courseDef.abilityGrant,
+          courseId: completedItem.trainingDefinitionId,
+          courseName: courseName
+        }, simNowMs);
+      }
+      _cbPushProgressionNotice(state, {
+        kind: 'ability_learned',
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        abilityId: courseDef.abilityGrant,
+        simTimeMs: simNowMs
+      });
+    }
+    const completedLvlDef = (courseDef && Array.isArray(courseDef.levels))
+      ? courseDef.levels.find(function(l) { return l.level === (completedItem.completedLevel || 1); })
+      : null;
+    const subGrant = (completedLvlDef && completedLvlDef.subjectGrant) || (courseDef && courseDef.subjectGrant) || null;
+    if (subGrant && subGrant.subjectId) {
+      let creditToGrant = subGrant.credit || subGrant.creditBonus || getSubjectThresholdForNextLevel(subGrant.subjectId, 0);
+      if (typeof subGrant.targetLevel === 'number' && subGrant.targetLevel > 0) {
+        const curSub = hero.development.subjects[subGrant.subjectId];
+        const curLvl = curSub ? (curSub.level || 0) : 0;
+        const curCred = curSub ? (curSub.credit || 0) : 0;
+        if (curLvl < subGrant.targetLevel) {
+          let exactNeed = 0;
+          for (let lvIdx = curLvl; lvIdx < subGrant.targetLevel; lvIdx++) {
+            exactNeed += getSubjectThresholdForNextLevel(subGrant.subjectId, lvIdx);
+          }
+          creditToGrant = Math.max(1, Math.round((exactNeed - curCred) * 10000) / 10000);
+        } else {
+          // Already at or above course target level -> grant modest bounded training credit bonus (1/2 next threshold)
+          const nextTh = getSubjectThresholdForNextLevel(subGrant.subjectId, curLvl);
+          creditToGrant = Math.max(4, Math.min(nextTh, subGrant.creditBonus || Math.round(nextTh * 0.5)));
+        }
+      }
+      const subRes = grantHeroSubjectCredit(hero, subGrant.subjectId, creditToGrant, {
+        campaignPhase: phase,
+        nowMs: simNowMs,
+        source: 'formal_course:' + completedItem.trainingDefinitionId
+      });
+      // Stamp legacy migration key so reload backfill NEVER double-credits this completed rank
+      const legacyMigKey = 'legacy_train:' + completedItem.trainingDefinitionId + ':' + (completedItem.completedLevel || 1);
+      hero.development.completedCourses[legacyMigKey] = {
+        completedAt: simNowMs,
+        level: completedItem.completedLevel || 1
+      };
+      const unlockedMs = (subRes && Array.isArray(subRes.milestonesUnlocked)) ? subRes.milestonesUnlocked : [];
+      if (unlockedMs.length > 0) {
+        for (let mi = 0; mi < unlockedMs.length; mi++) {
+          const ms = unlockedMs[mi];
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.TRAINING_MILESTONE, {
+              heroId: hero.id,
+              heroName: hero.name,
+              subjectId: subGrant.subjectId,
+              subjectName: (subRes && subRes.subjectName) || subGrant.subjectId,
+              newLevel: ms.level,
+              milestone: ms
+            }, simNowMs);
+          }
+          _cbPushProgressionNotice(state, {
+            kind: 'training_milestone',
+            heroId: hero.id,
+            heroName: hero.name,
+            title: hero.name + ' — ' + ((subRes && subRes.subjectName) || subGrant.subjectId) + ' Lv ' + ms.level,
+            subtitle: ms.label || ('Reached Level ' + ms.level),
+            subjectId: subGrant.subjectId,
+            milestoneLabel: ms.label || ('Level ' + ms.level),
+            simTimeMs: simNowMs
+          });
+        }
+      }
+    }
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_COMPLETED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        requiresQualification: false
+      }, simNowMs);
+    }
+    _cbPushProgressionNotice(state, {
+      kind: 'training_completed',
+      heroId: hero.id,
+      heroName: hero.name,
+      courseId: completedItem.trainingDefinitionId,
+      courseName: courseName,
+      requiresQualification: false,
+      simTimeMs: simNowMs
+    });
+  }
+
+  refreshHeroDerivedStats(hero, world.progression);
+}
+
+function advanceSimClockProgression(state, eventStream) {
   if (!state || !state.world || !state.world.progression || !state.world.clock) return;
   const world = state.world;
   const prog = world.progression;
@@ -22582,16 +26024,145 @@ function advanceSimClockProgression(state) {
   const city = getPrimaryCity(state);
   const acadEffects = getCityAcademyBenefitEffects(city);
   const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+  const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
+  if (typeof prog.lastAccrualAtMs !== 'number' || !isFinite(prog.lastAccrualAtMs)) {
+    prog.lastAccrualAtMs = simNowMs;
+  } else if (simNowMs > prog.lastAccrualAtMs && typeof baseGenRate === 'number' && baseGenRate > 0) {
+    processPassiveAccrual(prog, pid, simNowMs, {
+      baseRatePerSec: baseGenRate,
+      generationModifiers: { additiveBonus: genAdditive }
+    });
+  }
   const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
   const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
-  const globalResMult = getConfigValue(prog, 'global_research_speed_mult');
-  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult');
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
   const researchSpeedBonus = ((1 + speedAdditive) * globalResMult) - 1;
   const trainingSpeedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+  const trainingCatalog = getAllTrainingDefinitions();
 
-  advanceResearchProgress(prog, simNowMs, { speedBonus: researchSpeedBonus });
-  advanceTrainingProgress(prog, simNowMs, { speedBonus: trainingSpeedBonus });
-  evaluateTreeMilestones(prog, pid, { nowMs: simNowMs, worldId: world.meta ? world.meta.worldName : 'aethelgard_prime' });
+  const resAdv = advanceResearchProgress(prog, simNowMs, {
+    speedBonus: researchSpeedBonus,
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile',
+    eligibilityCtx: {
+      city: city,
+      buildings: city ? (city.buildings || {}) : {},
+      heroLevel: maxHeroLvl,
+      playerLevel: maxHeroLvl
+    }
+  });
+
+  // If personal research completed, refresh hero derived stats so warrior research modifiers apply immediately
+  if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0 && Array.isArray(world.heroes)) {
+    for (let hi = 0; hi < world.heroes.length; hi++) {
+      if (world.heroes[hi]) refreshHeroDerivedStats(world.heroes[hi], prog);
+    }
+  }
+
+  const trainingAdvOpts = {
+    speedBonus: trainingSpeedBonus,
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile',
+    trainingCatalog: trainingCatalog,
+    skipAutoPromote: true,
+    resolveTrainingContext: function(pendingEntry) {
+      const h = (world.heroes || []).find(function(x) { return x && x.id === pendingEntry.subjectId; }) || null;
+      const present = Boolean(h && city && isHeroPresentAtCity(world, city, h));
+      return {
+        hero: h,
+        city: city,
+        stockpile: city ? city.stockpile : null,
+        goldTreasury: 'stockpile',
+        subjectAvailable: present,
+        speedBonus: trainingSpeedBonus,
+        eligibilityCtx: h ? _cbBuildTrainingEligContext(state, h, city) : { heroPresentAtCity: false }
+      };
+    }
+  };
+  const trAdv = advanceTrainingProgress(prog, simNowMs, trainingAdvOpts);
+
+  // 1. Apply completed course rewards & release hero activityLock BEFORE promoting pending head (MED-03 fix)
+  if (trAdv && Array.isArray(trAdv.completedItems)) {
+    for (let ci = 0; ci < trAdv.completedItems.length; ci++) {
+      _cbApplyCompletedTraining(state, trAdv.completedItems[ci], simNowMs, eventStream);
+    }
+  }
+
+  // 2. Now promote eligible pending queue head with freshly cleared locks and granted prerequisites
+  const trProm = promotePendingTrainingQueue(prog, simNowMs, trainingAdvOpts);
+  if (trProm && Array.isArray(trProm.promotedItems)) {
+    for (let pi = 0; pi < trProm.promotedItems.length; pi++) {
+      const entry = trProm.promotedItems[pi];
+      if (!entry || entry.subjectType !== 'hero') continue;
+      const h = (world.heroes || []).find(function(x) { return x && x.id === entry.subjectId; }) || null;
+      if (h) {
+        normalizeHeroDevelopment(h);
+        h.development.activityLock = {
+          type: 'formal_training',
+          queueEntryId: entry.queueEntryId,
+          courseId: entry.trainingDefinitionId,
+          courseName: entry.courseName || entry.trainingDefinitionId,
+          guildId: entry.guildId || null,
+          cityId: city ? city.id : null,
+          startedAtSimMs: simNowMs
+        };
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+            heroId: h.id,
+            heroName: h.name,
+            courseId: entry.trainingDefinitionId,
+            courseName: entry.courseName || entry.trainingDefinitionId,
+            queuedAs: 'promoted',
+            durationMs: entry.effectiveDurationMs
+          }, simNowMs);
+        }
+      }
+    }
+  }
+
+  evaluateTreeMilestones(prog, pid, {
+    nowMs: simNowMs,
+    worldId: world.meta ? world.meta.worldName : 'aethelgard_prime',
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile'
+  });
+}
+
+// Chronological, monotonic, bounded, idempotent offline elapsed-time catch-up (TR-02 §2.2)
+function applyOfflineSimulationCatchUp(state, scheduler, eventStream, wallNowMs) {
+  if (!state || !state.world || !state.world.clock) return { elapsedMs: 0, steps: 0 };
+  const clock = state.world.clock;
+  const nowWall = (typeof wallNowMs === 'number' && isFinite(wallNowMs)) ? wallNowMs : Date.now();
+  const prevWall = (typeof clock.lastRealTimestamp === 'number' && isFinite(clock.lastRealTimestamp) && clock.lastRealTimestamp > 0)
+    ? clock.lastRealTimestamp
+    : nowWall;
+  const rawElapsed = Math.max(0, nowWall - prevWall);
+  clock.lastRealTimestamp = nowWall;
+
+  if (clock.paused || rawElapsed < 1000) {
+    return { elapsedMs: 0, steps: 0 };
+  }
+
+  const boundedElapsed = Math.min(rawElapsed, MAX_OFFLINE_CATCHUP_MS);
+  const mult = clock.speedMultiplier || 1;
+  const targetSimTime = clock.simTimeMs + Math.round(boundedElapsed * mult);
+  let totalJobs = 0;
+  let iterations = 0;
+  const offlineIterLimit = Math.max(MAX_OFFLINE_CATCHUP_ITERATIONS, 50);
+
+  while (clock.simTimeMs < targetSimTime && iterations < offlineIterLimit) {
+    const remSim = targetSimTime - clock.simTimeMs;
+    const remReal = Math.max(1, Math.ceil(remSim / Math.max(0.1, mult)));
+    const prevSim = clock.simTimeMs;
+    totalJobs += advanceSimulationClock(remReal, state, scheduler, eventStream, { maxSteps: 2000 });
+    iterations++;
+    if (clock.simTimeMs <= prevSim) break;
+  }
+
+  return { elapsedMs: boundedElapsed, jobsExecuted: totalJobs, iterations: iterations, reachedTarget: clock.simTimeMs >= targetSimTime };
 }
 
 // Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier).
@@ -22679,7 +26250,7 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
   }
 
   // Advance sim-time progression queues authoritatively from the simulation clock
-  advanceSimClockProgression(state);
+  advanceSimClockProgression(state, eventStream);
 
   return jobsExecuted;
 }
@@ -22803,6 +26374,9 @@ function createWargameSimHost(initialState = null) {
         Object.keys(attachedDungeonState).forEach(function(k) { delete attachedDungeonState[k]; });
         Object.assign(attachedDungeonState, stagedDungeon);
       }
+
+      // Chronological, monotonic, bounded offline catch-up on authoritative sim clock (TR-02 §2.2)
+      applyOfflineSimulationCatchUp(state, scheduler, eventStream, Date.now());
 
       evaluateTaskDAG(state, eventStream);
       return true;
@@ -23848,10 +27422,401 @@ function renderWargameOverworldCanvas(simHost) {
   }
 }
 
+  // --- Module: src/progression/fieldExperienceService.js ---
+// =============================================================================
+// CANONICAL FIELD EXPERIENCE & ASSIGNED QUALIFICATION SERVICE (TR-02)
+// Pure, deterministic, idempotent processor translating real field activity
+// (dungeon combat, delving, mining, foraging, tracking, appraising, overworld
+// marches/recon) into explicit subject credit and factual discoveries.
+//
+// Core invariants:
+//   - Practice Hall actions NEVER grant live subject credit or factual unlocks.
+//   - Valid attempted actions earn identical base credit on hit/miss or success/fail;
+//     only invalid or trivial targets (difficulty <= 0) earn zero credit.
+//   - Strict subject isolation: zero implicit cross-discipline transfer.
+//   - Idempotent via bounded ring buffer (hero.development.processedFieldEvents).
+// =============================================================================
+
+
+
+
+const FIELD_ACTIVITY_TYPES = Object.freeze({
+  MELEE_ATTACK: 'melee_attack',
+  RANGED_ATTACK: 'ranged_attack',
+  DEFENSE: 'defense',
+  ABILITY_CAST: 'ability_cast',
+  TRAP_DISARM: 'trap_disarm',
+  LOCKPICK: 'lockpick',
+  MINE: 'mine',
+  FORAGE: 'forage',
+  TRACK: 'track',
+  DETECT: 'detect',
+  APPRAISE: 'appraise',
+  MONSTER_ENCOUNTER: 'monster_encounter',
+  MONSTER_KILL: 'monster_kill',
+  OVERWORLD_RECON: 'overworld_recon',
+  OVERWORLD_FORCED_PACE: 'overworld_forced_pace',
+  OVERWORLD_MARCH: 'overworld_march'
+});
+
+const _feMaxProcessedEvents = 128;
+
+function _feRound4(val) {
+  return Math.round(val * 10000) / 10000;
+}
+
+function _feIsHeavyBlade(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  if (isRangedWeaponItem(weapon)) return false;
+  return weapon.weaponFamily === 'heavy_blade' ||
+    weapon.weaponFamily === 'cleaver' ||
+    weapon.weaponFamily === 'greatsword' ||
+    weapon.weightClass === 'heavy' ||
+    weapon.profile === 'heavy_physical';
+}
+
+function _feIsConditionableArmor(armor) {
+  if (!armor || typeof armor !== 'object') return false;
+  return armor.armorClass === 'heavy' ||
+    armor.armorClass === 'light' ||
+    armor.weightClass === 'heavy';
+}
+
+function _fePushPendingGrant(list, subjectId, baseCredit, diffScale) {
+  if (!subjectId || !HERO_DEVELOPMENT_SUBJECTS[subjectId]) return;
+  const credit = _feRound4(baseCredit * diffScale);
+  if (!isFinite(credit) || credit <= 0) return;
+  list.push({ subjectId: subjectId, credit: credit });
+}
+
+function _feMatchesSingleActivityToken(token, actionType, eventActivityKey, abilityId) {
+  if (!token) return false;
+  if (token === actionType) return true;
+  if (eventActivityKey && token === eventActivityKey) return true;
+  if (abilityId && token === abilityId) return true;
+  if (token === 'tracking' && (actionType === FIELD_ACTIVITY_TYPES.TRACK || eventActivityKey === 'track' || abilityId === 'tracking')) {
+    return true;
+  }
+  if (token === 'track' && (actionType === FIELD_ACTIVITY_TYPES.TRACK || eventActivityKey === 'tracking' || abilityId === 'tracking')) {
+    return true;
+  }
+  if (token === 'overworld_march' && (
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_MARCH ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE
+  )) {
+    return true;
+  }
+  return false;
+}
+
+function _feMatchesAssignedActivity(recActivityKey, event) {
+  if (!recActivityKey || typeof recActivityKey !== 'string' || !event) return false;
+  const actionType = typeof event.actionType === 'string' ? event.actionType : '';
+  const eventActivityKey = typeof event.activityKey === 'string' ? event.activityKey : '';
+  const abilityId = typeof event.abilityId === 'string' ? event.abilityId : '';
+
+  if (_feMatchesSingleActivityToken(recActivityKey, actionType, eventActivityKey, abilityId)) {
+    return true;
+  }
+  if (recActivityKey.indexOf('_or_') !== -1) {
+    const parts = recActivityKey.split('_or_');
+    for (let i = 0; i < parts.length; i++) {
+      if (_feMatchesSingleActivityToken(parts[i], actionType, eventActivityKey, abilityId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computeFieldDifficultyScale(actorLevel, targetDifficulty) {
+  const aLvl = Math.max(1, Number(actorLevel || 1));
+  const tDiff = Number(targetDifficulty);
+  if (!isFinite(tDiff) || tDiff <= 0) return 0;
+  const raw = 0.8 + ((tDiff - aLvl) * 0.15);
+  const clamped = Math.max(0.4, Math.min(2.0, raw));
+  return _feRound4(clamped);
+}
+
+function processHeroFieldActivity(hero, event, options) {
+  const opts = options || {};
+  if (!hero || typeof hero !== 'object' || !event || typeof event !== 'object' || !event.actionType) {
+    return { ok: false, reason: 'invalid_event', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  // HARD PRACTICE HALL GUARD: zero live progression from practice sessions
+  if (event.isPractice === true || opts.isPractice === true) {
+    return { ok: false, reason: 'practice_mode_blocked', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  if (event.invalid === true) {
+    return { ok: false, reason: 'invalid_action', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  const dev = normalizeHeroDevelopment(hero);
+
+  // IDEMPOTENCY GUARD: bounded ring buffer of processed event keys (max 128)
+  const idemKey = (typeof event.idempotencyKey === 'string' && event.idempotencyKey.length > 0)
+    ? event.idempotencyKey
+    : null;
+  if (idemKey && dev.processedFieldEvents.indexOf(idemKey) !== -1) {
+    return { ok: true, duplicate: true, grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  // Difficulty scaling (trivial/invalid target yields 0 credit)
+  const heroLevel = Math.max(1, Number(hero.level || 1));
+  const targetDifficulty = event.targetDifficulty !== undefined ? event.targetDifficulty : heroLevel;
+  const diffScale = event.requiresDifficulty === false
+    ? 1.0
+    : computeFieldDifficultyScale(heroLevel, targetDifficulty);
+
+  if (diffScale <= 0) {
+    return { ok: false, reason: 'trivial_target', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  if (idemKey) {
+    dev.processedFieldEvents.push(idemKey);
+    if (dev.processedFieldEvents.length > _feMaxProcessedEvents) {
+      dev.processedFieldEvents = dev.processedFieldEvents.slice(dev.processedFieldEvents.length - _feMaxProcessedEvents);
+    }
+  }
+
+  const simNowMs = typeof opts.simNowMs === 'number'
+    ? opts.simNowMs
+    : (typeof event.simNowMs === 'number' ? event.simNowMs : 0);
+  const campaignPhase = opts.campaignPhase || (opts.world ? getHeroCampaignPhase(opts.world) : null);
+
+  const wep = hero.equipment ? hero.equipment.weapon : null;
+  const arm = hero.equipment ? hero.equipment.armor : null;
+  const pendingGrants = [];
+  const actionType = event.actionType;
+
+  // Explicit subject mapping (shared base credit on hit/miss or success/fail; zero implicit transfer)
+  if (actionType === FIELD_ACTIVITY_TYPES.MELEE_ATTACK) {
+    _fePushPendingGrant(pendingGrants, 'disc_melee_arms', 1.2, diffScale);
+    if (_feIsHeavyBlade(wep)) {
+      _fePushPendingGrant(pendingGrants, 'disc_heavy_blades', 1.0, diffScale);
+    }
+    _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.25, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.RANGED_ATTACK) {
+    if (isRangedWeaponItem(wep) || event.weaponFamily === 'bow') {
+      _fePushPendingGrant(pendingGrants, 'disc_archery', 1.3, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.25, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.DEFENSE) {
+    if (_feIsConditionableArmor(arm)) {
+      _fePushPendingGrant(pendingGrants, 'disc_armor_conditioning', 1.0, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_armor', 0.25, diffScale);
+    }
+    if (event.dodged === true) {
+      _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 0.8, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.ABILITY_CAST) {
+    const ab = event.abilityId ? getAbilityDefinition(event.abilityId) : null;
+    if (ab) {
+      if (ab.domain === 'arcane') {
+        _fePushPendingGrant(pendingGrants, 'disc_arcane_spellcraft', 1.4, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_magical', 0.4, diffScale);
+      } else if (ab.domain === 'divine') {
+        _fePushPendingGrant(pendingGrants, 'disc_divine_devotion', 1.4, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_divine', 0.4, diffScale);
+      } else if (ab.domain === 'martial') {
+        if (ab.requiresRangedWeapon || isRangedWeaponItem(wep)) {
+          _fePushPendingGrant(pendingGrants, 'disc_archery', 1.3, diffScale);
+        } else {
+          _fePushPendingGrant(pendingGrants, 'disc_melee_arms', 1.2, diffScale);
+          if (_feIsHeavyBlade(wep)) {
+            _fePushPendingGrant(pendingGrants, 'disc_heavy_blades', 0.9, diffScale);
+          }
+        }
+      } else if (ab.domain === 'nature') {
+        _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.1, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_fauna', 0.3, diffScale);
+      } else if (ab.domain === 'adventuring') {
+        _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.1, diffScale);
+      }
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.TRAP_DISARM || actionType === FIELD_ACTIVITY_TYPES.LOCKPICK) {
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.6, diffScale);
+    _fePushPendingGrant(pendingGrants, 'lore_object', 0.6, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MINE) {
+    _fePushPendingGrant(pendingGrants, 'lore_mineral', 1.4, diffScale);
+    if (event.oreId) {
+      const prevMineral = dev.factualDiscoveries.minerals[event.oreId];
+      const prevMinedCount = (prevMineral && typeof prevMineral.minedCount === 'number') ? prevMineral.minedCount : 0;
+      dev.factualDiscoveries.minerals[event.oreId] = {
+        oreId: event.oreId,
+        discovered: true,
+        minedCount: prevMinedCount + 1,
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.FORAGE) {
+    _fePushPendingGrant(pendingGrants, 'lore_flora', 1.5, diffScale);
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 0.7, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.TRACK) {
+    _fePushPendingGrant(pendingGrants, 'lore_fauna', 1.3, diffScale);
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 0.6, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.DETECT) {
+    if (event.modality === 'magical') {
+      _fePushPendingGrant(pendingGrants, 'lore_magical', 1.2, diffScale);
+    } else if (event.modality === 'spiritual') {
+      _fePushPendingGrant(pendingGrants, 'lore_divine', 1.2, diffScale);
+    } else {
+      _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.0, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_object', 0.4, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.APPRAISE) {
+    _fePushPendingGrant(pendingGrants, 'lore_object', 1.5, diffScale);
+    if (event.itemSlot === 'weapon') {
+      _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.8, diffScale);
+    } else if (event.itemSlot === 'armor' || event.itemSlot === 'helm' || event.itemSlot === 'boots') {
+      _fePushPendingGrant(pendingGrants, 'lore_armor', 0.8, diffScale);
+    }
+    if (event.itemKey) {
+      dev.factualDiscoveries.items[event.itemKey] = {
+        itemKey: event.itemKey,
+        appraised: true,
+        itemSlot: event.itemSlot || null,
+        appraisedAtSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MONSTER_ENCOUNTER) {
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 0.6, diffScale);
+    if (event.monsterId) {
+      const prevEnc = dev.factualDiscoveries.monsters[event.monsterId] || {};
+      const existingKills = typeof prevEnc.kills === 'number' ? prevEnc.kills : 0;
+      dev.factualDiscoveries.monsters[event.monsterId] = {
+        monsterId: event.monsterId,
+        seen: true,
+        kills: existingKills,
+        traitsRevealed: Boolean(prevEnc.traitsRevealed || existingKills >= 2),
+        weaknessRevealed: Boolean(prevEnc.weaknessRevealed || existingKills >= 4),
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MONSTER_KILL) {
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 1.8, diffScale);
+    if (event.monsterId) {
+      const prevKill = dev.factualDiscoveries.monsters[event.monsterId] || {};
+      const nextKills = (typeof prevKill.kills === 'number' ? prevKill.kills : 0) + 1;
+      dev.factualDiscoveries.monsters[event.monsterId] = {
+        monsterId: event.monsterId,
+        seen: true,
+        kills: nextKills,
+        traitsRevealed: Boolean(prevKill.traitsRevealed || nextKills >= 2),
+        weaknessRevealed: Boolean(prevKill.weaknessRevealed || nextKills >= 4),
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_MARCH
+  ) {
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.2, diffScale);
+    if (actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON) {
+      _fePushPendingGrant(pendingGrants, 'lore_fauna', 0.5, diffScale);
+    }
+  }
+
+  // Apply all explicit subject grants
+  const grants = [];
+  const newMilestones = [];
+  const grantSource = 'field:' + actionType;
+
+  for (let i = 0; i < pendingGrants.length; i++) {
+    const pg = pendingGrants[i];
+    const res = grantHeroSubjectCredit(hero, pg.subjectId, pg.credit, {
+      campaignPhase: campaignPhase,
+      simNowMs: simNowMs,
+      nowMs: simNowMs,
+      source: grantSource
+    });
+    if (res && res.ok) {
+      const subjectName = res.subjectName || HERO_DEVELOPMENT_SUBJECTS[pg.subjectId].name;
+      grants.push({
+        subjectId: pg.subjectId,
+        subjectName: subjectName,
+        credit: pg.credit,
+        capped: Boolean(res.capped),
+        leveledUp: Boolean(res.leveledUp),
+        prevLevel: typeof res.prevLevel === 'number' ? res.prevLevel : res.newLevel,
+        newLevel: res.newLevel,
+        levelsGained: res.levelsGained || 0,
+        source: grantSource
+      });
+      if (Array.isArray(res.milestonesUnlocked) && res.milestonesUnlocked.length > 0) {
+        for (let m = 0; m < res.milestonesUnlocked.length; m++) {
+          const ms = res.milestonesUnlocked[m];
+          newMilestones.push({
+            subjectId: pg.subjectId,
+            subjectName: subjectName,
+            level: ms.level,
+            label: ms.label,
+            effect: ms.effect || null
+          });
+        }
+      }
+    }
+  }
+
+  // Assigned activity qualification hook
+  const qualificationUpdates = [];
+  const qualMap = dev.qualifications || {};
+  const qualKeys = Object.keys(qualMap);
+  for (let q = 0; q < qualKeys.length; q++) {
+    const rec = qualMap[qualKeys[q]];
+    if (
+      rec &&
+      rec.courseCompleted === true &&
+      !rec.qualified &&
+      rec.objectiveType === QUALIFICATION_OBJECTIVE_TYPES.ASSIGNED_ACTIVITY &&
+      _feMatchesAssignedActivity(rec.activityKey, event)
+    ) {
+      const qRes = recordQualificationProgress(hero, rec.courseId, 1, simNowMs);
+      if (qRes && qRes.ok) {
+        const update = {
+          courseId: rec.courseId,
+          courseName: rec.courseName || rec.courseId,
+          abilityId: rec.abilityId || null,
+          activityKey: rec.activityKey || null,
+          progress: qRes.progress,
+          target: qRes.target,
+          readyToQualify: Boolean(qRes.readyToQualify),
+          qualified: Boolean(rec.qualified)
+        };
+        if (qRes.readyToQualify && opts.autoCompleteQualification === true) {
+          const cRes = completeQualification(hero, rec.courseId, simNowMs);
+          if (cRes && cRes.ok) {
+            update.qualified = Boolean(cRes.record && cRes.record.qualified);
+            update.newlyQualified = Boolean(cRes.newlyQualified);
+          }
+        }
+        qualificationUpdates.push(update);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    duplicate: false,
+    difficultyScale: diffScale,
+    grants: grants,
+    newMilestones: newMilestones,
+    qualificationUpdates: qualificationUpdates
+  };
+}
+
   // --- Module: src/wargame/engine/strategicAbilities.js ---
 // Overworld Strategic Ability Adapter (MG-01B)
 // Executes context-eligible Scout & Adventurer abilities on the Overworld using
 // real terrain, fog-of-war, POI discovery, individual travel speed, and resource pathways.
+
+
+
+
 
 
 
@@ -23871,6 +27836,63 @@ const CAMOUFLAGE_TERRAINS = [
   OW_TERRAIN_HILLS,
   OW_TERRAIN_FERTILE_VALE
 ];
+
+function _saRecordStrategicOutcome(simHost, state, hero, def, eventPayload, fieldSpec) {
+  const nowMs = (state.world && state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
+  if (simHost && simHost.eventStream) {
+    simHost.eventStream.publish(STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED, Object.assign({
+      heroId: hero.id,
+      heroName: hero.name,
+      abilityId: def.id,
+      abilityName: def.name
+    }, eventPayload || {}), nowMs);
+  }
+  if (fieldSpec && hero) {
+    const phase = getHeroCampaignPhase(state.world);
+    const fRes = processHeroFieldActivity(hero, Object.assign({
+      simNowMs: nowMs,
+      requiresDifficulty: false,
+      targetDifficulty: Math.max(1, hero.level || 1)
+    }, fieldSpec), {
+      campaignPhase: phase,
+      autoCompleteQualification: true
+    });
+    if (fRes && fRes.ok) {
+      if (Array.isArray(fRes.qualificationUpdates)) {
+        const allCourses = getAllTrainingDefinitions();
+        for (let qi = 0; qi < fRes.qualificationUpdates.length; qi++) {
+          const qu = fRes.qualificationUpdates[qi];
+          if (qu && (qu.qualified || qu.completed) && qu.courseId) {
+            const cDef = allCourses[qu.courseId];
+            if (cDef && (cDef.abilityGrant || cDef.abilityId)) {
+              const abId = cDef.abilityGrant || cDef.abilityId;
+              grantAbilityAccess(hero, abId, 'learned');
+              if (simHost && simHost.eventStream) {
+                simHost.eventStream.publish(STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED, {
+                  heroId: hero.id,
+                  heroName: hero.name,
+                  courseId: qu.courseId,
+                  courseName: cDef.name || qu.courseId,
+                  abilityId: abId
+                }, nowMs);
+                simHost.eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+                  heroId: hero.id,
+                  heroName: hero.name,
+                  courseId: qu.courseId,
+                  courseName: cDef.name || qu.courseId,
+                  abilityId: abId
+                }, nowMs);
+              }
+            }
+          }
+        }
+      }
+      if (fRes.grants && fRes.grants.length > 0) {
+        refreshHeroDerivedStats(hero, state.world ? state.world.progression : null);
+      }
+    }
+  }
+}
 
 function resolveHeroForOverworldUnit(state, unit) {
   if (!state || !state.world || !unit || !Array.isArray(state.world.heroes)) return null;
@@ -23953,6 +27975,15 @@ function executeStrategicAbility(simHost, abilityId, opts) {
     state._lastStrategicFeedback = 'Reconnaissance surveyed ' + surveyRadius + ' hexes: ' +
       newlyDiscovered.length + ' new POI(s), ' + hostilesNear.length + ' hostile(s), ' + targetsNear.length + ' camp(s).';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      surveyRadius: surveyRadius,
+      discoveredPois: newlyDiscovered.length
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_RECON,
+      activityKey: 'overworld_recon',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -23974,6 +28005,14 @@ function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Forced Pace active for ' + unit.shortName + ' (+25% individual march speed for 30s).';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      speedBonusRatio: 0.25
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE,
+      activityKey: 'overworld_forced_pace',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -24003,6 +28042,15 @@ function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Foraged +' + foodGain + ' Food' + (woodGain > 0 ? (' and +' + woodGain + ' Wood') : '') + ' from local wilderness.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      foodGained: foodGain,
+      woodGained: woodGain
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.FORAGE,
+      activityKey: 'forage',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -24030,6 +28078,14 @@ function executeStrategicAbility(simHost, abilityId, opts) {
       ? ('Tracking clues: ' + clues.length + ' trail(s) detected (' + clues.slice(0, 3).map(function(c) { return c.bearing + ' ' + c.distBand; }).join(', ') + ').')
       : 'Tracking found no fresh hostile trails within 8 hexes.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      clueCount: clues.length
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.TRACK,
+      activityKey: 'tracking',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -24045,6 +28101,14 @@ function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = unit.shortName + ' is Camouflaged in natural cover for 25s.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      expiresAtSimTimeMs: unit.camouflagedUntilSimTimeMs
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.ABILITY_CAST,
+      activityKey: 'camouflage',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -24070,13 +28134,30 @@ function executeStrategicAbility(simHost, abilityId, opts) {
       return { ok: false, reason: 'nothing_to_appraise' };
     }
     targetItem.appraised = true;
-    targetItem.appraisalNotes = (targetItem.rarity ? String(targetItem.rarity).toUpperCase() : 'COMMON') +
-      ' • Est. ' + (targetItem.value || 15) + 'g' +
-      (targetItem.magicPower ? (' • Magic +' + targetItem.magicPower) : '') +
-      (targetItem.isRanged ? ' • Ranged' : '');
+    const affList = Array.isArray(targetItem.affixes) ? targetItem.affixes.map(function(a) { return a.label || a.stat; }).join(', ') : '';
+    const props = [];
+    if (targetItem.rarity) props.push(String(targetItem.rarity).toUpperCase());
+    props.push('Est. ' + (targetItem.value || 15) + 'g');
+    if (targetItem.weaponFamily) props.push('Family: ' + targetItem.weaponFamily);
+    if (targetItem.armorClass) props.push('Armor: ' + targetItem.armorClass);
+    if (targetItem.magicPower) props.push('Arcane/Divine +' + targetItem.magicPower);
+    if (targetItem.isRanged || targetItem.weaponClass === 'ranged') props.push('Ranged');
+    if ((targetItem.maxSockets || 0) > 0) props.push(targetItem.maxSockets + ' Socket(s)');
+    if (affList) props.push('Affixes: ' + affList);
+    targetItem.appraisalNotes = props.join(' • ');
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Appraised ' + targetItem.name + ': ' + targetItem.appraisalNotes;
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      itemUid: targetItem.uid,
+      itemName: targetItem.name
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.APPRAISE,
+      abilityId: def.id,
+      itemSlot: targetItem.slot,
+      itemKey: targetItem.uid || targetItem.archetypeId || targetItem.name
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -24125,10 +28206,10 @@ function formatTargetingLabel(tgt) {
   return rng;
 }
 
-function formatUnavailableReason(reason, cdRem, cdSec) {
+function formatUnavailableReason(reason, cdRem, cdMs) {
   if (!reason) return 'Ready';
   if (reason === 'no_mp') return 'Insufficient MP';
-  if (reason === 'on_cooldown') return cdSec > 0 ? ('Cooldown (' + cdSec + 's)') : ('Cooldown (' + cdRem + 't)');
+  if (reason === 'on_cooldown') return cdMs > 0 ? ('Cooldown (' + formatCooldownDurationMs(cdMs) + ')') : ('Cooldown (' + Math.max(1, cdRem) + 't)');
   if (reason === 'silenced') return 'Silenced';
   if (reason === 'requires_ranged_weapon') return 'Requires Ranged Weapon';
   if (reason === 'already_casting') return 'Channeling Another Cast';
@@ -24170,14 +28251,18 @@ function buildHeroSpellbookEntries(hero, opts) {
     }
   }
 
-  const allIds = getGrantedAbilityIds(hero);
+  const includePracticeTrial = Boolean(opts && opts.includePracticeTrial === true);
+  const allIds = getGrantedAbilityIds(hero, { excludePracticeOnly: !includePracticeTrial });
   const entries = [];
   for (let i = 0; i < allIds.length; i++) {
     const id = allIds[i];
     const def = getAbilityDefinition(id);
     if (!def) continue;
 
-    const sources = getGrantedAbilitySources(hero, id);
+    const rawSources = getGrantedAbilitySources(hero, id);
+    const sources = includePracticeTrial
+      ? rawSources
+      : rawSources.filter(function(s) { return s !== 'practice_trial'; });
     const contexts = Array.isArray(def.contexts) ? def.contexts.slice() : ['tactical_dungeon'];
     const inCurrentContext = contexts.indexOf(currentContext) !== -1;
     const costInfo = getEffectiveAbilityCost(hero, def);
@@ -24222,13 +28307,15 @@ function buildHeroSpellbookEntries(hero, opts) {
       cooldownRemainingTurns: cdTurn,
       strategicCooldownSec: def.strategicCooldownMs ? Math.ceil(def.strategicCooldownMs / 1000) : 0,
       cooldownRemainingSec: cdSec,
+      cooldownRemainingMs: cdMs,
+      cooldownRemainingLabel: cdMs > 0 ? formatCooldownDurationMs(cdMs) : (cdTurn > 0 ? (cdTurn + 't') : ''),
       targetingLabel: formatTargetingLabel(def.targeting),
       requiresRangedWeapon: Boolean(def.requiresRangedWeapon),
       estimateText: buildAuthoritativeEffectEstimate(hero, def),
       desc: def.desc || '',
       usableNow: usableNow,
       unavailableReason: reason,
-      statusLabel: formatUnavailableReason(reason, cdTurn, cdSec),
+      statusLabel: formatUnavailableReason(reason, cdTurn, cdMs),
       assignedSlotIndex: slotMap[id] !== undefined ? slotMap[id] : -1
     });
   }
@@ -24241,6 +28328,79 @@ function buildHeroSpellbookEntries(hero, opts) {
     return String(a.id || '').localeCompare(String(b.id || ''));
   });
   return entries;
+}
+
+function renderAbilityEntryCardHtml(e, options) {
+  const opts = options || {};
+  const currentContext = opts.context || 'tactical_dungeon';
+  const actionPrefix = opts.actionPrefix || 'window.WargameApp';
+  const allowCast = Boolean(opts.allowCast);
+  const allowAssign = opts.allowAssign !== false;
+  const showSources = opts.showSources !== false;
+
+  const costText = e.effectiveMp > 0
+    ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
+    : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
+  const ctxTags = e.contexts.map(function(c) {
+    return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
+  }).join(' ');
+  const srcTags = showSources
+    ? e.sources.map(function(s) {
+        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
+      }).join(' ')
+    : '';
+  const assignBtns = (allowAssign && e.activation === 'active' && e.inCurrentContext)
+    ? [0, 1, 2, 3].map(function(si) {
+      const isHere = e.assignedSlotIndex === si;
+      return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+        (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+        (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+    }).join('')
+    : '';
+  const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
+    ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
+      (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
+    : '';
+
+  return (
+    '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
+      '<div class="flex flex-wrap items-center justify-between gap-1">' +
+        '<div class="flex items-center gap-1.5">' +
+          '<span class="text-sm">' + e.icon + '</span>' +
+          '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
+          '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
+          srcTags +
+        '</div>' +
+        '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
+          '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
+          '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
+      '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
+          (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
+          (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
+          ctxTags +
+        '</div>' +
+        ((assignBtns || castBtn) ? ('<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>') : '') +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// Reuses the exact shared ability detail card renderer for single-ability contexts (e.g. Practice Hall Trial)
+function renderSingleAbilityDetailCardHtml(hero, abilityId, opts) {
+  if (!hero || !abilityId) return '';
+  const entries = buildHeroSpellbookEntries(hero, Object.assign({}, opts || {}, { includePracticeTrial: true }));
+  const entry = entries.find(function(e) { return e && e.id === abilityId; }) || null;
+  if (!entry) return '';
+  return renderAbilityEntryCardHtml(entry, Object.assign({
+    allowCast: false,
+    allowAssign: false,
+    showSources: false
+  }, opts || {}));
 }
 
 function renderHeroSpellbookHtml(hero, opts) {
@@ -24312,308 +28472,27 @@ function renderHeroSpellbookHtml(hero, opts) {
 
   // 3. Full Known Entries List
   const rowsHtml = filtered.length === 0
-    ? '<div class="text-[11px] text-[#64748b] py-2">No known spells, prayers, or skills match the selected filter.</div>'
+    ? '<div class="text-[11px] text-[#64748b] py-2">No known abilities match the selected filter.</div>'
     : filtered.map(function(e) {
-      const costText = e.effectiveMp > 0
-        ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
-        : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
-      const ctxTags = e.contexts.map(function(c) {
-        return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
-      }).join(' ');
-      const srcTags = e.sources.map(function(s) {
-        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
-      }).join(' ');
-      const assignBtns = (e.activation === 'active' && e.inCurrentContext)
-        ? [0, 1, 2, 3].map(function(si) {
-          const isHere = e.assignedSlotIndex === si;
-          return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
-            (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
-            (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
-        }).join('')
-        : '';
-      const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
-        ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
-          (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
-        : '';
-
-      return (
-        '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
-          '<div class="flex flex-wrap items-center justify-between gap-1">' +
-            '<div class="flex items-center gap-1.5">' +
-              '<span class="text-sm">' + e.icon + '</span>' +
-              '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
-              '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
-              srcTags +
-            '</div>' +
-            '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
-              '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
-              '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
-          '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
-            '<div class="flex flex-wrap items-center gap-1.5">' +
-              '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
-              (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
-              (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
-              ctxTags +
-            '</div>' +
-            '<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>' +
-          '</div>' +
-        '</div>'
-      );
+      return renderAbilityEntryCardHtml(e, {
+        context: currentContext,
+        actionPrefix: actionPrefix,
+        allowCast: allowCast,
+        allowAssign: true,
+        showSources: true
+      });
     }).join('');
 
   return (
     '<div class="space-y-2.5">' +
       '<div class="space-y-1">' +
-        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick-Access Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
+        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
         '<div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">' + slotCards + '</div>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-1 pt-1 border-t border-[#283347]/70">' + ctxBtns + ' <span class="text-[#334155]">|</span> ' + kindBtns + '</div>' +
       '<div class="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">' + rowsHtml + '</div>' +
     '</div>'
   );
-}
-
-  // --- Module: src/progression/accrualService.js ---
-// =============================================================================
-// RESEARCH POINT ACCRUAL & ANTI-ABUSE SERVICE (Inc 10.2 / ADR-0015 / Spec §5)
-// Handles passive time-based accrual (with authoritative offline catch-up) and
-// event-driven fractional activity awards with idempotency, cooldowns, caps,
-// diminishing returns, and strict separation of RP-generation vs. speed modifiers.
-// =============================================================================
-
-
-const DEFAULT_ACCRUAL_CONFIG = {
-  passiveCurrencyId: 'rp_general',
-  passiveBaseRatePerSec: 0.00001 // Spec §5.1 illustrative baseline (configurable)
-};
-
-const DEFAULT_ACTIVITY_AWARD_RULES = {
-  dungeon_move: {
-    activityType: 'dungeon_move',
-    currencyId: 'rp_adventurer',
-    baseAmount: 0.001,
-    cooldownMs: 500,
-    windowMs: 86400000,
-    windowCapCount: 500,
-    diminishingAfter: 200,
-    diminishingFactor: 0.5,
-    version: '1.0.0'
-  },
-  monster_defeated: {
-    activityType: 'monster_defeated',
-    currencyId: 'rp_warrior',
-    baseAmount: 0.005,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 300,
-    diminishingAfter: 150,
-    diminishingFactor: 0.5,
-    version: '1.0.0'
-  },
-  warrior_class_action: {
-    activityType: 'warrior_class_action',
-    currencyId: 'rp_warrior',
-    baseAmount: 0.002,
-    cooldownMs: 500,
-    windowMs: 86400000,
-    windowCapCount: 500,
-    diminishingAfter: 200,
-    diminishingFactor: 0.5,
-    version: '1.0.0'
-  },
-  chest_opened: {
-    activityType: 'chest_opened',
-    currencyId: 'rp_adventurer',
-    baseAmount: 0.002,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 200,
-    diminishingAfter: 100,
-    diminishingFactor: 0.5,
-    version: '1.0.0'
-  },
-  location_discovered: {
-    activityType: 'location_discovered',
-    currencyId: 'rp_adventurer',
-    baseAmount: 0.010,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 100,
-    version: '1.0.0'
-  },
-  dungeon_completed: {
-    activityType: 'dungeon_completed',
-    currencyId: 'rp_adventurer',
-    baseAmount: 0.050,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 50,
-    version: '1.0.0'
-  },
-  major_expedition: {
-    activityType: 'major_expedition',
-    currencyId: 'rp_adventurer',
-    baseAmount: 0.100,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 20,
-    version: '1.0.0'
-  },
-  research_quest: {
-    activityType: 'research_quest',
-    currencyId: 'rp_adventurer',
-    baseAmount: 5.000,
-    cooldownMs: 0,
-    windowMs: 86400000,
-    windowCapCount: 20,
-    version: '1.0.0'
-  }
-};
-
-function computeEffectiveGenerationMultiplier(modifiers) {
-  const m = modifiers || {};
-  const additive = typeof m.additiveBonus === 'number' ? m.additiveBonus : 0;
-  const multiplicative = typeof m.multiplicativeFactor === 'number' ? m.multiplicativeFactor : 1.0;
-  return Math.max(0, (1 + additive) * multiplicative);
-}
-
-// Passive time-based RP accrual (works seamlessly for offline elapsed-time catch-up)
-function processPassiveAccrual(progression, ownerId, nowMs, options) {
-  if (!progression || !progression.currencyLedger) return { ok: false, reason: 'missing_progression' };
-  const opts = options || {};
-  const currencyId = opts.currencyId || DEFAULT_ACCRUAL_CONFIG.passiveCurrencyId;
-  const baseRate = typeof opts.baseRatePerSec === 'number' ? opts.baseRatePerSec : DEFAULT_ACCRUAL_CONFIG.passiveBaseRatePerSec;
-  const lastMs = typeof progression.lastAccrualAtMs === 'number' ? progression.lastAccrualAtMs : nowMs;
-  const elapsedMs = Math.max(0, nowMs - lastMs);
-
-  if (elapsedMs <= 0) {
-    return { ok: true, elapsedSec: 0, awardedScaled: 0, awarded: 0 };
-  }
-
-  const def = getCurrencyDefinition(progression.currencyLedger, currencyId);
-  const precision = def ? def.decimalPrecision : 5;
-  const mult = computeEffectiveGenerationMultiplier(opts.generationModifiers);
-  const elapsedSec = elapsedMs / 1000;
-  const rawAward = elapsedSec * baseRate * mult;
-  const awardedScaled = Math.floor(rawAward * Math.pow(10, precision));
-
-  if (awardedScaled <= 0) {
-    return { ok: true, elapsedSec: elapsedSec, awardedScaled: 0, awarded: 0 };
-  }
-
-  // Only advance lastAccrualAtMs by the exact time consumed so sub-unit remainders are never lost
-  const consumedSec = (awardedScaled / Math.pow(10, precision)) / (baseRate * mult);
-  progression.lastAccrualAtMs = lastMs + Math.floor(consumedSec * 1000);
-
-  const txRes = recordCurrencyTransaction(progression.currencyLedger, {
-    ownerId: ownerId || 'player_1',
-    ownerType: opts.ownerType || OWNER_TYPES.PLAYER,
-    currencyId: currencyId,
-    amountScaled: awardedScaled,
-    transactionType: TRANSACTION_TYPES.AWARD,
-    source: 'passive_accrual',
-    referenceId: 'passive_' + String(lastMs) + '_' + String(nowMs),
-    idempotencyKey: 'passive:' + String(ownerId || 'player_1') + ':' + String(lastMs) + ':' + String(nowMs),
-    nowMs: nowMs
-  });
-
-  return {
-    ok: txRes.ok,
-    elapsedSec: elapsedSec,
-    awardedScaled: awardedScaled,
-    awarded: awardedScaled / Math.pow(10, precision),
-    transaction: txRes.transaction || null
-  };
-}
-
-// Event-driven fractional activity accrual with idempotency, cooldowns, caps & diminishing returns
-function awardActivityResearchPoints(progression, params) {
-  if (!progression || !progression.currencyLedger || !params) {
-    return { ok: false, reason: 'invalid_params' };
-  }
-
-  const rules = params.customRules || DEFAULT_ACTIVITY_AWARD_RULES;
-  const rule = rules[params.activityType];
-  if (!rule) {
-    return { ok: false, reason: 'unknown_activity_type' };
-  }
-
-  const ownerId = params.ownerId || 'player_1';
-  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
-  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
-  const eventId = params.eventId || null;
-  const idempotencyKey = eventId
-    ? ('act:' + ownerType + ':' + ownerId + ':' + rule.activityType + ':' + eventId)
-    : null;
-
-  // Duplicate event check before incrementing anti-abuse counters
-  if (idempotencyKey && progression.currencyLedger.idempotencyIndex[idempotencyKey]) {
-    return { ok: true, duplicate: true, awardedScaled: 0, awarded: 0, throttledReason: null };
-  }
-
-  if (!progression.antiAbuseCounters) progression.antiAbuseCounters = {};
-  const counterKey = ownerType + ':' + ownerId + ':' + rule.activityType;
-  let counter = progression.antiAbuseCounters[counterKey];
-  if (!counter || (rule.windowMs && (nowMs - counter.windowStartMs) >= rule.windowMs)) {
-    counter = { windowStartMs: nowMs, count: 0, lastAwardMs: -Infinity };
-    progression.antiAbuseCounters[counterKey] = counter;
-  }
-
-  // Cooldown check
-  if (rule.cooldownMs > 0 && (nowMs - counter.lastAwardMs) < rule.cooldownMs) {
-    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'cooldown_active' };
-  }
-
-  // Window cap check
-  if (typeof rule.windowCapCount === 'number' && counter.count >= rule.windowCapCount) {
-    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'window_cap_reached' };
-  }
-
-  // Diminishing returns check
-  let amount = rule.baseAmount;
-  if (typeof rule.diminishingAfter === 'number' && counter.count >= rule.diminishingAfter) {
-    amount = amount * (typeof rule.diminishingFactor === 'number' ? rule.diminishingFactor : 0.5);
-  }
-
-  const mult = computeEffectiveGenerationMultiplier(params.generationModifiers);
-  amount = amount * mult;
-
-  const def = getCurrencyDefinition(progression.currencyLedger, rule.currencyId);
-  const precision = def ? def.decimalPrecision : 5;
-  const amountScaled = toScaledInt(amount, precision);
-  if (amountScaled <= 0) {
-    return { ok: false, duplicate: false, awardedScaled: 0, awarded: 0, throttledReason: 'below_min_unit' };
-  }
-
-  const txRes = recordCurrencyTransaction(progression.currencyLedger, {
-    ownerId: ownerId,
-    ownerType: ownerType,
-    currencyId: rule.currencyId,
-    amountScaled: amountScaled,
-    transactionType: TRANSACTION_TYPES.AWARD,
-    source: 'activity:' + rule.activityType,
-    referenceId: eventId,
-    idempotencyKey: idempotencyKey,
-    nowMs: nowMs
-  });
-
-  if (txRes.ok && !txRes.duplicate) {
-    counter.count += 1;
-    counter.lastAwardMs = nowMs;
-  }
-
-  return {
-    ok: txRes.ok,
-    duplicate: Boolean(txRes.duplicate),
-    currencyId: rule.currencyId,
-    awardedScaled: txRes.ok ? amountScaled : 0,
-    awarded: txRes.ok ? (amountScaled / Math.pow(10, precision)) : 0,
-    throttledReason: null,
-    transaction: txRes.transaction || null
-  };
 }
 
   // --- Module: src/ui/shared/assetRegistry.js ---
@@ -25093,11 +28972,18 @@ function getAssetRegistryStats() {
 
   // --- Module: src/wargame/ui/progressionUi.js ---
 // =============================================================================
-// SEPARATE RESEARCH & TRAINING GAME SCREENS (Zero-Tab 2-Step Game UI)
-// Implements docs/ui_design_system.md §7:
-//   - Dedicated Research Screen (#wgResearchModal): Overview -> Scrollable Node Graph & Detail
-//   - Dedicated Training Screen (#wgTrainingModal): Overview -> Scrollable Node Graph & Detail
-//   - Online & Offline wall-clock General RP accrual + live ConfigRegistry integration
+// SEPARATE RESEARCH & HERO DEVELOPMENT TRAINING SCREENS (TR-02 Read-Only UI)
+// 100% Read-Only Renderers (zero render-time state mutations or ledger writes):
+//   - Dedicated Research Screen (#wgResearchModal): Overview -> Node Graph & Detail
+//   - Dedicated Hero Development Training Hub (#wgTrainingModal):
+//     * Guild/domain & category filters + Eligible-only toggle + Clear Filter pill
+//     * Hero switcher with In City / Away / Training status & Perm vs. Eff stats
+//     * Single combined player queue (Active X/1, Pending Y/5) with blocked-head
+//       reason banner, reorder (↑/↓), free pending remove, and inline 2-step
+//       active cancel warning (0% refund, unfinished instruction lost)
+//     * All 5 guilds, 21 trainable class abilities, Resilient Grit, disciplines &
+//       9 broad Lore courses + Practice Hall qualification launch CTA
+//   - All state mutations dispatch strictly through simHost.dispatch(COMMAND_TYPES.*)
 // =============================================================================
 
 
@@ -25114,14 +29000,11 @@ function getAssetRegistryStats() {
 
 
 
-function getPlayerId(simHost) {
-  return getCanonicalPlayerId(simHost ? simHost.state : null);
-}
 
-function getSimNowMs(simHost) {
-  return (simHost && simHost.state && simHost.state.world && simHost.state.world.clock)
-    ? (simHost.state.world.clock.simTimeMs || 0)
-    : 0;
+
+
+function _puiGetPlayerId(simHost) {
+  return getCanonicalPlayerId(simHost ? simHost.state : null);
 }
 
 // Floor to tenths (e.g. 12.49 -> "12.4", 0.09 -> "0.0") per UI Design System §7.2
@@ -25145,7 +29028,7 @@ function renderLevelPipsHtml(currentLevel, maxLevel) {
   return '<span class="inline-flex items-center gap-1" title="Level ' + curL + ' / ' + maxL + '">' + pips.join('') + '</span>';
 }
 
-function formatDurationShort(sec) {
+function _puiFormatDurationShort(sec) {
   const s = Math.max(0, Math.round(Number(sec || 0)));
   if (s < 60) return s + 's';
   if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
@@ -25154,26 +29037,7 @@ function formatDurationShort(sec) {
   return h + 'h ' + m + 'm';
 }
 
-function reconcileCityGoldWithLedger(world, prog, pid, nowMs) {
-  const city = world ? getPrimaryCity({ world: world }) : null;
-  if (!city || !city.stockpile) return;
-  const ledgerGold = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-  const cityGold = Math.max(0, Number(city.stockpile.gold || 0));
-  const diff = Math.round((cityGold - ledgerGold) * 100000) / 100000;
-  if (Math.abs(diff) > 0.0001) {
-    recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: 'gold',
-      amount: diff,
-      transactionType: TRANSACTION_TYPES.ADJUSTMENT,
-      source: 'city_treasury_reconcile',
-      nowMs: nowMs
-    });
-  }
-}
-
-function computeEffectiveRates(prog, city, pid) {
+function _puiComputeEffectiveRates(prog, city, pid) {
   const acadEffects = getCityAcademyBenefitEffects(city);
   const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
   const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
@@ -25185,8 +29049,8 @@ function computeEffectiveRates(prog, city, pid) {
   const baseAdvAction = getConfigValue(prog, 'activity_rp_dungeon_move');
   const baseWarKill = getConfigValue(prog, 'activity_rp_monster_defeat');
   const baseWarAction = getConfigValue(prog, 'activity_rp_warrior_action');
-  const globalResMult = getConfigValue(prog, 'global_research_speed_mult');
-  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult');
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
 
   return {
     baseGenRate: baseGenRate,
@@ -25200,18 +29064,16 @@ function computeEffectiveRates(prog, city, pid) {
   };
 }
 
-// Online & Offline General RP accrual + Queue Advancement
+// Explicit wall-clock General RP accrual helper (called by live loop/tests — NEVER by UI render!)
 function tickWorldProgression(simHost, explicitWallNowMs) {
   if (!simHost || !simHost.state || !simHost.state.world) return;
   const world = simHost.state.world;
   const prog = ensureProgressionState(world);
-  const simNowMs = getSimNowMs(simHost);
   const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : Date.now();
-  const pid = getPlayerId(simHost);
+  const pid = _puiGetPlayerId(simHost);
   const city = getPrimaryCity(simHost.state);
-  const rates = computeEffectiveRates(prog, city, pid);
+  const rates = _puiComputeEffectiveRates(prog, city, pid);
 
-  // Wall-clock elapsed ms handles BOTH online real-time ticks AND offline browser-closed accrual!
   if (typeof prog.lastWallClockAtMs !== 'number') prog.lastWallClockAtMs = wallNowMs;
   const wallDeltaMs = Math.max(0, wallNowMs - prog.lastWallClockAtMs);
   if (wallDeltaMs >= 1000) {
@@ -25222,21 +29084,16 @@ function tickWorldProgression(simHost, explicitWallNowMs) {
     });
     prog.lastWallClockAtMs = wallNowMs;
   }
-
-  advanceResearchProgress(prog, simNowMs, { speedBonus: rates.researchSpeedBonus });
-  advanceTrainingProgress(prog, simNowMs, { speedBonus: rates.trainingSpeedBonus });
-  evaluateTreeMilestones(prog, pid, { nowMs: simNowMs, worldId: world.meta ? world.meta.worldName : 'aethelgard_prime' });
 }
 
-// Compute tree completion percentage (0..100)
-function computeResearchTreePct(tree, lookup) {
+function _puiComputeResearchTreePct(tree, lookup) {
   const ids = Array.isArray(tree.itemIds) ? tree.itemIds : [];
   if (ids.length === 0) return 0;
   let totalMax = 0;
   let totalCur = 0;
   for (let i = 0; i < ids.length; i++) {
     const def = PROTOTYPE_RESEARCH_ITEMS[ids[i]];
-    if (!def) continue;
+    if (!def || def.hiddenInUi === true) continue;
     totalMax += (def.levelLimit || 1);
     const inst = lookup[ids[i]];
     totalCur += inst ? Math.min(def.levelLimit || 1, inst.currentLevel || 0) : 0;
@@ -25244,56 +29101,103 @@ function computeResearchTreePct(tree, lookup) {
   return totalMax > 0 ? Math.floor((totalCur / totalMax) * 100) : 0;
 }
 
-function computeTrainingTreePct(tree, heroSummary) {
-  const ids = Array.isArray(tree.trainingIds) ? tree.trainingIds : [];
-  if (ids.length === 0) return 0;
-  let totalMax = 0;
-  let totalCur = 0;
-  for (let i = 0; i < ids.length; i++) {
-    const def = PROTOTYPE_TRAINING_DEFINITIONS[ids[i]];
-    if (!def) continue;
-    const maxL = Array.isArray(def.levels) ? def.levels.length : 1;
-    totalMax += maxL;
-    const rec = heroSummary.find(function(s) { return s.trainingDefinitionId === ids[i]; });
-    totalCur += rec ? Math.min(maxL, rec.currentLevel || 0) : 0;
-  }
-  return totalMax > 0 ? Math.floor((totalCur / totalMax) * 100) : 0;
-}
-
-// Format a cost row as "Gold 7000/500" in green if affordable, red if unaffordable
+// Format a cost row as "Gold 700/50" — city.stockpile.gold is SOLE treasury for gold!
 function buildCostComparisonRowHtml(cost, prog, city, pid) {
   let label = '';
   let owned = 0;
   const need = Number(cost.amount || 0);
 
-  if (cost.kind === 'stockpile') {
-    label = String(cost.resourceId || '').toUpperCase();
-    owned = city && city.stockpile ? Number(city.stockpile[cost.resourceId] || 0) : 0;
+  if (cost.kind === 'stockpile' || cost.currencyId === 'gold') {
+    const resKey = cost.kind === 'stockpile' ? cost.resourceId : 'gold';
+    label = resKey === 'gold' ? 'City Gold' : String(resKey || '').toUpperCase();
+    owned = city && city.stockpile ? Number(city.stockpile[resKey] || 0) : 0;
   } else {
     const cDef = DEFAULT_CURRENCY_DEFINITIONS[cost.currencyId];
     label = cDef ? cDef.name : cost.currencyId;
-    if (cost.currencyId === 'gold' && city && city.stockpile) {
-      owned = Math.max(
-        Number(city.stockpile.gold || 0),
-        getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available
-      );
-    } else {
-      owned = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cost.currencyId).available;
-    }
+    owned = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cost.currencyId).available;
   }
 
   const affordable = owned + 1e-9 >= need;
   const isRp = cost.kind !== 'stockpile' && cost.currencyId !== 'gold';
-  const ownedText = isRp ? formatRpTenths(owned) : String(Math.floor(owned));
-  const needText = isRp ? String(need) : String(Math.floor(need));
+  const ownedText = isRp ? formatRpDisplay(owned) : String(Math.floor(owned));
+  const needText = isRp ? formatRpDisplay(need) : String(Math.floor(need));
   const colorCls = affordable ? 'text-[#34d399]' : 'text-[#f87171]';
   const icon = affordable ? '✓' : '✕';
 
   return `<div class="flex items-center justify-between text-xs font-mono ${colorCls}"><span>${icon} ${label}</span><strong>${ownedText}/${needText}</strong></div>`;
 }
 
-// Build a scrollable 2D Node-and-Edge Graph (scales cleanly to 8-12+ or 30+ nodes!)
-function buildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
+// Shared navigable prerequisite renderer for both Research and Training screens.
+// Only turns actual navigable research/training/qualification prerequisites into links;
+// attribute, level, class, building, presence, and currency requirements stay plain text.
+function _puiBuildUnmetConditionsHtml(unmetList) {
+  if (!Array.isArray(unmetList) || unmetList.length === 0) return '';
+  const allTraining = getAllTrainingDefinitions();
+  const rows = unmetList.map(function(u) {
+    if (!u) return '';
+    const reasonText = u.reason || u.type || 'Requirement not met';
+    if (u.type === 'research_level' && (u.researchItemId || u.research_item_id)) {
+      const rId = u.researchItemId || u.research_item_id;
+      const rDef = PROTOTYPE_RESEARCH_ITEMS[rId];
+      if (rDef && rDef.hiddenInUi !== true) {
+        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('research', '${rId}')" class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24]/35 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Research</button></div>`;
+      }
+    }
+    if ((u.type === 'qualification_completed' || u.type === 'training_level') && (u.courseId || u.trainingDefinitionId)) {
+      const cId = u.courseId || u.trainingDefinitionId;
+      const cDef = allTraining[cId];
+      if (cDef && cDef.hiddenInUi !== true && cDef.deprecated !== true) {
+        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('training', '${cId}')" class="px-1.5 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Course</button></div>`;
+      }
+    }
+    return `<div class="py-0.5">✕ ${reasonText}</div>`;
+  }).join('');
+  return `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${rows}</div>`;
+}
+
+function _puiRenderResearchQueueBoxHtml(rq) {
+  const activeQHtml = rq.activeItems.length > 0
+    ? rq.activeItems.map(function(e) {
+        const itemDef = PROTOTYPE_RESEARCH_ITEMS[e.researchItemId];
+        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
+        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
+        const toggleBtn = e.status === 'paused'
+          ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
+          : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
+        return `
+          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="font-bold text-[#fbbf24]">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span></span>
+              <div class="flex items-center gap-1.5 font-mono">
+                <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
+                ${toggleBtn}
+                <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer" title="Cancel Research">✕</button>
+              </div>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#fbbf24]" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="text-xs text-[#64748b] italic py-1">Research queue is idle (0/${rq.capacity || 1}).</div>`;
+
+  const pendingHtml = rq.pendingItems.length > 0
+    ? `<div class="space-y-1 pt-1">${rq.pendingItems.map(function(p, idx) {
+        const pDef = PROTOTYPE_RESEARCH_ITEMS[p.researchItemId];
+        const isBlk = p.status === 'blocked';
+        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
+      }).join('')}</div>`
+    : '';
+
+  return `
+    <div class="space-y-1.5">
+      <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Queue (${rq.activeItems.length}/${rq.capacity || 1}${rq.pendingItems.length > 0 ? (' • Pending ' + rq.pendingItems.length) : ''})</div>
+      ${activeQHtml}
+      ${pendingHtml}
+    </div>
+  `;
+}
+
+function _puiBuildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
   const COL_W = 210;
   const ROW_H = 104;
   const NODE_W = 166;
@@ -25311,16 +29215,12 @@ function buildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
     const row = (n.nodePos && typeof n.nodePos.row === 'number') ? n.nodePos.row : 0;
     if (col > maxCol) maxCol = col;
     if (row > maxRow) maxRow = row;
-    posById[n.id] = {
-      x: PAD_X + col * COL_W,
-      y: PAD_Y + row * ROW_H
-    };
+    posById[n.id] = { x: PAD_X + col * COL_W, y: PAD_Y + row * ROW_H };
   }
 
   const canvasW = Math.max(640, PAD_X * 2 + (maxCol + 1) * COL_W);
   const canvasH = Math.max(240, PAD_Y * 2 + (maxRow + 1) * ROW_H);
 
-  // SVG Edges connecting prerequisite parents -> children
   const edgeLines = [];
   for (let i = 0; i < nodes.length; i++) {
     const child = nodes[i];
@@ -25345,28 +29245,32 @@ function buildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
     const pos = posById[n.id];
     const isSel = n.id === selectedId;
     let borderCls = 'border-[#334155] bg-[#0f1520]';
+    let statusBadge = '<span class="text-[8px] font-mono text-[#64748b]">LOCKED</span>';
     if (n.isActive) {
       borderCls = 'border-[#fbbf24] bg-[#1a1625] shadow-[0_0_16px_rgba(251,191,36,0.45)]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">✨ ' + (n.activePct || 0) + '%</span>';
+    } else if (n.isBlocked) {
+      borderCls = 'border-[#f59e0b]/70 bg-amber-950/30';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">⚠ BLOCKED</span>';
+    } else if (n.isQueued) {
+      borderCls = 'border-[#a855f7]/70 bg-[#150f22]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#c084fc]">QUEUED</span>';
     } else if (n.isMaxed) {
       borderCls = 'border-[#34d399]/70 bg-[#0d1f1c]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#34d399]">DONE ✓</span>';
     } else if (n.canStart) {
       borderCls = 'border-[#38bdf8]/60 bg-[#101a2a]';
+      statusBadge = '<span class="text-[8px] font-mono text-[#38bdf8]">READY</span>';
     } else {
       borderCls = 'border-[#1e293b] bg-[#090d14] opacity-75';
     }
-    if (isSel) {
-      borderCls += ' ring-2 ring-[#fbbf24]';
-    }
-
-    const activeSparkle = n.isActive
-      ? '<span class="text-[10px] text-[#fbbf24] animate-pulse" title="In Progress">✨</span>'
-      : '';
+    if (isSel) borderCls += ' ring-2 ring-[#fbbf24]';
 
     return `
-      <button onclick="window.WargameApp.${onClickHandlerName}('${n.id}')" style="left:${pos.x}px; top:${pos.y}px; width:${NODE_W}px; height:${NODE_H}px;" class="absolute p-2 rounded-lg border ${borderCls} text-left flex flex-col justify-between cursor-pointer transition hover:brightness-110">
+      <button data-node-id="${n.id}" onclick="window.WargameApp.${onClickHandlerName}('${n.id}')" style="left:${pos.x}px; top:${pos.y}px; width:${NODE_W}px; height:${NODE_H}px;" class="absolute p-2 rounded-lg border ${borderCls} text-left flex flex-col justify-between cursor-pointer transition hover:brightness-110">
         <div class="flex items-center justify-between gap-1">
           ${renderLevelPipsHtml(n.currentLevel, n.maxLevel)}
-          <span class="text-[9px] font-mono text-[#94a3b8]">${activeSparkle} Lv ${n.currentLevel}/${n.maxLevel}</span>
+          ${statusBadge}
         </div>
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="text-base leading-none shrink-0">${n.icon || '📘'}</span>
@@ -25389,7 +29293,7 @@ function buildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
 }
 
 // =============================================================================
-// 1. DEDICATED RESEARCH SCREEN (#wgResearchModal) — ZERO TABS (Overview -> Tree)
+// 1. DEDICATED RESEARCH SCREEN (#wgResearchModal) — 100% READ-ONLY
 // =============================================================================
 function renderResearchModal(simHost) {
   const modal = document.getElementById('wgResearchModal');
@@ -25401,37 +29305,38 @@ function renderResearchModal(simHost) {
   }
 
   modal.classList.remove('hidden');
-  tickWorldProgression(simHost);
-
   const bodyEl = document.getElementById('wgResearchBody');
   if (!bodyEl) return;
 
   const world = state.world;
-  const prog = ensureProgressionState(world);
-  const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId(simHost);
+  const prog = world.progression || ensureProgressionState(world);
+  const pid = _puiGetPlayerId(simHost);
   const city = getPrimaryCity(state);
-  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
-
-  const rates = computeEffectiveRates(prog, city, pid);
+  const rates = _puiComputeEffectiveRates(prog, city, pid);
   const lookup = buildOwnerProgressLookup(prog, OWNER_TYPES.PLAYER, pid);
   const bannerSrc = getProductionImageSrc('city_interior_mages_guild_default_static');
   const selectedTreeId = state._researchSelectedTreeId || null;
+  const errBanner = state._researchFeedbackMsg
+    ? `<div class="px-3 py-1.5 rounded bg-[#1a1426] border border-[#fbbf24]/50 text-xs font-mono text-[#fbbf24]">${state._researchFeedbackMsg}</div>`
+    : '';
 
-  // Shared Atmospheric Library/Laboratory Header (no duplicate RP/Gold subtitle!)
   const headerHtml = `
     <div class="relative h-32 sm:h-36 w-full overflow-hidden border-b border-[#fbbf24]/40 bg-[#080b11] shrink-0">
       ${bannerSrc ? `<img src="${bannerSrc}" alt="Arcane Library & Laboratory" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
       <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/25 to-[#080b11]/95"></div>
       <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
             ${selectedTreeId ? `<button onclick="window.WargameApp.handleBackToResearchOverview()" class="px-2.5 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] text-xs font-mono font-bold cursor-pointer transition">← Overview</button>` : ''}
+            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
             <div class="px-3 py-1 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40">
               <h2 class="font-display text-sm sm:text-base font-bold text-[#fbbf24]">📚 ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId] ? PROTOTYPE_RESEARCH_TREES[selectedTreeId].name : 'Grand Archive of Research'}</h2>
             </div>
           </div>
-          <button id="wgResearchCloseBtn" onclick="window.WargameApp.handleCloseResearchHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
+            <button id="wgResearchCloseBtn" onclick="window.WargameApp.handleCloseResearchHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          </div>
         </div>
         <div class="text-[11px] text-[#cbd5e1] drop-shadow">
           ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId]
@@ -25442,9 +29347,7 @@ function renderResearchModal(simHost) {
     </div>
   `;
 
-  // VIEW 1: RESEARCH OVERVIEW (RP List + Inline Active Queue + Active Trees Grid)
   if (!selectedTreeId || !PROTOTYPE_RESEARCH_TREES[selectedTreeId]) {
-    // Relevant RP currencies list only (no Gold!), rounded down to tenths, showing effective rate after modifiers
     const rpDefs = Object.values(DEFAULT_CURRENCY_DEFINITIONS).filter(function(c) {
       return c.enabled !== false && (
         c.category === 'personal_research' ||
@@ -25455,77 +29358,47 @@ function renderResearchModal(simHost) {
 
     const rpListHtml = rpDefs.map(function(cDef) {
       const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cDef.currencyId).available;
-      let rateLabel = 'Guild / Alliance activity';
+      let rateLabel = 'Org activity (inactive)';
+      let rateColor = 'text-[#64748b]';
       let tooltip = cDef.description || cDef.name;
-
       if (cDef.currencyId === 'rp_general') {
         rateLabel = '+' + rates.effectiveGenRate.toFixed(5) + '/sec';
-        tooltip = 'Base ' + rates.baseGenRate.toFixed(5) + '/sec • Modifiers: +' + Math.round(rates.genAdditive * 100) + '% (Accrues online & offline)';
+        rateColor = 'text-[#34d399]';
+        tooltip = 'Passive sim-clock accrual: Base ' + rates.baseGenRate.toFixed(5) + '/sec • Modifiers: +' + Math.round(rates.genAdditive * 100) + '%';
       } else if (cDef.currencyId === 'rp_adventurer') {
         rateLabel = '+' + rates.baseAdvAction.toFixed(4) + '/action';
-        tooltip = 'Earned from dungeon exploration, chests, discoveries, and quests.';
+        rateColor = 'text-[#38bdf8]';
       } else if (cDef.currencyId === 'rp_warrior') {
         rateLabel = '+' + rates.baseWarKill.toFixed(4) + '/kill';
-        tooltip = 'Earned from killing monsters with any class (+' + rates.baseWarKill.toFixed(4) + ') or any qualifying action by a Warrior class (+' + rates.baseWarAction.toFixed(4) + ').';
+        rateColor = 'text-[#f87171]';
       }
-
       return `
         <div title="${tooltip}" class="px-2.5 py-1.5 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
           <span class="text-[#e6edf3] truncate">${cDef.icon || '📘'} ${cDef.name.replace(' Research Points', ' RP')}</span>
           <div class="flex items-center gap-2 shrink-0">
-            <span class="text-[10px] text-[#34d399]">${rateLabel}</span>
-            <strong class="text-[#fbbf24]">${formatRpTenths(bal)}</strong>
+            <span class="text-[10px] ${rateColor}">${rateLabel}</span>
+            <strong class="text-[#fbbf24]">${formatRpDisplay(bal)}</strong>
           </div>
         </div>
       `;
     }).join('');
 
-    // Inline Active Research Queue
     const rq = prog.researchQueue;
-    const activeQHtml = rq.activeItems.length > 0
-      ? rq.activeItems.map(function(e) {
-          const itemDef = PROTOTYPE_RESEARCH_ITEMS[e.researchItemId];
-          const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
-          const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
-          const toggleBtn = e.status === 'paused'
-            ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
-            : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
-          return `
-            <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
-              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span class="font-bold text-[#fbbf24]">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel}</span></span>
-                <div class="flex items-center gap-1.5 font-mono">
-                  <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : formatDurationShort(remSec)}</span>
-                  ${toggleBtn}
-                  <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer">✕</button>
-                </div>
-              </div>
-              <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#fbbf24]" style="width:${pct}%"></div></div>
-            </div>
-          `;
-        }).join('')
-      : `<div class="text-xs text-[#64748b] italic py-1">Research queue is idle. Select any active Research Tree below to begin.</div>`;
+    const queueBoxHtml = _puiRenderResearchQueueBoxHtml(rq);
 
-    const pendingText = rq.pendingItems.length > 0
-      ? `<div class="text-[10px] font-mono text-[#94a3b8] pt-1">Queued next: ${rq.pendingItems.map(function(p) { return p.researchItemId + ' (Lv ' + p.targetLevel + ')'; }).join(', ')}</div>`
-      : '';
-
-    // Active (non-completed) Research Trees Grid (Bulk of the page!)
     const activeTrees = Object.values(PROTOTYPE_RESEARCH_TREES).filter(function(tr) {
-      const pct = computeResearchTreePct(tr, lookup);
-      return pct < 100 && !isTreeCompleted(prog, tr.treeId, pid);
+      return _puiComputeResearchTreePct(tr, lookup) < 100 && !isTreeCompleted(prog, tr.treeId, pid);
     });
 
     const treesGridHtml = activeTrees.length > 0
       ? activeTrees.map(function(tr) {
-          const pct = computeResearchTreePct(tr, lookup);
+          const pct = _puiComputeResearchTreePct(tr, lookup);
           const hasActiveInTree = rq.activeItems.some(function(a) {
             return (tr.itemIds || []).indexOf(a.researchItemId) !== -1;
           });
           const cardCls = hasActiveInTree
             ? 'border-[#fbbf24] bg-gradient-to-b from-[#1d1829] to-[#0d111a] shadow-[0_0_20px_rgba(251,191,36,0.3)]'
             : 'border-[#283347] hover:border-[#fbbf24]/60 bg-[#0f1520] hover:bg-[#161e2e]';
-
           return `
             <button onclick="window.WargameApp.handleSelectResearchTree('${tr.treeId}')" class="p-4 rounded-xl border ${cardCls} text-center flex flex-col items-center justify-between gap-2.5 cursor-pointer transition group">
               <div class="relative">
@@ -25549,17 +29422,14 @@ function renderResearchModal(simHost) {
     bodyEl.innerHTML = `
       ${headerHtml}
       <div class="p-4 space-y-4 overflow-y-auto">
+        ${errBanner}
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <div class="lg:col-span-4 space-y-3">
             <div class="space-y-1.5">
-              <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Research Points</div>
+              <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Research Points • City Gold: <span class="text-[#fbbf24]">${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span></div>
               <div class="space-y-1">${rpListHtml}</div>
             </div>
-            <div class="space-y-1.5">
-              <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Queue (${rq.activeItems.length}/${rq.capacity})</div>
-              ${activeQHtml}
-              ${pendingText}
-            </div>
+            ${queueBoxHtml}
           </div>
           <div class="lg:col-span-8 space-y-2">
             <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Trees</div>
@@ -25571,21 +29441,30 @@ function renderResearchModal(simHost) {
     return;
   }
 
-  // VIEW 2: TREE NODE GRAPH & SELECTED ITEM DETAIL
+  // VIEW 2: TREE NODE GRAPH & SELECTED ITEM DETAIL (hide deprecated display-only nodes!)
   const tree = PROTOTYPE_RESEARCH_TREES[selectedTreeId];
-  const itemIds = Array.isArray(tree.itemIds) ? tree.itemIds : [];
+  const visibleItemIds = (Array.isArray(tree.itemIds) ? tree.itemIds : []).filter(function(id) {
+    const def = PROTOTYPE_RESEARCH_ITEMS[id];
+    return Boolean(def && def.hiddenInUi !== true);
+  });
   let selItemId = state._researchSelectedItemId;
-  if (!selItemId || itemIds.indexOf(selItemId) === -1) {
-    selItemId = itemIds[0] || null;
-    state._researchSelectedItemId = selItemId;
+  if (!selItemId || visibleItemIds.indexOf(selItemId) === -1) {
+    selItemId = visibleItemIds[0] || null;
   }
 
-  const graphNodes = itemIds.map(function(id, idx) {
+  const rq = prog.researchQueue || { capacity: 1, activeItems: [], pendingItems: [] };
+  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+  const graphNodes = visibleItemIds.map(function(id, idx) {
     const def = PROTOTYPE_RESEARCH_ITEMS[id];
     const inst = lookup[id];
     const curLv = inst ? (inst.currentLevel || 0) : 0;
     const maxLv = def.levelLimit || 1;
-    const isActive = prog.researchQueue.activeItems.some(function(a) { return a.researchItemId === id; });
+    const activeRec = rq.activeItems.find(function(a) { return a.researchItemId === id; }) || null;
+    const pendingRec = rq.pendingItems.find(function(p) { return p.researchItemId === id; }) || null;
+    const isActive = Boolean(activeRec);
+    const isQueued = Boolean(pendingRec);
+    const isBlocked = Boolean(pendingRec && pendingRec.status === 'blocked');
+    const activePct = activeRec ? Math.min(100, Math.round((activeRec.elapsedMs / Math.max(1, activeRec.effectiveDurationMs)) * 100)) : 0;
     const nextLv = curLv + 1;
     const elig = curLv < maxLv
       ? evaluateResearchEligibility(def, nextLv, {
@@ -25594,7 +29473,7 @@ function renderResearchModal(simHost) {
           ledger: prog.currencyLedger,
           researchProgress: lookup,
           city: city,
-          heroLevel: (world.heroes && world.heroes[0]) ? (world.heroes[0].level || 1) : 1,
+          heroLevel: maxHeroLvl,
           alignment: prog.alignment,
           discoveries: prog.discoveries
         })
@@ -25604,27 +29483,29 @@ function renderResearchModal(simHost) {
       name: def.name,
       icon: def.icon,
       nodePos: def.nodePos || { col: idx % 4, row: Math.floor(idx / 4) },
-      parentIds: Array.isArray(def.parentIds) ? def.parentIds : [],
+      parentIds: (Array.isArray(def.parentIds) ? def.parentIds : []).filter(function(pid2) { return visibleItemIds.indexOf(pid2) !== -1; }),
       currentLevel: curLv,
       maxLevel: maxLv,
       isActive: isActive,
+      activePct: activePct,
+      isQueued: isQueued,
+      isBlocked: isBlocked,
       isMaxed: curLv >= maxLv,
       canStart: elig.canStart,
-      isUnlockedOrDone: curLv > 0 || isActive || elig.canStart
+      isUnlockedOrDone: curLv > 0 || isActive || isQueued || elig.canStart
     };
   });
 
-  const graphHtml = buildScrollableNodeGraphHtml(graphNodes, selItemId, 'handleSelectResearchNode');
-
-  // Docked Detail Panel for Selected Research Item
-  const selItem = PROTOTYPE_RESEARCH_ITEMS[selItemId];
-  const selInst = lookup[selItemId];
+  const graphHtml = _puiBuildScrollableNodeGraphHtml(graphNodes, selItemId, 'handleSelectResearchNode');
+  const selItem = selItemId ? PROTOTYPE_RESEARCH_ITEMS[selItemId] : null;
+  const selInst = selItemId ? lookup[selItemId] : null;
   const curLv = selInst ? (selInst.currentLevel || 0) : 0;
   const nextLv = curLv + 1;
+  const selActiveRec = selItemId ? (rq.activeItems.find(function(a) { return a.researchItemId === selItemId; }) || null) : null;
+  const selPendingRec = selItemId ? (rq.pendingItems.find(function(p) { return p.researchItemId === selItemId; }) || null) : null;
   const lvlDef = selItem && Array.isArray(selItem.levelDefinitions)
     ? selItem.levelDefinitions.find(function(l) { return l.level === nextLv; })
     : null;
-
   const elig = (selItem && lvlDef)
     ? evaluateResearchEligibility(selItem, nextLv, {
         ownerId: pid,
@@ -25632,7 +29513,7 @@ function renderResearchModal(simHost) {
         ledger: prog.currencyLedger,
         researchProgress: lookup,
         city: city,
-        heroLevel: (world.heroes && world.heroes[0]) ? (world.heroes[0].level || 1) : 1,
+        heroLevel: maxHeroLvl,
         alignment: prog.alignment,
         discoveries: prog.discoveries
       })
@@ -25642,9 +29523,9 @@ function renderResearchModal(simHost) {
     ? lvlDef.costs.map(function(c) { return buildCostComparisonRowHtml(c, prog, city, pid); }).join('')
     : '<div class="text-xs text-[#34d399] font-mono">✓ Maximum Level Mastered</div>';
 
-  const unmetHtml = (elig.unmetConditions && elig.unmetConditions.length > 0)
-    ? `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${elig.unmetConditions.map(function(u) { return '<div>✕ ' + (u.reason || u.type) + '</div>'; }).join('')}</div>`
-    : (lvlDef ? '<div class="text-[11px] text-[#34d399] font-mono">✓ Prerequisites Met</div>' : '');
+  const unmetHtml = (elig.unmetConditions && elig.unmetConditions.length > 0 && !selActiveRec && !selPendingRec)
+    ? _puiBuildUnmetConditionsHtml(elig.unmetConditions)
+    : (lvlDef && !selActiveRec && !selPendingRec ? '<div class="text-[11px] text-[#34d399] font-mono">✓ Prerequisites Met</div>' : '');
 
   const benefitsHtml = lvlDef && Array.isArray(lvlDef.benefits)
     ? lvlDef.benefits.map(function(b) {
@@ -25652,9 +29533,28 @@ function renderResearchModal(simHost) {
       }).join('')
     : '';
 
+  let researchCtaHtml = '';
+  if (!lvlDef) {
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Mastered</button>`;
+  } else if (selActiveRec) {
+    const aPct = Math.min(100, Math.round((selActiveRec.elapsedMs / Math.max(1, selActiveRec.effectiveDurationMs)) * 100));
+    const aRem = Math.max(0, Math.ceil((selActiveRec.effectiveDurationMs - selActiveRec.elapsedMs) / 1000));
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#1a1625] text-[#fbbf24] border border-[#fbbf24]/50 cursor-not-allowed">✨ In Progress (${aPct}% • ${_puiFormatDurationShort(aRem)})</button>`;
+  } else if (selPendingRec) {
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#150f22] text-[#c084fc] border border-[#a855f7]/50 cursor-not-allowed">${selPendingRec.status === 'blocked' ? '⚠ Queued (Blocked)' : '🕒 Already Queued'}</button>`;
+  } else {
+    const canStartNow = Boolean(elig.canStart);
+    const willQueueRes = rq.activeItems.length >= (rq.capacity || 1);
+    researchCtaHtml = `<button onclick="window.WargameApp.handleStartResearch('${selItem.researchItemId}')" ${!canStartNow ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canStartNow ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canStartNow ? (willQueueRes ? ('+ Queue Research (Lv ' + nextLv + ')') : ('Start Research (Lv ' + nextLv + ')')) : 'Locked / Insufficient Resources'}</button>`;
+  }
+
   bodyEl.innerHTML = `
     ${headerHtml}
     <div class="p-4 space-y-3 overflow-y-auto">
+      ${errBanner}
+      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b]">
+        ${_puiRenderResearchQueueBoxHtml(rq)}
+      </div>
       ${graphHtml}
       ${selItem ? `
         <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#fbbf24]/40 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
@@ -25666,7 +29566,7 @@ function renderResearchModal(simHost) {
                 <div class="flex items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
                   ${renderLevelPipsHtml(curLv, selItem.levelLimit)}
                   <span>Level ${curLv} / ${selItem.levelLimit}</span>
-                  ${lvlDef ? '<span>• ⏱ ' + formatDurationShort(lvlDef.durationSec) + '</span>' : ''}
+                  ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
                 </div>
               </div>
             </div>
@@ -25677,9 +29577,7 @@ function renderResearchModal(simHost) {
           <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
             <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Required Resources (Have / Need)</div>
             <div class="space-y-1">${costRowsHtml}</div>
-            <button onclick="window.WargameApp.handleStartResearch('${selItem.researchItemId}')" ${!lvlDef ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${lvlDef ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-              ${lvlDef ? ('Start Research (Lv ' + nextLv + ')') : '✓ Mastered'}
-            </button>
+            ${researchCtaHtml}
           </div>
         </div>
       ` : ''}
@@ -25688,8 +29586,37 @@ function renderResearchModal(simHost) {
 }
 
 // =============================================================================
-// 2. DEDICATED TRAINING SCREEN (#wgTrainingModal) — ZERO TABS (Overview -> Tree)
+// 2. HERO DEVELOPMENT TRAINING HUB (#wgTrainingModal) — 100% READ-ONLY (TR-02)
 // =============================================================================
+const _puiGuildFilterTabs = [
+  { id: 'all', label: 'All Guilds', icon: '🏛️' },
+  { id: 'fighters', label: 'Fighters', icon: '⚔️', facilityId: 'fighters_guild' },
+  { id: 'mages', label: 'Mages', icon: '✨', facilityId: 'mages_guild' },
+  { id: 'temple', label: 'Temple', icon: '⛪', facilityId: 'temple_chapterhouse' },
+  { id: 'rangers', label: 'Rangers', icon: '🏹', facilityId: 'rangers_lodge' },
+  { id: 'adventurers', label: 'Adventurers', icon: '🧭', facilityId: 'guild_hall' }
+];
+
+const _puiCategoryFilterTabs = [
+  { id: 'all', label: 'All' },
+  { id: 'capability', label: 'Abilities' },
+  { id: 'discipline', label: 'Disciplines' },
+  { id: 'study', label: 'Study' },
+  { id: 'lore', label: 'Lore' },
+  { id: 'eligible', label: 'Eligible Only' }
+];
+
+function _puiMatchesDomainFilter(course, domainFilter) {
+  if (!domainFilter || domainFilter === 'all') return true;
+  if (course.domain === domainFilter) return true;
+  if (domainFilter === 'fighters' && (course.guildId === 'guild_fighters' || course.guildId === 'fighters_guild' || course.domain === 'martial')) return true;
+  if (domainFilter === 'adventurers' && (course.guildId === 'guild_adventurers' || course.guildId === 'guild_hall' || course.domain === 'adventuring')) return true;
+  if (domainFilter === 'mages' && course.guildId === 'mages_guild') return true;
+  if (domainFilter === 'temple' && course.guildId === 'temple_chapterhouse') return true;
+  if (domainFilter === 'rangers' && course.guildId === 'rangers_lodge') return true;
+  return false;
+}
+
 function renderTrainingModal(simHost) {
   const modal = document.getElementById('wgTrainingModal');
   if (!modal) return;
@@ -25700,45 +29627,52 @@ function renderTrainingModal(simHost) {
   }
 
   modal.classList.remove('hidden');
-  tickWorldProgression(simHost);
-
   const bodyEl = document.getElementById('wgTrainingBody');
   if (!bodyEl) return;
 
   const world = state.world;
-  const prog = ensureProgressionState(world);
-  const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId(simHost);
+  const prog = world.progression || ensureProgressionState(world);
+  const pid = _puiGetPlayerId(simHost);
   const city = getPrimaryCity(state);
-  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
-
   const heroes = Array.isArray(world.heroes) ? world.heroes : [];
+  const heroById = {};
+  for (let i = 0; i < heroes.length; i++) {
+    if (heroes[i]) heroById[heroes[i].id] = heroes[i];
+  }
+
   let selHeroId = state._trainingSelectedHeroId || (heroes[0] ? heroes[0].id : null);
-  if (selHeroId && !heroes.some(function(h) { return h.id === selHeroId; })) {
+  if (selHeroId && !heroById[selHeroId]) {
     selHeroId = heroes[0] ? heroes[0].id : null;
   }
-  const selHero = heroes.find(function(h) { return h.id === selHeroId; }) || null;
-  const selectedTreeId = state._trainingSelectedTreeId || null;
+  const selHero = selHeroId ? heroById[selHeroId] : null;
+  const domainFilter = state._trainingDomainFilter || 'all';
+  const catFilter = state._trainingCategoryFilter || 'all';
+  const sourceFacilityId = state._trainingSourceFacilityId || null;
+  const armedCancelEntryId = state._trainingArmedCancelEntryId || null;
+  const pendingCap = getConfigValue(prog, 'training_pending_capacity') || 5;
   const bannerSrc = getProductionImageSrc('city_interior_fighters_guild_default_static');
+  const campaignPhase = getHeroCampaignPhase(world);
 
   const headerHtml = `
-    <div class="relative h-32 sm:h-36 w-full overflow-hidden border-b border-[#34d399]/40 bg-[#080b11] shrink-0">
-      ${bannerSrc ? `<img src="${bannerSrc}" alt="Arms Training Yard" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
-      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/25 to-[#080b11]/95"></div>
+    <div class="relative h-28 sm:h-32 w-full overflow-hidden border-b border-[#34d399]/40 bg-[#080b11] shrink-0">
+      ${bannerSrc ? `<img src="${bannerSrc}" alt="Guild Training Grounds" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
+      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/60 via-[#080b11]/35 to-[#080b11]/95"></div>
       <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            ${selectedTreeId ? `<button onclick="window.WargameApp.handleBackToTrainingOverview()" class="px-2.5 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] text-xs font-mono font-bold cursor-pointer transition">← Overview</button>` : ''}
-            <div class="px-3 py-1 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#34d399]/40">
-              <h2 class="font-display text-sm sm:text-base font-bold text-[#34d399]">🎯 ${selectedTreeId && PROTOTYPE_TRAINING_TREES[selectedTreeId] ? PROTOTYPE_TRAINING_TREES[selectedTreeId].name : 'Hero Training Grounds'}</h2>
+          <div class="flex items-center gap-2 flex-wrap">
+            <div class="px-3 py-1 rounded-lg bg-[#080b11]/80 backdrop-blur-md border border-[#34d399]/40">
+              <h2 class="font-display text-sm sm:text-base font-bold text-[#34d399]">🎯 Hero Development &amp; Guild Training</h2>
             </div>
+            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
+            ${sourceFacilityId ? `<button onclick="window.WargameApp.handleClearTrainingSourceFilter()" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono cursor-pointer">Filtered: ${sourceFacilityId.replace(/_/g, ' ')} ✕ Show All</button>` : ''}
           </div>
-          <button id="wgTrainingCloseBtn" onclick="window.WargameApp.handleCloseTrainingHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
+            <button id="wgTrainingCloseBtn" onclick="window.WargameApp.handleCloseTrainingHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          </div>
         </div>
         <div class="text-[11px] text-[#cbd5e1] drop-shadow">
-          ${selectedTreeId && PROTOTYPE_TRAINING_TREES[selectedTreeId]
-            ? PROTOTYPE_TRAINING_TREES[selectedTreeId].shortDescription
-            : 'Train individual Heroes in unlocked martial and delving disciplines on a dedicated Training Queue.'}
+          Single combined sequential queue across your roster • Pay on course start • Qualify in Guild Practice Hall to permanently learn new abilities.
         </div>
       </div>
     </div>
@@ -25748,204 +29682,358 @@ function renderTrainingModal(simHost) {
     bodyEl.innerHTML = `
       ${headerHtml}
       <div class="p-6 text-center text-xs text-[#94a3b8]">
-        Recruit at least one Hero at a City Guild Hall before using the Hero Training Grounds.
+        Recruit at least one Hero at a City Guild Hall before enrolling in formal Hero Training.
       </div>
     `;
     return;
   }
 
-  const effAtk = computeSubjectEffectiveStat(prog, SUBJECT_TYPES.HERO, selHero.id, selHero.stats ? selHero.stats.atk : 10, 'atk', { playerId: pid }).finalValue;
-  const effDef = computeSubjectEffectiveStat(prog, SUBJECT_TYPES.HERO, selHero.id, selHero.stats ? selHero.stats.def : 5, 'def', { playerId: pid }).finalValue;
-  const effHp = computeSubjectEffectiveStat(prog, SUBJECT_TYPES.HERO, selHero.id, selHero.stats ? selHero.stats.maxHp : 100, 'maxHp', { playerId: pid }).finalValue;
+  const allCatalog = getAllTrainingDefinitions();
+  const tq = prog.trainingQueue || { capacity: 1, activeItems: [], pendingItems: [] };
   const heroSummary = getSubjectTrainingSummary(prog, SUBJECT_TYPES.HERO, selHero.id);
+  const heroAtCity = Boolean(city && isHeroPresentAtCity(world, city, selHero));
+  const heroLock = selHero.development && selHero.development.activityLock ? selHero.development.activityLock : null;
+  const pendingQuals = getHeroPendingQualifications(selHero);
 
+  const feedbackBanner = state._trainingFeedbackMsg
+    ? `<div class="px-3 py-1.5 rounded bg-[#0d1f1c] border border-[#34d399]/50 text-xs font-mono text-[#34d399]">${state._trainingFeedbackMsg}</div>`
+    : '';
+
+  // Hero Selector Bar with Presence Pill & Perm vs. Eff summary
+  const permD = selHero.permanentDerived || selHero.stats || {};
+  const effD = selHero.stats || {};
   const heroBarHtml = `
     <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0a0f18] border border-[#1e293b]">
       <div class="flex flex-wrap items-center gap-1.5">
         ${heroes.map(function(h) {
           const isSel = h.id === selHero.id;
-          return `<button onclick="window.WargameApp.handleSelectTrainingHero('${h.id}')" class="px-2.5 py-1 rounded-lg text-xs font-mono cursor-pointer ${isSel ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]'}">${h.icon || '⚔️'} ${h.name}</button>`;
+          const hAtCity = Boolean(city && isHeroPresentAtCity(world, city, h));
+          const hLocked = Boolean(h.development && h.development.activityLock);
+          const badge = hLocked
+            ? '<span class="px-1 rounded bg-[#38bdf8]/20 text-[#38bdf8] text-[9px]">TRAINING</span>'
+            : (hAtCity
+              ? '<span class="px-1 rounded bg-[#34d399]/20 text-[#34d399] text-[9px]">IN CITY</span>'
+              : '<span class="px-1 rounded bg-[#f59e0b]/20 text-[#fbbf24] text-[9px]">AWAY</span>');
+          return `<button onclick="window.WargameApp.handleSelectTrainingHero('${h.id}')" class="px-2.5 py-1 rounded-lg text-xs font-mono cursor-pointer flex items-center gap-1.5 ${isSel ? 'bg-[#173029] text-[#34d399] border border-[#34d399] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]'}">${h.name} <span class="text-[9px] uppercase text-[#94a3b8]">${h.classId}</span> ${badge}</button>`;
         }).join('')}
       </div>
-      <div class="text-xs font-mono text-[#34d399]">
-        ATK <strong>${effAtk}</strong> • DEF <strong>${effDef}</strong> • HP <strong>${effHp}</strong>
+      <div class="text-[11px] font-mono text-[#cbd5e1] flex flex-wrap items-center gap-2">
+        <span title="Permanent baseline vs. Effective with equipment &amp; contextual disciplines">ATK <span class="text-[#94a3b8]">${permD.atk || 0}</span>/<strong class="text-[#34d399]">${effD.atk || 0}</strong></span>
+        <span>DEF <span class="text-[#94a3b8]">${permD.def || 0}</span>/<strong class="text-[#34d399]">${effD.def || 0}</strong></span>
+        <span>MAG <span class="text-[#94a3b8]">${permD.magicPower || 0}</span>/<strong class="text-[#c084fc]">${effD.magicPower || 0}</strong></span>
+        <span>HP <strong class="text-[#34d399]">${effD.maxHp || 100}</strong></span>
       </div>
     </div>
   `;
 
-  // VIEW 1: TRAINING OVERVIEW
-  if (!selectedTreeId || !PROTOTYPE_TRAINING_TREES[selectedTreeId]) {
-    const tq = prog.trainingQueue;
-    const activeTHtml = tq.activeItems.length > 0
-      ? tq.activeItems.map(function(e) {
-          const def = PROTOTYPE_TRAINING_DEFINITIONS[e.trainingDefinitionId];
-          const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
-          const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
-          return `
-            <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#34d399]/50 space-y-1.5">
-              <div class="flex items-center justify-between gap-2 text-xs">
-                <span class="font-bold text-[#34d399]">✨ ${def ? def.name : e.trainingDefinitionId} (${e.subjectId} • Lv ${e.targetLevel})</span>
-                <div class="flex items-center gap-1.5 font-mono">
-                  <span class="text-[11px] text-[#fbbf24]">${formatDurationShort(remSec)}</span>
-                  <button onclick="window.WargameApp.handleCancelHeroTraining('${e.subjectId}', '${e.trainingDefinitionId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer">✕</button>
-                </div>
+  // Pending Qualification Callout Bar (for selected hero)
+  const pendingQualHtml = pendingQuals.length > 0
+    ? `<div class="p-2.5 rounded-lg bg-[#0b1f1a] border border-[#34d399]/60 flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs font-mono text-[#34d399]">
+          <strong>🎓 Ready for Qualification (${pendingQuals.length}):</strong>
+          ${pendingQuals.map(function(q) {
+            return '<span class="ml-1.5">' + (q.courseName || q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')</span>';
+          }).join(' • ')}
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${pendingQuals.map(function(q) {
+            if (q.mode === 'overworld_activity' || q.objectiveType === 'assigned_activity') {
+              return `<span class="px-2 py-1 rounded bg-[#162234] text-[#38bdf8] text-[10px] font-mono border border-[#38bdf8]/40">🗺 Field Activity (${q.progress || 0}/${q.target || 1})</span>`;
+            }
+            return `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${q.courseId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[11px] font-mono font-bold ${heroAtCity && !heroLock ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${q.courseName || q.courseId})</button>`;
+          }).join('')}
+        </div>
+      </div>`
+    : '';
+
+  // Single Combined Player Queue Panel (Active + Pending across ALL heroes)
+  const activeQueueHtml = tq.activeItems.length > 0
+    ? tq.activeItems.map(function(e) {
+        const cDef = allCatalog[e.trainingDefinitionId];
+        const hObj = heroById[e.subjectId];
+        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
+        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
+        const isArmed = armedCancelEntryId === e.queueEntryId;
+        const cancelControls = isArmed
+          ? `<span class="text-[10px] text-[#f87171] font-bold">0% refund • progress lost!</span>
+             <button onclick="window.WargameApp.handleCancelHeroTraining('${e.subjectId}', '${e.trainingDefinitionId}')" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer">Confirm Cancel</button>
+             <button onclick="window.WargameApp.handleArmCancelActiveTraining(null)" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] text-[10px] cursor-pointer">Keep</button>`
+          : `<button onclick="window.WargameApp.handleArmCancelActiveTraining('${e.queueEntryId}')" class="px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/40 text-[10px] cursor-pointer">✕ Cancel (No Refund)</button>`;
+        return `
+          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#34d399]/60 space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="font-bold text-[#34d399]">✨ ${cDef ? cDef.name : e.trainingDefinitionId} <span class="text-[#e6edf3] font-mono text-[11px]">— ${hObj ? hObj.name : e.subjectId} (Lv ${e.targetLevel})</span></span>
+              <div class="flex flex-wrap items-center gap-1.5 font-mono">
+                <span class="text-[11px] text-[#fbbf24]">⏱ ${_puiFormatDurationShort(remSec)} (${pct}%)</span>
+                ${cancelControls}
               </div>
-              <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#34d399]" style="width:${pct}%"></div></div>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#34d399]" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="text-xs text-[#64748b] italic py-1">Active instruction slot is free (0/${tq.capacity || 1}).</div>`;
+
+  const pendingQueueHtml = tq.pendingItems.length > 0
+    ? `<div class="space-y-1 pt-1">
+        ${tq.pendingItems.map(function(p, idx) {
+          const cDef = allCatalog[p.trainingDefinitionId];
+          const hObj = heroById[p.subjectId];
+          const isBlocked = p.status === 'blocked';
+          return `
+            <div class="px-2.5 py-1.5 rounded border ${isBlocked ? 'bg-amber-950/35 border-[#f59e0b]/60' : 'bg-[#0b101b] border-[#1e293b]'} flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+              <div class="min-w-0">
+                <span class="text-[#94a3b8]">#${idx + 1}</span>
+                <strong class="text-[#e6edf3] ml-1">${cDef ? cDef.name : p.trainingDefinitionId}</strong>
+                <span class="text-[#38bdf8] ml-1">(${hObj ? hObj.name : p.subjectId})</span>
+                ${isBlocked ? `<div class="text-[10px] text-[#fbbf24] mt-0.5">⚠ BLOCKED: ${p.blockedReason || 'Waiting for gold, hero presence, or prerequisites'}</div>` : '<span class="text-[10px] text-[#64748b] ml-1.5">Pay on start</span>'}
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.max(0, idx - 1)})" ${idx === 0 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↑</button>
+                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.min(tq.pendingItems.length - 1, idx + 1)})" ${idx === tq.pendingItems.length - 1 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↓</button>
+                <button onclick="window.WargameApp.handleRemovePendingHeroTraining('${p.queueEntryId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer" title="Remove free">✕</button>
+              </div>
             </div>
           `;
-        }).join('')
-      : `<div class="text-xs text-[#64748b] italic py-1">Training queue is idle. Select a discipline below to drill ${selHero.name}.</div>`;
+        }).join('')}
+      </div>`
+    : '';
 
-    const trTrees = Object.values(PROTOTYPE_TRAINING_TREES).filter(function(tr) {
-      return computeTrainingTreePct(tr, heroSummary) < 100;
+  // Filter Courses (hide deprecated display-only nodes!)
+  const eligCtxBase = {
+    hero: selHero,
+    heroLevel: selHero.level || 1,
+    heroClassId: selHero.classId,
+    heroPresentAtCity: heroAtCity,
+    heroBusy: Boolean(heroLock),
+    city: city,
+    buildings: city ? (city.buildings || {}) : {},
+    campaignPhase: campaignPhase
+  };
+
+  const allCourseList = Object.values(allCatalog).filter(function(c) {
+    return c && c.hiddenInUi !== true && c.deprecated !== true;
+  });
+
+  const evaluatedCourses = allCourseList.map(function(c) {
+    const rec = heroSummary.find(function(s) { return s.trainingDefinitionId === c.trainingDefinitionId; });
+    const curLv = rec ? (rec.currentLevel || 0) : 0;
+    const maxLv = Array.isArray(c.levels) ? c.levels.length : 1;
+    const abId = c.abilityGrant || c.abilityId || null;
+    const abSources = abId ? getGrantedAbilitySources(selHero, abId) : [];
+    const alreadyLearned = Boolean(abId && abSources.some(function(src) {
+      return src === 'learned' || src === 'class' || src === 'innate';
+    }));
+    const qualRec = (selHero.development && selHero.development.qualifications && selHero.development.qualifications[c.trainingDefinitionId]) || null;
+    const qualPending = Boolean(qualRec && qualRec.courseCompleted && !qualRec.qualified);
+    const isActive = tq.activeItems.some(function(a) { return a.subjectId === selHero.id && a.trainingDefinitionId === c.trainingDefinitionId; });
+    const isPending = tq.pendingItems.some(function(p) { return p.subjectId === selHero.id && p.trainingDefinitionId === c.trainingDefinitionId; });
+    const elig = evaluateTrainingEligibility(prog, {
+      ownerId: pid,
+      subjectType: SUBJECT_TYPES.HERO,
+      subjectId: selHero.id,
+      trainingDefinitionId: c.trainingDefinitionId,
+      subjectAvailable: heroAtCity,
+      eligibilityCtx: eligCtxBase,
+      trainingCatalog: allCatalog
     });
-
-    const trGridHtml = trTrees.map(function(tr) {
-      const pct = computeTrainingTreePct(tr, heroSummary);
-      const hasActive = tq.activeItems.some(function(a) {
-        return a.subjectId === selHero.id && (tr.trainingIds || []).indexOf(a.trainingDefinitionId) !== -1;
-      });
-      const cardCls = hasActive
-        ? 'border-[#34d399] bg-gradient-to-b from-[#11241f] to-[#0a0f18] shadow-[0_0_20px_rgba(52,211,153,0.3)]'
-        : 'border-[#283347] hover:border-[#34d399]/60 bg-[#0f1520] hover:bg-[#161e2e]';
-
-      return `
-        <button onclick="window.WargameApp.handleSelectTrainingTree('${tr.treeId}')" class="p-4 rounded-xl border ${cardCls} text-center flex flex-col items-center justify-between gap-2.5 cursor-pointer transition group">
-          <div class="relative">
-            <div class="w-14 h-14 rounded-2xl bg-[#080b11] border ${hasActive ? 'border-[#34d399]' : 'border-[#334155]'} flex items-center justify-center text-3xl shadow-inner group-hover:scale-105 transition">
-              ${tr.icon || '🎯'}
-            </div>
-            ${hasActive ? '<span class="absolute -top-1.5 -right-2 text-sm animate-pulse">✨</span>' : ''}
-          </div>
-          <div class="space-y-0.5">
-            <div class="font-display text-xs sm:text-sm font-bold text-[#e6edf3]">${tr.name}</div>
-            <div class="text-[10px] font-mono ${hasActive ? 'text-[#34d399]' : 'text-[#94a3b8]'}">${pct}% Complete</div>
-          </div>
-          <div class="w-full h-1.5 bg-[#080b11] rounded-full overflow-hidden">
-            <div class="h-full bg-[#34d399]" style="width:${pct}%"></div>
-          </div>
-        </button>
-      `;
-    }).join('');
-
-    bodyEl.innerHTML = `
-      ${headerHtml}
-      <div class="p-4 space-y-4 overflow-y-auto">
-        ${heroBarHtml}
-        <div class="space-y-1.5">
-          <div class="text-[10px] font-mono uppercase tracking-wider text-[#34d399] font-bold">Active Hero Training Queue (${tq.activeItems.length}/${tq.capacity})</div>
-          ${activeTHtml}
-        </div>
-        <div class="space-y-2">
-          <div class="text-[10px] font-mono uppercase tracking-wider text-[#34d399] font-bold">Active Training Disciplines for ${selHero.name}</div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">${trGridHtml}</div>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  // VIEW 2: TRAINING NODE GRAPH & DETAIL
-  const trTree = PROTOTYPE_TRAINING_TREES[selectedTreeId];
-  const tIds = Array.isArray(trTree.trainingIds) ? trTree.trainingIds : [];
-  let selTrainId = state._trainingSelectedItemId;
-  if (!selTrainId || tIds.indexOf(selTrainId) === -1) {
-    selTrainId = tIds[0] || null;
-    state._trainingSelectedItemId = selTrainId;
-  }
-
-  const graphNodes = tIds.map(function(id, idx) {
-    const def = PROTOTYPE_TRAINING_DEFINITIONS[id];
-    const rec = heroSummary.find(function(s) { return s.trainingDefinitionId === id; });
-    const curLv = rec ? rec.currentLevel : 0;
-    const maxLv = Array.isArray(def.levels) ? def.levels.length : 1;
-    const isActive = prog.trainingQueue.activeItems.some(function(a) {
-      return a.subjectId === selHero.id && a.trainingDefinitionId === id;
-    });
-    const elig = evaluateTrainingEligibility(prog, { ownerId: pid, subjectType: SUBJECT_TYPES.HERO, subjectId: selHero.id, trainingDefinitionId: id });
+    const kind = c.courseKind || c.category || (abId ? 'capability' : 'discipline');
     return {
-      id: id,
-      name: def.name,
-      icon: def.icon || '🎯',
-      nodePos: def.nodePos || { col: idx, row: 0 },
-      parentIds: Array.isArray(def.parentIds) ? def.parentIds : [],
-      currentLevel: curLv,
-      maxLevel: maxLv,
+      def: c,
+      curLv: curLv,
+      maxLv: maxLv,
+      abId: abId,
+      kind: kind,
+      alreadyLearned: alreadyLearned,
+      qualRec: qualRec,
+      qualPending: qualPending,
       isActive: isActive,
-      isMaxed: curLv >= maxLv,
-      canStart: elig.canStart,
-      isUnlockedOrDone: curLv > 0 || isActive || elig.canStart
+      isPending: isPending,
+      elig: elig
     };
   });
 
-  const graphHtml = buildScrollableNodeGraphHtml(graphNodes, selTrainId, 'handleSelectTrainingNode');
-  const selDef = PROTOTYPE_TRAINING_DEFINITIONS[selTrainId];
-  const selRec = heroSummary.find(function(s) { return s.trainingDefinitionId === selTrainId; });
-  const curLv = selRec ? selRec.currentLevel : 0;
-  const maxLv = selDef && Array.isArray(selDef.levels) ? selDef.levels.length : 1;
-  const nextLv = curLv + 1;
-  const lvlDef = selDef && Array.isArray(selDef.levels)
-    ? selDef.levels.find(function(l) { return l.level === nextLv; })
+  const filteredCourses = evaluatedCourses.filter(function(entry) {
+    if (!_puiMatchesDomainFilter(entry.def, domainFilter)) return false;
+    if (catFilter === 'eligible') return entry.elig.canStart && !entry.alreadyLearned && !entry.qualPending;
+    if (catFilter !== 'all' && entry.kind !== catFilter) return false;
+    return true;
+  });
+
+  let selCourseId = state._trainingSelectedItemId;
+  if (!selCourseId || !filteredCourses.some(function(e) { return e.def.trainingDefinitionId === selCourseId; })) {
+    selCourseId = filteredCourses.length > 0 ? filteredCourses[0].def.trainingDefinitionId : null;
+  }
+  const selEntry = selCourseId
+    ? (filteredCourses.find(function(e) { return e.def.trainingDefinitionId === selCourseId; }) || null)
     : null;
-  const elig = selDef
-    ? evaluateTrainingEligibility(prog, { ownerId: pid, subjectType: SUBJECT_TYPES.HERO, subjectId: selHero.id, trainingDefinitionId: selTrainId })
-    : { canStart: false, unmetConditions: [] };
 
-  const costRowsHtml = lvlDef && Array.isArray(lvlDef.costs)
-    ? lvlDef.costs.map(function(c) { return buildCostComparisonRowHtml(c, prog, city, pid); }).join('')
-    : '<div class="text-xs text-[#34d399] font-mono">✓ Maximum Training Rank Reached</div>';
+  const filterBarHtml = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-1">
+        ${_puiGuildFilterTabs.map(function(tab) {
+          const active = domainFilter === tab.id;
+          return `<button onclick="window.WargameApp.handleSetTrainingFilter('domain', '${tab.id}')" class="px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${active ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:border-[#34d399]/50'}">${tab.icon} ${tab.label}</button>`;
+        }).join('')}
+      </div>
+      <div class="flex flex-wrap gap-1">
+        ${_puiCategoryFilterTabs.map(function(tab) {
+          const active = catFilter === tab.id;
+          return `<button onclick="window.WargameApp.handleSetTrainingFilter('category', '${tab.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer ${active ? 'bg-[#38bdf8] text-[#080b11] font-bold' : 'bg-[#0b101b] text-[#94a3b8] border border-[#1e293b]'}">${tab.label}</button>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
 
-  const unmetHtml = (elig.unmetConditions && elig.unmetConditions.length > 0)
-    ? `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${elig.unmetConditions.map(function(u) { return '<div>✕ ' + (u.reason || u.type) + '</div>'; }).join('')}</div>`
-    : (lvlDef ? '<div class="text-[11px] text-[#34d399] font-mono">✓ Research Unlock &amp; Prerequisites Met</div>' : '');
+  const courseGridHtml = filteredCourses.length > 0
+    ? filteredCourses.map(function(entry) {
+        const c = entry.def;
+        const isSel = c.trainingDefinitionId === selCourseId;
+        let statusTag = '<span class="text-[9px] text-[#64748b]">LOCKED</span>';
+        let cardBorder = 'border-[#1e293b] bg-[#0a0f18] opacity-80';
+        if (entry.alreadyLearned || (entry.curLv >= entry.maxLv && !entry.qualPending)) {
+          statusTag = '<span class="text-[9px] text-[#34d399] font-bold">LEARNED ✓</span>';
+          cardBorder = 'border-[#34d399]/60 bg-[#0c1d18]';
+        } else if (entry.qualPending) {
+          statusTag = '<span class="text-[9px] text-[#fbbf24] font-bold">QUALIFY (' + (entry.qualRec.progress || 0) + '/' + (entry.qualRec.target || 1) + ')</span>';
+          cardBorder = 'border-[#fbbf24] bg-[#1b160b]';
+        } else if (entry.isActive) {
+          statusTag = '<span class="text-[9px] text-[#38bdf8] font-bold">IN TRAINING</span>';
+          cardBorder = 'border-[#38bdf8] bg-[#0c1926]';
+        } else if (entry.isPending) {
+          statusTag = '<span class="text-[9px] text-[#c084fc] font-bold">QUEUED</span>';
+          cardBorder = 'border-[#a855f7]/60 bg-[#150f22]';
+        } else if (entry.elig.canStart) {
+          statusTag = '<span class="text-[9px] text-[#38bdf8]">AVAILABLE</span>';
+          cardBorder = 'border-[#38bdf8]/45 bg-[#0f1726]';
+        }
+        if (isSel) cardBorder += ' ring-2 ring-[#34d399]';
+        const nextLvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === (entry.curLv + 1); }) : null;
+        const goldCost = nextLvlDef && Array.isArray(nextLvlDef.costs) && nextLvlDef.costs[0] ? nextLvlDef.costs[0].amount : 0;
+        return `
+          <button data-course-id="${c.trainingDefinitionId}" onclick="window.WargameApp.handleSelectTrainingNode('${c.trainingDefinitionId}')" class="p-2.5 rounded-lg border ${cardBorder} text-left flex flex-col justify-between gap-1.5 cursor-pointer hover:brightness-110 transition">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[9px] font-mono uppercase text-[#94a3b8]">${entry.kind}</span>
+              ${statusTag}
+            </div>
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="text-base shrink-0">${c.icon || '🎯'}</span>
+              <span class="text-xs font-bold text-[#e6edf3] truncate">${c.name}</span>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-[#94a3b8]">
+              <span>${entry.maxLv > 1 ? ('Lv ' + entry.curLv + '/' + entry.maxLv) : (c.qualification ? 'Practice Trial' : 'Direct')}</span>
+              <span class="text-[#fbbf24]">${goldCost > 0 ? (goldCost + 'g') : '—'}</span>
+            </div>
+          </button>
+        `;
+      }).join('')
+    : '<div class="col-span-full p-4 text-center text-xs text-[#64748b] italic">No courses match the active filters.</div>';
+
+  // Docked Detail Panel
+  let detailHtml = '';
+  if (selEntry) {
+    const c = selEntry.def;
+    const nextLv = selEntry.curLv + 1;
+    const lvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === nextLv; }) : null;
+    const costRows = lvlDef && Array.isArray(lvlDef.costs)
+      ? lvlDef.costs.map(function(cost) { return buildCostComparisonRowHtml(cost, prog, city, pid); }).join('')
+      : '<div class="text-xs text-[#34d399] font-mono">✓ Completed</div>';
+    const unmetHtml = (selEntry.elig.unmetConditions && selEntry.elig.unmetConditions.length > 0 && !selEntry.alreadyLearned && !selEntry.qualPending)
+      ? _puiBuildUnmetConditionsHtml(selEntry.elig.unmetConditions)
+      : '';
+    const subjInfoHtml = (c.subjectId && HERO_DEVELOPMENT_SUBJECTS[c.subjectId])
+      ? (function() {
+          const sDef = HERO_DEVELOPMENT_SUBJECTS[c.subjectId];
+          const sEntry = (selHero.development && selHero.development.subjects && selHero.development.subjects[c.subjectId]) || { level: 0, credit: 0 };
+          const cap = getEffectiveSubjectCap(c.subjectId, campaignPhase);
+          const thresh = getSubjectThresholdForNextLevel(c.subjectId, sEntry.level || 0);
+          return `<div class="text-[11px] font-mono text-[#38bdf8]">Subject: <strong>${sDef.name}</strong> Lv ${sEntry.level || 0}/${cap} (Phase Cap: ${campaignPhase}) • Progress: ${Math.floor(sEntry.credit || 0)}/${thresh}</div>`;
+        })()
+      : '';
+
+    let ctaHtml = '';
+    if (selEntry.alreadyLearned || (selEntry.curLv >= selEntry.maxLv && !selEntry.qualPending)) {
+      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Learned / Mastered</button>`;
+    } else if (selEntry.qualPending) {
+      if (selEntry.qualRec && (selEntry.qualRec.mode === 'overworld_activity' || selEntry.qualRec.objectiveType === 'assigned_activity')) {
+        ctaHtml = `<div class="p-2 rounded bg-[#0c1926] border border-[#38bdf8]/50 text-[11px] font-mono text-[#38bdf8]">🗺 Assigned Field Objective: ${selEntry.qualRec.objectiveLabel || 'Complete Overworld activity'} (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</div>`;
+      } else {
+        ctaHtml = `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${c.trainingDefinitionId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${heroAtCity && !heroLock ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</button>`;
+      }
+    } else if (selEntry.isActive || selEntry.isPending) {
+      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#162033] text-[#38bdf8] cursor-default">${selEntry.isActive ? '✨ Currently In Training' : '🕒 Queued in Training Queue'}</button>`;
+    } else {
+      const willQueue = tq.activeItems.length >= (tq.capacity || 1) || Boolean(heroLock);
+      const canClick = selEntry.elig.canStart && heroAtCity;
+      ctaHtml = `<button onclick="window.WargameApp.handleStartHeroTraining('${selHero.id}', '${c.trainingDefinitionId}')" ${!canClick ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canClick ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canClick ? (willQueue ? ('+ Queue Course (Lv ' + nextLv + ')') : ('Start Course (Lv ' + nextLv + ')')) : (!heroAtCity ? 'Hero Must Return to City' : 'Locked')}</button>`;
+    }
+
+    detailHtml = `
+      <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#34d399]/45 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+        <div class="md:col-span-7 space-y-1.5">
+          <div class="flex items-center gap-2">
+            <span class="text-xl">${c.icon || '🎯'}</span>
+            <div>
+              <div class="font-display text-sm font-bold text-[#34d399]">${c.name}</div>
+              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
+                ${renderLevelPipsHtml(selEntry.curLv, selEntry.maxLv)}
+                <span>Rank ${selEntry.curLv}/${selEntry.maxLv}</span>
+                ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
+                ${c.qualification ? '<span>• 🎓 Practice Hall Qualification</span>' : '<span>• ✓ Direct Completion</span>'}
+              </div>
+            </div>
+          </div>
+          <p class="text-xs text-[#e6edf3]">${c.description}</p>
+          ${c.qualification ? `<div class="text-[11px] font-mono text-[#fbbf24]">Qualification: ${c.qualification.label || 'Practice drill'}</div>` : ''}
+          ${subjInfoHtml}
+          ${unmetHtml}
+        </div>
+        <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Cost on Start (Have / Need)</div>
+          <div class="space-y-1">${costRows}</div>
+          ${ctaHtml}
+        </div>
+      </div>
+    `;
+  }
 
   bodyEl.innerHTML = `
     ${headerHtml}
     <div class="p-4 space-y-3 overflow-y-auto">
+      ${feedbackBanner}
       ${heroBarHtml}
-      ${graphHtml}
-      ${selDef ? `
-        <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#34d399]/40 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-          <div class="md:col-span-7 space-y-1.5">
-            <div class="flex items-center gap-2">
-              <span class="text-xl">${selDef.icon || '🎯'}</span>
-              <div>
-                <div class="font-display text-sm font-bold text-[#34d399]">${selDef.name}</div>
-                <div class="flex items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
-                  ${renderLevelPipsHtml(curLv, maxLv)}
-                  <span>Rank ${curLv} / ${maxLv} (${selHero.name})</span>
-                  ${lvlDef ? '<span>• ⏱ ' + formatDurationShort(lvlDef.durationSec) + '</span>' : ''}
-                </div>
-              </div>
-            </div>
-            <p class="text-xs text-[#e6edf3]">${selDef.description}</p>
-            ${unmetHtml}
-          </div>
-          <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
-            <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Required Resources (Have / Need)</div>
-            <div class="space-y-1">${costRowsHtml}</div>
-            <button onclick="window.WargameApp.handleStartHeroTraining('${selHero.id}', '${selDef.trainingDefinitionId}')" ${!elig.canStart ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${elig.canStart ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-              ${elig.canStart ? ('Train ' + selHero.name + ' (Lv ' + nextLv + ')') : (lvlDef ? 'Locked' : '✓ Mastered')}
-            </button>
-          </div>
+      ${pendingQualHtml}
+      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b] space-y-1.5">
+        <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider font-bold">
+          <span class="text-[#34d399]">Combined Hero Development Queue — Active ${tq.activeItems.length}/${tq.capacity || 1} • Pending ${tq.pendingItems.length}/${pendingCap}</span>
+          <span class="text-[#64748b]">No pause • Active cancel = 0% refund</span>
         </div>
-      ` : ''}
+        ${activeQueueHtml}
+        ${pendingQueueHtml}
+      </div>
+      ${filterBarHtml}
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-[260px] overflow-y-auto pr-1">
+        ${courseGridHtml}
+      </div>
+      ${detailHtml}
     </div>
   `;
 }
 
-// Unified render hook called by syncWargameUI
 function renderProgressionModals(simHost) {
   renderResearchModal(simHost);
   renderTrainingModal(simHost);
 }
 
-// Action Handlers (Separate Research & Training flows)
+// =============================================================================
+// 3. UI ACTION HANDLERS (ALL MUTATIONS DISPATCH THROUGH simHost.dispatch!)
+// =============================================================================
 function handleOpenResearchHub(simHost, treeId) {
   if (!simHost || !simHost.state || !simHost.state.world) return;
   simHost.state._trainingModalOpen = false;
   simHost.state._researchModalOpen = true;
   simHost.state._researchSelectedTreeId = treeId || null;
+  simHost.state._researchFeedbackMsg = null;
   renderProgressionModals(simHost);
 }
 
@@ -25974,30 +30062,46 @@ function handleSelectResearchNode(simHost, itemId) {
   renderResearchModal(simHost);
 }
 
-function handleOpenTrainingHub(simHost, treeId) {
+function handleOpenTrainingHub(simHost, optsOrTreeId) {
   if (!simHost || !simHost.state || !simHost.state.world) return;
   simHost.state._researchModalOpen = false;
   simHost.state._trainingModalOpen = true;
-  simHost.state._trainingSelectedTreeId = treeId || null;
+  simHost.state._trainingFeedbackMsg = null;
+  simHost.state._trainingArmedCancelEntryId = null;
+  if (optsOrTreeId && typeof optsOrTreeId === 'object') {
+    if (optsOrTreeId.domain) simHost.state._trainingDomainFilter = optsOrTreeId.domain;
+    if (optsOrTreeId.sourceFacilityId !== undefined) simHost.state._trainingSourceFacilityId = optsOrTreeId.sourceFacilityId;
+    if (optsOrTreeId.heroId) simHost.state._trainingSelectedHeroId = optsOrTreeId.heroId;
+    if (optsOrTreeId.courseId) simHost.state._trainingSelectedItemId = optsOrTreeId.courseId;
+  } else if (typeof optsOrTreeId === 'string' && optsOrTreeId) {
+    // Map legacy treeId or domain string cleanly
+    if (optsOrTreeId === 'tr_tree_fighters' || optsOrTreeId === 'tr_tree_martial') simHost.state._trainingDomainFilter = 'fighters';
+    else if (optsOrTreeId === 'tr_tree_mages') simHost.state._trainingDomainFilter = 'mages';
+    else if (optsOrTreeId === 'tr_tree_temple') simHost.state._trainingDomainFilter = 'temple';
+    else if (optsOrTreeId === 'tr_tree_rangers') simHost.state._trainingDomainFilter = 'rangers';
+    else if (optsOrTreeId === 'tr_tree_adventurers' || optsOrTreeId === 'tr_tree_delving') simHost.state._trainingDomainFilter = 'adventurers';
+    else simHost.state._trainingDomainFilter = optsOrTreeId;
+    simHost.state._trainingSourceFacilityId = null;
+  }
   renderProgressionModals(simHost);
 }
 
 function handleCloseTrainingHub(simHost) {
   if (!simHost || !simHost.state) return;
   simHost.state._trainingModalOpen = false;
+  simHost.state._trainingArmedCancelEntryId = null;
   renderTrainingModal(simHost);
 }
 
 function handleSelectTrainingTree(simHost, treeId) {
   if (!simHost || !simHost.state) return;
-  simHost.state._trainingSelectedTreeId = treeId;
-  simHost.state._trainingSelectedItemId = null;
-  renderTrainingModal(simHost);
+  handleOpenTrainingHub(simHost, treeId);
 }
 
 function handleBackToTrainingOverview(simHost) {
   if (!simHost || !simHost.state) return;
-  simHost.state._trainingSelectedTreeId = null;
+  simHost.state._trainingDomainFilter = 'all';
+  simHost.state._trainingSourceFacilityId = null;
   renderTrainingModal(simHost);
 }
 
@@ -26010,38 +30114,44 @@ function handleSelectTrainingNode(simHost, trainingDefId) {
 function handleSelectTrainingHeroAction(simHost, heroId) {
   if (!simHost || !simHost.state) return;
   simHost.state._trainingSelectedHeroId = heroId;
+  simHost.state._trainingArmedCancelEntryId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleSetTrainingFilterAction(simHost, kind, value) {
+  if (!simHost || !simHost.state) return;
+  if (kind === 'domain') {
+    simHost.state._trainingDomainFilter = value || 'all';
+    if (value === 'all') simHost.state._trainingSourceFacilityId = null;
+  } else if (kind === 'category') {
+    simHost.state._trainingCategoryFilter = value || 'all';
+  }
+  renderTrainingModal(simHost);
+}
+
+function handleClearTrainingSourceFilterAction(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingDomainFilter = 'all';
+  simHost.state._trainingCategoryFilter = 'all';
+  simHost.state._trainingSourceFacilityId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleArmCancelActiveTrainingAction(simHost, queueEntryId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingArmedCancelEntryId = queueEntryId || null;
   renderTrainingModal(simHost);
 }
 
 function handleStartResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const world = simHost.state.world;
-  const prog = ensureProgressionState(world);
-  const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId(simHost);
-  const city = getPrimaryCity(simHost.state);
-  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
-  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-  const rates = computeEffectiveRates(prog, city, pid);
-
-  const res = startOrEnqueueResearch(prog, {
-    ownerId: pid,
-    researchItemId: itemId,
-    nowMs: simNowMs,
-    stockpile: city ? city.stockpile : null,
-    eligibilityCtx: {
-      city: city,
-      heroLevel: (world.heroes && world.heroes[0]) ? (world.heroes[0].level || 1) : 1
-    },
-    speedBonus: rates.researchSpeedBonus
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.START_RESEARCH,
+    payload: { researchItemId: itemId }
   });
-  if (res && res.ok && city && city.stockpile) {
-    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
-    if (goldSpent > 0) {
-      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
-    }
-  }
+  simHost.state._researchFeedbackMsg = res && res.ok
+    ? ('Started research (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+    : ((res && (res.reason || res.error)) || 'Could not start research');
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -26049,8 +30159,10 @@ function handleStartResearchAction(simHost, itemId) {
 
 function handlePauseResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const res = pauseResearchItem(prog, itemId, getSimNowMs(simHost));
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.PAUSE_RESEARCH,
+    payload: { researchItemId: itemId }
+  });
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -26058,8 +30170,10 @@ function handlePauseResearchAction(simHost, itemId) {
 
 function handleResumeResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const res = resumeResearchItem(prog, itemId, getSimNowMs(simHost));
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.RESUME_RESEARCH,
+    payload: { researchItemId: itemId }
+  });
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -26067,25 +30181,10 @@ function handleResumeResearchAction(simHost, itemId) {
 
 function handleCancelResearchAction(simHost, itemId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const world = simHost.state.world;
-  const prog = ensureProgressionState(world);
-  const pid = getPlayerId(simHost);
-  const city = getPrimaryCity(simHost.state);
-  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-  const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
-  const res = cancelResearchItem(prog, itemId, {
-    nowMs: getSimNowMs(simHost),
-    refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
-    refundRatio: refundRatio,
-    stockpile: city ? city.stockpile : null
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.CANCEL_RESEARCH,
+    payload: { researchItemId: itemId }
   });
-  if (res && res.ok && city && city.stockpile) {
-    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
-    if (goldRefunded > 0) {
-      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
-    }
-  }
   simHost.save();
   renderResearchModal(simHost);
   return res;
@@ -26093,31 +30192,14 @@ function handleCancelResearchAction(simHost, itemId) {
 
 function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const world = simHost.state.world;
-  const prog = ensureProgressionState(world);
-  const simNowMs = getSimNowMs(simHost);
-  const pid = getPlayerId(simHost);
-  const city = getPrimaryCity(simHost.state);
-  reconcileCityGoldWithLedger(world, prog, pid, simNowMs);
-  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-  const rates = computeEffectiveRates(prog, city, pid);
-
-  const res = startOrEnqueueTraining(prog, {
-    ownerId: pid,
-    subjectType: SUBJECT_TYPES.HERO,
-    subjectId: heroId,
-    trainingDefinitionId: trainingDefinitionId,
-    nowMs: simNowMs,
-    stockpile: city ? city.stockpile : null,
-    speedBonus: rates.trainingSpeedBonus
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.START_HERO_TRAINING,
+    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
   });
-  if (res && res.ok && city && city.stockpile) {
-    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-    const goldSpent = Math.max(0, Math.round((goldBefore - goldAfter) * 100000) / 100000);
-    if (goldSpent > 0) {
-      city.stockpile.gold = Math.max(0, Math.round((Number(city.stockpile.gold || 0) - goldSpent) * 100000) / 100000);
-    }
-  }
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? ('Enrolled course (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+    : ((res && (res.reason || res.error)) || 'Could not enroll course');
+  simHost.state._trainingArmedCancelEntryId = null;
   simHost.save();
   renderTrainingModal(simHost);
   return res;
@@ -26125,25 +30207,144 @@ function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
 
 function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const world = simHost.state.world;
-  const prog = ensureProgressionState(world);
-  const pid = getPlayerId(simHost);
-  const city = getPrimaryCity(simHost.state);
-  const goldBefore = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-  const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
-  const res = cancelTrainingItem(prog, heroId, trainingDefinitionId, {
-    nowMs: getSimNowMs(simHost),
-    refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
-    refundRatio: refundRatio,
-    stockpile: city ? city.stockpile : null
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
   });
-  if (res && res.ok && city && city.stockpile) {
-    const goldAfter = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'gold').available;
-    const goldRefunded = Math.max(0, Math.round((goldAfter - goldBefore) * 100000) / 100000);
-    if (goldRefunded > 0) {
-      city.stockpile.gold = Math.round((Number(city.stockpile.gold || 0) + goldRefunded) * 100000) / 100000;
-    }
+  simHost.state._trainingArmedCancelEntryId = null;
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? 'Cancelled active training course (0% refund; unfinished instruction forfeited).'
+    : ((res && (res.reason || res.error)) || 'Could not cancel training');
+  simHost.save();
+  renderTrainingModal(simHost);
+  return res;
+}
+
+function handleRemovePendingHeroTrainingAction(simHost, queueEntryId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
+    payload: { queueEntryId: queueEntryId }
+  });
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? 'Removed queued training entry (no gold was spent).'
+    : ((res && (res.reason || res.error)) || 'Could not remove queued training');
+  simHost.save();
+  renderTrainingModal(simHost);
+  return res;
+}
+
+function handleNavigateToPrerequisiteAction(simHost, targetKind, targetId) {
+  if (!simHost || !simHost.state || !targetId) return { ok: false };
+  const st = simHost.state;
+  // Save current screen context as return breadcrumb
+  if (st._trainingModalOpen) {
+    st._progressionReturnNav = {
+      modal: 'training',
+      label: 'Training',
+      domainFilter: st._trainingDomainFilter || 'all',
+      categoryFilter: st._trainingCategoryFilter || 'all',
+      sourceFacilityId: st._trainingSourceFacilityId || null,
+      selectedItemId: st._trainingSelectedItemId || null,
+      selectedHeroId: st._trainingSelectedHeroId || null
+    };
+  } else if (st._researchModalOpen) {
+    const prevTree = st._researchSelectedTreeId ? PROTOTYPE_RESEARCH_TREES[st._researchSelectedTreeId] : null;
+    st._progressionReturnNav = {
+      modal: 'research',
+      label: prevTree ? prevTree.name : 'Research',
+      selectedTreeId: st._researchSelectedTreeId || null,
+      selectedItemId: st._researchSelectedItemId || null
+    };
   }
+
+  if (targetKind === 'research') {
+    const rDef = PROTOTYPE_RESEARCH_ITEMS[targetId];
+    if (!rDef || rDef.hiddenInUi === true) return { ok: false, reason: 'unknown_research_item' };
+    let targetTreeId = rDef.treeId || null;
+    if (!targetTreeId) {
+      const trees = Object.values(PROTOTYPE_RESEARCH_TREES);
+      for (let i = 0; i < trees.length; i++) {
+        if (Array.isArray(trees[i].itemIds) && trees[i].itemIds.indexOf(targetId) !== -1) {
+          targetTreeId = trees[i].treeId;
+          break;
+        }
+      }
+    }
+    st._trainingModalOpen = false;
+    st._researchModalOpen = true;
+    st._researchSelectedTreeId = targetTreeId;
+    st._researchSelectedItemId = targetId;
+    renderProgressionModals(simHost);
+    if (typeof document !== 'undefined' && document.querySelector) {
+      const el = document.querySelector('#wgResearchBody [data-node-id="' + targetId + '"]');
+      if (el && typeof el.scrollIntoView === 'function') {
+        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
+      }
+    }
+    return { ok: true, modal: 'research', treeId: targetTreeId, itemId: targetId };
+  }
+
+  if (targetKind === 'training') {
+    const allTr = getAllTrainingDefinitions();
+    const cDef = allTr[targetId];
+    if (!cDef || cDef.hiddenInUi === true || cDef.deprecated === true) return { ok: false, reason: 'unknown_training_course' };
+    st._researchModalOpen = false;
+    st._trainingModalOpen = true;
+    // Update filters so target course is guaranteed visible!
+    if (st._trainingDomainFilter && st._trainingDomainFilter !== 'all' && !_puiMatchesDomainFilter(cDef, st._trainingDomainFilter)) {
+      st._trainingDomainFilter = 'all';
+      st._trainingSourceFacilityId = null;
+    }
+    if (st._trainingCategoryFilter && st._trainingCategoryFilter !== 'all') {
+      const kind = cDef.courseKind || cDef.category || ((cDef.abilityGrant || cDef.abilityId) ? 'capability' : 'discipline');
+      if (st._trainingCategoryFilter !== kind) {
+        st._trainingCategoryFilter = 'all';
+      }
+    }
+    st._trainingSelectedItemId = targetId;
+    renderProgressionModals(simHost);
+    if (typeof document !== 'undefined' && document.querySelector) {
+      const el = document.querySelector('#wgTrainingBody [data-course-id="' + targetId + '"]');
+      if (el && typeof el.scrollIntoView === 'function') {
+        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
+      }
+    }
+    return { ok: true, modal: 'training', courseId: targetId };
+  }
+
+  return { ok: false, reason: 'unsupported_prerequisite_target' };
+}
+
+function handleReturnFromPrerequisiteAction(simHost) {
+  if (!simHost || !simHost.state || !simHost.state._progressionReturnNav) return { ok: false };
+  const st = simHost.state;
+  const nav = st._progressionReturnNav;
+  st._progressionReturnNav = null;
+  if (nav.modal === 'training') {
+    st._researchModalOpen = false;
+    st._trainingModalOpen = true;
+    st._trainingDomainFilter = nav.domainFilter || 'all';
+    st._trainingCategoryFilter = nav.categoryFilter || 'all';
+    st._trainingSourceFacilityId = nav.sourceFacilityId || null;
+    st._trainingSelectedItemId = nav.selectedItemId || null;
+    if (nav.selectedHeroId) st._trainingSelectedHeroId = nav.selectedHeroId;
+  } else {
+    st._trainingModalOpen = false;
+    st._researchModalOpen = true;
+    st._researchSelectedTreeId = nav.selectedTreeId || null;
+    st._researchSelectedItemId = nav.selectedItemId || null;
+  }
+  renderProgressionModals(simHost);
+  return { ok: true, modal: nav.modal };
+}
+
+function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = simHost.dispatch({
+    type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
+    payload: { fromIdx: fromIdx, toIdx: toIdx }
+  });
   simHost.save();
   renderTrainingModal(simHost);
   return res;
@@ -26189,8 +30390,8 @@ function renderDevPortalModal(simHost, forceRender) {
   const pid = getCanonicalPlayerId(state);
   const city = getPrimaryCity(state);
 
-  // 1. Progression Currencies Editor
-  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS);
+  // 1. Progression Currencies Editor (gold is managed in City Stockpile below — single gold treasury!)
+  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS).filter(function(cid) { return cid !== 'gold'; });
   const currRows = currIds.map(function(cid) {
     const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
     const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
@@ -26307,9 +30508,19 @@ function renderDevPortalModal(simHost, forceRender) {
         </div>
         <div class="flex flex-wrap gap-1.5">
           <button onclick="window.WargameApp.handleDevTimeJump(600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +10m Offline</button>
-          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Offline</button>
+          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Sim Clock</button>
           <button onclick="window.WargameApp.handleDevCompleteQueues()" class="px-2.5 py-1.5 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">✓ Finish Active Queues</button>
+          <button onclick="window.WargameApp.handleOpenDevTrainingTab()" class="px-2.5 py-1.5 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 text-[#e9d5ff] border border-[#a855f7]/50 text-[10px] font-mono font-bold cursor-pointer">🎯 Training Dev Console</button>
           <button onclick="window.WargameApp.handleDevResetConfigs()" class="px-2.5 py-1.5 rounded bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-500/40 text-[10px] font-mono font-bold cursor-pointer">↺ Reset Configs</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
+          <span class="text-[#94a3b8] uppercase">Campaign Phase Cap:</span>
+          ${['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(ph) {
+            const curPh = (world.campaignPhaseOverride || '');
+            const activeCls = curPh === ph ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]';
+            return `<button onclick="window.WargameApp.handleDevSetCampaignPhase('${ph}')" class="px-2 py-0.5 rounded ${activeCls} cursor-pointer">${ph}</button>`;
+          }).join('')}
+          <button onclick="window.WargameApp.handleDevSetCampaignPhase('')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] border border-[#283347] cursor-pointer">Auto</button>
         </div>
       </div>
 
@@ -26359,6 +30570,17 @@ function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
   }
   if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
 
+  // City stockpile gold is sole gameplay treasury (TR-02 — zero dual gold ledger writes)
+  if (currencyId === 'gold') {
+    const city = getPrimaryCity(simHost.state);
+    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
+    simHost.state._dirty = true;
+    simHost.save();
+    simHost.state._devPortalNeedsRender = true;
+    renderDevPortalModal(simHost, true);
+    return { ok: true, currencyId: 'gold', balance: city && city.stockpile ? city.stockpile.gold : Math.floor(targetVal) };
+  }
+
   const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
   const delta = Math.round((targetVal - current) * 100000) / 100000;
   if (Math.abs(delta) > 0) {
@@ -26372,11 +30594,6 @@ function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
       nowMs: Date.now()
     });
   }
-  // Keep City Gold stockpile in sync when editing gold
-  if (currencyId === 'gold') {
-    const city = getPrimaryCity(simHost.state);
-    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
-  }
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
@@ -26386,6 +30603,9 @@ function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
 
 function handleDevAddCurrencyAction(simHost, currencyId, delta) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  if (currencyId === 'gold') {
+    return handleDevAddStockpileAction(simHost, 'gold', delta);
+  }
   const prog = ensureProgressionState(simHost.state.world);
   const pid = getCanonicalPlayerId(simHost.state);
   const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
@@ -26395,10 +30615,6 @@ function handleDevAddCurrencyAction(simHost, currencyId, delta) {
 function handleDevAddStockpileAction(simHost, resourceId, delta) {
   const city = getPrimaryCity(simHost.state);
   if (!city || !city.stockpile) return { ok: false };
-  if (resourceId === 'gold') {
-    const nextGold = Math.max(0, Number(city.stockpile.gold || 0) + Number(delta || 0));
-    return handleDevSetCurrencyAction(simHost, 'gold', nextGold);
-  }
   city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   simHost.state._dirty = true;
   simHost.save();
@@ -26437,38 +30653,67 @@ function handleDevResetConfigsAction(simHost) {
 function handleDevTimeJumpAction(simHost, seconds) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   const prog = ensureProgressionState(simHost.state.world);
+  const clock = simHost.state.world.clock;
   const deltaMs = Math.max(1000, Math.round(Number(seconds || 600) * 1000));
   const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
   const baseRate = getConfigValue(prog, 'passive_rp_general_per_sec');
 
-  // Rewind lastAccrualAtMs by deltaMs so processPassiveAccrual awards exact elapsed time
+  // Authoritative sim clock advancement via simHost.stepClock (never mutates simTimeMs directly!)
+  const wasPaused = Boolean(clock && clock.paused);
+  if (wasPaused && clock) clock.paused = false;
+  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+  const realStep = Math.max(1, Math.ceil(deltaMs / mult));
+  simHost.stepClock(realStep);
+  if (wasPaused && clock) clock.paused = true;
+
   prog.lastAccrualAtMs = (prog.lastAccrualAtMs || 0);
-  const simNow = (simHost.state.world.clock ? simHost.state.world.clock.simTimeMs : 0) + deltaMs;
-  if (simHost.state.world.clock) simHost.state.world.clock.simTimeMs = simNow;
   processPassiveAccrual(prog, getCanonicalPlayerId(simHost.state), prog.lastAccrualAtMs + deltaMs, { baseRatePerSec: baseRate });
   prog.lastWallClockAtMs = newWallMs;
-  advanceResearchProgress(prog, simNow);
-  advanceTrainingProgress(prog, simNow);
 
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, jumpedSec: seconds };
+  return { ok: true, jumpedSec: seconds, simTimeMs: clock ? clock.simTimeMs : 0 };
 }
 
 function handleDevCompleteQueuesAction(simHost) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   const prog = ensureProgressionState(simHost.state.world);
-  const simNow = (simHost.state.world.clock ? simHost.state.world.clock.simTimeMs : 0) + 100000000;
-  if (simHost.state.world.clock) simHost.state.world.clock.simTimeMs = simNow;
-  advanceResearchProgress(prog, simNow);
-  advanceTrainingProgress(prog, simNow);
+  const clock = simHost.state.world.clock;
+  let maxRemMs = 0;
+  const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
+  for (let i = 0; i < rAct.length; i++) {
+    maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
+  }
+  const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
+  for (let i = 0; i < tAct.length; i++) {
+    maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
+  }
+  const stepTargetMs = Math.max(1000, maxRemMs + 1000);
+  const wasPaused = Boolean(clock && clock.paused);
+  if (wasPaused && clock) clock.paused = false;
+  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+  simHost.stepClock(Math.max(1, Math.ceil(stepTargetMs / mult)));
+  if (wasPaused && clock) clock.paused = true;
+
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true };
+  return { ok: true, advancedMs: stepTargetMs };
+}
+
+function handleDevSetCampaignPhaseAction(simHost, phaseId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
+  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : null;
+  simHost.state.world.campaignPhaseOverride = clean;
+  simHost.state._dirty = true;
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, campaignPhaseOverride: clean };
 }
 
 function handleDevSpawnCombatSiteAction(simHost, explicitOptions) {
@@ -27601,6 +31846,11 @@ function renderCityIsoCanvas(simHost) {
 
 
 
+
+
+
+
+
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
   if (!el.dataset) el.dataset = {};
@@ -27945,11 +32195,69 @@ function renderWargameCharacterSheetModal(simHost) {
   if (statsEl) {
     const sbCtxFilter = state._spellbookContextFilter || 'all';
     const sbKindFilter = state._spellbookKindFilter || 'all';
+    const devDerived = computeHeroDerivedStats(rawHero);
+    const permD = (devDerived && devDerived.permanentDerived) ? devDerived.permanentDerived : devDerived;
+    const devObj = rawHero.development || null;
+    const subjectsMap = (devObj && devObj.subjects) ? devObj.subjects : {};
+    const campaignPhase = getHeroCampaignPhase(world);
+    const pendingQuals = getHeroPendingQualifications(rawHero);
+    const allCourses = getAllTrainingDefinitions();
+
+    const subjIds = Object.keys(HERO_DEVELOPMENT_SUBJECTS);
+    const discPills = [];
+    const lorePills = [];
+    for (let si = 0; si < subjIds.length; si++) {
+      const sId = subjIds[si];
+      const sDef = HERO_DEVELOPMENT_SUBJECTS[sId];
+      const rec = subjectsMap[sId] || { level: 0, credit: 0 };
+      const cap = getEffectiveSubjectCap(sId, campaignPhase);
+      const lv = Math.floor(rec.level || 0);
+      const isLore = sDef.kind === 'lore' || sDef.category === 'lore';
+      const pill = '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border ' + (lv > 0 ? (isLore ? 'border-[#c084fc]/50 text-[#e9d5ff]' : 'border-[#34d399]/50 text-[#a7f3d0]') : 'border-[#1e293b] text-[#64748b]') + ' text-[10px] font-mono" title="' + (sDef.desc || sDef.description || sDef.name) + '">' + (sDef.icon || '') + ' ' + sDef.name + ' <strong>Lv ' + lv + '/' + cap + '</strong></span>';
+      if (isLore) lorePills.push(pill);
+      else discPills.push(pill);
+    }
+
+    const pendingQualBanner = pendingQuals.length > 0
+      ? '<div class="p-2 rounded bg-amber-950/35 border border-[#fbbf24]/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">' +
+          '<span class="text-[#fde68a]">⚔️ Pending Qualification: <strong>' + pendingQuals.map(function(q) {
+            const cDef = allCourses[q.courseId];
+            return (cDef ? cDef.name : q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')';
+          }).join(', ') + '</strong></span>' +
+          '<button type="button" onclick="window.WargameApp.handleEnterTrainingPractice(\'' + rawHero.id + '\', \'' + pendingQuals[0].courseId + '\')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold uppercase cursor-pointer">Enter Practice Hall</button>' +
+        '</div>'
+      : '';
+
+    const devSummaryHtml =
+      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#34d399]">🎯 Proficiency, Lore &amp; Mastery</span>' +
+          '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>' +
+        '</div>' +
+        (permD && devDerived ? (
+          '<div class="flex flex-wrap gap-2 text-[10px] font-mono text-[#94a3b8]">' +
+            '<span>Perm/Eff ATK <strong class="text-[#e6edf3]">' + permD.atk + '/' + devDerived.atk + '</strong></span>' +
+            '<span>DEF <strong class="text-[#e6edf3]">' + permD.def + '/' + devDerived.def + '</strong></span>' +
+            '<span>MAG <strong class="text-[#e6edf3]">' + permD.magicPower + '/' + devDerived.magicPower + '</strong></span>' +
+            '<span>CRIT <strong class="text-[#e6edf3]">' + permD.crit + '%/' + devDerived.crit + '%</strong></span>' +
+          '</div>'
+        ) : '') +
+        pendingQualBanner +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Disciplines &amp; Study (Phase: ' + campaignPhase + ')</div>' +
+          '<div class="flex flex-wrap gap-1">' + discPills.join('') + '</div>' +
+        '</div>' +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Lore Subjects (9 Broad Domains)</div>' +
+          '<div class="flex flex-wrap gap-1">' + lorePills.join('') + '</div>' +
+        '</div>' +
+      '</div>';
+
     const sbHtml =
       '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
         '<div class="flex items-center justify-between">' +
-          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Spells, Prayers &amp; Skills</span>' +
-          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Full Catalog</span>' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Abilities</span>' +
+          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Known Abilities</span>' +
         '</div>' +
         renderHeroSpellbookHtml(rawHero, {
           context: state._spellbookActiveContext || 'tactical_dungeon',
@@ -27960,7 +32268,7 @@ function renderWargameCharacterSheetModal(simHost) {
           actionPrefix: 'window.WargameApp'
         }) +
       '</div>';
-    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + sbHtml);
+    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + devSummaryHtml + sbHtml);
   }
 
   const cosEl = document.getElementById('wgSheetCosmeticsStrip');
@@ -28014,6 +32322,15 @@ function renderWargameCharacterSheetModal(simHost) {
         const rInfo = RARITY[it.rarity] || RARITY.common;
         const icon = getItemTypeIcon(it.slot);
         const statTxt = wgFormatItemStatSummary(it);
+        const loreInfo = evaluateEquipmentLoreIdentification(rawHero, it);
+        const loreNotes = [];
+        if (it.appraisalNotes) loreNotes.push('Appraised: ' + it.appraisalNotes);
+        if (loreInfo && Array.isArray(loreInfo.disclosures) && loreInfo.disclosures.length > 0) {
+          loreNotes.push(loreInfo.disclosures.join(' • '));
+        }
+        const loreLine = loreNotes.length > 0
+          ? '<div class="text-[10px] font-mono text-[#c084fc] truncate">' + loreNotes.join(' | ') + '</div>'
+          : '';
         const unsecTag = it.isSecured === false
           ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
           : '';
@@ -28022,6 +32339,7 @@ function renderWargameCharacterSheetModal(simHost) {
             <div class="min-w-0">
               <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
               <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
+              ${loreLine}
             </div>
             <div class="flex items-center gap-1">
               <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
@@ -28295,7 +32613,8 @@ function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, activePlot
   }
   if (fac.training) {
     const u = isFacilityButtonUnlocked(fac.training, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub()" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+    const domainKey = (fac.training.domain && fac.training.domain !== 'thieves') ? fac.training.domain : 'all';
+    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub({ domain: '${domainKey}', sourceFacilityId: '${bId}' })" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
   }
   if (fac.research) {
     const u = isFacilityButtonUnlocked(fac.research, lvl);
@@ -29366,13 +33685,14 @@ function renderLeftCommandSidebar(simHost) {
                 const reason = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : 'Unavailable');
                 return '<button type="button" disabled title="' + reason + '" class="px-2 py-1 rounded text-[10px] font-mono border border-[#283347] bg-[#0f141e] text-[#64748b] opacity-60 cursor-not-allowed">[' + sl.hotkey + '] ' + (ab ? (ab.icon + ' ' + ab.name) : sl.abilityId) + ' (' + reason + ')</button>';
               }
-              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + (ab.ready ? '' : (' (' + ab.cooldownRemainingSec + 's)'));
+              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
+              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
               return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
             }).join('');
             const sbBtn = heroForOw
-              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 Spellbook [Q]</button>'
+              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
               : '';
-            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Field Skills [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
+            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
           })()}
           ${nearbyDng ? `
             <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
@@ -29589,6 +33909,57 @@ function renderLeftCommandSidebar(simHost) {
           </div>
         `);
       }
+    }
+
+    // 2C. Combined Hero Development Training Queue (Active 1 + Pending up to 5)
+    const progState = world.progression;
+    const tqProg = progState && progState.trainingQueue;
+    if (tqProg && ((tqProg.activeItems && tqProg.activeItems.length > 0) || (tqProg.pendingItems && tqProg.pendingItems.length > 0))) {
+      const allTrainingDefs = getAllTrainingDefinitions();
+      const pendingMax = getConfigValue(progState, 'training_pending_capacity') || 5;
+      const devItems = [];
+      const activeList = tqProg.activeItems || [];
+      for (let ti = 0; ti < activeList.length; ti++) {
+        const a = activeList[ti];
+        const cDef = allTrainingDefs[a.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === a.subjectId; });
+        const dur = Math.max(1, a.effectiveDurationMs || 1);
+        const rem = Math.max(0, dur - (a.elapsedMs || 0));
+        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / dur) * 100));
+        devItems.push(`
+          <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/50 space-y-1">
+            <div class="flex justify-between items-center text-[11px] font-mono">
+              <span class="text-[#34d399] font-bold truncate">🎯 ${cDef ? cDef.name : a.trainingDefinitionId} (${hRef ? hRef.name : a.subjectId})</span>
+              <span class="text-[#fbbf24] shrink-0">${formatSimDuration(rem)}</span>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+              <div class="h-full bg-[#34d399]" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `);
+      }
+      const pendList = tqProg.pendingItems || [];
+      for (let pi = 0; pi < pendList.length; pi++) {
+        const p = pendList[pi];
+        const cDef = allTrainingDefs[p.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === p.subjectId; });
+        const blocked = p.status === 'blocked';
+        devItems.push(`
+          <div class="p-1.5 rounded bg-[#080b11] border ${blocked ? 'border-[#f59e0b]/60' : 'border-[#283347]'} flex justify-between items-center text-[10px] font-mono">
+            <span class="${blocked ? 'text-[#fbbf24]' : 'text-[#8b949e]'} truncate">${blocked ? '⚠ BLOCKED: ' : '⏳ '}${cDef ? cDef.name : p.trainingDefinitionId} (${hRef ? hRef.name : p.subjectId})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#34d399] hover:underline shrink-0 ml-1 cursor-pointer">Manage</button>
+          </div>
+        `);
+      }
+      sectionsHtml.push(`
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase text-[#34d399] font-bold">
+            <span>🎯 Hero Development (${activeList.length}/${tqProg.capacity || 1} • Q ${pendList.length}/${pendingMax})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#38bdf8] hover:underline cursor-pointer">Open</button>
+          </div>
+          ${devItems.join('')}
+        </div>
+      `);
     }
 
     // 3. Unit Marches
@@ -30401,6 +34772,30 @@ function formatEventSummary(ev) {
   if (ev.topic === STREAM_TOPICS.TASK_CLAIMED) {
     return '— Claimed: ' + p.title + ' (' + p.rewardLabel + ')';
   }
+  if (ev.topic === STREAM_TOPICS.TRAINING_STARTED) {
+    return '— ' + (p.heroName || p.heroId) + ' enrolled in ' + (p.courseName || p.trainingDefinitionId) + (p.queuedAs === 'pending' ? ' (Queued)' : ' (Active)');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_COMPLETED) {
+    return '— ' + (p.heroName || p.heroId) + ' completed instruction: ' + (p.courseName || p.trainingDefinitionId) + (p.requiresQualification ? ' (Qualification ready!)' : '!');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_CANCELLED) {
+    return '— Cancelled training ' + (p.courseName || p.trainingDefinitionId) + ' for ' + (p.heroName || p.heroId);
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_MILESTONE) {
+    return '— ' + (p.heroName || p.heroId) + ' reached ' + (p.subjectName || p.subjectId) + ' Lv ' + (p.newLevel || 1) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.ABILITY_LEARNED) {
+    return '— ' + (p.heroName || p.heroId) + ' learned ' + (p.abilityName || p.abilityId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED) {
+    return '— ' + (p.heroName || p.heroId) + ' qualified in Practice Hall for ' + (p.courseName || p.courseId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED) {
+    return '— ' + (p.heroName || p.unitName || 'Hero') + ' used ' + (p.abilityName || p.abilityId) + ' on Overworld';
+  }
+  if (ev.topic === STREAM_TOPICS.HERO_FIELD_PROGRESS) {
+    return '— ' + (p.heroName || p.heroId) + ' gained +' + (p.credit || 0) + ' ' + (p.subjectId || 'field') + ' progress';
+  }
   if (ev.topic === STREAM_TOPICS.COMMAND_REJECTED) {
     return '— [Blocked] ' + p.reason;
   }
@@ -30955,6 +35350,11 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     if (arch.vitBase) item.vit = (item.vit || 0) + arch.vitBase;
     if (arch.spiBase) item.spi = (item.spi || 0) + arch.spiBase;
     if (arch.weaponClass) item.weaponClass = arch.weaponClass;
+    if (arch.profile) item.profile = arch.profile;
+    if (arch.weaponFamily) item.weaponFamily = arch.weaponFamily;
+    if (arch.handedness) item.handedness = arch.handedness;
+    if (arch.weightClass) item.weightClass = arch.weightClass;
+    if (arch.armorClass) item.armorClass = arch.armorClass;
     if (arch.isRanged) item.isRanged = true;
     if (typeof arch.range === 'number') item.range = arch.range;
   }
@@ -31210,7 +35610,10 @@ function createMonsterEntityFromArchetype(archId, effDepth, mx, my, isElite, ran
     traits: Array.isArray(arch.traits) ? arch.traits.slice() : [],
     magicalSignature: Boolean(arch.magicalSignature || arch.role === 'caster'),
     spiritualSignature: Boolean(arch.spiritualSignature),
-    xp: Math.max(8, Math.round(xpBase)),
+    isPracticeTarget: Boolean(arch.isPracticeTarget),
+    isInert: Boolean(arch.isInert),
+    immortal: Boolean(arch.immortal),
+    xp: arch.isPracticeTarget ? 0 : Math.max(8, Math.round(xpBase)),
     color: isElite ? '#fbbf24' : arch.color,
     statuses: []
   };
@@ -31508,8 +35911,12 @@ function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     const sy = rm.ry + Math.floor(rand() * rm.rh);
     if (tiles[sy][sx] === TILE_FLOOR && !(sx === upPos.x && sy === upPos.y) && !(sx === downPos.x && sy === downPos.y)) {
       tiles[sy][sx] = TILE_SHRINE;
+      const sType = shrineTypes[Math.floor(rand() * shrineTypes.length)];
+      const isCursedShrine = effDepth >= 2 && (((sx * 31 + sy * 17 + shrinesPlaced) & 3) === 0);
       shrines[`${sx},${sy}`] = {
-        type: shrineTypes[Math.floor(rand() * shrineTypes.length)]
+        type: sType,
+        cursed: isCursedShrine,
+        spiritualSignature: true
       };
       shrinesPlaced += 1;
     }
@@ -31532,7 +35939,10 @@ function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     ) {
       tiles[ty][tx] = TILE_TRAP_HIDDEN;
       const tType = cfg.allowedTraps[Math.floor(rand() * cfg.allowedTraps.length)] || 'spike';
-      traps[`${tx},${ty}`] = { type: tType };
+      const isMagicalTrap = (tType === 'rune' || tType === 'frost' || tType === 'arcane' || tType === 'fire');
+      traps[`${tx},${ty}`] = isMagicalTrap
+        ? { type: tType, magicalSignature: true }
+        : { type: tType };
       trapsPlaced += 1;
     }
   }
@@ -31999,8 +36409,599 @@ function clearEngineEventListeners(eventName = null) {
   });
 }
 
+  // --- Module: src/engine/practiceHall.js ---
+// =============================================================================
+// GUILD PRACTICE HALL ENGINE (TR-02 / Qualification Drills)
+// Deterministic 21x15 indoor guild training hall floor, inert immortal practice
+// targets, reset station mechanics, and qualification progress evaluator.
+// =============================================================================
+
+
+
+
+const PRACTICE_HALL_DUNGEON_ID = 'guild_practice_hall';
+
+const _phWidth = 21;
+const _phHeight = 15;
+const _phHeroSpawnX = 5;
+const _phHeroSpawnY = 7;
+
+function _phResolvePracticeProfile(courseDef) {
+  if (!courseDef || typeof courseDef !== 'object') return 'all';
+  const qual = courseDef.qualification || null;
+  const qType = qual ? qual.type : null;
+  const abId = (qual && qual.abilityId) || courseDef.abilityId || courseDef.abilityGrant || null;
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK || abId === 'lockpicking') return 'lockpicking';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM || abId === 'disarm_trap') return 'disarm';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT || abId === 'divine_sight') return 'detect_divine';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE || abId === 'snare') return 'snare';
+  if (abId === 'cleave' || abId === 'frost_nova') return 'combat_aoe';
+  if (abId === 'overpower') return 'combat_knockback';
+  if (abId === 'fireball') return 'combat_arcane';
+  if (abId === 'charge' || abId === 'dirty_fighting') return 'combat_single';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE || qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE) {
+    return 'support_move';
+  }
+  return 'combat_aoe';
+}
+
+function _phMakeDummy(uid, name, x, y) {
+  return {
+    uid: uid,
+    id: 'training_dummy',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: name,
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: x,
+    y: y,
+    homeX: x,
+    homeY: y,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 1,
+    family: 'constructs',
+    traits: [],
+    magicalSignature: false,
+    spiritualSignature: false,
+    xp: 0,
+    goldDrop: 0,
+    color: '#d97706',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+}
+
+function _phCreatePracticeMonsters(profile) {
+  const p = profile || 'all';
+  if (p === 'lockpicking' || p === 'disarm') {
+    return [];
+  }
+  if (p === 'combat_aoe') {
+    // Tight 3-dummy cluster so AoE techniques (Cleave / Frost Nova) can strike multiple dummies cleanly
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 10, 6),
+      _phMakeDummy('practice_dummy_3', 'Flank Training Dummy', 10, 8)
+    ];
+  }
+  if (p === 'combat_knockback') {
+    return [
+      _phMakeDummy('practice_dummy_3', 'Pillar Training Dummy', 14, 5),
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7)
+    ];
+  }
+  if (p === 'combat_single' || p === 'snare') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 12, 7)
+    ];
+  }
+  if (p === 'support_move') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Sparring Dummy', 10, 7)
+    ];
+  }
+  const undeadEffigy = {
+    uid: 'practice_undead_effigy',
+    id: 'undead_effigy',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: 'Undead Effigy',
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: 12,
+    y: 8,
+    homeX: 12,
+    homeY: 8,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 2,
+    family: 'undead',
+    traits: ['undead'],
+    magicalSignature: false,
+    spiritualSignature: true,
+    xp: 0,
+    goldDrop: 0,
+    color: '#a78bfa',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+  const arcanePylon = {
+    uid: 'practice_arcane_pylon',
+    id: 'arcane_focus_pylon',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: 'Arcane Focus Pylon',
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: 11,
+    y: 6,
+    homeX: 11,
+    homeY: 6,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 2,
+    family: 'constructs',
+    traits: ['magical'],
+    magicalSignature: true,
+    spiritualSignature: false,
+    xp: 0,
+    goldDrop: 0,
+    color: '#38bdf8',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+  if (p === 'combat_arcane') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 11, 7),
+      arcanePylon
+    ];
+  }
+  if (p === 'detect_divine') {
+    return [undeadEffigy];
+  }
+  return [
+    _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+    _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 11, 6),
+    _phMakeDummy('practice_dummy_3', 'Pillar Training Dummy', 14, 5),
+    undeadEffigy,
+    arcanePylon
+  ];
+}
+
+function _phCreatePracticeObjects(profile) {
+  const p = profile || 'all';
+  const resetStation = {
+    instanceId: 'practice_reset_station',
+    definitionId: 'mech_practice_reset',
+    objectType: 'mechanism',
+    name: 'Practice Reset Station',
+    x: 4,
+    y: 7,
+    isPractice: true,
+    runtimeState: {
+      triggered: false,
+      visibility: 'visible'
+    }
+  };
+  if (p === 'lockpicking' || p === 'all') {
+    return [
+      {
+        instanceId: 'practice_door_1',
+        definitionId: 'door_wooden',
+        objectType: 'door',
+        name: 'Practice Lock Door',
+        x: 6,
+        y: 4,
+        isPractice: true,
+        runtimeState: {
+          security: 'locked',
+          mechanical: 'closed',
+          powered: false,
+          triggered: false,
+          visibility: 'visible',
+          durability: 100
+        },
+        components: {
+          lock: { securityLevel: 1 }
+        }
+      },
+      {
+        instanceId: 'practice_chest_1',
+        definitionId: 'chest_wooden',
+        objectType: 'container',
+        name: 'Practice Lockbox',
+        x: 8,
+        y: 4,
+        isPractice: true,
+        runtimeState: {
+          security: 'locked',
+          mechanical: 'closed',
+          powered: false,
+          triggered: false,
+          visibility: 'visible'
+        },
+        components: {
+          lock: { securityLevel: 1 }
+        }
+      },
+      resetStation
+    ];
+  }
+  return [resetStation];
+}
+
+function _phCreatePracticeAppraiseItem() {
+  return {
+    uid: 'practice_relic_sample',
+    slot: 'accessory',
+    name: 'Guild Practice Curio',
+    rarity: 'uncommon',
+    value: 0,
+    isPractice: true,
+    appraised: false
+  };
+}
+
+function _phCreatePracticeTraps(profile) {
+  const p = profile || 'all';
+  if (p !== 'disarm' && p !== 'all') return {};
+  return {
+    '7,10': { type: 'spike', isPractice: true, dmg: 0 },
+    '8,10': { type: 'rune', magicalSignature: true, isPractice: true, dmg: 0 }
+  };
+}
+
+function _phCreatePracticeShrines(profile) {
+  const p = profile || 'all';
+  if (p !== 'detect_divine' && p !== 'all') return {};
+  return {
+    '9,11': { type: 'cursed', cursed: true, spiritualSignature: true, isPractice: true, used: false }
+  };
+}
+
+function isPracticeSession(state) {
+  return Boolean(state && state.practiceSession && state.practiceSession.active === true);
+}
+
+function createPracticeHallFloor(courseDef, originFacilityId) {
+  const profile = _phResolvePracticeProfile(courseDef);
+  const tiles = [];
+  const explored = [];
+  const visible = [];
+
+  for (let y = 0; y < _phHeight; y++) {
+    const tileRow = [];
+    const expRow = [];
+    const visRow = [];
+    for (let x = 0; x < _phWidth; x++) {
+      const isPerimeter = (x === 0 || x === _phWidth - 1 || y === 0 || y === _phHeight - 1);
+      tileRow.push(isPerimeter ? TILE_WALL : TILE_FLOOR);
+      expRow.push(1);
+      visRow.push(1);
+    }
+    tiles.push(tileRow);
+    explored.push(expRow);
+    visible.push(visRow);
+  }
+
+  // Interior stone pillars for wall-slam drills (e.g., Overpower)
+  if (profile === 'combat_knockback' || profile === 'all') {
+    tiles[5][15] = TILE_WALL;
+    tiles[9][15] = TILE_WALL;
+  }
+
+  // Exit Gate back to originating Guild
+  tiles[7][2] = TILE_STAIRS_UP;
+
+  // Objective-relevant hazards & shrine tiles ONLY
+  if (profile === 'disarm' || profile === 'all') {
+    tiles[10][7] = TILE_TRAP_VISIBLE;
+    tiles[10][8] = TILE_TRAP_HIDDEN;
+  }
+  if (profile === 'detect_divine' || profile === 'all') {
+    tiles[11][9] = TILE_SHRINE;
+  }
+
+  const resolvedOrigin = originFacilityId
+    || (courseDef && (courseDef.guildId || courseDef.originFacilityId))
+    || 'fighters_guild';
+
+  return {
+    depth: 1,
+    width: _phWidth,
+    height: _phHeight,
+    tiles: tiles,
+    explored: explored,
+    visible: visible,
+    upPos: { x: 2, y: 7 },
+    downPos: null,
+    heroSpawn: { x: _phHeroSpawnX, y: _phHeroSpawnY },
+    monsters: _phCreatePracticeMonsters(profile),
+    chests: [],
+    traps: _phCreatePracticeTraps(profile),
+    shrines: _phCreatePracticeShrines(profile),
+    objects: _phCreatePracticeObjects(profile),
+    groundItems: [],
+    playerTraps: [],
+    persistentAreas: [],
+    foragedCoords: {},
+    wardedTiles: {},
+    practiceAppraiseItem: _phCreatePracticeAppraiseItem(),
+    isPracticeHall: true,
+    practiceProfile: profile,
+    originFacilityId: resolvedOrigin
+  };
+}
+
+function resetPracticeHallFloor(floor, hero) {
+  if (!floor || typeof floor !== 'object') {
+    return { ok: false };
+  }
+  const profile = floor.practiceProfile || 'all';
+
+  // Reset practice monsters to full HP, clean statuses, and home positions
+  if (!Array.isArray(floor.monsters) || floor.monsters.length === 0) {
+    floor.monsters = _phCreatePracticeMonsters(profile);
+  } else {
+    for (let i = 0; i < floor.monsters.length; i++) {
+      const m = floor.monsters[i];
+      if (!m) continue;
+      m.hp = m.maxHp;
+      m.statuses = [];
+      m.telegraph = null;
+      m.abilityCooldown = 0;
+      m.kiteCooldown = 0;
+      if (typeof m.homeX === 'number') m.x = m.homeX;
+      if (typeof m.homeY === 'number') m.y = m.homeY;
+    }
+  }
+
+  // Re-arm objective-relevant practice traps & shrine ONLY
+  if (Array.isArray(floor.tiles)) {
+    if (profile === 'disarm' || profile === 'all') {
+      if (floor.tiles[10]) {
+        floor.tiles[10][7] = TILE_TRAP_VISIBLE;
+        floor.tiles[10][8] = TILE_TRAP_HIDDEN;
+      }
+    }
+    if (profile === 'detect_divine' || profile === 'all') {
+      if (floor.tiles[11]) {
+        floor.tiles[11][9] = TILE_SHRINE;
+      }
+    }
+  }
+  floor.traps = _phCreatePracticeTraps(profile);
+  floor.shrines = _phCreatePracticeShrines(profile);
+
+  // Re-lock practice door & lockbox if present for this profile, reset practice station
+  if (!Array.isArray(floor.objects) || floor.objects.length === 0) {
+    floor.objects = _phCreatePracticeObjects(profile);
+  } else {
+    for (let j = 0; j < floor.objects.length; j++) {
+      const obj = floor.objects[j];
+      if (!obj || !obj.runtimeState) continue;
+      if (obj.instanceId === 'practice_door_1') {
+        obj.runtimeState.security = 'locked';
+        obj.runtimeState.mechanical = 'closed';
+        obj.runtimeState.powered = false;
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+        obj.runtimeState.durability = 100;
+      } else if (obj.instanceId === 'practice_chest_1') {
+        obj.runtimeState.security = 'locked';
+        obj.runtimeState.mechanical = 'closed';
+        obj.runtimeState.powered = false;
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+      } else if (obj.instanceId === 'practice_reset_station') {
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+      }
+    }
+  }
+
+  // Reset appraise practice curio
+  if (!floor.practiceAppraiseItem || typeof floor.practiceAppraiseItem !== 'object') {
+    floor.practiceAppraiseItem = _phCreatePracticeAppraiseItem();
+  } else {
+    floor.practiceAppraiseItem.appraised = false;
+  }
+
+  // Clear temporary player-placed traps, persistent areas, and wards
+  floor.playerTraps = [];
+  floor.persistentAreas = [];
+  floor.wardedTiles = {};
+
+  // Restore hero vitals, statuses, cooldowns, and spawn coordinates if provided
+  if (hero && typeof hero === 'object') {
+    hero.hp = hero.maxHp;
+    hero.mp = hero.maxMp;
+    hero.statuses = [];
+    hero.pendingCast = null;
+    hero.absorbShield = 0;
+    resetActorAbilityCooldowns(hero);
+    hero.x = _phHeroSpawnX;
+    hero.y = _phHeroSpawnY;
+  }
+
+  return { ok: true };
+}
+
+function createPracticeSessionState(params) {
+  const p = (params && typeof params === 'object') ? params : {};
+  const originFacilityId = p.originFacilityId || 'fighters_guild';
+  return {
+    active: true,
+    heroId: p.heroId || null,
+    courseId: p.courseId || null,
+    courseName: p.courseName || '',
+    abilityId: p.abilityId || null,
+    originFacilityId: originFacilityId,
+    returnFacilityId: p.returnFacilityId || originFacilityId,
+    returnPlotIndex: typeof p.returnPlotIndex === 'number' ? p.returnPlotIndex : null,
+    objectiveType: p.objectiveType || null,
+    objectiveLabel: p.objectiveLabel || '',
+    progress: Number(p.initialProgress || 0),
+    target: Math.max(1, Number(p.target || 1)),
+    qualified: false,
+    resetCount: 0
+  };
+}
+
+function evaluatePracticeActionProgress(practiceSession, event) {
+  const curProgress = (practiceSession && typeof practiceSession.progress === 'number')
+    ? practiceSession.progress
+    : 0;
+  const curTarget = (practiceSession && typeof practiceSession.target === 'number')
+    ? Math.max(1, practiceSession.target)
+    : 1;
+
+  if (!practiceSession || practiceSession.active !== true || practiceSession.qualified === true) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: Boolean(practiceSession && practiceSession.qualified),
+      justCompleted: false
+    };
+  }
+
+  if (!event || !event.ok) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  if (practiceSession.abilityId && event.abilityId !== practiceSession.abilityId) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  let delta = 0;
+  switch (practiceSession.objectiveType) {
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS:
+      if ((typeof event.hits === 'number' && event.hits > 0) || event.ok) {
+        delta = Math.max(1, Number(event.hits) || 1);
+      }
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_CASTS:
+      delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_KILLS_OR_RESETS:
+      if (event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL:
+      if (event.stunned || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE:
+      if (event.moved || event.shielded || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE:
+      if (event.healed || event.cleansed || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT:
+      if ((typeof event.detectedCount === 'number' && event.detectedCount > 0) || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE:
+      if (event.snared || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM:
+      if (event.disarmed || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK:
+      if (event.unlocked || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_APPRAISE:
+      if (event.appraised || event.ok) delta = 1;
+      break;
+    default:
+      delta = 0;
+      break;
+  }
+
+  if (delta <= 0) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  practiceSession.target = curTarget;
+  practiceSession.progress = Math.min(curTarget, curProgress + delta);
+
+  let justCompleted = false;
+  if (!practiceSession.qualified && practiceSession.progress >= curTarget) {
+    practiceSession.qualified = true;
+    justCompleted = true;
+  }
+
+  return {
+    matched: true,
+    delta: delta,
+    progress: practiceSession.progress,
+    target: practiceSession.target,
+    qualified: practiceSession.qualified,
+    justCompleted: justCompleted
+  };
+}
+
   // --- Module: src/engine/actions.js ---
 // Interactive Mining, Multi-Dungeon Atlas Management, Astral Gems & Lapidary, Guild Bounties, Shrines, Traps & Extraction
+
+
 
 
 
@@ -32028,6 +37029,7 @@ const actionCallbacks = {
   combatAnim: (x, y, type, color) => {},
   heroLunge: (dx, dy) => {},
   onDungeonReturn: null,
+  onExitPracticeHall: null,
   onLevelUp: null
 };
 
@@ -32069,6 +37071,9 @@ function registerActionCallbacks(cbs) {
   }
   if (cbs.onDungeonReturn === null || typeof cbs.onDungeonReturn === 'function') {
     actionCallbacks.onDungeonReturn = cbs.onDungeonReturn;
+  }
+  if (cbs.onExitPracticeHall === null || typeof cbs.onExitPracticeHall === 'function') {
+    actionCallbacks.onExitPracticeHall = cbs.onExitPracticeHall;
   }
   if (cbs.onLevelUp === null || typeof cbs.onLevelUp === 'function') {
     actionCallbacks.onLevelUp = cbs.onLevelUp;
@@ -32509,6 +37514,13 @@ function mineTile(x, y, state = gameState) {
     }
   }
 
+  if (!isPracticeSession(state) && state.hero) {
+    processHeroFieldActivity(state.hero, {
+      actionType: FIELD_ACTIVITY_TYPES.MINE,
+      oreId: ore.id,
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+  }
   emitEngineEvent(ENGINE_EVENTS.ORE_MINED, {
     oreId: ore.id,
     tile,
@@ -32663,7 +37675,7 @@ function detectNearbyTraps(floor, state = gameState) {
   const vision = h.visionRadius || 5;
   const spotScore = (h.computedDex || 10) * 2 + vision * 6;
   const threshold = 26 + (floor.depth || 1) * 3;
-  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger';
+  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout';
   let spottedCount = 0;
 
   const minY = Math.max(0, Math.floor(h.y - vision - 1));
@@ -32753,10 +37765,10 @@ function activateAstralShrine(x, y, state = gameState) {
   }
 
   const codex = ensureCodexState(state);
-  codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
+  if (!isPracticeSession(state)) codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
 
   detectNearbyTraps(floor, state);
-  emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
+  if (!isPracticeSession(state)) emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
     shrineType: sDef.id,
     floorDepth: floor.depth,
     dungeonId: state.activeDungeonId
@@ -32780,9 +37792,18 @@ function resolveTrapInteraction(x, y, state = gameState) {
   h.x = x;
   h.y = y;
 
-  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger');
+  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout');
   if (canDisarm) {
-    const xpGain = 15 + (floor.depth || 1) * 5;
+    const inPracticeD = isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice);
+    const xpGain = inPracticeD ? 0 : (15 + (floor.depth || 1) * 5);
+    if (!inPracticeD && xpGain > 0) {
+      processHeroFieldActivity(h, { actionType: FIELD_ACTIVITY_TYPES.TRAP_DISARM, targetDifficulty: Math.max(1, floor.depth || 1) });
+      emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: true, triggered: false, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
+    }
+    if (inPracticeD) {
+      if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE DISARMED', '#34d399'); actionCallbacks.log('Disarmed practice trap (0 XP).', 'good'); }
+      return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
+    }
     gainExperience(xpGain, state);
     if (state === gameState) {
       playSound('gold');
@@ -32793,7 +37814,12 @@ function resolveTrapInteraction(x, y, state = gameState) {
     return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
   }
 
+  if (isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice)) {
+    if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE TRAP (0 DMG)', tDef.color); actionCallbacks.log('Triggered practice trap (0 damage).', 'info'); }
+    return { ok: true, disarmed: false, triggered: true, dmg: 0, statusId: null, trapType: tDef.id, fatal: false };
+  }
   const rawDmg = tDef.baseDmg + (floor.depth || 1) * tDef.depthScale;
+  emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: false, triggered: true, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
   const dmg = Math.max(3, rawDmg - Math.floor((h.def || 0) * 0.4));
   h.hp -= dmg;
   applyStatusEffect(h, tDef.statusId, tDef.statusDuration);
@@ -32822,6 +37848,12 @@ function resolveTrapInteraction(x, y, state = gameState) {
 // ============================================================================
 
 function useHealingTonic(state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) { ph.hp = ph.maxHp; ph.mp = ph.maxMp; ph.statuses = []; }
+    if (state === gameState && ph) { actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESTORE', '#34d399'); actionCallbacks.log('Practice Hall: Restored HP/MP without spending a Healing Tonic.', 'info'); }
+    return true;
+  }
   if (state.inGuild) {
     if (state === gameState) actionCallbacks.log('Use the Sanctuary Hearth to rest for free while in the Guild.', 'info');
     return false;
@@ -32981,6 +38013,7 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},
@@ -33018,6 +38051,10 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
 }
 
 function useRecallScroll(state = gameState) {
+  if (isPracticeSession(state)) {
+    if (state === gameState) actionCallbacks.log('Recall Scrolls are disabled in the Guild Practice Hall (no scroll consumed). Use the Exit Gate (<) or Exit Practice Hall.', 'info');
+    return false;
+  }
   if (state.inGuild) return false;
   const h = state.hero;
   if (getHeroConsumableCount(h, 'recalls') <= 0) {
@@ -33035,6 +38072,19 @@ function useRecallScroll(state = gameState) {
 }
 
 function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) {
+      ph.hp = ph.maxHp;
+      ph.mp = ph.maxMp;
+      ph.statuses = [];
+      if (state === gameState) {
+        actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESET', '#34d399');
+        actionCallbacks.log('Practice Hall safety ward prevented defeat and restored full HP/MP.', 'info');
+      }
+    }
+    return;
+  }
   const h = state.hero;
   const vRank = state.guildResearch.vanguard || 0;
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
@@ -33140,6 +38190,7 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},
@@ -34112,6 +39163,7 @@ function usePocketPortal(state = gameState, autoStepThrough = true) {
 
 
 
+
 const CANONICAL_EQ_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
 
 function collectEquippedUidMap(eq) {
@@ -34209,6 +39261,7 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
     },
     bonusStats: normalizeHeroBonusStats(canonicalHero && canonicalHero.bonusStats),
     knowledge: normalizeHeroKnowledge(canonicalHero && canonicalHero.knowledge),
+    development: (canonicalHero && canonicalHero.development) ? JSON.parse(JSON.stringify(canonicalHero.development)) : null,
     statPoints: (canonicalHero && typeof canonicalHero.statPoints === 'number') ? canonicalHero.statPoints : 0,
     talentPoints: (canonicalHero && typeof canonicalHero.talentPoints === 'number') ? canonicalHero.talentPoints : 0,
     talentsAllocated: (canonicalHero && canonicalHero.talentsAllocated) ? Object.assign({}, canonicalHero.talentsAllocated) : {},
@@ -34234,6 +39287,7 @@ function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId) {
     pendingCast: null,
     godMode: false
   };
+  normalizeHeroDevelopment(created);
   normalizeActorAbilityState(created);
   syncHeroConsumablesMirror(created);
   return created;
@@ -34301,6 +39355,10 @@ function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo) {
     if (canonicalHero.knowledge && typeof canonicalHero.knowledge === 'object') {
       dungeonState.hero.knowledge = normalizeHeroKnowledge(canonicalHero.knowledge);
     }
+    if (canonicalHero.development && typeof canonicalHero.development === 'object') {
+      dungeonState.hero.development = JSON.parse(JSON.stringify(canonicalHero.development));
+    }
+    normalizeHeroDevelopment(dungeonState.hero);
     if (typeof canonicalHero.statPoints === 'number') {
       dungeonState.hero.statPoints = canonicalHero.statPoints;
     }
@@ -34402,7 +39460,7 @@ function applyDungeonOutcomeToStrategy(simHost, outcomePayload) {
   });
 
   if (!res || !res.ok) {
-    return { ok: false, reason: (res && res.error) || 'resolve_dungeon_return_failed' };
+    return { ok: false, reason: (res && (res.reason || res.error)) || 'resolve_dungeon_return_failed' };
   }
 
   // Ensure canonical ownership remains intact on hero & party
@@ -34428,6 +39486,11 @@ function applyDungeonOutcomeToStrategy(simHost, outcomePayload) {
 
 
 
+
+
+
+
+
 const APP_CONTEXTS = {
   TITLE: 'title',
   STRATEGY: 'strategy',
@@ -34445,6 +39508,7 @@ function createAppContextController(options) {
     ? APP_CONTEXTS.TITLE
     : APP_CONTEXTS.STRATEGY;
   let activeSession = null;
+  let practiceBackup = null;
   let dungeonInitialized = false;
   let nextSessionSeq = 0;
   const resolvedSessionIds = {};
@@ -34751,14 +39815,265 @@ function createAppContextController(options) {
     }
   }
 
+  function enterPracticeHall(params) {
+    const p = params || {};
+    if (!simHost || !simHost.state || !simHost.state.world) {
+      return { ok: false, reason: 'no_active_world' };
+    }
+    if (!dungeonState) {
+      return { ok: false, reason: 'no_dungeon_state' };
+    }
+    if (activeContext === APP_CONTEXTS.DUNGEON && activeSession && !activeSession.exitResolved) {
+      return { ok: false, reason: 'already_in_tactical_session' };
+    }
+
+    const enterRes = simHost.dispatch({
+      type: COMMAND_TYPES.ENTER_PRACTICE_HALL,
+      payload: {
+        heroId: p.heroId || null,
+        courseId: p.courseId || null
+      }
+    });
+    if (!enterRes || !enterRes.ok) {
+      return { ok: false, reason: (enterRes && (enterRes.reason || enterRes.error)) || 'enter_practice_hall_rejected' };
+    }
+
+    const resData = enterRes.data || enterRes.result || {};
+    const world = simHost.state.world;
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === resData.heroId; }) || null;
+    if (!hero) {
+      return { ok: false, reason: 'hero_not_found' };
+    }
+    const courseDef = getAllTrainingDefinitions()[resData.courseId] || null;
+    if (!courseDef) {
+      return { ok: false, reason: 'course_not_found' };
+    }
+
+    const originFacilityId = p.returnFacilityId || p.facilityId || courseDef.guildId || courseDef.originFacilityId || 'fighters_guild';
+    const returnPlotIndex = typeof p.facilityPlotIndex === 'number'
+      ? p.facilityPlotIndex
+      : (typeof simHost.state._openFacilityPlotIndex === 'number' ? simHost.state._openFacilityPlotIndex : null);
+
+    // Snapshot & isolate existing dungeon state (including codex) so Practice Hall NEVER corrupts or leaks into real dungeons
+    practiceBackup = {
+      activeDungeonId: dungeonState.activeDungeonId,
+      inGuild: dungeonState.inGuild,
+      hero: dungeonState.hero,
+      dungeon: dungeonState.dungeon,
+      wargameSession: dungeonState.wargameSession,
+      codex: dungeonState.codex ? JSON.parse(JSON.stringify(dungeonState.codex)) : null
+    };
+
+    const pid = getCanonicalPlayerId(simHost.state);
+    const practiceHero = createDungeonHeroForClass(hero.classId, hero, pid);
+    if (!practiceHero) {
+      practiceBackup = null;
+      return { ok: false, reason: 'practice_hero_creation_failed' };
+    }
+    practiceHero.isPracticeHero = true;
+    const trialAbilityId = courseDef.abilityGrant || courseDef.abilityId || (courseDef.qualification && courseDef.qualification.abilityId) || null;
+    if (trialAbilityId) {
+      grantAbilityAccess(practiceHero, trialAbilityId, 'practice_trial');
+      practiceHero.activeAbilityId = trialAbilityId;
+    }
+    normalizeActorAbilityState(practiceHero);
+
+    const practiceFloor = createPracticeHallFloor(courseDef, originFacilityId);
+    practiceHero.x = practiceFloor.heroSpawn ? practiceFloor.heroSpawn.x : 5;
+    practiceHero.y = practiceFloor.heroSpawn ? practiceFloor.heroSpawn.y : 7;
+
+    const practiceDng = {
+      id: PRACTICE_HALL_DUNGEON_ID,
+      name: (courseDef.name || 'Guild Practice Hall') + ' — Practice Hall',
+      profileId: 'practice_hall',
+      originType: 'practice',
+      currentFloor: 1,
+      deepestFloor: 1,
+      isCleared: false,
+      config: { width: 21, height: 15, maxDepth: 1, isPracticeHall: true },
+      floors: { 1: practiceFloor }
+    };
+
+    if (!dungeonState.dungeons || typeof dungeonState.dungeons !== 'object') {
+      dungeonState.dungeons = {};
+    }
+    dungeonState.dungeons[PRACTICE_HALL_DUNGEON_ID] = practiceDng;
+    dungeonState.activeDungeonId = PRACTICE_HALL_DUNGEON_ID;
+    dungeonState.dungeon = practiceDng;
+    dungeonState.hero = practiceHero;
+    dungeonState.inGuild = false;
+    dungeonState.wargameSession = null;
+
+    const qualRec = resData.qualification || {};
+    dungeonState.practiceSession = createPracticeSessionState({
+      heroId: hero.id,
+      courseId: resData.courseId,
+      courseName: courseDef.name,
+      abilityId: trialAbilityId,
+      originFacilityId: originFacilityId,
+      returnFacilityId: originFacilityId,
+      returnPlotIndex: returnPlotIndex,
+      objectiveType: qualRec.objectiveType || (courseDef.qualification && courseDef.qualification.type) || null,
+      objectiveLabel: qualRec.objectiveLabel || (courseDef.qualification && courseDef.qualification.label) || 'Complete practice drills',
+      initialProgress: qualRec.progress || 0,
+      target: qualRec.target || (courseDef.qualification && courseDef.qualification.target) || 1
+    });
+
+    recomputeHeroDerivedStats(true, dungeonState);
+
+    if (!dungeonInitialized && onEnsureDungeonInitialized) {
+      onEnsureDungeonInitialized();
+      dungeonInitialized = true;
+    }
+
+    nextSessionSeq += 1;
+    const sessionId = 'prac_sess_' + nextSessionSeq;
+    activeSession = {
+      sessionId: sessionId,
+      mode: 'practice_hall',
+      heroId: hero.id,
+      courseId: resData.courseId,
+      originFacilityId: originFacilityId,
+      returnPlotIndex: returnPlotIndex,
+      dungeonId: PRACTICE_HALL_DUNGEON_ID,
+      exitResolved: false
+    };
+    activeContext = APP_CONTEXTS.DUNGEON;
+
+    if (onContextChanged) {
+      onContextChanged(activeContext, activeSession);
+    }
+
+    return {
+      ok: true,
+      sessionId: sessionId,
+      mode: 'practice_hall',
+      heroId: hero.id,
+      courseId: resData.courseId,
+      abilityId: trialAbilityId,
+      practiceSession: dungeonState.practiceSession
+    };
+  }
+
+  function resetPracticeHall() {
+    if (!dungeonState || !dungeonState.practiceSession || !dungeonState.practiceSession.active) {
+      return { ok: false, reason: 'not_in_practice_hall' };
+    }
+    const fl = dungeonState.dungeon && dungeonState.dungeon.floors ? dungeonState.dungeon.floors[1] : null;
+    if (fl) {
+      resetPracticeHallFloor(fl, dungeonState.hero);
+    }
+    dungeonState.practiceSession.resetCount = (dungeonState.practiceSession.resetCount || 0) + 1;
+    if (simHost) {
+      simHost.dispatch({ type: COMMAND_TYPES.RESET_PRACTICE_HALL, payload: { courseId: dungeonState.practiceSession.courseId } });
+    }
+    return { ok: true, resetCount: dungeonState.practiceSession.resetCount };
+  }
+
+  function exitPracticeHall() {
+    if (!dungeonState || !dungeonState.practiceSession || !dungeonState.practiceSession.active) {
+      return { ok: false, reason: 'not_in_practice_hall' };
+    }
+    const ps = dungeonState.practiceSession;
+    if (dungeonState.hero && ps.abilityId) {
+      revokeAbilityAccess(dungeonState.hero, ps.abilityId, 'practice_trial');
+    }
+
+    // Dispatch ONLY authorized qualification progress back to Strategy (zero XP/loot/gold/codex!)
+    const exitRes = simHost.dispatch({
+      type: COMMAND_TYPES.EXIT_PRACTICE_HALL,
+      payload: {
+        heroId: ps.heroId,
+        courseId: ps.courseId,
+        progress: ps.progress || 0
+      }
+    });
+
+    // Cleanly tear down ephemeral practice hall & restore prior dungeon state
+    dungeonState.practiceSession = null;
+    if (dungeonState.dungeons && dungeonState.dungeons[PRACTICE_HALL_DUNGEON_ID]) {
+      delete dungeonState.dungeons[PRACTICE_HALL_DUNGEON_ID];
+    }
+    if (practiceBackup) {
+      dungeonState.activeDungeonId = practiceBackup.activeDungeonId;
+      dungeonState.inGuild = true;
+      dungeonState.hero = practiceBackup.hero;
+      dungeonState.dungeon = practiceBackup.dungeon;
+      dungeonState.wargameSession = practiceBackup.wargameSession;
+      if (practiceBackup.codex) {
+        dungeonState.codex = practiceBackup.codex;
+      }
+      practiceBackup = null;
+    } else {
+      dungeonState.inGuild = true;
+    }
+
+    const finishedSession = activeSession;
+    if (finishedSession) finishedSession.exitResolved = true;
+    activeSession = null;
+    activeContext = APP_CONTEXTS.STRATEGY;
+
+    const exitData = (exitRes && (exitRes.data || exitRes.result)) || {};
+    if (simHost && simHost.state) {
+      // Return directly to the originating Guild screen inside City (never Overworld!)
+      simHost.state.activeView = WARGAME_VIEWS.GUILD;
+      simHost.state._openFacilityId = ps.returnFacilityId || ps.originFacilityId || 'fighters_guild';
+      simHost.state._openFacilityPlotIndex = typeof ps.returnPlotIndex === 'number' ? ps.returnPlotIndex : null;
+      simHost.state._lastPracticeReturn = {
+        heroId: ps.heroId,
+        courseId: ps.courseId,
+        courseName: ps.courseName,
+        qualified: Boolean(exitData.qualified),
+        newlyQualified: Boolean(exitData.newlyQualified),
+        progress: exitData.progress || ps.progress || 0,
+        target: exitData.target || ps.target || 1
+      };
+      simHost.state._dirty = true;
+      simHost.save();
+    }
+
+    if (onContextChanged) {
+      onContextChanged(activeContext, null);
+    }
+
+    return {
+      ok: Boolean(exitRes && exitRes.ok),
+      heroId: ps.heroId,
+      heroName: exitData.heroName || ps.heroName || null,
+      courseId: ps.courseId,
+      courseName: ps.courseName || ps.courseId,
+      abilityLearned: exitData.newlyQualified ? (exitData.abilityId || ps.abilityId || null) : null,
+      returnFacilityId: ps.returnFacilityId || ps.originFacilityId,
+      qualified: Boolean(exitData.qualified),
+      newlyQualified: Boolean(exitData.newlyQualified),
+      progress: exitData.progress || ps.progress || 0,
+      target: exitData.target || ps.target || 1
+    };
+  }
+
+  function isInPracticeHall() {
+    return Boolean(
+      activeContext === APP_CONTEXTS.DUNGEON &&
+      activeSession &&
+      activeSession.mode === 'practice_hall' &&
+      dungeonState &&
+      dungeonState.practiceSession &&
+      dungeonState.practiceSession.active
+    );
+  }
+
   return {
     getActiveContext: getActiveContext,
     getActiveSession: getActiveSession,
     isDungeonInitialized: isDungeonInitialized,
+    isInPracticeHall: isInPracticeHall,
     syncFromCampaignPhase: syncFromCampaignPhase,
     setContext: setContext,
     enterDungeon: enterDungeon,
     exitDungeon: exitDungeon,
+    enterPracticeHall: enterPracticeHall,
+    resetPracticeHall: resetPracticeHall,
+    exitPracticeHall: exitPracticeHall,
     restoreDungeonSession: restoreDungeonSession
   };
 }
@@ -35562,6 +40877,16 @@ function killMonster(monster, state = gameState) {
   const ui = getActionCallbacks();
   const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
   if (!floor) return;
+  // Practice Hall hard isolation: immortal practice targets reset cleanly with ZERO XP, loot, codex, or bounty awards
+  if (isPracticeSession(state) || monster.isPracticeTarget || monster.immortal) {
+    monster.hp = monster.maxHp || 200;
+    monster.statuses = [];
+    monster._dead = false;
+    if (state === gameState) {
+      ui.floatingText(monster.x, monster.y, 'DUMMY RESET', '#34d399');
+    }
+    return;
+  }
   const wasOnFloor = Array.isArray(floor.monsters) && floor.monsters.indexOf(monster) !== -1;
   if (monster._dead && (wasOnFloor || monster.uid)) return;
   monster._dead = true;
@@ -35690,6 +41015,14 @@ function killMonster(monster, state = gameState) {
     }
   }
 
+  if (h && !isPracticeSession(state)) {
+    const killDiff = Math.max(1, (floor.depth || 1) + (monster.isBoss ? 3 : (monster.isElite ? 1 : 0)));
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MONSTER_KILL,
+      monsterId: monster.id,
+      targetDifficulty: killDiff
+    });
+  }
   if (state === gameState) {
     gainExperience(monster.xp, state);
   }
@@ -35791,12 +41124,98 @@ function attackMonster(monster, state = gameState) {
 
   if (monster.hp <= 0) {
     killMonster(monster, state);
+  } else if (h && !isPracticeSession(state) && !monster.isPracticeTarget) {
+    const flNow = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      outcome: 'hit',
+      targetDifficulty: Math.max(1, (flNow && flNow.depth) || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
   }
+}
+
+// Approved Basic Ranged Bow Attack (TR-02 §3: range + LoS, 0 MP, 0 CD, no ammo, consumes turn)
+function rangedBasicAttack(targetMonster, state = gameState) {
+  const ui = getActionCallbacks();
+  const h = state && state.hero ? state.hero : null;
+  if (!h || !targetMonster || targetMonster._dead || targetMonster.hp <= 0) {
+    return { ok: false, reason: 'invalid_target' };
+  }
+  const wep = h.equipment ? h.equipment.weapon : null;
+  if (!isRangedWeaponItem(wep)) {
+    return { ok: false, reason: 'requires_ranged_weapon' };
+  }
+  const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+  if (!floor) return { ok: false, reason: 'no_floor' };
+  const range = (typeof wep.range === 'number' && wep.range > 0) ? wep.range : 5;
+  const dist = Math.hypot(targetMonster.x - h.x, targetMonster.y - h.y);
+  if (dist > range + 0.35) {
+    return { ok: false, reason: 'out_of_range', range: range };
+  }
+  if (!hasLineOfSight(floor, h.x, h.y, targetMonster.x, targetMonster.y)) {
+    return { ok: false, reason: 'no_line_of_sight' };
+  }
+
+  // Break Camouflage on ranged attack
+  if (Array.isArray(h.statuses)) {
+    const camIdx = h.statuses.findIndex(function(s) { return s && s.id === 'camouflaged'; });
+    if (camIdx !== -1) h.statuses.splice(camIdx, 1);
+  }
+
+  const isCrit = Math.random() * 100 < (h.crit || 5);
+  const critMult = isCrit ? 1.65 : 1.0;
+  const weakMult = (h.statuses || []).some(function(s) { return s && s.id === 'weakened'; }) ? 0.80 : 1.0;
+  const isGuarding = (targetMonster.statuses || []).some(function(s) { return s && s.id === 'guarding'; });
+  const effDef = isGuarding ? Math.round((targetMonster.def || 0) * 1.60) : (targetMonster.def || 0);
+  const masteryMult = getCodexMasteryMultiplier(targetMonster.id, state);
+  const dmg = Math.max(2, Math.round((h.atk || 8) * weakMult * critMult * masteryMult) - effDef);
+  targetMonster.hp -= dmg;
+
+  if (state === gameState) {
+    playSound('hit');
+    ui.floatingText(targetMonster.x, targetMonster.y, `${isCrit ? 'CRIT! ' : ''}-${dmg} 🏹`, isCrit ? '#fbbf24' : '#34d399');
+    ui.log(`You loose an arrow at ${targetMonster.name} for ${dmg} damage${isCrit ? ' (CRITICAL!)' : ''}.`, isCrit ? 'gold' : 'info');
+    if (typeof ui.combatAnim === 'function') {
+      ui.combatAnim(targetMonster.x, targetMonster.y, 'projectile', isCrit ? '#fbbf24' : '#34d399');
+    }
+  }
+
+  if (!isPracticeSession(state) && !targetMonster.isPracticeTarget) {
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.RANGED_ATTACK,
+      outcome: 'hit',
+      weaponFamily: 'bow',
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
+  }
+
+  let killed = false;
+  if (targetMonster.hp <= 0) {
+    killed = !targetMonster.immortal && !isPracticeSession(state);
+    killMonster(targetMonster, state);
+  }
+  processTurn(state);
+  return { ok: true, dmg: dmg, isCrit: isCrit, killed: killed, range: range };
 }
 
 function checkHeroFatalDamage(killerName, state = gameState) {
   const ui = getActionCallbacks();
   const h = state.hero;
+  if (isPracticeSession(state)) {
+    h.hp = h.maxHp;
+    h.mp = h.maxMp;
+    h.statuses = [];
+    if (state === gameState) {
+      ui.floatingText(h.x, h.y, 'PRACTICE RESET', '#34d399');
+    }
+    return;
+  }
   if (h.godMode) {
     h.hp = h.maxHp;
     return;
@@ -35827,6 +41246,15 @@ function monsterAttackHero(m, isRanged, state = gameState) {
     return;
   }
   if (Math.random() * 100 < h.dodge) {
+    if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+      const flD = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+      processHeroFieldActivity(h, {
+        actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+        outcome: 'miss',
+        dodged: true,
+        targetDifficulty: Math.max(1, (flD && flD.depth) || 1)
+      });
+    }
     if (state === gameState) {
       ui.floatingText(h.x, h.y, 'DODGE!', '#34d399');
       ui.log(`You dodged ${m.name}'s attack!`, 'good');
@@ -35851,6 +41279,15 @@ function monsterAttackHero(m, isRanged, state = gameState) {
 
   const dmg = Math.max(1, raw - Math.floor(h.def * 0.6));
   const shieldRes = applyDamageWithShield(h, dmg);
+  if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+    const flH = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+      outcome: 'hit',
+      dodged: false,
+      targetDifficulty: Math.max(1, (flH && flH.depth) || 1)
+    });
+  }
 
   if (state === gameState) {
     playSound('hit');
@@ -36017,7 +41454,7 @@ function resolveTelegraphedAbility(m, floor, state) {
   if (h.classId === 'bruiser') raw = Math.round(raw * 0.85);
   if ((h.ward || 0) > 0) raw = Math.max(1, raw - h.ward);
   const dmg = Math.max(2, raw - Math.floor((h.def || 0) * 0.6));
-  h.hp -= dmg;
+  const teleShieldRes = applyDamageWithShield(h, dmg);
 
   if (ability && ability.statusId) {
     applyStatusEffect(h, ability.statusId, ability.statusDuration || 2);
@@ -36031,8 +41468,16 @@ function resolveTelegraphedAbility(m, floor, state) {
 
   if (state === gameState) {
     playSound('hit');
-    ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
-    ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    if (teleShieldRes.absorbed > 0 && teleShieldRes.hpLoss === 0) {
+      ui.floatingText(h.x, h.y, `ABSORBED (${teleShieldRes.absorbed})`, '#818cf8');
+      ui.log(`🛡️ Your barrier absorbed ${m.name}'s ${tg.name || 'ability'} (${teleShieldRes.absorbed} dmg)!`, 'good');
+    } else if (teleShieldRes.absorbed > 0) {
+      ui.floatingText(h.x, h.y, `-${teleShieldRes.hpLoss} (${teleShieldRes.absorbed} blk)`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits for ${dmg} (${teleShieldRes.absorbed} absorbed, -${teleShieldRes.hpLoss} HP)!`, 'bad');
+    } else {
+      ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    }
     if (typeof ui.combatAnim === 'function') {
       ui.combatAnim(h.x, h.y, 'spell', (ability && ability.color) || '#ef4444');
     }
@@ -36264,7 +41709,8 @@ function processTurn(state = gameState) {
       if (h.pendingCast.turnsLeft <= 0) {
         const committed = h.pendingCast;
         h.pendingCast = null;
-        resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        const delayedSummary = resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        _cbtRecordAbilityOutcome(pDef, delayedSummary, floor, state);
       }
     }
   }
@@ -36328,6 +41774,11 @@ function processTurn(state = gameState) {
         }
         continue;
       }
+    }
+
+    // Inert Practice Hall targets never pursue, attack, or telegraph
+    if (m.isInert || m.isPracticeTarget) {
+      continue;
     }
 
     // Active Telegraph Resolution runs before distance culling so stale telegraphs never persist
@@ -36424,7 +41875,9 @@ function processTurn(state = gameState) {
   }
 
   if (state === gameState) {
-    saveGame();
+    if (!isPracticeSession(state)) {
+      saveGame();
+    }
     ui.updateUI();
   }
 }
@@ -37356,12 +42809,20 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (!floor.foragedCoords || typeof floor.foragedCoords !== 'object') floor.foragedCoords = {};
       const fKey = `${Math.floor(h.x / 4)},${Math.floor(h.y / 4)}`;
       floor.foragedCoords[fKey] = true;
-      addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
-      addHeroConsumable(h, 'potions', 1, { isSecured: false });
-      summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
-      if (state === gameState) {
-        ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
-        ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+      if (isPracticeSession(state)) {
+        summary.foraged = { item: 'Practice Drill (No Loot)', potionsGained: 0 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, 'PRACTICE FORAGE', '#4ade80');
+          ui.log('Practice Forage drill completed (zero items/tonics granted in Practice Hall).', 'info');
+        }
+      } else {
+        addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
+        addHeroConsumable(h, 'potions', 1, { isSecured: false });
+        summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
+          ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+        }
       }
     } else if (eff.type === 'appraise_item') {
       const targetItem = commitCtx.appraiseTarget || null;
@@ -37401,10 +42862,22 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       }
       if (disarmed) {
         summary.disarmedTrap = { x: tx, y: ty };
-        gainExperience(12, state);
+        const inPracDisarm = isPracticeSession(state);
+        if (!inPracDisarm) {
+          gainExperience(12, state);
+          emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, {
+            disarmed: true,
+            triggered: false,
+            trapType: (floor.traps && floor.traps[`${tx},${ty}`] && floor.traps[`${tx},${ty}`].type) || 'spike',
+            x: tx,
+            y: ty,
+            floorDepth: floor.depth,
+            dungeonId: state.activeDungeonId
+          }, state);
+        }
         if (state === gameState) {
-          ui.floatingText(tx, ty, 'DISARMED (+12 XP)', '#34d399');
-          ui.log(`Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
+          ui.floatingText(tx, ty, inPracDisarm ? 'PRACTICE DISARMED' : 'DISARMED (+12 XP)', '#34d399');
+          ui.log(inPracDisarm ? `Disarmed practice trap at (${tx}, ${ty}).` : `Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
         }
       }
     } else if (eff.type === 'lockpick') {
@@ -37412,10 +42885,13 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (obj && obj.runtimeState) {
         obj.runtimeState.security = 'unlocked';
         summary.unlockedObject = obj;
-        gainExperience(10, state);
+        const inPracLock = isPracticeSession(state) || Boolean(obj.isPractice);
+        if (!inPracLock) {
+          gainExperience(10, state);
+        }
         if (state === gameState) {
-          ui.floatingText(obj.x, obj.y, 'UNLOCKED (+10 XP)', '#fbbf24');
-          ui.log(`Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
+          ui.floatingText(obj.x, obj.y, inPracLock ? 'PRACTICE UNLOCKED' : 'UNLOCKED (+10 XP)', '#fbbf24');
+          ui.log(inPracLock ? `Picked practice lock on ${obj.name}.` : `Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
         }
       }
     } else if (eff.type === 'persistent_area') {
@@ -37510,6 +42986,90 @@ function triggerReactiveAbilities(actor, eventName, state = gameState) {
   return triggered;
 }
 
+function _cbtRecordAbilityOutcome(def, summary, floor, state) {
+  if (!def || !state || !state.hero) return null;
+  const ui = getActionCallbacks();
+  const h = state.hero;
+
+  if (isPracticeSession(state)) {
+    const pRes = evaluatePracticeActionProgress(state.practiceSession, {
+      abilityId: def.id,
+      ok: true,
+      hits: (summary && summary.hits) || 0,
+      detectedCount: ((summary && summary.revealedCount) || 0) + ((summary && summary.detectedItems) ? summary.detectedItems.length : 0),
+      disarmed: Boolean(summary && summary.disarmedTrap),
+      unlocked: Boolean(summary && summary.unlockedObject),
+      appraised: Boolean(summary && summary.appraisedItem),
+      moved: Boolean(summary && summary.movedTo),
+      healed: Boolean(summary && summary.healAmt > 0),
+      shielded: Boolean(summary && summary.shieldAmt > 0),
+      cleansed: Boolean(summary && summary.cleansedCount > 0),
+      snared: Boolean(summary && summary.placedSnare)
+    });
+    if (pRes && pRes.matched && h.development && h.development.qualifications && state.practiceSession && state.practiceSession.courseId) {
+      const qRec = h.development.qualifications[state.practiceSession.courseId];
+      if (qRec) {
+        qRec.progress = Math.max(qRec.progress || 0, pRes.progress || 0);
+        if (pRes.justCompleted) {
+          qRec.qualified = true;
+          const learnedAbId = state.practiceSession.abilityId || state.practiceSession.trialAbilityId || def.id;
+          if (learnedAbId) {
+            grantAbilityAccess(h, learnedAbId, 'learned');
+            revokeAbilityAccess(h, learnedAbId, 'practice_trial');
+          }
+        }
+      }
+    }
+    if (pRes && pRes.matched && state === gameState) {
+      if (pRes.justCompleted) {
+        playSound('lvl');
+        ui.floatingText(h.x, h.y, 'QUALIFIED!', '#34d399');
+        ui.log(`✅ Qualification complete (${pRes.progress}/${pRes.target})! Permanently learned ${def.name} — now available in Abilities & Quick Slots.`, 'gold');
+      } else {
+        ui.log(`Practice progress: ${pRes.progress}/${pRes.target} (${state.practiceSession.objectiveLabel || def.name}).`, 'info');
+      }
+    }
+    return pRes;
+  }
+
+  // Real dungeon: record deterministic Field Experience & Lore credit
+  const depth = Math.max(1, (floor && floor.depth) || 1);
+  let fieldType = FIELD_ACTIVITY_TYPES.ABILITY_CAST;
+  const fieldEv = {
+    actionType: fieldType,
+    abilityId: def.id,
+    targetDifficulty: depth,
+    outcome: 'hit'
+  };
+  if (def.id === 'appraise' && summary && summary.appraisedItem) {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.APPRAISE;
+    fieldEv.itemSlot = summary.appraisedItem.slot;
+    fieldEv.itemKey = summary.appraisedItem.uid || summary.appraisedItem.archetypeId || summary.appraisedItem.name;
+  } else if (def.id === 'disarm_trap') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRAP_DISARM;
+  } else if (def.id === 'lockpicking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.LOCKPICK;
+  } else if (def.id === 'forage') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.FORAGE;
+  } else if (def.id === 'tracking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRACK;
+  } else if (def.id === 'detect_magic') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'magical';
+  } else if (def.id === 'divine_sight') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'spiritual';
+  } else if (def.id === 'careful_search') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'physical';
+  }
+  const fRes = processHeroFieldActivity(h, fieldEv);
+  if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+    recomputeHeroDerivedStats(false, state);
+  }
+  return fRes;
+}
+
 function executeAbility(abilityId, targetOpts = null, state = gameState) {
   const ui = getActionCallbacks();
   cancelAutoWalk();
@@ -37591,6 +43151,9 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
   } else if (def.id === 'appraise') {
     const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
     const candidates = [];
+    if (isPracticeSession(state) && floor.practiceAppraiseItem && !floor.practiceAppraiseItem.appraised) {
+      candidates.push(floor.practiceAppraiseItem);
+    }
     if (Array.isArray(h.expeditionGear)) {
       for (let i = 0; i < h.expeditionGear.length; i++) candidates.push(h.expeditionGear[i]);
     }
@@ -37684,6 +43247,8 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
     lockpickTarget: lockpickTarget
   }, floor, state);
 
+  const practiceOrFieldRes = _cbtRecordAbilityOutcome(def, summary, floor, state);
+
   if (state === gameState) {
     processTurn(state);
   }
@@ -37708,7 +43273,8 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
     unlockedObject: summary.unlockedObject || null,
     destTile: info.destTile,
     movedTo: summary.movedTo,
-    knockbackCollided: summary.knockbackCollided
+    knockbackCollided: summary.knockbackCollided,
+    practiceProgress: isPracticeSession(state) ? practiceOrFieldRes : null
   };
 }
 
@@ -37889,6 +43455,23 @@ function handlePlayerAction(dx, dy, state = gameState) {
     ? floor.objects.find(function(o) { return o.x === nx && o.y === ny && isClosedContainer(o); })
     : null;
   if (containerAtTarget) {
+    if (isPracticeSession(state) || containerAtTarget.isPractice) {
+      if (containerAtTarget.runtimeState && containerAtTarget.runtimeState.security === 'locked') {
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'LOCKED PRACTICE BOX', '#94a3b8');
+          ui.log('Practice Lockbox is locked — use Lockpicking to practice opening it.', 'info');
+        }
+      } else {
+        if (!containerAtTarget.runtimeState) containerAtTarget.runtimeState = {};
+        containerAtTarget.runtimeState.mechanical = 'open';
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'EMPTY PRACTICE BOX', '#34d399');
+          ui.log('Opened Practice Lockbox (zero loot granted in Practice Hall).', 'info');
+        }
+      }
+      processTurn(state);
+      return;
+    }
     const cRes = openContainerObject(containerAtTarget, floor, state);
     if (cRes.opened && state === gameState) {
       playSound('chest');
@@ -37929,6 +43512,17 @@ function handlePlayerAction(dx, dy, state = gameState) {
     if (floor.objects && floor.objects.length > 0) {
       const mechAtTile = floor.objects.find(function(o) { return o.x === nx && o.y === ny && isMechanism(o); });
       if (mechAtTile) {
+        if (mechAtTile.definitionId === 'mech_practice_reset' && isPracticeSession(state)) {
+          resetPracticeHallFloor(floor, state.hero);
+          state.practiceSession.resetCount = (state.practiceSession.resetCount || 0) + 1;
+          if (state === gameState) {
+            playSound('lvl');
+            ui.floatingText(state.hero.x, state.hero.y, 'PRACTICE RESET!', '#34d399');
+            ui.log('Practice Reset Station restored dummies, traps, doors, cooldowns, HP, and MP.', 'good');
+            ui.updateUI();
+          }
+          return true;
+        }
         const mRes = toggleLinkedMechanisms(mechAtTile, floor);
         if (state === gameState && mRes.toggled > 0) {
           playSound('chest');
@@ -37996,6 +43590,12 @@ function useStairsAtPlayer(state = gameState) {
 
   // 2. Stairs Traversal
   if (tile === TILE_STAIRS_UP) {
+    if (isPracticeSession(state)) {
+      if (typeof ui.onExitPracticeHall === 'function') {
+        ui.onExitPracticeHall();
+      }
+      return true;
+    }
     if (state.dungeon.currentFloor === 1) {
       clearFloorTelegraphs(floor);
       extractToGuild('Floor 1 Ascending Stairs (<)', state);
@@ -38794,6 +44394,16 @@ function spawnEntity(type, subId = null, x = null, y = null, state = gameState, 
 
 
 
+
+
+
+
+
+
+
+
+
+
 const MAX_CONSOLE_OUTPUT_LINES = 80;
 const MAX_CONSOLE_HISTORY = 40;
 
@@ -38801,6 +44411,8 @@ const DEV_CONSOLE_TABS = [
   { id: 'overview', label: 'Overview', icon: '📊' },
   { id: 'heroes', label: 'Heroes', icon: '🛡️' },
   { id: 'progression', label: 'Progression', icon: '✨' },
+  { id: 'research', label: 'Research', icon: '📘' },
+  { id: 'training', label: 'Training', icon: '🎯' },
   { id: 'combat', label: 'Combat / Monsters', icon: '⚔️' },
   { id: 'dungeon', label: 'Dungeon', icon: '🏰' },
   { id: 'items', label: 'Items', icon: '🎒' },
@@ -38904,6 +44516,10 @@ function createDevConsoleController(options) {
 
   function getDungeonState() {
     return opts.dungeonState || null;
+  }
+
+  function getAppContext() {
+    return opts.appContext || null;
   }
 
   function pushOutput(text, tone) {
@@ -39308,6 +44924,401 @@ function createDevConsoleController(options) {
     }, 'Grant Item');
   }
 
+  // =========================================================================
+  // TR-02 HERO DEVELOPMENT, TRAINING, PRACTICE HALL & CLOCK DIRECT CONTROLS
+  // =========================================================================
+  function resolveWorldHeroForTraining(heroIdArg) {
+    const simHost = getSimHost();
+    if (!simHost || !simHost.state || !simHost.state.world) return null;
+    const h = resolveStrategyHero(simHost, heroIdArg || null);
+    if (h) h.development = normalizeHeroDevelopment(h);
+    return h;
+  }
+
+  function setHeroPresence(heroIdArg, inCity) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const city = simHost && simHost.state ? getPrimaryCity(simHost.state) : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!w || !city || !hero) {
+      return recordFeedback({ ok: false, text: 'Need an active world, founded city, and hero.' }, 'Presence');
+    }
+    const ow = w.overworld;
+    const parties = Array.isArray(w.parties) ? w.parties : [];
+    const party = parties.find(function(p) {
+      return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
+    }) || null;
+    const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
+    const unit = party
+      ? units.find(function(u) {
+          return u && u.alive && (u.partyId === party.id || (party.unitId && u.id === party.unitId) || (party.overworldUnitId && u.id === party.overworldUnitId) || u.leaderHeroId === hero.id);
+        })
+      : units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; });
+
+    if (inCity) {
+      if (unit) {
+        unit.x = city.x;
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      hero.stationedCityId = city.id;
+    } else {
+      let targetX = Math.min((ow ? ow.width - 1 : city.x + 2), city.x + 2);
+      let targetY = city.y;
+      if (ow) {
+        let found = false;
+        const offsets = [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 1], [-2, 1], [1, 2], [-1, 2]];
+        for (let i = 0; i < offsets.length; i++) {
+          const nx = city.x + offsets[i][0];
+          const ny = city.y + offsets[i][1];
+          if (nx >= 0 && nx < ow.width && ny >= 0 && ny < ow.height && isOverworldTilePassable(ow, nx, ny)) {
+            targetX = nx;
+            targetY = ny;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          targetX = Math.max(0, Math.min(ow.width - 1, city.x + 1));
+        }
+      }
+      if (unit) {
+        unit.x = targetX;
+        unit.y = targetY;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      hero.stationedCityId = null;
+    }
+    notifyMutated();
+    const presentNow = isHeroPresentAtCity(w, city, hero);
+    return recordFeedback({
+      ok: true,
+      heroId: hero.id,
+      inCity: presentNow,
+      text: hero.name + (presentNow ? (' moved into ' + city.name + ' (' + city.x + ',' + city.y + ').') : (' moved away from ' + city.name + '.'))
+    }, 'Presence');
+  }
+
+  function setHeroSubject(heroIdArg, subjectId, level) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero) return recordFeedback({ ok: false, text: 'No active hero available.' }, 'Subject');
+    if (!HERO_DEVELOPMENT_SUBJECTS[subjectId]) {
+      return recordFeedback({ ok: false, text: 'Unknown subject "' + subjectId + '".' }, 'Subject');
+    }
+    const targetLv = Number(level);
+    if (!isFinite(targetLv) || targetLv < 0) {
+      return recordFeedback({ ok: false, text: 'Subject level must be a non-negative number.' }, 'Subject');
+    }
+    const phase = getHeroCampaignPhase(w);
+    const res = setHeroSubjectLevel(hero, subjectId, targetLv, { campaignPhase: phase });
+    if (!res || !res.ok) {
+      return recordFeedback({ ok: false, text: 'Failed to set subject: ' + ((res && res.reason) || 'error') }, 'Subject');
+    }
+    refreshHeroDerivedStats(hero);
+    if (getContext() === 'dungeon') {
+      const dng = getDungeonState();
+      if (dng && dng.hero && dng.hero.id === hero.id) {
+        dng.hero.development = JSON.parse(JSON.stringify(hero.development));
+        recomputeHeroDerivedStats(false, dng);
+      }
+    }
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      subjectId: subjectId,
+      level: res.level,
+      cap: res.cap,
+      text: hero.name + ' ' + HERO_DEVELOPMENT_SUBJECTS[subjectId].name + ' -> Lv ' + res.level + '/' + res.cap + '.'
+    }, 'Set Subject');
+  }
+
+  function addHeroSubjectCredit(heroIdArg, subjectId, creditAmount) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero) return recordFeedback({ ok: false, text: 'No active hero available.' }, 'Subject Credit');
+    if (!HERO_DEVELOPMENT_SUBJECTS[subjectId]) {
+      return recordFeedback({ ok: false, text: 'Unknown subject "' + subjectId + '".' }, 'Subject Credit');
+    }
+    const amt = Number(creditAmount);
+    if (!isFinite(amt) || amt <= 0) {
+      return recordFeedback({ ok: false, text: 'Credit amount must be positive.' }, 'Subject Credit');
+    }
+    const phase = getHeroCampaignPhase(w);
+    const res = grantHeroSubjectCredit(hero, subjectId, amt, { campaignPhase: phase, source: 'dev_console' });
+    if (!res || !res.ok) {
+      return recordFeedback({ ok: false, text: 'Failed to grant credit: ' + ((res && res.reason) || 'error') }, 'Subject Credit');
+    }
+    refreshHeroDerivedStats(hero);
+    notifyMutated();
+    const nextLv = typeof res.newLevel === 'number' ? res.newLevel : (res.level || 0);
+    return recordFeedback({
+      ok: true,
+      subjectId: subjectId,
+      level: nextLv,
+      credit: res.credit || 0,
+      leveledUp: Boolean(res.leveledUp),
+      text: '+' + amt + ' credit to ' + HERO_DEVELOPMENT_SUBJECTS[subjectId].name + ' -> Lv ' + nextLv + ' (' + Math.round(res.credit || 0) + '/' + getSubjectThresholdForNextLevel(subjectId, nextLv) + ').'
+    }, 'Add Subject Credit');
+  }
+
+  function devStartTraining(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!simHost || !hero || !courseId) {
+      return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Start Training');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.START_HERO_TRAINING,
+      payload: { heroId: hero.id, trainingDefinitionId: courseId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      data: res && res.data,
+      text: (res && res.ok)
+        ? ('Started ' + courseId + ' for ' + hero.name + ' (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+        : ((res && (res.reason || res.error)) || 'Could not start training.')
+    }, 'Start Training');
+  }
+
+  function devCancelTraining(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!simHost || !hero || !courseId) {
+      return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Cancel Training');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+      payload: { heroId: hero.id, trainingDefinitionId: courseId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Cancelled active course ' + courseId + ' (0% refund).')
+        : ((res && (res.reason || res.error)) || 'Could not cancel training.')
+    }, 'Cancel Training');
+  }
+
+  function devRemovePendingTraining(queueEntryId) {
+    const simHost = getSimHost();
+    if (!simHost || !queueEntryId) {
+      return recordFeedback({ ok: false, text: 'Provide queueEntryId to remove.' }, 'Remove Queued');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
+      payload: { queueEntryId: queueEntryId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Removed queued training entry ' + queueEntryId + '.')
+        : ((res && (res.reason || res.error)) || 'Could not remove queued training.')
+    }, 'Remove Queued');
+  }
+
+  function devReorderTraining(fromIdx, toIdx) {
+    const simHost = getSimHost();
+    if (!simHost) return recordFeedback({ ok: false, text: 'No simHost available.' }, 'Reorder Training');
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
+      payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Reordered training queue ' + fromIdx + ' -> ' + toIdx + '.')
+        : ((res && (res.reason || res.error)) || 'Could not reorder training queue.')
+    }, 'Reorder Training');
+  }
+
+  function devAdvanceSimClock(seconds) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Step Clock');
+    const sec = Number(seconds);
+    if (!isFinite(sec) || sec <= 0) {
+      return recordFeedback({ ok: false, text: 'Seconds must be a positive number.' }, 'Step Clock');
+    }
+    const targetSimMs = Math.round(sec * 1000);
+    const clock = w.clock;
+    const wasPaused = Boolean(clock && clock.paused);
+    if (wasPaused && clock) clock.paused = false;
+    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+    simHost.stepClock(Math.max(1, Math.ceil(targetSimMs / mult)));
+    if (wasPaused && clock) clock.paused = true;
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      advancedSec: sec,
+      simTimeSec: Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000),
+      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000) + 's).'
+    }, 'Step Clock');
+  }
+
+  function devCompleteActiveTraining() {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Complete Training');
+    const prog = ensureProgressionState(w);
+    const active = (prog.trainingQueue && Array.isArray(prog.trainingQueue.activeItems)) ? prog.trainingQueue.activeItems : [];
+    if (active.length === 0) {
+      return recordFeedback({ ok: false, text: 'No active training course to complete.' }, 'Complete Training');
+    }
+    let maxRemMs = 0;
+    for (let i = 0; i < active.length; i++) {
+      maxRemMs = Math.max(maxRemMs, Math.max(0, (active[i].effectiveDurationMs || 0) - (active[i].elapsedMs || 0)));
+    }
+    return devAdvanceSimClock(Math.ceil((maxRemMs + 1000) / 1000));
+  }
+
+  function devSetCampaignPhase(phase) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Campaign Phase');
+    const valid = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
+    const p = String(phase || '').trim().toLowerCase();
+    if (p === 'auto' || p === 'clear' || p === '') {
+      w.campaignPhaseOverride = null;
+      notifyMutated();
+      return recordFeedback({ ok: true, phase: getHeroCampaignPhase(w), text: 'Campaign phase reset to auto (' + getHeroCampaignPhase(w) + ').' }, 'Campaign Phase');
+    }
+    if (valid.indexOf(p) === -1) {
+      return recordFeedback({ ok: false, text: 'Invalid phase "' + phase + '". Valid: ' + valid.join(', ') + ', auto' }, 'Campaign Phase');
+    }
+    w.campaignPhaseOverride = p;
+    notifyMutated();
+    return recordFeedback({ ok: true, phase: p, text: 'Campaign phase override set to "' + p + '".' }, 'Campaign Phase');
+  }
+
+  function devCompleteQualification(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero || !courseId) return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Complete Qual');
+    const allDefs = getAllTrainingDefinitions();
+    const def = allDefs[courseId];
+    if (!def) return recordFeedback({ ok: false, text: 'Unknown course "' + courseId + '".' }, 'Complete Qual');
+    ensureQualificationRecord(hero, def);
+    if (hero.development && hero.development.qualifications && hero.development.qualifications[courseId]) {
+      const qRec = hero.development.qualifications[courseId];
+      qRec.courseCompleted = true;
+      qRec.progress = Math.max(qRec.progress || 0, qRec.target || 1);
+    }
+    const res = completeQualification(hero, courseId, (simHost && simHost.state && simHost.state.world && simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0);
+    const abId = def.abilityGrant || def.abilityId || null;
+    if (res && res.ok && abId) {
+      grantAbilityAccess(hero, abId, 'learned');
+      revokeAbilityAccess(hero, abId, 'practice_trial');
+    }
+    refreshHeroDerivedStats(hero);
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      courseId: courseId,
+      abilityId: abId,
+      text: (res && res.ok)
+        ? ('Completed qualification for ' + def.name + (abId ? (' & permanently learned ' + abId) : '') + '.')
+        : ('Qualification failed: ' + ((res && res.reason) || 'error'))
+    }, 'Complete Qual');
+  }
+
+  function devEnterPracticeHall(heroIdArg, courseId) {
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero || !courseId) return recordFeedback({ ok: false, text: 'Need active hero and courseId to enter Practice Hall.' }, 'Practice Hall');
+    const appCtx = getAppContext();
+    if (typeof opts.onEnterPracticeHall === 'function') {
+      const r = opts.onEnterPracticeHall(hero.id, courseId);
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? ('Entered Practice Hall for ' + courseId + '.') : ((r && (r.reason || r.error)) || 'Could not enter Practice Hall.') }, 'Practice Hall');
+    }
+    if (appCtx && typeof appCtx.enterPracticeHall === 'function') {
+      const r = appCtx.enterPracticeHall({ heroId: hero.id, courseId: courseId, returnFacilityId: 'guild_hall' });
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? ('Entered Practice Hall for ' + courseId + '.') : ((r && (r.reason || r.error)) || 'Could not enter Practice Hall.') }, 'Practice Hall');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Hall');
+  }
+
+  function devResetPracticeHall() {
+    const appCtx = getAppContext();
+    if (typeof opts.onResetPracticeHall === 'function') {
+      const r = opts.onResetPracticeHall();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Practice Hall reset.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Reset');
+    }
+    if (appCtx && typeof appCtx.resetPracticeHall === 'function') {
+      const r = appCtx.resetPracticeHall();
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Practice Hall reset.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Reset');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Reset');
+  }
+
+  function devGrantResearchPoints(currencyId, amount) {
+    const simHost = getSimHost();
+    if (!simHost || !simHost.state || !simHost.state.world) {
+      return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Grant RP');
+    }
+    const cid = String(currencyId || '').trim();
+    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
+    if (!def || def.enabled === false || (def.category !== 'personal_research' && def.category !== 'guild_research' && def.category !== 'alliance_research')) {
+      return recordFeedback({ ok: false, text: 'Unknown RP pool "' + cid + '". Valid: rp_general, rp_adventurer, rp_warrior, rp_guild_adventurer, rp_guild_war, rp_guild_artisan, rp_alliance.' }, 'Grant RP');
+    }
+    const amt = Number(amount);
+    if (!isFinite(amt) || amt <= 0 || amt > 1000000) {
+      return recordFeedback({ ok: false, text: 'Grant amount must be a finite number > 0 and <= 1000000.' }, 'Grant RP');
+    }
+    const prog = ensureProgressionState(simHost.state.world);
+    const pid = getCanonicalPlayerId(simHost.state);
+    const scaledAmt = toScaledInt(amt, def.decimalPrecision);
+    if (scaledAmt <= 0) {
+      return recordFeedback({ ok: false, text: 'Grant amount is below minimum currency precision.' }, 'Grant RP');
+    }
+    const nowSimMs = (simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0;
+    const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      currencyId: cid,
+      amountScaled: scaledAmt,
+      transactionType: TRANSACTION_TYPES.AWARD,
+      source: 'dev_console_grant',
+      referenceId: 'dev_rp_' + cid + '_' + nowSimMs,
+      nowMs: nowSimMs
+    });
+    if (!txRes || !txRes.ok) {
+      return recordFeedback({ ok: false, text: 'RP grant failed: ' + ((txRes && txRes.reason) || 'rejected') }, 'Grant RP');
+    }
+    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid);
+    if (typeof simHost.save === 'function') simHost.save();
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      currencyId: cid,
+      granted: amt,
+      balance: bal.available,
+      text: 'Granted +' + formatRpDisplay(amt) + ' ' + def.name + ' (' + cid + '). New balance: ' + formatRpDisplay(bal.available) + '.'
+    }, 'Grant RP');
+  }
+
+  function devExitPracticeHall() {
+    const appCtx = getAppContext();
+    if (typeof opts.onExitPracticeHall === 'function') {
+      const r = opts.onExitPracticeHall();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Exited Practice Hall to Guild.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Exit');
+    }
+    if (appCtx && typeof appCtx.exitPracticeHall === 'function') {
+      const r = appCtx.exitPracticeHall();
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Exited Practice Hall to Guild.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Exit');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Exit');
+  }
+
   const commands = {
     help: {
       category: 'Console Utilities',
@@ -39345,6 +45356,40 @@ function createDevConsoleController(options) {
       run: function() {
         outputLog.length = 0;
         return { ok: true, text: 'Console cleared.', silentEcho: true };
+      }
+    },
+    rp: {
+      category: 'Heroes & Progression',
+      usage: 'rp <list|grant> [poolId] [amount]',
+      params: [
+        { name: 'action', required: true, desc: 'list (show all RP pools & balances) or grant (add RP to a pool).' },
+        { name: 'poolId', required: false, desc: 'RP pool ID (e.g. rp_general, rp_adventurer, rp_warrior).' },
+        { name: 'amount', required: false, desc: 'Finite positive amount to grant (debug-only; does not alter rates).' }
+      ],
+      examples: ['rp list', 'rp grant rp_general 10', 'rp grant rp_warrior 5.5'],
+      aliases: ['researchpoints'],
+      contexts: ['any'],
+      desc: 'Inspect authoritative Research Point pools or grant RP for testing.',
+      run: function(args) {
+        const simHost = getSimHost();
+        if (!simHost || !simHost.state || !simHost.state.world) {
+          return { ok: false, text: 'No active campaign world.' };
+        }
+        const sub = String(args[0] || 'list').toLowerCase();
+        if (sub === 'list' || sub === 'status') {
+          const snap = getInspectorSnapshot();
+          const pools = (snap.research && Array.isArray(snap.research.rpPools)) ? snap.research.rpPools : [];
+          const lines = ['Authoritative Research Point Pools (SimTime ' + (snap.world ? snap.world.simTimeSec : 0) + 's):'];
+          for (let i = 0; i < pools.length; i++) {
+            const p = pools[i];
+            lines.push('  ' + p.currencyId + ' (' + p.name + '): ' + p.formatted + '  [' + p.rateLabel + ']');
+          }
+          return { ok: true, text: lines.join('\n') };
+        }
+        if (sub === 'grant' || sub === 'add') {
+          return devGrantResearchPoints(args[1], args[2]);
+        }
+        return { ok: false, text: 'Usage: rp list | rp grant <poolId> <amount>' };
       }
     },
     state: {
@@ -39631,7 +45676,7 @@ function createDevConsoleController(options) {
         }
         const res = simHost.dispatch({
           type: COMMAND_TYPES.DISMISS_HERO,
-          payload: { heroId: heroId }
+          payload: { heroId: heroId, confirmCancelTraining: true }
         });
         if (!res || !res.ok) return { ok: false, text: 'Retire failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
         if (selectedHeroId === heroId) selectedHeroId = null;
@@ -39939,6 +45984,113 @@ function createDevConsoleController(options) {
           return { ok: false, text: 'Usage: resource <gold|wood|stone|food|water|ore|ingots> <delta>' };
         }
         return adjustCityResource(args[0], Number(args[1]), null);
+      }
+    },
+    training: {
+      category: 'Heroes & Progression',
+      usage: 'training <status|start|cancel|remove|reorder|complete|subject|credit|presence> [args...]',
+      params: [
+        { name: 'subcommand', required: true, desc: 'status, start <courseId> [heroId], cancel <courseId> [heroId], remove <entryId>, reorder <from> <to>, complete, subject <id> <lv> [heroId], credit <id> <amt> [heroId], presence <in|away> [heroId]' }
+      ],
+      examples: ['training status', 'training start course_cleave', 'training complete', 'training subject lore_monster 3', 'training presence in'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Inspect and drive Hero Development training queue, subjects, Lore, and city presence.',
+      run: function(args) {
+        const sub = String(args[0] || 'status').toLowerCase();
+        if (sub === 'status') {
+          const snap = getInspectorSnapshot();
+          const tr = snap.training;
+          if (!tr) return { ok: false, text: 'Training state unavailable.' };
+          const lines = [
+            'Campaign Phase: ' + tr.campaignPhase + ' • Active: ' + tr.queue.activeItems.length + '/' + tr.queue.capacity + ' • Pending: ' + tr.queue.pendingItems.length + '/' + tr.queue.pendingCapacity,
+            'Selected Hero: ' + (tr.selectedHeroId || 'none') + ' • AtCity: ' + tr.heroPresentAtCity + ' • ActivityLock: ' + (tr.activityLock ? tr.activityLock.courseId : 'none'),
+            'Pending Qualifications: ' + (tr.pendingQualifications.length > 0 ? tr.pendingQualifications.map(function(q) { return q.courseId + '(' + q.progress + '/' + q.target + ')'; }).join(', ') : 'none')
+          ];
+          return { ok: true, text: lines.join('\n') };
+        }
+        if (sub === 'start') {
+          if (!args[1]) return { ok: false, text: 'Usage: training start <courseId> [heroId]' };
+          return devStartTraining(args[2] || null, args[1]);
+        }
+        if (sub === 'cancel') {
+          if (!args[1]) return { ok: false, text: 'Usage: training cancel <courseId> [heroId]' };
+          return devCancelTraining(args[2] || null, args[1]);
+        }
+        if (sub === 'remove') {
+          if (!args[1]) return { ok: false, text: 'Usage: training remove <queueEntryId>' };
+          return devRemovePendingTraining(args[1]);
+        }
+        if (sub === 'reorder') {
+          if (args[1] === undefined || args[2] === undefined) return { ok: false, text: 'Usage: training reorder <fromIdx> <toIdx>' };
+          return devReorderTraining(Number(args[1]), Number(args[2]));
+        }
+        if (sub === 'complete') {
+          return devCompleteActiveTraining();
+        }
+        if (sub === 'subject') {
+          if (!args[1] || args[2] === undefined) return { ok: false, text: 'Usage: training subject <subjectId> <level> [heroId]' };
+          return setHeroSubject(args[3] || null, args[1], Number(args[2]));
+        }
+        if (sub === 'credit') {
+          if (!args[1] || args[2] === undefined) return { ok: false, text: 'Usage: training credit <subjectId> <amount> [heroId]' };
+          return addHeroSubjectCredit(args[3] || null, args[1], Number(args[2]));
+        }
+        if (sub === 'presence') {
+          const mode = String(args[1] || '').toLowerCase();
+          if (mode !== 'in' && mode !== 'away') return { ok: false, text: 'Usage: training presence <in|away> [heroId]' };
+          return setHeroPresence(args[2] || null, mode === 'in');
+        }
+        return { ok: false, text: 'Unknown training subcommand "' + sub + '".' };
+      }
+    },
+    practice: {
+      category: 'Heroes & Progression',
+      usage: 'practice <enter <courseId> [heroId] | reset | exit | complete <courseId> [heroId]>',
+      params: [{ name: 'subcommand', required: true, desc: 'enter, reset, exit, or complete' }],
+      examples: ['practice enter course_cleave', 'practice reset', 'practice exit', 'practice complete course_cleave'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Enter, reset, exit, or force-complete Guild Practice Hall qualification trials.',
+      run: function(args) {
+        const sub = String(args[0] || '').toLowerCase();
+        if (sub === 'enter') {
+          if (!args[1]) return { ok: false, text: 'Usage: practice enter <courseId> [heroId]' };
+          return devEnterPracticeHall(args[2] || null, args[1]);
+        }
+        if (sub === 'reset') return devResetPracticeHall();
+        if (sub === 'exit') return devExitPracticeHall();
+        if (sub === 'complete') {
+          if (!args[1]) return { ok: false, text: 'Usage: practice complete <courseId> [heroId]' };
+          return devCompleteQualification(args[2] || null, args[1]);
+        }
+        return { ok: false, text: 'Usage: practice <enter <courseId> [heroId] | reset | exit | complete <courseId> [heroId]>' };
+      }
+    },
+    stepclock: {
+      category: 'Heroes & Progression',
+      usage: 'stepclock <seconds>',
+      params: [{ name: 'seconds', required: true, desc: 'Authoritative simulation seconds to advance.' }],
+      examples: ['stepclock 60', 'stepclock 300'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Advance the authoritative simulation clock by N seconds (processes training, research, builds, and marches).',
+      run: function(args) {
+        if (args[0] === undefined) return { ok: false, text: 'Usage: stepclock <seconds>' };
+        return devAdvanceSimClock(Number(args[0]));
+      }
+    },
+    phase: {
+      category: 'Heroes & Progression',
+      usage: 'phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>',
+      params: [{ name: 'phaseId', required: true, desc: 'Campaign phase override for subject cap testing.' }],
+      examples: ['phase frontier_expansion', 'phase endgame', 'phase auto'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Set or clear the campaign phase override for Hero Development subject caps.',
+      run: function(args) {
+        if (!args[0]) return { ok: false, text: 'Usage: phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>' };
+        return devSetCampaignPhase(args[0]);
       }
     }
   };
@@ -40248,6 +46400,128 @@ function createDevConsoleController(options) {
             return { id: s.id, name: s.name || s.id, duration: s.duration || 1, isBuff: Boolean(s.isBuff) };
           }) : []
         };
+      })(),
+      research: (function() {
+        const prog = w ? (w.progression || ensureProgressionState(w)) : null;
+        const pid = simHost ? getCanonicalPlayerId(simHost.state) : 'player_1';
+        const acadEffects = getCityAcademyBenefitEffects(city);
+        const activeEffs = prog ? collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects }) : { modifiers: [] };
+        const genAdditive = prog ? resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue : 0;
+        const baseGenRate = prog ? (getConfigValue(prog, 'passive_rp_general_per_sec') || 0.00001) : 0.00001;
+        const effGenRate = Math.round((baseGenRate * (1 + genAdditive)) * 10000000) / 10000000;
+        const advMoveRate = prog ? (getConfigValue(prog, 'activity_rp_dungeon_move') || 0.001) : 0.001;
+        const warKillRate = prog ? (getConfigValue(prog, 'activity_rp_monster_defeat') || 0.005) : 0.005;
+        const rpDefs = Object.values(DEFAULT_CURRENCY_DEFINITIONS).filter(function(c) {
+          return c.enabled !== false && (c.category === 'personal_research' || c.category === 'guild_research' || c.category === 'alliance_research');
+        });
+        const rpPools = rpDefs.map(function(cDef) {
+          const bal = prog ? getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cDef.currencyId) : { available: 0 };
+          let rateLabel = 'Guild/Alliance activity (not yet passively accruing)';
+          let functional = false;
+          if (cDef.currencyId === 'rp_general') {
+            rateLabel = '+' + effGenRate.toFixed(5) + '/sec (sim clock)';
+            functional = true;
+          } else if (cDef.currencyId === 'rp_adventurer') {
+            rateLabel = '+' + advMoveRate.toFixed(4) + '/move + delving';
+            functional = true;
+          } else if (cDef.currencyId === 'rp_warrior') {
+            rateLabel = '+' + warKillRate.toFixed(4) + '/kill + warrior actions';
+            functional = true;
+          }
+          return {
+            currencyId: cDef.currencyId,
+            name: cDef.name,
+            icon: cDef.icon || '📘',
+            category: cDef.category,
+            available: bal.available,
+            formatted: formatRpDisplay(bal.available),
+            rateLabel: rateLabel,
+            functional: functional
+          };
+        });
+        const rq = (prog && prog.researchQueue) ? prog.researchQueue : { capacity: 1, activeItems: [], pendingItems: [] };
+        return {
+          rpPools: rpPools,
+          effectiveGenRate: effGenRate,
+          activeCount: rq.activeItems.length,
+          pendingCount: rq.pendingItems.length,
+          capacity: rq.capacity || 1
+        };
+      })(),
+      training: (function() {
+        const stratHero = resolveStrategyHero(simHost, null);
+        const prog = w ? (w.progression || ensureProgressionState(w)) : null;
+        const tq = (prog && prog.trainingQueue) ? prog.trainingQueue : { capacity: 1, activeItems: [], pendingItems: [] };
+        const pendingCap = prog ? (getConfigValue(prog, 'training_pending_capacity') || 5) : 5;
+        const campPhase = getHeroCampaignPhase(w);
+        const allCourses = getAllTrainingDefinitions();
+        const courseCatalog = Object.values(allCourses)
+          .filter(function(c) { return c && c.deprecated !== true && c.hiddenInUi !== true; })
+          .map(function(c) {
+            return {
+              id: c.trainingDefinitionId,
+              name: c.name,
+              domain: c.domain || 'general',
+              kind: c.courseKind || c.category || 'discipline',
+              abilityId: c.abilityGrant || c.abilityId || null
+            };
+          });
+        const dev = stratHero ? normalizeHeroDevelopment(stratHero) : null;
+        const subjects = Object.keys(HERO_DEVELOPMENT_SUBJECTS).map(function(sId) {
+          const def = HERO_DEVELOPMENT_SUBJECTS[sId];
+          const rec = (dev && dev.subjects && dev.subjects[sId]) ? dev.subjects[sId] : { level: 0, credit: 0 };
+          return {
+            id: sId,
+            name: def.name,
+            icon: def.icon || '',
+            category: def.kind || def.category || 'discipline',
+            level: Math.floor(rec.level || 0),
+            cap: getEffectiveSubjectCap(sId, campPhase),
+            progress: Math.round((rec.credit || 0) * 10) / 10,
+            threshold: getSubjectThresholdForNextLevel(sId, Math.floor(rec.level || 0))
+          };
+        });
+        const pendingQualifications = stratHero ? getHeroPendingQualifications(stratHero) : [];
+        const inPractice = Boolean(dng && isPracticeSession(dng));
+        return {
+          selectedHeroId: stratHero ? stratHero.id : null,
+          selectedHeroName: stratHero ? stratHero.name : null,
+          heroPresentAtCity: Boolean(w && stratHero && city && isHeroPresentAtCity(w, city, stratHero)),
+          activityLock: (dev && dev.activityLock) ? Object.assign({}, dev.activityLock) : null,
+          campaignPhase: campPhase,
+          campaignPhaseOverride: (w && w.campaignPhaseOverride) || null,
+          queue: {
+            capacity: tq.capacity || 1,
+            pendingCapacity: pendingCap,
+            activeItems: (tq.activeItems || []).map(function(a) {
+              const cDef = allCourses[a.trainingDefinitionId];
+              return {
+                queueEntryId: a.queueEntryId,
+                heroId: a.subjectId,
+                courseId: a.trainingDefinitionId,
+                courseName: cDef ? cDef.name : a.trainingDefinitionId,
+                elapsedMs: a.elapsedMs || 0,
+                effectiveDurationMs: a.effectiveDurationMs || 1
+              };
+            }),
+            pendingItems: (tq.pendingItems || []).map(function(p) {
+              const cDef = allCourses[p.trainingDefinitionId];
+              return {
+                queueEntryId: p.queueEntryId,
+                heroId: p.subjectId,
+                courseId: p.trainingDefinitionId,
+                courseName: cDef ? cDef.name : p.trainingDefinitionId,
+                status: p.status || 'queued',
+                blockedReason: p.blockedReason || null
+              };
+            })
+          },
+          subjects: subjects,
+          pendingQualifications: pendingQualifications,
+          courseCatalog: courseCatalog,
+          inPracticeHall: inPractice,
+          practiceSession: (inPractice && dng && dng.practiceSession) ? Object.assign({}, dng.practiceSession) : null
+        };
       })()
     };
   }
@@ -40365,6 +46639,21 @@ function createDevConsoleController(options) {
     setupCityForgeWorkflow: setupCityForgeWorkflow,
     adjustCityResource: adjustCityResource,
     grantShopItem: grantShopItem,
+    setHeroPresence: setHeroPresence,
+    setHeroSubject: setHeroSubject,
+    addHeroSubjectCredit: addHeroSubjectCredit,
+    devStartTraining: devStartTraining,
+    devCancelTraining: devCancelTraining,
+    devRemovePendingTraining: devRemovePendingTraining,
+    devReorderTraining: devReorderTraining,
+    devAdvanceSimClock: devAdvanceSimClock,
+    devCompleteActiveTraining: devCompleteActiveTraining,
+    devSetCampaignPhase: devSetCampaignPhase,
+    devCompleteQualification: devCompleteQualification,
+    devGrantResearchPoints: devGrantResearchPoints,
+    devEnterPracticeHall: devEnterPracticeHall,
+    devResetPracticeHall: devResetPracticeHall,
+    devExitPracticeHall: devExitPracticeHall,
     getOutput: function() { return outputLog.slice(); },
     getHistory: function() { return commandHistory.slice(); },
     getHistoryPrev: getHistoryPrev,
@@ -42935,6 +49224,10 @@ function renderDungeonCanvas() {
 
   // --- Module: src/wargame/test/wargameSelfTest.js ---
 // Headless & In-Browser Verification Suite for the Standalone Macro Wargame & Real-Time Simulation Engine
+
+
+
+
 
 
 
@@ -49559,6 +55852,13 @@ function evaluateWargameSelfTests() {
     unit59.y = poi59.y;
   }
   const enter59 = unit59 ? appCtx59.enterDungeon({ unitId: unit59.id, poiId: poi59 ? poi59.id : null }) : { ok: false };
+  // TR-02: Mage starts with arcane_missile + detect_magic; grant trainable spells to test full 6-ability bar
+  if (dngState59.hero) {
+    grantAbilityAccess(dngState59.hero, 'fireball', 'learned');
+    grantAbilityAccess(dngState59.hero, 'frost_nova', 'learned');
+    grantAbilityAccess(dngState59.hero, 'arcane_ward', 'learned');
+    grantAbilityAccess(dngState59.hero, 'blink', 'learned');
+  }
 
   // 1. Multi-ability bar exposes all representative Mage abilities with hotkeys & manual-target flags
   const bar59 = getHeroAbilityBarState(dngState59);
@@ -49636,6 +55936,13 @@ function evaluateWargameSelfTests() {
   const scoutUnit60 = scoutHero60
     ? (host60.state.world.overworld.units || []).find(function(u) { return u && u.leaderHeroId === scoutHero60.id; })
     : null;
+  // TR-02: Scout starts with aimed_shot, tracking, forage; grant trainable scout skills to verify strategic mechanics
+  if (scoutHero60) {
+    grantAbilityAccess(scoutHero60, 'camouflage', 'learned');
+    grantAbilityAccess(scoutHero60, 'snare', 'learned');
+    grantAbilityAccess(scoutHero60, 'reconnaissance', 'learned');
+    grantAbilityAccess(scoutHero60, 'forced_pace', 'learned');
+  }
   const owList60 = scoutUnit60 ? getOverworldAbilitiesForUnit(host60.state, scoutUnit60) : [];
 
   // 1. Reconnaissance expands vision & surveys threats
@@ -49664,20 +55971,34 @@ function evaluateWargameSelfTests() {
   // 4. Tracking & Camouflage on Overworld
   const track60 = executeStrategicAbility(host60, 'tracking', { unit: scoutUnit60, hero: scoutHero60 });
   const cam60 = executeStrategicAbility(host60, 'camouflage', { unit: scoutUnit60, hero: scoutHero60 });
-  // 5. Complete 32-entry catalog count across the 5 approved entry-tier bindings
-  const entryCounts60 = {
+  // 5. Complete 32-entry catalog count (11 starting + 21 trainable) across the 5 approved entry-tier bindings
+  const startCounts60 = {
     bruiser: (CLASS_DEFAULT_ABILITIES.bruiser || []).length,
     mage: (CLASS_DEFAULT_ABILITIES.mage || []).length,
     acolyte: (CLASS_DEFAULT_ABILITIES.acolyte || []).length,
     scout: (CLASS_DEFAULT_ABILITIES.scout || []).length,
     adventurer: (CLASS_DEFAULT_ABILITIES.adventurer || []).length
   };
+  const trainCounts60 = {
+    bruiser: (CLASS_TRAINABLE_ABILITIES.bruiser || []).length,
+    mage: (CLASS_TRAINABLE_ABILITIES.mage || []).length,
+    acolyte: (CLASS_TRAINABLE_ABILITIES.acolyte || []).length,
+    scout: (CLASS_TRAINABLE_ABILITIES.scout || []).length,
+    adventurer: (CLASS_TRAINABLE_ABILITIES.adventurer || []).length
+  };
+  const entryCounts60 = {
+    bruiser: (CLASS_FULL_CATALOG_ABILITIES.bruiser || []).length,
+    mage: (CLASS_FULL_CATALOG_ABILITIES.mage || []).length,
+    acolyte: (CLASS_FULL_CATALOG_ABILITIES.acolyte || []).length,
+    scout: (CLASS_FULL_CATALOG_ABILITIES.scout || []).length,
+    adventurer: (CLASS_FULL_CATALOG_ABILITIES.adventurer || []).length
+  };
   const total32Ok60 = Boolean(
-    entryCounts60.bruiser === 6 &&
-    entryCounts60.mage === 6 &&
-    entryCounts60.acolyte === 6 &&
-    entryCounts60.scout === 7 &&
-    entryCounts60.adventurer === 7 &&
+    startCounts60.bruiser === 2 && trainCounts60.bruiser === 4 && entryCounts60.bruiser === 6 &&
+    startCounts60.mage === 2 && trainCounts60.mage === 4 && entryCounts60.mage === 6 &&
+    startCounts60.acolyte === 2 && trainCounts60.acolyte === 4 && entryCounts60.acolyte === 6 &&
+    startCounts60.scout === 3 && trainCounts60.scout === 4 && entryCounts60.scout === 7 &&
+    startCounts60.adventurer === 2 && trainCounts60.adventurer === 5 && entryCounts60.adventurer === 7 &&
     Object.keys(CLASS_CATALOG_BINDINGS).length === 5
   );
 
@@ -49782,7 +56103,13 @@ function evaluateWargameSelfTests() {
     );
 
     // 3. Spellbook & Skill Browser: shows ALL known abilities (including non-slotted & unavailable)
+    // TR-02: Acolyte starts with sacred_flame + healing_light; grant trainable spells/skills for full browser check
+    grantAbilityAccess(acolyte61, 'blessing', 'learned');
+    grantAbilityAccess(acolyte61, 'purification', 'learned');
+    grantAbilityAccess(acolyte61, 'sanctuary', 'learned');
+    grantAbilityAccess(acolyte61, 'divine_sight', 'learned');
     grantAbilityAccess(acolyte61, 'fireball', 'learned');
+    grantAbilityAccess(scout61, 'reconnaissance', 'learned');
     const sbDungeonEntries61 = buildHeroSpellbookEntries(acolyte61, { context: 'tactical_dungeon' });
     const sbFireball61 = sbDungeonEntries61.find(function(e) { return e.id === 'fireball'; });
     const sbSanctuary61 = sbDungeonEntries61.find(function(e) { return e.id === 'sanctuary'; });
@@ -49793,7 +56120,7 @@ function evaluateWargameSelfTests() {
     const spellbookOk61 = Boolean(
       sbDungeonEntries61.length === 7 &&
       sbFireball61 && sbFireball61.sources.indexOf('learned') !== -1 &&
-      sbSanctuary61 && sbSanctuary61.sources.indexOf('class') !== -1 &&
+      sbSanctuary61 && sbSanctuary61.sources.indexOf('learned') !== -1 &&
       sbHtml61.indexOf('Fireball') !== -1 && sbHtml61.indexOf('Sacred Flame') !== -1 &&
       scoutReconEntry61 && scoutReconEntry61.inCurrentContext === false && scoutReconEntry61.usableNow === false && scoutReconEntry61.unavailableReason === 'invalid_context'
     );
@@ -50293,9 +56620,10 @@ function evaluateWargameSelfTests() {
     city64.stockpile.gold = 0;
     const r3Blocked64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
     const ledgerAfterZero64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // TR-02 single-treasury gold conservation: city.stockpile.gold is sole authority, currencyLedger gold stays 0 (no shadow mint/mirror)
     const goldConservationOk64 = Boolean(
-      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 75 &&
-      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 15 &&
+      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 0 &&
+      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 0 &&
       cancelR2_64.ok && goldAfterCancel64 > 15 &&
       !r3Blocked64.ok && ledgerAfterZero64 === 0
     );
@@ -51049,6 +57377,942 @@ function evaluateWargameSelfTests() {
       : 'Failed checks: ' + failed67.join(', ')
   });
 
+  // =========================================================================
+  // TEST 68: TR-02 — Combined Training Queue, Single-Treasury Gold Conservation,
+  //          Blocked-Head Preservation, Cancel Rules, Exclusive Activity Lock
+  //          & Idempotent Offline Sim-Clock Catch-Up
+  // =========================================================================
+  const prevSavedRaw68 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t68Checks = {};
+  try {
+    const host68 = createWargameSimHost();
+    const dng68 = createDefaultGameState();
+    host68.attachDungeonState(dng68);
+    host68.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Academy', worldName: 'Training Realm', seedCode: 'STAR-6801' } });
+    host68.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Scholaria' } });
+    const city68 = getPrimaryCity(host68.state);
+    city68.stockpile.gold = 500; city68.stockpile.wood = 9999; city68.stockpile.stone = 9999; city68.stockpile.food = 9999;
+    city68.buildings.fighters_guild = 1;
+    city68.buildings.rangers_lodge = 1;
+    city68.buildings.guild_hall = 1;
+
+    host68.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Aldric Train' } });
+    host68.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Lyra Train' } });
+    host68.stepClock(140000);
+    const hA68 = host68.state.world.heroes[0];
+    const hB68 = host68.state.world.heroes[1];
+    const unitA68 = host68.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hA68.id; });
+    const unitB68 = host68.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hB68.id; });
+    if (unitA68) { unitA68.x = city68.x; unitA68.y = city68.y; unitA68.status = 'idle'; }
+    if (unitB68) { unitB68.x = city68.x; unitB68.y = city68.y; unitB68.status = 'idle'; }
+    city68.stockpile.gold = 500;
+    const prog68 = ensureProgressionState(host68.state.world);
+    const pid68 = getCanonicalPlayerId(host68.state);
+
+    // 1. Start 1 active + 5 pending across 2 heroes -> 6th pending MUST fail (pending cap 5); gold paid ONLY on active start!
+    const s1_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_battle_cry' } }); // 50g active
+    const goldAfterActive68 = city68.stockpile.gold; // 450g
+    const ledgerGoldAfterActive68 = getCurrencyBalance(prog68.currencyLedger, pid68, OWNER_TYPES.PLAYER, 'gold').available;
+    const s2_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hB68.id, trainingDefinitionId: 'course_lore_fauna' } });
+    const s3_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hB68.id, trainingDefinitionId: 'course_lore_flora' } });
+    const s4_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    const s5_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_armor' } });
+    const s6_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_monster' } });
+    const s7Overflow68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_object' } });
+    const goldAfterPending68 = city68.stockpile.gold; // Still 450g (pay-on-start!)
+
+    const queueCapAndPayOnStartOk68 = Boolean(
+      s1_68.ok && s2_68.ok && s3_68.ok && s4_68.ok && s5_68.ok && s6_68.ok && !s7Overflow68.ok &&
+      prog68.trainingQueue.activeItems.length === 1 &&
+      prog68.trainingQueue.pendingItems.length === 5 &&
+      goldAfterActive68 === 450 && goldAfterPending68 === 450 &&
+      ledgerGoldAfterActive68 === 0
+    );
+
+    // 2. Exclusive hero activity lock on hA68 while active: march, dungeon, party, and unconfirmed dismiss are BLOCKED!
+    const lockMarch68 = host68.dispatch({ type: COMMAND_TYPES.ORDER_UNIT_MARCH, payload: { unitId: unitA68.id, targetX: Math.max(0, city68.x - 1), targetY: city68.y } });
+    const lockDismiss68 = host68.dispatch({ type: COMMAND_TYPES.DISMISS_HERO, payload: { heroId: hA68.id } });
+    const activityLockOk68 = Boolean(
+      hA68.development && hA68.development.activityLock && hA68.development.activityLock.courseId === 'course_battle_cry' &&
+      !lockMarch68.ok && !lockDismiss68.ok
+    );
+
+    // 3. Remove pending entry free (no gold change), then move hB68 away BEFORE active finishes -> blocked-head preservation!
+    const pendRemId68 = prog68.trainingQueue.pendingItems[4].queueEntryId;
+    const remPendRes68 = host68.dispatch({ type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING, payload: { queueEntryId: pendRemId68 } });
+    if (unitB68) { unitB68.x = Math.min(39, city68.x + 3); unitB68.y = city68.y; }
+    hB68.stationedCityId = null;
+    // Complete hA68's active course_battle_cry (35s) -> head (hB68 course_lore_fauna) MUST stay preserved with status='blocked'!
+    host68.stepClock(40000);
+    const blockedHead68 = prog68.trainingQueue.pendingItems[0];
+    const blockedPreservedOk68 = Boolean(
+      remPendRes68.ok && city68.stockpile.gold === 450 &&
+      hasAbilityAccess(hA68, 'battle_cry') &&
+      prog68.trainingQueue.activeItems.length === 0 &&
+      blockedHead68 && blockedHead68.trainingDefinitionId === 'course_lore_fauna' &&
+      blockedHead68.status === 'blocked' && Boolean(blockedHead68.blockedReason)
+    );
+
+    // 4. Reorder hA68's course_lore_weapon ahead of blocked hB68 -> promotes immediately and charges 35g (450 -> 415)!
+    const weaponIdx68 = prog68.trainingQueue.pendingItems.findIndex(function(p) { return p.trainingDefinitionId === 'course_lore_weapon'; });
+    const reorderRes68 = host68.dispatch({ type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE, payload: { fromIdx: weaponIdx68, toIdx: 0 } });
+    const promotedActive68 = prog68.trainingQueue.activeItems[0];
+    const reorderPromoteOk68 = Boolean(
+      reorderRes68.ok && promotedActive68 && promotedActive68.trainingDefinitionId === 'course_lore_weapon' &&
+      city68.stockpile.gold === 415
+    );
+
+    // 5. Active cancel = 0% refund & lost unfinished instruction (gold stays 415, no course_lore_weapon level gained!)
+    host68.stepClock(10000); // 10s elapsed
+    const cancelActRes68 = host68.dispatch({ type: COMMAND_TYPES.CANCEL_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    const activeCancelZeroRefundOk68 = Boolean(
+      cancelActRes68.ok && city68.stockpile.gold === 415 &&
+      prog68.trainingQueue.activeItems.length === 0 &&
+      (!hA68.development.activityLock) &&
+      ((hA68.development.subjects.lore_weapon ? hA68.development.subjects.lore_weapon.level : 0) === 0)
+    );
+
+    // 6. Idempotent offline sim-clock catch-up via simHost.load()
+    // Clear pending queue, start course_lore_weapon (30s) on hA68, save, rewind saved lastRealWallClockMs by 60s, load twice!
+    prog68.trainingQueue.pendingItems = [];
+    const startOff68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    host68.save();
+    let offlineOk68 = false;
+    if (typeof localStorage !== 'undefined' && startOff68.ok) {
+      const raw68 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+      raw68.world.clock.lastRealTimestamp = Date.now() - 60000;
+      localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(raw68));
+      const relHost68 = createWargameSimHost();
+      const loaded1_68 = relHost68.load();
+      const relHero68 = relHost68.state.world.heroes.find(function(h) { return h.id === hA68.id; });
+      const lvAfterLoad1_68 = (relHero68 && relHero68.development && relHero68.development.subjects && relHero68.development.subjects.lore_weapon) ? relHero68.development.subjects.lore_weapon.level : 0;
+      const goldAfterLoad1_68 = getPrimaryCity(relHost68.state).stockpile.gold;
+      relHost68.save();
+      const relHost2_68 = createWargameSimHost();
+      relHost2_68.load();
+      const relHero2_68 = relHost2_68.state.world.heroes.find(function(h) { return h.id === hA68.id; });
+      const lvAfterLoad2_68 = (relHero2_68 && relHero2_68.development && relHero2_68.development.subjects && relHero2_68.development.subjects.lore_weapon) ? relHero2_68.development.subjects.lore_weapon.level : 0;
+      const goldAfterLoad2_68 = getPrimaryCity(relHost2_68.state).stockpile.gold;
+      offlineOk68 = Boolean(
+        loaded1_68 && lvAfterLoad1_68 === 1 && lvAfterLoad2_68 === lvAfterLoad1_68 &&
+        goldAfterLoad2_68 === goldAfterLoad1_68 &&
+        relHost2_68.state.world.progression.trainingQueue.activeItems.length === 0
+      );
+    } else {
+      offlineOk68 = true;
+    }
+
+    // 7. Confirmed dismiss cancels active lock cleanly
+    host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_armor' } });
+    const confDismiss68 = host68.dispatch({ type: COMMAND_TYPES.DISMISS_HERO, payload: { heroId: hA68.id, confirmCancelTraining: true } });
+    const confirmedDismissOk68 = Boolean(confDismiss68.ok && !host68.state.world.heroes.some(function(h) { return h.id === hA68.id; }));
+
+    t68Checks = {
+      queueCapAndPayOnStartOk: queueCapAndPayOnStartOk68,
+      activityLockOk: activityLockOk68,
+      blockedPreservedOk: blockedPreservedOk68,
+      reorderPromoteOk: reorderPromoteOk68,
+      activeCancelZeroRefundOk: activeCancelZeroRefundOk68,
+      offlineOk: offlineOk68,
+      confirmedDismissOk: confirmedDismissOk68
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw68 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw68);
+    }
+  }
+  const failed68 = Object.keys(t68Checks).filter(function(k) { return !t68Checks[k]; });
+  const t68Pass = failed68.length === 0 && Object.keys(t68Checks).length > 0;
+  results.push({
+    name: '68. TR-02: Combined Training Queue, Single-Treasury Gold, Blocked-Head, Cancel Rules, Activity Lock & Offline Catch-Up',
+    pass: t68Pass,
+    detail: t68Pass
+      ? 'Active 1 / Pending 5 cap, pay-on-start single stockpile gold, blocked-head preservation + reorder promotion, 0% active cancel, activity lock & idempotent offline catch-up verified'
+      : 'Failed checks: ' + failed68.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 69: TR-02 — End-to-End Guild Practice Hall Qualification Loop,
+  //          Zero Leakage, Save/Load Partial Persistence, Reset & Trial Revocation
+  // =========================================================================
+  const prevSavedRaw69 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t69Checks = {};
+  try {
+    const host69 = createWargameSimHost();
+    const dng69 = createDefaultGameState();
+    host69.attachDungeonState(dng69);
+    const appCtx69 = createAppContextController({ simHost: host69, dungeonState: dng69 });
+    host69.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Hall', worldName: 'Practice Realm', seedCode: 'STAR-6901' } });
+    host69.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Arenahold' } });
+    const city69 = getPrimaryCity(host69.state);
+    city69.stockpile.gold = 500; city69.stockpile.food = 999;
+    city69.buildings.fighters_guild = 1;
+    host69.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Bram Trial' } });
+    host69.stepClock(140000);
+    const hero69 = host69.state.world.heroes[0];
+    const unit69 = host69.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero69.id; });
+    unit69.x = city69.x; unit69.y = city69.y; unit69.status = 'idle';
+    addHeroConsumable(hero69, 'potions', 2, { isSecured: true });
+
+    // 1. Complete formal instruction for course_cleave (30s) -> instruction finishes, releases slot, creates pending qual, NOT learned yet
+    const enroll69 = host69.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hero69.id, trainingDefinitionId: 'course_cleave' } });
+    host69.stepClock(35000);
+    const pendingBefore69 = getHeroPendingQualifications(hero69);
+    const postInstOk69 = Boolean(
+      enroll69.ok &&
+      !hasAbilityAccess(hero69, 'cleave') &&
+      pendingBefore69.length === 1 && pendingBefore69[0].courseId === 'course_cleave' &&
+      host69.state.world.progression.trainingQueue.activeItems.length === 0 &&
+      !hero69.development.activityLock
+    );
+
+    // 2. Enter Practice Hall -> trial ability granted, unit untouched, perform 1 partial Cleave hit -> zero leakage!
+    const xpBefore69 = hero69.xp || 0;
+    const goldBefore69 = city69.stockpile.gold;
+    const potBefore69 = getHeroConsumableCount(hero69, 'potions');
+    const unitSnapBefore69 = JSON.stringify({ x: unit69.x, y: unit69.y, status: unit69.status });
+    const enterRes69 = appCtx69.enterPracticeHall({ heroId: hero69.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const hasTrialInHall69 = Boolean(
+      enterRes69.ok && isPracticeSession(dng69) &&
+      hasAbilityAccess(dng69.hero, 'cleave') &&
+      getGrantedAbilitySources(dng69.hero, 'cleave').indexOf('practice_trial') !== -1
+    );
+    // Position hero adjacent to 1 training dummy and cast Cleave once (target is 4 hits -> partial progress!)
+    const fl69 = ensureDungeonFloorHydrated(dng69.dungeon, 1);
+    const dummy1_69 = (fl69.monsters || []).find(function(m) { return m && m.id === 'training_dummy'; });
+    dng69.hero.x = dummy1_69.x - 1; dng69.hero.y = dummy1_69.y;
+    dng69.hero.mp = dng69.hero.maxMp;
+    const cast1_69 = executeAbility('cleave', null, dng69);
+    // Attempt tonic use AND Practice Shrine inside Practice Hall -> must not consume potions or leak Codex shrines!
+    dng69.hero.hp = Math.max(1, dng69.hero.maxHp - 10);
+    useHealingTonic(dng69);
+    const shrinesBefore69 = (dng69.codex && dng69.codex.totalShrinesActivated) || 0;
+    activateAstralShrine(9, 11, dng69);
+    const shrinesAfter69 = (dng69.codex && dng69.codex.totalShrinesActivated) || 0;
+    // Trigger save while INSIDE Practice Hall -> must NOT overwrite world.dungeonWorld with guild_practice_hall or persist practice_trial!
+    host69.save();
+    let practiceSaveClean69 = true;
+    if (typeof localStorage !== 'undefined') {
+      const savedWhilePrac69 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+      const dngWorldSnap69 = savedWhilePrac69 && savedWhilePrac69.world && savedWhilePrac69.world.dungeonWorld;
+      const savedHeroWhilePrac69 = savedWhilePrac69 && savedWhilePrac69.world && (savedWhilePrac69.world.heroes || []).find(function(x) { return x && x.id === hero69.id; });
+      practiceSaveClean69 = Boolean(
+        (!dngWorldSnap69 || dngWorldSnap69.activeDungeonId !== 'guild_practice_hall') &&
+        (!savedHeroWhilePrac69 || !savedHeroWhilePrac69.abilityGrants || !Array.isArray(savedHeroWhilePrac69.abilityGrants.practice_trial) || savedHeroWhilePrac69.abilityGrants.practice_trial.length === 0)
+      );
+    }
+    const partialProg69 = dng69.hero.development.qualifications.course_cleave.progress;
+    const zeroLeakInHall69 = Boolean(
+      cast1_69 && cast1_69.ok && partialProg69 >= 1 && partialProg69 < 4 &&
+      (dng69.hero.xp || 0) === xpBefore69 &&
+      getHeroConsumableCount(dng69.hero, 'potions') === potBefore69 &&
+      shrinesAfter69 === shrinesBefore69 &&
+      practiceSaveClean69 &&
+      dummy1_69.hp > 0 &&
+      !(dng69.codex && dng69.codex.bestiary && dng69.codex.bestiary.training_dummy) &&
+      JSON.stringify({ x: unit69.x, y: unit69.y, status: unit69.status }) === unitSnapBefore69
+    );
+
+    // 3. Exit early -> trial revoked, partial progress persisted across save & reload!
+    const exitEarly69 = appCtx69.exitPracticeHall();
+    const trialRevokedEarly69 = Boolean(
+      exitEarly69.ok && !hasAbilityAccess(hero69, 'cleave') &&
+      hero69.development.qualifications.course_cleave.progress === partialProg69 &&
+      city69.stockpile.gold === goldBefore69
+    );
+    host69.save();
+    const relHost69 = createWargameSimHost();
+    const relDng69 = createDefaultGameState();
+    relHost69.attachDungeonState(relDng69);
+    const relAppCtx69 = createAppContextController({ simHost: relHost69, dungeonState: relDng69 });
+    relHost69.load();
+    const relHero69 = relHost69.state.world.heroes.find(function(h) { return h.id === hero69.id; });
+    const partialPersistedOk69 = Boolean(
+      relHero69 && !hasAbilityAccess(relHero69, 'cleave') &&
+      relHero69.development.qualifications.course_cleave.progress === partialProg69
+    );
+
+    // 4. Re-enter, test Reset Station, complete remaining Cleave hits -> exit directly to originating Guild -> learned permanently!
+    const reEnter69 = relAppCtx69.enterPracticeHall({ heroId: relHero69.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const resetRes69 = relAppCtx69.resetPracticeHall();
+    const fl2_69 = ensureDungeonFloorHydrated(relDng69.dungeon, 1);
+    const dummy2_69 = (fl2_69.monsters || []).find(function(m) { return m && m.id === 'training_dummy'; });
+    relDng69.hero.x = dummy2_69.x - 1; relDng69.hero.y = dummy2_69.y;
+    for (let k69 = 0; k69 < 4; k69++) {
+      relDng69.hero.mp = relDng69.hero.maxMp;
+      if (relDng69.hero.abilityCooldowns) relDng69.hero.abilityCooldowns.cleave = 0;
+      executeAbility('cleave', null, relDng69);
+    }
+    const exitDone69 = relAppCtx69.exitPracticeHall();
+    const exitRepeat69 = relAppCtx69.exitPracticeHall();
+    const finishQualOk69 = Boolean(
+      reEnter69.ok && resetRes69.ok && exitDone69.ok && exitDone69.qualified &&
+      !exitRepeat69.ok &&
+      hasAbilityAccess(relHero69, 'cleave') &&
+      getGrantedAbilitySources(relHero69, 'cleave').indexOf('learned') !== -1 &&
+      getGrantedAbilitySources(relHero69, 'cleave').indexOf('practice_trial') === -1 &&
+      relHost69.state.activeView === WARGAME_VIEWS.GUILD &&
+      relHost69.state._openFacilityId === 'fighters_guild'
+    );
+
+    t69Checks = {
+      postInstOk: postInstOk69,
+      hasTrialInHall: hasTrialInHall69,
+      zeroLeakInHall: zeroLeakInHall69,
+      trialRevokedEarly: trialRevokedEarly69,
+      partialPersistedOk: partialPersistedOk69,
+      finishQualOk: finishQualOk69
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw69 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw69);
+    }
+  }
+  const failed69 = Object.keys(t69Checks).filter(function(k) { return !t69Checks[k]; });
+  const t69Pass = failed69.length === 0 && Object.keys(t69Checks).length > 0;
+  results.push({
+    name: '69. TR-02: Guild Practice Hall E2E Qualification, Zero Leakage, Save/Load Persistence, Reset & Trial Revocation',
+    pass: t69Pass,
+    detail: t69Pass
+      ? 'Instruction->pending qual, Practice Hall trial grant, zero XP/loot/consumable/codex/unit leak, partial save/load, reset, permanent learned grant & guild return verified'
+      : 'Failed checks: ' + failed69.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 70: TR-02 — Field Experience, Difficulty Scaling, Strict Contextual
+  //          Modifiers (Weapon/Armor/School), Perm vs Eff Stats & Camouflage
+  // =========================================================================
+  let t70Checks = {};
+  {
+    const host70 = createWargameSimHost();
+    host70.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Field', worldName: 'Mastery Realm', seedCode: 'STAR-7001' } });
+    host70.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Fieldhold' } });
+    const city70 = getPrimaryCity(host70.state);
+    city70.stockpile.gold = 999; city70.stockpile.food = 999;
+    city70.buildings.fighters_guild = 1;
+    host70.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Varek Master' } });
+    host70.stepClock(140000);
+    const hero70 = host70.state.world.heroes[0];
+    hero70.development = normalizeHeroDevelopment(hero70);
+
+    // 1. Difficulty scale clamping + Practice Hall block + idempotency + hit/miss shared base credit
+    const diffTrivial70 = computeFieldDifficultyScale(5, 0);
+    const diffLowClamp70 = computeFieldDifficultyScale(20, 1);
+    const diffHighClamp70 = computeFieldDifficultyScale(1, 30);
+    hero70.equipment.weapon = normalizeEquipmentItem({ uid: 'gs_field_70', name: 'Iron Greatsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', atk: 14, rarity: 'common' });
+    const pracBlock70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_prac_70',
+      isPractice: true,
+      targetDifficulty: 3,
+      hit: true
+    });
+    const hitRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_hit_70',
+      targetDifficulty: 3,
+      hit: true
+    }, { campaignPhase: 'endgame' });
+    const dupRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_hit_70',
+      targetDifficulty: 3,
+      hit: true
+    }, { campaignPhase: 'endgame' });
+    const missRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_miss_70',
+      targetDifficulty: 3,
+      hit: false
+    }, { campaignPhase: 'endgame' });
+    const fieldCreditOk70 = Boolean(
+      diffTrivial70 === 0 && diffLowClamp70 >= 0.4 && diffHighClamp70 <= 2.0 &&
+      !pracBlock70.ok && pracBlock70.reason === 'practice_mode_blocked' &&
+      hitRes70.ok && hitRes70.grants.length > 0 &&
+      dupRes70.ok && dupRes70.duplicate === true && dupRes70.grants.length === 0 &&
+      missRes70.ok && missRes70.grants.length > 0 &&
+      ((hero70.development.subjects.disc_archery ? hero70.development.subjects.disc_archery.credit : 0) === 0)
+    );
+
+    // 2. Finite phase cap & zero hidden overflow
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 15, { campaignPhase: 'settler_pioneer' });
+    const pioneerCapLv70 = hero70.development.subjects.disc_heavy_blades.level;
+    const pioneerOverflow70 = hero70.development.subjects.disc_heavy_blades.credit;
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 10, { campaignPhase: 'endgame' });
+    const endgameCapLv70 = hero70.development.subjects.disc_heavy_blades.level;
+    const phaseCapOk70 = Boolean(pioneerCapLv70 === 3 && pioneerOverflow70 === 0 && endgameCapLv70 === 10);
+
+    // 3. Strict contextual weapon/armor/school scoping + Perm vs Eff stats
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_archery', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_armor_conditioning', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_arcane_spellcraft', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_divine_devotion', 6, { campaignPhase: 'endgame' });
+
+    const heavySword70 = normalizeEquipmentItem({ uid: 'gs_70', name: 'Iron Greatsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', atk: 14, rarity: 'common' });
+    const shortBow70 = normalizeEquipmentItem({ uid: 'bow_70', name: 'Hunter Bow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', atk: 14, rarity: 'common' });
+    const dagger70 = normalizeEquipmentItem({ uid: 'dag_70', name: 'Iron Dagger', slot: 'weapon', weaponFamily: 'dagger', handedness: 'one_handed', weightClass: 'light', atk: 14, rarity: 'common' });
+    const plate70 = normalizeEquipmentItem({ uid: 'pl_70', name: 'Iron Plate', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', def: 10, rarity: 'common' });
+
+    hero70.equipment.weapon = heavySword70;
+    hero70.equipment.armor = plate70;
+    const modHeavy70 = computeHeroDevelopmentModifiers(hero70);
+    const statsHeavy70 = computeHeroDerivedStats(hero70);
+
+    hero70.equipment.weapon = dagger70;
+    hero70.equipment.armor = null;
+    hero70.equipment.helm = null;
+    hero70.equipment.boots = null;
+    const modDaggerUnarm70 = computeHeroDevelopmentModifiers(hero70);
+
+    hero70.equipment.weapon = shortBow70;
+    const modBow70 = computeHeroDevelopmentModifiers(hero70);
+
+    // Arcane vs Divine contextual MP discount, heal bonus & strict zero cross-domain magicPower leakage (HIGH-05)
+    hero70._devModifiers = modHeavy70;
+    const arcaneOnlyHero70 = { classId: 'mage', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 10, divineMagicPower: 0 } };
+    const divineOnlyHero70 = { classId: 'acolyte', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 0, divineMagicPower: 10 } };
+    const baseCaster70 = { classId: 'mage', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 0, divineMagicPower: 0 } };
+    const arcDmgBase70 = computeAbilityDamage(baseCaster70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const arcDmgArcane70 = computeAbilityDamage(arcaneOnlyHero70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const arcDmgDivine70 = computeAbilityDamage(divineOnlyHero70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgBase70 = computeAbilityDamage(baseCaster70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgArcane70 = computeAbilityDamage(arcaneOnlyHero70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgDivine70 = computeAbilityDamage(divineOnlyHero70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+
+    const arcaneCostBase70 = getEffectiveAbilityCost({ classId: 'mage', statuses: [] }, { id: 'fireball', domain: 'arcane', costs: { mp: 14, cooldown: 0 } });
+    const arcaneCostMod70 = getEffectiveAbilityCost(hero70, { id: 'fireball', domain: 'arcane', costs: { mp: 14, cooldown: 0 } });
+    const divineHealBase70 = computeAbilityHealAmount({ classId: 'acolyte', level: 1, magicPower: 10, equipment: {} }, { baseAmount: 20, magicMult: 0.5 });
+    const divineHealMod70 = computeAbilityHealAmount({ classId: 'acolyte', level: 1, magicPower: 10, equipment: {}, _devModifiers: modHeavy70 }, { baseAmount: 20, magicMult: 0.5 });
+
+    const contextualScopingOk70 = Boolean(
+      modHeavy70.atk > 0 && modHeavy70.def > 0 &&
+      modDaggerUnarm70.atk === 0 && modDaggerUnarm70.def === 0 &&
+      modBow70.atk > 0 &&
+      statsHeavy70.permanentDerived && statsHeavy70.atk > statsHeavy70.permanentDerived.atk &&
+      arcDmgArcane70 > arcDmgBase70 && arcDmgDivine70 === arcDmgBase70 &&
+      divDmgDivine70 > divDmgBase70 && divDmgArcane70 === divDmgBase70 &&
+      arcaneCostMod70.mp < arcaneCostBase70.mp &&
+      divineHealMod70 > divineHealBase70
+    );
+
+    // 4. Overworld Camouflage evading wandering hostile ambush during march onto hostile hex
+    const unit70 = host70.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero70.id; });
+    const ow70 = host70.state.world.overworld;
+    const nbr70 = getHexNeighbors(unit70.x, unit70.y, ow70).find(function(pt) { return ow70.tiles[pt.y][pt.x] !== OW_TERRAIN_MOUNTAINS; });
+    const camHostile70 = { id: 'hostile_cam_70', name: 'Ambush Stalker', x: nbr70.x, y: nbr70.y, hp: 30, power: 15, alive: true };
+    ow70.hostiles.push(camHostile70);
+    unit70.camouflagedUntilSimTimeMs = (host70.state.world.clock.simTimeMs || 0) + 120000;
+    const marchCamo70 = host70.dispatch({ type: COMMAND_TYPES.ORDER_UNIT_MARCH, payload: { unitId: unit70.id, targetX: nbr70.x, targetY: nbr70.y } });
+    host70.stepClock(60000);
+    const camoOk70 = Boolean(
+      marchCamo70.ok &&
+      unit70.x === nbr70.x && unit70.y === nbr70.y &&
+      camHostile70.alive === true &&
+      typeof host70.state._lastStrategicFeedback === 'string' &&
+      host70.state._lastStrategicFeedback.indexOf('Camouflage') !== -1
+    );
+
+    t70Checks = {
+      fieldCreditOk: fieldCreditOk70,
+      phaseCapOk: phaseCapOk70,
+      contextualScopingOk: contextualScopingOk70,
+      camoOk: camoOk70
+    };
+  }
+  const failed70 = Object.keys(t70Checks).filter(function(k) { return !t70Checks[k]; });
+  const t70Pass = failed70.length === 0 && Object.keys(t70Checks).length > 0;
+  results.push({
+    name: '70. TR-02: Field Experience, Difficulty Scaling, Contextual Modifiers, Perm vs Eff Stats & Camouflage',
+    pass: t70Pass,
+    detail: t70Pass
+      ? 'Hit/miss credit, difficulty clamping, Practice Hall block, phase caps, strict weapon/armor/school modifier scoping, perm vs eff stats & Camouflage ambush evasion verified'
+      : 'Failed checks: ' + failed70.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 71: TR-02 — 9 Explicit Broad Lore Subjects, Single-Source Legacy Knowledge,
+  //          Functional Disclosures (Zero Combat Bloat), Legacy Save Migration &
+  //          Fail-Closed Eligibility Evaluation
+  // =========================================================================
+  let t71Checks = {};
+  {
+    const expectedLoreIds71 = ['lore_weapon', 'lore_armor', 'lore_object', 'lore_monster', 'lore_fauna', 'lore_flora', 'lore_mineral', 'lore_magical', 'lore_divine'];
+    const allNineExist71 = expectedLoreIds71.every(function(id) {
+      return Boolean(HERO_DEVELOPMENT_SUBJECTS[id] && HERO_DEVELOPMENT_SUBJECTS[id].kind === 'lore');
+    }) && LORE_SUBJECT_IDS.length === 9;
+
+    // Zero duplicate mutable counters: grantHeroKnowledge routes directly into hero.development.subjects
+    const hero71 = { id: 'h_lore_71', name: 'Sage Merin', classId: 'mage', level: 3, equipment: {}, knowledge: {} };
+    hero71.development = normalizeHeroDevelopment(hero71);
+    grantHeroKnowledge(hero71, 'monster_knowledge', 2.5);
+    const singleSourceKnowledgeOk71 = Boolean(
+      hero71.knowledge.monster_knowledge === 2.5 &&
+      hero71.development.subjects.lore_monster.level === 2 &&
+      hero71.development.subjects.lore_monster.credit > 0
+    );
+
+    // Zero arbitrary combat/loot bonus from Lore subjects even at max Lore level!
+    for (let li = 0; li < expectedLoreIds71.length; li++) {
+      setHeroSubjectLevel(hero71, expectedLoreIds71[li], 10, { campaignPhase: 'endgame' });
+    }
+    const loreOnlyMods71 = computeHeroDevelopmentModifiers(hero71);
+    const noLoreCombatBloat71 = Boolean(
+      loreOnlyMods71.atk === 0 && loreOnlyMods71.def === 0 && loreOnlyMods71.crit === 0 &&
+      loreOnlyMods71.atkPct === 0 && loreOnlyMods71.defPct === 0 && loreOnlyMods71.critPct === 0 &&
+      loreOnlyMods71.arcaneMpDiscount === 0 && loreOnlyMods71.divineMpDiscount === 0 && loreOnlyMods71.prayerHealPct === 0
+    );
+
+    // Functional disclosures for equipment and monsters
+    const eqDisc71 = evaluateEquipmentLoreIdentification(hero71, {
+      slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'epic', def: 14, affixes: ['Warding'], cursed: true
+    });
+    const monDisc71 = evaluateEnhancedMonsterLore(hero71, {
+      id: 'boss_vespera', name: 'Vespera', hp: 300, maxHp: 300, atk: 24, def: 10, isBoss: true, traits: ['shadow', 'astral'], magicalSignature: true
+    });
+    const disclosuresOk71 = Boolean(
+      eqDisc71 && eqDisc71.loreSubjectId === 'lore_armor' && eqDisc71.disclosures.length > 0 &&
+      monDisc71 && monDisc71.monsterLoreLevel >= 10 && Array.isArray(monDisc71.traits) && monDisc71.traits.length > 0
+    );
+
+    // Legacy save migration preserves legacy knowledge + legacy ability grants
+    const legacyHero71 = {
+      id: 'legacy_h_71', name: 'Old Guard', classId: 'fighter', level: 4,
+      knowledge: { monster_knowledge: 3, object_item_knowledge: 2, flora_knowledge: 1, fauna_knowledge: 4 },
+      abilityGrants: { class: ['power_strike', 'brace'], learned: ['cleave'] }
+    };
+    normalizePersistentHeroInstance(legacyHero71);
+    const legacyMigrateOk71 = Boolean(
+      legacyHero71.classId === 'bruiser' &&
+      legacyHero71.development && legacyHero71.development._tr02Migrated === true &&
+      legacyHero71.development.subjects.lore_monster.level === 3 &&
+      legacyHero71.development.subjects.lore_object.level === 2 &&
+      legacyHero71.development.subjects.lore_flora.level === 1 &&
+      legacyHero71.development.subjects.lore_fauna.level === 4 &&
+      hasAbilityAccess(legacyHero71, 'cleave')
+    );
+
+    // Fail-closed unknown eligibility condition leaf
+    const prog71 = createDefaultProgressionState();
+    const unknownLeafRes71 = evaluateConditionNode(prog71, { type: 'completely_unknown_condition_xyz', value: 1 }, {});
+    const failClosedEligOk71 = Boolean(unknownLeafRes71 && unknownLeafRes71.passed === false);
+
+    t71Checks = {
+      allNineExist: allNineExist71,
+      singleSourceKnowledgeOk: singleSourceKnowledgeOk71,
+      noLoreCombatBloat: noLoreCombatBloat71,
+      disclosuresOk: disclosuresOk71,
+      legacyMigrateOk: legacyMigrateOk71,
+      failClosedEligOk: failClosedEligOk71
+    };
+  }
+  const failed71 = Object.keys(t71Checks).filter(function(k) { return !t71Checks[k]; });
+  const t71Pass = failed71.length === 0 && Object.keys(t71Checks).length > 0;
+  results.push({
+    name: '71. TR-02: 9 Broad Lore Subjects, Single-Source Knowledge Sync, Functional Disclosures, Legacy Migration & Fail-Closed Eligibility',
+    pass: t71Pass,
+    detail: t71Pass
+      ? '9 broad Lore subjects, unified knowledge sync, functional gear/monster disclosures with zero combat bloat, legacy save migration & fail-closed eligibility verified'
+      : 'Failed checks: ' + failed71.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 72: TR-02 — 11 Starting / 21 Trainable Abilities + Resilient Grit,
+  //          Overworld Assigned Qualification, Hidden Deprecated Nodes &
+  //          Dev Console Visual/CLI Parity
+  // =========================================================================
+  let t72Checks = {};
+  {
+    const primaryFive72 = ['bruiser', 'mage', 'acolyte', 'scout', 'adventurer'];
+    const startTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_DEFAULT_ABILITIES[k] ? CLASS_DEFAULT_ABILITIES[k].length : 0); }, 0);
+    const trainTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_TRAINABLE_ABILITIES[k] ? CLASS_TRAINABLE_ABILITIES[k].length : 0); }, 0);
+    const fullTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_FULL_CATALOG_ABILITIES[k] ? CLASS_FULL_CATALOG_ABILITIES[k].length : 0); }, 0);
+    const allCourses72 = getAllTrainingDefinitions();
+    const courseAbilitySet72 = {};
+    Object.values(allCourses72).forEach(function(c) {
+      if (c && (c.abilityGrant || c.abilityId)) courseAbilitySet72[c.abilityGrant || c.abilityId] = true;
+    });
+    let all21Covered72 = Boolean(HERO_TRAINING_COURSES.course_resilient_grit && courseAbilitySet72.second_wind_reactive);
+    Object.keys(CLASS_TRAINABLE_ABILITIES).forEach(function(clsId) {
+      const list = CLASS_TRAINABLE_ABILITIES[clsId];
+      for (let i = 0; i < list.length; i++) {
+        if (!courseAbilitySet72[list[i]]) all21Covered72 = false;
+      }
+    });
+    const catalogSplitOk72 = Boolean(startTotal72 === 11 && trainTotal72 === 21 && fullTotal72 === 32 && all21Covered72);
+
+    // Deprecated prototype nodes hidden in UI but preserved in catalog for legacy saves
+    const depHiddenOk72 = Boolean(
+      PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001 && PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001.deprecated === true && PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001.hiddenInUi === true &&
+      PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001 && PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001.deprecated === true && PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001.hiddenInUi === true &&
+      PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall && PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall.deprecated === true && PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall.hiddenInUi === true
+    );
+
+    // Assigned Overworld qualification (course_reconnaissance -> cast Overworld tracking -> permanently learns reconnaissance!)
+    const host72 = createWargameSimHost();
+    const dng72 = createDefaultGameState();
+    host72.attachDungeonState(dng72);
+    const appCtx72 = createAppContextController({ simHost: host72, dungeonState: dng72 });
+    host72.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Dev', worldName: 'Console Realm', seedCode: 'STAR-7201' } });
+    host72.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Devkeep' } });
+    const city72 = getPrimaryCity(host72.state);
+    city72.stockpile.gold = 999; city72.stockpile.food = 999;
+    city72.buildings.rangers_lodge = 1;
+    city72.buildings.fighters_guild = 1;
+    host72.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Kael Scout' } });
+    host72.stepClock(140000);
+    const hero72 = host72.state.world.heroes[0];
+    const unit72 = host72.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero72.id; });
+    unit72.x = city72.x; unit72.y = city72.y; unit72.status = 'idle';
+    host72.state.world.overworld.selectedUnitId = unit72.id;
+
+    const startRecon72 = host72.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hero72.id, trainingDefinitionId: 'course_reconnaissance' } });
+    host72.stepClock(50000);
+    const pendingRecon72 = getHeroPendingQualifications(hero72).some(function(q) { return q.courseId === 'course_reconnaissance'; });
+    const trackExec72 = executeStrategicAbility(host72, 'tracking');
+    const overworldQualOk72 = Boolean(
+      startRecon72.ok && pendingRecon72 && trackExec72 && trackExec72.ok &&
+      hasAbilityAccess(hero72, 'reconnaissance')
+    );
+
+    // Dev Console visual training tab + CLI parity
+    const dc72 = createDevConsoleController({ simHost: host72, dungeonState: dng72, appContext: appCtx72 });
+    const hasTrainingTab72 = DEV_CONSOLE_TABS.some(function(t) { return t.id === 'training'; });
+    const phaseCli72 = dc72.execute('phase endgame');
+    const subjCli72 = dc72.execute('training subject lore_mineral 5');
+    const presenceAway72 = dc72.setHeroPresence(hero72.id, false);
+    const presenceIn72 = dc72.setHeroPresence(hero72.id, true);
+    const stepCli72 = dc72.execute('stepclock 30');
+    const statusCli72 = dc72.execute('training status');
+    const forceQualCli72 = dc72.execute('practice complete course_cleave');
+    const prog72 = ensureProgressionState(host72.state.world);
+    const instCountBeforeRender72 = Object.keys(prog72.trainingInstances || {}).length;
+    host72.state._trainingModalOpen = true;
+    renderTrainingModal(host72);
+    host72.state._trainingModalOpen = false;
+    const instCountAfterRender72 = Object.keys(prog72.trainingInstances || {}).length;
+    const snap72 = dc72.getInspectorSnapshot();
+    const devConsoleParityOk72 = Boolean(
+      hasTrainingTab72 && phaseCli72.ok && subjCli72.ok &&
+      presenceAway72.ok && presenceAway72.inCity === false &&
+      presenceIn72.ok && presenceIn72.inCity === true &&
+      stepCli72.ok && statusCli72.ok &&
+      forceQualCli72.ok && hasAbilityAccess(hero72, 'cleave') &&
+      instCountAfterRender72 === instCountBeforeRender72 &&
+      snap72.training && snap72.training.campaignPhase === 'endgame' &&
+      snap72.training.subjects.some(function(s) { return s.id === 'lore_mineral' && s.level === 5; })
+    );
+
+    t72Checks = {
+      catalogSplitOk: catalogSplitOk72,
+      depHiddenOk: depHiddenOk72,
+      overworldQualOk: overworldQualOk72,
+      devConsoleParityOk: devConsoleParityOk72
+    };
+  }
+  const failed72 = Object.keys(t72Checks).filter(function(k) { return !t72Checks[k]; });
+  const t72Pass = failed72.length === 0 && Object.keys(t72Checks).length > 0;
+  results.push({
+    name: '72. TR-02: 11/21 Ability Split + Resilient Grit, Overworld Qualification, Hidden Deprecated Nodes & Dev Console Parity',
+    pass: t72Pass,
+    detail: t72Pass
+      ? '11 starting + 21 trainable + Resilient Grit catalog coverage, Overworld assigned qualification, hidden deprecated prototype nodes & Dev Console visual/CLI parity verified'
+      : 'Failed checks: ' + failed72.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 73: TR-02.1 Playtest Corrections (RP Sim-Clock Accrual, Fractional
+  // Display, Dev Console Research Tab, Prereq Navigation, Practice Trial
+  // Routing with Arcane Missile in Slot 1, Shared Cooldowns & Starter Kits)
+  // =========================================================================
+  let t73Checks = {};
+  {
+    const host73 = createWargameSimHost();
+    const dng73 = createDefaultGameState();
+    host73.attachDungeonState(dng73);
+    const appCtx73 = createAppContextController({ simHost: host73, dungeonState: dng73 });
+    host73.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House TR021', worldName: 'Correction Vale', seedCode: 'TR02-1' } });
+    host73.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Correction Bastion' } });
+    const city73 = getPrimaryCity(host73.state);
+    city73.buildings.guild_hall = 1;
+    city73.buildings.fighters_guild = 1;
+    city73.buildings.mages_guild = 1;
+    city73.stockpile.gold = 2000;
+
+    // 1. Authoritative General RP passive accrual under simHost.stepClock & offline catch-up + fractional display
+    const prog73 = ensureProgressionState(host73.state.world);
+    const pid73 = getCanonicalPlayerId(host73.state);
+    const rpBefore73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    host73.stepClock(1000000); // 1000s @ 0.00001/sec -> +0.01 rp_general
+    const rpAfter1000s73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const delta1000s73 = Math.round((rpAfter1000s73 - rpBefore73) * 100000) / 100000;
+    // Offline catch-up for +1 hour (3600s -> +0.036 rp_general) + duplicate prevention
+    const wallBase73 = host73.state.world.clock.lastRealTimestamp || Date.now();
+    host73.state.world.clock.lastRealTimestamp = wallBase73;
+    applyOfflineSimulationCatchUp(host73.state, host73.scheduler, host73.eventStream, wallBase73 + 3600000);
+    const rpAfterOffline73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const offlineDelta73 = Math.round((rpAfterOffline73 - rpAfter1000s73) * 100000) / 100000;
+    // Re-running offline catch-up at same wall timestamp must NOT double-credit; paused clock must mint 0!
+    applyOfflineSimulationCatchUp(host73.state, host73.scheduler, host73.eventStream, wallBase73 + 3600000);
+    host73.state.world.clock.paused = true;
+    host73.stepClock(600000);
+    host73.state.world.clock.paused = false;
+    const rpAfterDupOffline73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const fracDisplayOk73 = Boolean(
+      formatRpDisplay(0) === '0' &&
+      formatRpDisplay(0.0005) === '0.0005' &&
+      formatRpDisplay(0.046) === '0.046' &&
+      formatRpDisplay(12.5) === '12.5'
+    );
+    const rpAccrualOk73 = Boolean(
+      Math.abs(delta1000s73 - 0.01) < 1e-6 &&
+      Math.abs(offlineDelta73 - 0.036) < 1e-6 &&
+      Math.abs(rpAfterDupOffline73 - rpAfterOffline73) < 1e-9 &&
+      fracDisplayOk73
+    );
+
+    // 2. Dev Console Research Tab + CLI rp list/grant parity (without altering passive rate)
+    const dc73 = createDevConsoleController({ simHost: host73, dungeonState: dng73, appContext: appCtx73 });
+    const hasResearchTab73 = DEV_CONSOLE_TABS.some(function(t) { return t.id === 'research'; });
+    const rateBeforeGrant73 = getConfigValue(prog73, 'passive_rp_general_per_sec');
+    const rpListCli73 = dc73.execute('rp list');
+    const rpGrantCli73 = dc73.execute('rp grant rp_general 15.25');
+    const rpGrantBad73 = dc73.execute('rp grant rp_general -5');
+    const rpGrantWar73 = dc73.devGrantResearchPoints('rp_warrior', 4.5);
+    const rpGenAfterGrant73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const rpWarAfterGrant73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_warrior').available;
+    const snap73 = dc73.getInspectorSnapshot();
+    const costRow73 = buildCostComparisonRowHtml({ kind: 'currency', currencyId: 'rp_general', amount: 1 }, prog73, city73, pid73);
+    const devConsoleResearchOk73 = Boolean(
+      hasResearchTab73 && rpListCli73.ok && rpGrantCli73.ok && !rpGrantBad73.ok && rpGrantWar73.ok &&
+      Math.abs(rpGenAfterGrant73 - (rpAfterOffline73 + 15.25)) < 1e-5 &&
+      Math.abs(rpWarAfterGrant73 - 4.5) < 1e-5 &&
+      getConfigValue(prog73, 'passive_rp_general_per_sec') === rateBeforeGrant73 &&
+      snap73.research && Array.isArray(snap73.research.rpPools) && snap73.research.rpPools.length === 7 &&
+      costRow73.indexOf('0.0/') === -1
+    );
+
+    // 3. Research start -> immediate active state + Cross-Tree Prerequisite Navigation & Return
+    const startRes73 = handleStartResearchAction(host73, 'GEN_SCHOLAR_001');
+    const dupStartRes73 = handleStartResearchAction(host73, 'GEN_SCHOLAR_001');
+    host73.state._trainingModalOpen = true;
+    host73.state._trainingDomainFilter = 'mages';
+    host73.state._trainingSelectedItemId = 'course_overpower';
+    const navToRes73 = handleNavigateToPrerequisiteAction(host73, 'research', 'WAR_WEAPON_HEAVY_001');
+    const navResStateOk73 = Boolean(
+      navToRes73.ok && host73.state._researchModalOpen === true &&
+      host73.state._trainingModalOpen === false &&
+      host73.state._researchSelectedItemId === 'WAR_WEAPON_HEAVY_001' &&
+      host73.state._researchSelectedTreeId === 'tree_weapon_proficiency'
+    );
+    const retFromRes73 = handleReturnFromPrerequisiteAction(host73);
+    const retBackOk73 = Boolean(
+      retFromRes73.ok && host73.state._trainingModalOpen === true &&
+      host73.state._researchModalOpen === false &&
+      host73.state._trainingSelectedItemId === 'course_overpower'
+    );
+    const navToTr73 = handleNavigateToPrerequisiteAction(host73, 'training', 'course_cleave');
+    const navTrFilterClearedOk73 = Boolean(
+      navToTr73.ok && host73.state._trainingModalOpen === true &&
+      host73.state._trainingSelectedItemId === 'course_cleave' &&
+      host73.state._trainingDomainFilter === 'all'
+    );
+    const researchNavOk73 = Boolean(
+      startRes73 && startRes73.ok &&
+      prog73.researchQueue.activeItems.some(function(a) { return a.researchItemId === 'GEN_SCHOLAR_001'; }) &&
+      !(dupStartRes73 && dupStartRes73.ok) &&
+      navResStateOk73 && retBackOk73 && navTrFilterClearedOk73
+    );
+
+    // 4. Objective-Relevant Practice Hall Rooms + Mage Cleave Trial with Arcane Missile in Slot 1 + Shared Cooldowns
+    const cleaveFloor73 = createPracticeHallFloor(HERO_TRAINING_COURSES.course_cleave, 'fighters_guild');
+    const lockFloor73 = createPracticeHallFloor(HERO_TRAINING_COURSES.course_lockpicking, 'guild_hall');
+    const roomRelevanceOk73 = Boolean(
+      cleaveFloor73.monsters.length === 3 &&
+      Object.keys(cleaveFloor73.traps || {}).length === 0 &&
+      Object.keys(cleaveFloor73.shrines || {}).length === 0 &&
+      cleaveFloor73.objects.every(function(o) { return o.instanceId === 'practice_reset_station'; }) &&
+      lockFloor73.monsters.length === 0 &&
+      lockFloor73.objects.some(function(o) { return o.instanceId === 'practice_door_1'; }) &&
+      lockFloor73.objects.some(function(o) { return o.instanceId === 'practice_chest_1'; })
+    );
+
+    // Recruit a Mage (Arcane Missile in Slot 1), qualify Cleave directly without altering Slot 1, and verify cooldowns
+    city73.stockpile.gold = 2000; city73.stockpile.food = 9999; city73.stockpile.wood = 9999; city73.stockpile.stone = 9999;
+    host73.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'TestMage73' } });
+    host73.stepClock(120000);
+    const mage73 = host73.state.world.heroes.find(function(h) { return h && h.classId === 'mage'; });
+    const slotsBefore73 = JSON.stringify(getHeroQuickSlots(mage73, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const enrollCleave73 = host73.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: mage73.id, trainingDefinitionId: 'course_cleave' } });
+    host73.stepClock(60000);
+    const enterCleave73 = appCtx73.enterPracticeHall({ heroId: mage73.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const fl73 = ensureDungeonFloorHydrated(dng73.dungeon, 1);
+    dng73.hero.x = 9; dng73.hero.y = 7; // Adjacent to all 3 clustered dummies at (10,6), (10,7), (10,8)
+    const readyBefore73 = evaluateAbilityReadiness(dng73.hero, 'cleave', { context: 'tactical_dungeon' });
+    const cleaveRes73 = executeAbility('cleave', null, dng73);
+    const readyAfter73 = evaluateAbilityReadiness(dng73.hero, 'cleave', { context: 'tactical_dungeon' });
+    const slotsInHall73 = JSON.stringify(getHeroQuickSlots(dng73.hero, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const exitCleave73 = appCtx73.exitPracticeHall();
+    const slotsAfterExit73 = JSON.stringify(getHeroQuickSlots(mage73, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const cdFmtOk73 = Boolean(
+      formatCooldownDurationMs(500) === '1s' &&
+      formatCooldownDurationMs(90000) === '1m 30s' &&
+      formatCooldownDurationMs(3660000) === '1h 1m'
+    );
+    const practiceAndCooldownOk73 = Boolean(
+      enrollCleave73.ok && enterCleave73.ok && exitCleave73.ok &&
+      readyBefore73.ready === true && readyBefore73.badgeText === 'READY' &&
+      cleaveRes73 && cleaveRes73.ok &&
+      readyAfter73.ready === false && readyAfter73.reason === 'on_cooldown' && readyAfter73.cdTurns >= 2 && readyAfter73.badgeText.indexOf('CD ') === 0 &&
+      slotsBefore73.indexOf('arcane_missile') !== -1 &&
+      slotsInHall73 === slotsBefore73 &&
+      slotsAfterExit73 === slotsBefore73 &&
+      cdFmtOk73
+    );
+
+    // 5. Approved Starter Kits exact verification
+    const starterKitsOk73 = Boolean(
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.bruiser) === JSON.stringify(['power_strike', 'brace']) &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.mage) === JSON.stringify(['arcane_missile', 'detect_magic']) &&
+      CLASS_DEFAULT_ABILITIES.acolyte.indexOf('healing_light') !== -1 && CLASS_DEFAULT_ABILITIES.acolyte.indexOf('sacred_flame') !== -1 &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.scout) === JSON.stringify(['aimed_shot', 'tracking', 'forage']) &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.adventurer) === JSON.stringify(['second_wind', 'careful_search'])
+    );
+
+    t73Checks = {
+      rpAccrualOk: rpAccrualOk73,
+      devConsoleResearchOk: devConsoleResearchOk73,
+      researchNavOk: researchNavOk73,
+      roomRelevanceOk: roomRelevanceOk73,
+      practiceAndCooldownOk: practiceAndCooldownOk73,
+      starterKitsOk: starterKitsOk73
+    };
+  }
+  const failed73 = Object.keys(t73Checks).filter(function(k) { return !t73Checks[k]; });
+  const t73Pass = failed73.length === 0 && Object.keys(t73Checks).length > 0;
+  results.push({
+    name: '73. TR-02.1: RP Sim-Clock Accrual, Fractional Display, Dev Console Research Tab, Prereq Navigation, Practice Trial, Cooldowns & Starter Kits',
+    pass: t73Pass,
+    detail: t73Pass
+      ? 'Chronological RP accrual, fractional display, Dev Console Research tab/CLI, cross-tree prereq nav, objective-relevant practice rooms, Cleave trial w/ Slot 1 intact, shared cooldowns & starter kits verified'
+      : 'Failed checks: ' + failed73.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 74: TR-02.2 Practice Ability UI Correction (Provenance Filtering,
+  // Immediate In-Room Learned Grant, Independent Grant Preservation,
+  // Shared Detail Card Reuse & Abilities/Quick Slots Terminology)
+  // =========================================================================
+  let t74Checks = {};
+  {
+    const host74 = createWargameSimHost();
+    const dng74 = createDefaultGameState();
+    host74.attachDungeonState(dng74);
+    const appCtx74 = createAppContextController({ simHost: host74, dungeonState: dng74 });
+    host74.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House TR022', worldName: 'Practice Vale', seedCode: 'TR02-2' } });
+    host74.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Practice Bastion' } });
+    const city74 = getPrimaryCity(host74.state);
+    city74.buildings.guild_hall = 1;
+    city74.buildings.fighters_guild = 1;
+    city74.buildings.mages_guild = 1;
+    city74.stockpile.gold = 2000; city74.stockpile.food = 9999; city74.stockpile.wood = 9999; city74.stockpile.stone = 9999;
+
+    // 1. Recruit Mage (Arcane Missile in Slot 1), independently learn Fireball, enroll Cleave & enter Practice Hall
+    host74.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'TrialMage74' } });
+    host74.stepClock(120000);
+    const mage74 = host74.state.world.heroes.find(function(h) { return h && h.classId === 'mage'; });
+    grantAbilityAccess(mage74, 'fireball', 'learned');
+    const slotsBefore74 = JSON.stringify(getHeroQuickSlots(mage74, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+
+    host74.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: mage74.id, trainingDefinitionId: 'course_cleave' } });
+    host74.stepClock(60000);
+    const enter1_74 = appCtx74.enterPracticeHall({ heroId: mage74.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+
+    // 2. Provenance filtering: unearned trial-only Cleave MUST be hidden from Abilities list & rejected by assignQuickSlot,
+    // while independently granted Fireball (even if also given practice_trial) MUST remain visible & assignable!
+    grantAbilityAccess(dng74.hero, 'fireball', 'practice_trial');
+    const entriesBefore74 = buildHeroSpellbookEntries(dng74.hero, { context: 'tactical_dungeon' });
+    const cleaveHiddenBefore74 = !entriesBefore74.some(function(e) { return e.id === 'cleave'; });
+    const fireballVisible74 = entriesBefore74.some(function(e) { return e.id === 'fireball'; });
+    const assignTrialBlocked74 = assignQuickSlot(dng74.hero, 'tactical_dungeon', 2, 'cleave');
+    const detailCardHtml74 = renderSingleAbilityDetailCardHtml(dng74.hero, 'cleave', { context: 'tactical_dungeon' });
+    const normalHtml74 = renderHeroSpellbookHtml(dng74.hero, { context: 'tactical_dungeon' });
+    const provenanceAndDetailOk74 = Boolean(
+      enter1_74.ok &&
+      hasAbilityAccess(dng74.hero, 'cleave') &&
+      !hasNonPracticeAbilityAccess(dng74.hero, 'cleave') &&
+      hasNonPracticeAbilityAccess(dng74.hero, 'fireball') &&
+      cleaveHiddenBefore74 && fireballVisible74 &&
+      !assignTrialBlocked74.ok && assignTrialBlocked74.reason === 'practice_trial_not_assignable' &&
+      detailCardHtml74.indexOf('Cleave') !== -1 &&
+      normalHtml74.indexOf('Quick Slots') !== -1 &&
+      normalHtml74.indexOf('Quick-Access Slots') === -1
+    );
+
+    // 3. Partial progress (hit 3 dummies -> 3/4) -> exit early -> trial revoked & progress retained -> reenter -> complete 4/4!
+    ensureDungeonFloorHydrated(dng74.dungeon, 1);
+    dng74.hero.x = 9; dng74.hero.y = 7;
+    const cast1_74 = executeAbility('cleave', null, dng74);
+    const progAfter1_74 = dng74.hero.development.qualifications.course_cleave.progress;
+    const exitEarly74 = appCtx74.exitPracticeHall();
+    const afterEarlyExitOk74 = Boolean(
+      cast1_74 && cast1_74.ok && progAfter1_74 === 3 &&
+      exitEarly74.ok && !hasAbilityAccess(mage74, 'cleave') &&
+      mage74.development.qualifications.course_cleave.progress === 3
+    );
+
+    // Reenter and land final hit -> MUST grant permanent 'learned' IMMEDIATELY inside the room!
+    const enter2_74 = appCtx74.enterPracticeHall({ heroId: mage74.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    ensureDungeonFloorHydrated(dng74.dungeon, 1);
+    dng74.hero.x = 9; dng74.hero.y = 7;
+    const cast2_74 = executeAbility('cleave', null, dng74);
+    const entriesAfterCompleteInRoom74 = buildHeroSpellbookEntries(dng74.hero, { context: 'tactical_dungeon' });
+    const cleaveNowVisibleInRoom74 = entriesAfterCompleteInRoom74.some(function(e) { return e.id === 'cleave'; });
+    const cleaveSourcesInRoom74 = getGrantedAbilitySources(dng74.hero, 'cleave');
+    const assignAfterComplete74 = assignQuickSlot(dng74.hero, 'tactical_dungeon', 2, 'cleave');
+    const immediateLearnedInRoomOk74 = Boolean(
+      enter2_74.ok && cast2_74 && cast2_74.ok &&
+      hasNonPracticeAbilityAccess(dng74.hero, 'cleave') &&
+      cleaveSourcesInRoom74.indexOf('learned') !== -1 &&
+      cleaveSourcesInRoom74.indexOf('practice_trial') === -1 &&
+      cleaveNowVisibleInRoom74 &&
+      assignAfterComplete74.ok
+    );
+
+    // 4. Exit after completion -> learned grant persisted once, Slot 1 (arcane_missile) untouched!
+    const exitFinal74 = appCtx74.exitPracticeHall();
+    const slotsAfterFinal74 = JSON.stringify(getHeroQuickSlots(mage74, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const learnedCount74 = (mage74.abilityGrants && Array.isArray(mage74.abilityGrants.learned))
+      ? mage74.abilityGrants.learned.filter(function(id) { return id === 'cleave'; }).length
+      : 0;
+    const finalExitOk74 = Boolean(
+      exitFinal74.ok &&
+      hasNonPracticeAbilityAccess(mage74, 'cleave') &&
+      learnedCount74 === 1 &&
+      getHeroQuickSlots(mage74, 'tactical_dungeon')[0].abilityId === 'arcane_missile' &&
+      slotsBefore74.indexOf('arcane_missile') !== -1 &&
+      slotsAfterFinal74.indexOf('arcane_missile') !== -1
+    );
+
+    t74Checks = {
+      provenanceAndDetailOk: provenanceAndDetailOk74,
+      afterEarlyExitOk: afterEarlyExitOk74,
+      immediateLearnedInRoomOk: immediateLearnedInRoomOk74,
+      finalExitOk: finalExitOk74
+    };
+  }
+  const failed74 = Object.keys(t74Checks).filter(function(k) { return !t74Checks[k]; });
+  const t74Pass = failed74.length === 0 && Object.keys(t74Checks).length > 0;
+  results.push({
+    name: '74. TR-02.2: Practice Ability UI Placement, Trial Provenance Filtering, Immediate Learned Grant & Abilities/Quick Slots Labels',
+    pass: t74Pass,
+    detail: t74Pass
+      ? 'Trial-only Abilities/QuickSlot provenance filtering, independent grant preservation, immediate in-room learned grant, detail card reuse & Abilities/Quick Slots labels verified'
+      : 'Failed checks: ' + failed74.join(', ')
+  });
+
   return results;
 }
 
@@ -51289,6 +58553,66 @@ function dcpRenderProgressionTab(snap) {
         '<div class="p-2 rounded bg-[#070b12] border border-[#1e293b]"><div class="text-[10px] text-[#94a3b8]">MAX MP</div><div class="text-sm font-bold text-[#60a5fa]">' + h.derived.maxMp + '</div></div>' +
         '<div class="p-2 rounded bg-[#070b12] border border-[#1e293b]"><div class="text-[10px] text-[#94a3b8]">ATK / MAG</div><div class="text-sm font-bold text-[#fbbf24]">' + h.derived.atk + ' / ' + h.derived.magicPower + '</div></div>' +
         '<div class="p-2 rounded bg-[#070b12] border border-[#1e293b]"><div class="text-[10px] text-[#94a3b8]">DEF / CRIT / DODGE</div><div class="text-sm font-bold text-[#e6edf3]">' + h.derived.def + ' / ' + h.derived.crit + '% / ' + h.derived.dodge + '%</div></div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function dcpRenderResearchTab(snap) {
+  const res = snap.research;
+  if (!snap.world || !res) {
+    return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">Start or load a campaign to inspect and grant Research Points.</div>';
+  }
+  const pools = Array.isArray(res.rpPools) ? res.rpPools : [];
+  const poolRows = pools.map(function(p) {
+    const tone = p.functional ? 'text-[#34d399]' : 'text-[#94a3b8]';
+    return (
+      '<div class="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-[#1e293b]/70 last:border-b-0">' +
+        '<div class="min-w-0">' +
+          '<div class="text-xs font-bold text-[#e6edf3]">' + dcpEscapeHtml(p.icon + ' ' + p.name) + ' <span class="text-[10px] font-mono text-[#64748b]">(' + dcpEscapeHtml(p.currencyId) + ')</span></div>' +
+          '<div class="text-[10px] font-mono ' + tone + '">' + dcpEscapeHtml(p.rateLabel) + '</div>' +
+        '</div>' +
+        '<div class="flex items-center gap-1.5 shrink-0 font-mono">' +
+          '<strong class="text-[#fbbf24] text-xs mr-1">' + dcpEscapeHtml(p.formatted) + '</strong>' +
+          '<button type="button" data-dev-act="res-grant-rp-quick" data-pool="' + dcpEscapeHtml(p.currencyId) + '" data-val="1" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/40 text-[#34d399] text-[10px] cursor-pointer">+1</button>' +
+          '<button type="button" data-dev-act="res-grant-rp-quick" data-pool="' + dcpEscapeHtml(p.currencyId) + '" data-val="10" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#fbbf24]/40 text-[#fbbf24] text-[10px] cursor-pointer">+10</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const poolOptions = pools.map(function(p) {
+    return '<option value="' + dcpEscapeHtml(p.currencyId) + '">' + dcpEscapeHtml(p.name + ' (' + p.currencyId + ') — ' + p.formatted) + '</option>';
+  }).join('');
+
+  return (
+    '<div class="space-y-3">' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#283347] pb-1.5">' +
+          '<span class="text-[11px] font-bold uppercase text-[#fbbf24]">Authoritative Research Point Pools</span>' +
+          '<span class="text-[10px] font-mono text-[#38bdf8]">SimTime ' + snap.world.simTimeSec + 's • Queue ' + res.activeCount + '/' + res.capacity + ' (Pending ' + res.pendingCount + ')</span>' +
+        '</div>' +
+        '<div>' + poolRows + '</div>' +
+      '</div>' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] grid grid-cols-1 md:grid-cols-2 gap-3">' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#34d399]">Grant Research Points (Debug Only)</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="resPoolSelect" class="flex-1 min-w-[160px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + poolOptions + '</select>' +
+            '<input data-dev-field="resGrantAmount" type="number" step="0.1" min="0.00001" value="10" class="w-20 px-1.5 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3] text-right" />' +
+            '<button type="button" data-dev-act="res-grant-rp" class="px-2.5 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Grant RP</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#64748b]">Grants directly into the canonical currency ledger without altering passive/activity accrual rates. CLI: <code>rp grant rp_general 10</code></div>' +
+        '</div>' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#38bdf8]">Advance Authoritative Sim Clock</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="60" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+1m (60s)</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+10m (600s)</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="3600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#fbbf24]/40 text-[#fbbf24] cursor-pointer">+1h (3600s)</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#64748b]">Exercises canonical chronological clock progression for General RP passive accrual and active Research/Training queues.</div>' +
+        '</div>' +
       '</div>' +
     '</div>'
   );
@@ -51569,6 +58893,148 @@ function dcpRenderWorldTab(snap) {
   );
 }
 
+function dcpRenderTrainingTab(snap) {
+  const tr = snap.training;
+  if (!tr) {
+    return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">Start or load a campaign to inspect Hero Development &amp; Training.</div>';
+  }
+  const heroOptions = snap.heroes.length > 0
+    ? snap.heroes.map(function(item) {
+      return '<option value="' + dcpEscapeHtml(item.id) + '"' + (item.id === tr.selectedHeroId ? ' selected' : '') + '>' + dcpEscapeHtml(item.name + ' (' + item.className + ' Lv ' + item.level + ')') + '</option>';
+    }).join('')
+    : '<option value="">No heroes</option>';
+
+  const courseOptions = (tr.courseCatalog || []).map(function(c) {
+    return '<option value="' + dcpEscapeHtml(c.id) + '">' + dcpEscapeHtml('[' + c.domain + '] ' + c.name + ' (' + c.id + ')') + '</option>';
+  }).join('');
+
+  const subjectOptions = (tr.subjects || []).map(function(s) {
+    return '<option value="' + dcpEscapeHtml(s.id) + '">' + dcpEscapeHtml((s.icon ? (s.icon + ' ') : '') + s.name + ' (Lv ' + s.level + '/' + s.cap + ')') + '</option>';
+  }).join('');
+
+  const phaseVal = tr.campaignPhaseOverride || 'auto';
+  const phaseOptions = ['auto', 'settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(p) {
+    return '<option value="' + p + '"' + (p === phaseVal ? ' selected' : '') + '>' + p + '</option>';
+  }).join('');
+
+  const activeHtml = tr.queue.activeItems.length > 0
+    ? tr.queue.activeItems.map(function(a) {
+        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / Math.max(1, a.effectiveDurationMs || 1)) * 100));
+        return (
+          '<div class="p-2 rounded bg-[#070b12] border border-[#34d399]/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span><strong class="text-[#34d399]">ACTIVE:</strong> ' + dcpEscapeHtml(a.courseName) + ' (' + dcpEscapeHtml(a.heroId) + ') — ' + pct + '%</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-complete-active" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Finish Active</button>' +
+              '<button type="button" data-dev-act="tr-cancel-active" data-hero-id="' + dcpEscapeHtml(a.heroId) + '" data-course-id="' + dcpEscapeHtml(a.courseId) + '" class="px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-red-300 cursor-pointer">Cancel (0%)</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[11px] text-[#64748b] italic">No active training course (0/' + tr.queue.capacity + ').</div>';
+
+  const pendingHtml = tr.queue.pendingItems.length > 0
+    ? tr.queue.pendingItems.map(function(p, idx) {
+        const isBlocked = p.status === 'blocked';
+        return (
+          '<div class="p-1.5 rounded bg-[#070b12] border ' + (isBlocked ? 'border-[#f59e0b]/60' : 'border-[#1e293b]') + ' flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span>#' + (idx + 1) + ' <strong>' + dcpEscapeHtml(p.courseName) + '</strong> (' + dcpEscapeHtml(p.heroId) + ')' + (isBlocked ? (' <span class="text-[#fbbf24]">[BLOCKED: ' + dcpEscapeHtml(p.blockedReason || 'blocked') + ']</span>') : '') + '</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-reorder" data-from="' + idx + '" data-to="' + Math.max(0, idx - 1) + '" class="px-1.5 py-0.5 rounded bg-[#1a2232] text-[#cbd5e1] cursor-pointer">↑</button>' +
+              '<button type="button" data-dev-act="tr-reorder" data-from="' + idx + '" data-to="' + Math.min(tr.queue.pendingItems.length - 1, idx + 1) + '" class="px-1.5 py-0.5 rounded bg-[#1a2232] text-[#cbd5e1] cursor-pointer">↓</button>' +
+              '<button type="button" data-dev-act="tr-remove-pending" data-entry-id="' + dcpEscapeHtml(p.queueEntryId) + '" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[10px] text-[#64748b] italic">Pending queue empty (0/' + tr.queue.pendingCapacity + ').</div>';
+
+  const qualHtml = tr.pendingQualifications.length > 0
+    ? tr.pendingQualifications.map(function(q) {
+        return (
+          '<div class="p-2 rounded bg-amber-950/30 border border-[#fbbf24]/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span><strong class="text-[#fbbf24]">' + dcpEscapeHtml(q.courseId) + '</strong> — Progress ' + (q.progress || 0) + '/' + (q.target || 1) + '</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-enter-practice" data-course-id="' + dcpEscapeHtml(q.courseId) + '" class="px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold cursor-pointer">Enter Practice</button>' +
+              '<button type="button" data-dev-act="tr-complete-qual" data-course-id="' + dcpEscapeHtml(q.courseId) + '" class="px-2 py-0.5 rounded bg-[#34d399]/20 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Force Complete</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[10px] text-[#64748b] italic">No pending Practice Hall qualifications for selected hero.</div>';
+
+  const subjectGrid = (tr.subjects || []).map(function(s) {
+    const isLore = s.category === 'lore';
+    return '<div class="px-2 py-1 rounded bg-[#070b12] border ' + (s.level > 0 ? (isLore ? 'border-[#c084fc]/40 text-[#e9d5ff]' : 'border-[#34d399]/40 text-[#a7f3d0]') : 'border-[#1e293b] text-[#94a3b8]') + ' text-[10px] flex justify-between gap-1">' +
+      '<span class="truncate">' + dcpEscapeHtml((s.icon ? (s.icon + ' ') : '') + s.name) + '</span>' +
+      '<span class="font-bold shrink-0">Lv ' + s.level + '/' + s.cap + ' (' + s.progress + '/' + s.threshold + ')</span>' +
+    '</div>';
+  }).join('');
+
+  return (
+    '<div class="space-y-3">' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] grid grid-cols-1 md:grid-cols-2 gap-3">' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#38bdf8]">Hero Presence &amp; Lock State</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="heroSelect" class="flex-1 min-w-[150px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + heroOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-presence" data-val="in" class="px-2 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] cursor-pointer">Move To City</button>' +
+            '<button type="button" data-dev-act="tr-presence" data-val="away" class="px-2 py-1 rounded bg-[#f59e0b]/20 hover:bg-[#f59e0b]/35 border border-[#f59e0b]/50 text-[#fbbf24] cursor-pointer">Move Away</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#94a3b8]">In City: <strong class="' + (tr.heroPresentAtCity ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + (tr.heroPresentAtCity ? 'YES' : 'NO') + '</strong> • Lock: <strong>' + dcpEscapeHtml(tr.activityLock ? tr.activityLock.courseId : 'None') + '</strong></div>' +
+        '</div>' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#fbbf24]">Authoritative Sim Clock &amp; Phase</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="30" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+30s</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="300" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+5m</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="3600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+1h</button>' +
+            '<select data-dev-field="trPhaseSelect" class="px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + phaseOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-set-phase" class="px-2 py-1 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 border border-[#c084fc]/50 text-[#e9d5ff] cursor-pointer">Set Phase</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#94a3b8]">Active Phase: <strong class="text-[#c084fc]">' + dcpEscapeHtml(tr.campaignPhase) + '</strong></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#34d399]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#34d399]">Combined Queue (Active ' + tr.queue.activeItems.length + '/' + tr.queue.capacity + ' • Pending ' + tr.queue.pendingItems.length + '/' + tr.queue.pendingCapacity + ')</span>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="trCourseSelect" class="max-w-[260px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + courseOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-start-course" class="px-2.5 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Start / Enqueue</button>' +
+          '</div>' +
+        '</div>' +
+        activeHtml +
+        pendingHtml +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#fbbf24]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#fbbf24]">Guild Practice Hall &amp; Qualifications</span>' +
+          '<div class="flex flex-wrap items-center gap-1">' +
+            '<button type="button" data-dev-act="tr-enter-practice-selected" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[#fbbf24] cursor-pointer">Enter Selected Course</button>' +
+            '<button type="button" data-dev-act="tr-reset-practice" class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer"' + (!tr.inPracticeHall ? ' disabled' : '') + '>↺ Reset Hall</button>' +
+            '<button type="button" data-dev-act="tr-exit-practice" class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#94a3b8]/40 text-[#e6edf3] cursor-pointer"' + (!tr.inPracticeHall ? ' disabled' : '') + '>← Exit Hall</button>' +
+          '</div>' +
+        '</div>' +
+        qualHtml +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#c084fc]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#c084fc]">Disciplines, Study &amp; 9 Lore Subjects</span>' +
+          '<div class="flex flex-wrap items-center gap-1">' +
+            '<select data-dev-field="trSubjectSelect" class="max-w-[220px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + subjectOptions + '</select>' +
+            '<input data-dev-field="trSubjectLevel" type="number" min="0" max="20" value="3" class="w-14 px-1.5 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3] text-right" />' +
+            '<button type="button" data-dev-act="tr-set-subject" class="px-2 py-1 rounded bg-[#c084fc]/20 border border-[#c084fc]/50 text-[#e9d5ff] font-bold cursor-pointer">Set Lv</button>' +
+            '<button type="button" data-dev-act="tr-add-credit" data-val="25" class="px-2 py-1 rounded bg-[#34d399]/20 border border-[#34d399]/50 text-[#34d399] cursor-pointer">+25 Credit</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">' + subjectGrid + '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
 function dcpRenderHelpListHtml(catalog) {
   if (!catalog.categories || catalog.categories.length === 0) {
     return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">No help entries matched "' + dcpEscapeHtml(catalog.query) + '". Try clearing the filter.</div>';
@@ -51676,6 +59142,8 @@ function renderDevConsolePanel(devConsole) {
       if (tabId === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
       else if (tabId === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
       else if (tabId === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
+      else if (tabId === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
+      else if (tabId === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
       else if (tabId === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
       else if (tabId === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
       else if (tabId === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
@@ -51825,6 +59293,40 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
     } else if (act === 'resource-set') {
       const rk = actBtn.getAttribute('data-key');
       devConsole.adjustCityResource(rk, 0, fieldVal('resSet_' + rk));
+    } else if (act === 'res-grant-rp') {
+      devConsole.devGrantResearchPoints(fieldVal('resPoolSelect') || 'rp_general', Number(fieldVal('resGrantAmount')));
+    } else if (act === 'res-grant-rp-quick') {
+      devConsole.devGrantResearchPoints(actBtn.getAttribute('data-pool') || 'rp_general', Number(actBtn.getAttribute('data-val') || 1));
+    } else if (act === 'tr-presence') {
+      devConsole.setHeroPresence(fieldVal('heroSelect') || null, actBtn.getAttribute('data-val') === 'in');
+    } else if (act === 'tr-step-clock') {
+      devConsole.devAdvanceSimClock(Number(actBtn.getAttribute('data-val') || 30));
+    } else if (act === 'tr-set-phase') {
+      devConsole.devSetCampaignPhase(fieldVal('trPhaseSelect') || 'auto');
+    } else if (act === 'tr-start-course') {
+      devConsole.devStartTraining(fieldVal('heroSelect') || null, fieldVal('trCourseSelect'));
+    } else if (act === 'tr-complete-active') {
+      devConsole.devCompleteActiveTraining();
+    } else if (act === 'tr-cancel-active') {
+      devConsole.devCancelTraining(actBtn.getAttribute('data-hero-id'), actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-reorder') {
+      devConsole.devReorderTraining(Number(actBtn.getAttribute('data-from')), Number(actBtn.getAttribute('data-to')));
+    } else if (act === 'tr-remove-pending') {
+      devConsole.devRemovePendingTraining(actBtn.getAttribute('data-entry-id'));
+    } else if (act === 'tr-enter-practice') {
+      devConsole.devEnterPracticeHall(fieldVal('heroSelect') || null, actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-enter-practice-selected') {
+      devConsole.devEnterPracticeHall(fieldVal('heroSelect') || null, fieldVal('trCourseSelect'));
+    } else if (act === 'tr-complete-qual') {
+      devConsole.devCompleteQualification(fieldVal('heroSelect') || null, actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-reset-practice') {
+      devConsole.devResetPracticeHall();
+    } else if (act === 'tr-exit-practice') {
+      devConsole.devExitPracticeHall();
+    } else if (act === 'tr-set-subject') {
+      devConsole.setHeroSubject(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(fieldVal('trSubjectLevel')));
+    } else if (act === 'tr-add-credit') {
+      devConsole.addHeroSubjectCredit(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(actBtn.getAttribute('data-val') || 25));
     } else if (act === 'run-example') {
       const cmd = actBtn.getAttribute('data-cmd') || '';
       devConsole.setTab('commands');
@@ -51843,6 +59345,8 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
 
   // --- Module: src/wargame/main.js ---
 // Standalone Macro Wargame Entrypoint, App Bootstrap & window.WargameApp Global Bridge
+
+
 
 
 
@@ -51897,6 +59401,36 @@ function renderLevelUpNotification() {
     return;
   }
   const ev = levelUpNotificationQueue[0];
+  const moreBadge = levelUpNotificationQueue.length > 1
+    ? '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[10px] font-mono text-[#fde68a]">+' + (levelUpNotificationQueue.length - 1) + ' more</span>'
+    : '';
+  const noticeKind = ev.kind || 'level_up';
+  if (noticeKind !== 'level_up') {
+    const borderCol = noticeKind === 'ability_learned'
+      ? 'border-[#34d399]'
+      : (noticeKind === 'training_milestone' ? 'border-[#c084fc]' : 'border-[#38bdf8]');
+    const titleText = noticeKind === 'ability_learned'
+      ? '✨ ABILITY LEARNED!'
+      : (noticeKind === 'training_milestone' ? '🎯 MASTERY MILESTONE!' : '📚 TRAINING COMPLETE!');
+    const titleCol = noticeKind === 'ability_learned'
+      ? 'text-[#34d399]'
+      : (noticeKind === 'training_milestone' ? 'text-[#c084fc]' : 'text-[#38bdf8]');
+    el.innerHTML =
+      '<div class="p-3.5 rounded-xl bg-[#111722]/95 border-2 ' + borderCol + ' shadow-2xl backdrop-blur-md space-y-1.5 text-xs">' +
+        '<div class="flex items-center justify-between gap-2">' +
+          '<div class="flex items-center gap-2">' +
+            '<span class="text-sm font-display font-extrabold tracking-wider uppercase ' + titleCol + '">' + titleText + '</span>' +
+            moreBadge +
+          '</div>' +
+          '<button onclick="window.WargameApp.handleDismissLevelUpNotification()" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] font-mono text-[#cbd5e1] cursor-pointer">✕ Dismiss</button>' +
+        '</div>' +
+        '<div class="font-bold text-sm text-[#f8fafc]">' + (ev.title || ev.heroName || 'Hero Development') + '</div>' +
+        (ev.subtitle ? ('<div class="text-[11px] font-mono text-[#cbd5e1]">' + ev.subtitle + '</div>') : '') +
+      '</div>';
+    el.classList.remove('hidden');
+    return;
+  }
+
   const cls = (ev.classId && CLASSES[ev.classId]) ? CLASSES[ev.classId] : null;
   const classLabel = cls ? cls.name : (ev.classId || 'Hero');
   const ag = ev.autoGrowth || {};
@@ -51906,9 +59440,6 @@ function renderLevelUpNotification() {
   const levelSpan = (ev.levelsGained && ev.levelsGained > 1 && ev.fromLevel)
     ? ('Lv ' + ev.fromLevel + ' → Lv ' + ev.newLevel)
     : ('Level ' + ev.newLevel);
-  const moreBadge = levelUpNotificationQueue.length > 1
-    ? '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[10px] font-mono text-[#fde68a]">+' + (levelUpNotificationQueue.length - 1) + ' more</span>'
-    : '';
   el.innerHTML =
     '<div class="p-3.5 rounded-xl bg-[#111722]/95 border-2 border-[#fbbf24] shadow-2xl backdrop-blur-md space-y-1.5 text-xs">' +
       '<div class="flex items-center justify-between gap-2">' +
@@ -51926,6 +59457,14 @@ function renderLevelUpNotification() {
       '</div>' +
     '</div>';
   el.classList.remove('hidden');
+}
+
+function drainPendingProgressionNotices() {
+  if (!simHost || !simHost.state || !Array.isArray(simHost.state._pendingProgressionNotices)) return;
+  while (simHost.state._pendingProgressionNotices.length > 0) {
+    const notice = simHost.state._pendingProgressionNotices.shift();
+    if (notice) enqueueLevelUpNotification(notice);
+  }
 }
 
 function scheduleLevelUpAutoDismiss() {
@@ -52044,10 +59583,92 @@ function syncIntegratedDungeonHud() {
   const h = gameState.hero;
   const cls = CLASSES[h.classId] || { name: h.className || h.classId || 'Unknown', skillName: 'None', skillCost: 0 };
   const dng = gameState.dungeon || {};
+  const inPractice = Boolean(isPracticeSession(gameState));
+  const practiceBanner = document.getElementById('wgPracticeHallBanner');
+  const practiceTrialBtn = document.getElementById('wgBtnPracticeTrialAbility');
+  const practiceTrialDetails = document.getElementById('wgPracticeTrialDetails');
+  if (inPractice && gameState.practiceSession) {
+    const ps = gameState.practiceSession;
+    const qualRec = (h.development && h.development.qualifications && h.development.qualifications[ps.courseId]) || null;
+    const prog = qualRec ? (qualRec.progress || 0) : (ps.progress || 0);
+    const tgt = qualRec ? (qualRec.target || 1) : (ps.target || 1);
+    const isQualified = Boolean((qualRec && qualRec.qualified) || ps.qualified || prog >= tgt);
+    const trialAbId = ps.abilityId || ps.trialAbilityId || null;
+    const trialDef = trialAbId ? getAbilityDefinition(trialAbId) : null;
+    const trialReadiness = trialDef ? evaluateAbilityReadiness(h, trialDef, { context: 'tactical_dungeon' }) : null;
+    const trialTargeting = Boolean(trialAbId && getManualTargetingAbility() === trialAbId);
+
+    if (practiceBanner) {
+      practiceBanner.innerHTML =
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<div class="min-w-0 flex flex-wrap items-center gap-1.5">' +
+            '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold uppercase text-[10px]">GUILD PRACTICE HALL</span>' +
+            '<strong class="text-[#fde68a]">' + (ps.courseName || ps.courseId) + '</strong>' +
+            ' <span class="px-2 py-0.5 rounded ' + (isQualified ? 'bg-[#34d399]/20 border border-[#34d399] text-[#34d399] font-bold' : 'bg-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24]') + '">' +
+              (isQualified ? ('✓ QUALIFIED (' + prog + '/' + tgt + ') — Learned!') : ('Objective: ' + (ps.objectiveLabel || 'Perform trial technique') + ' (' + prog + '/' + tgt + ')')) +
+            '</span>' +
+            ' <span class="text-[10px] text-[#94a3b8]">0 XP • 0 Loot • Quick Slots [1-4] Unchanged</span>' +
+          '</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' +
+            '<button type="button" onclick="window.WargameApp.handleResetPracticeHall()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/50 text-[#38bdf8] font-bold uppercase text-[10px] cursor-pointer">↺ Reset Hall</button>' +
+            '<button type="button" onclick="window.WargameApp.handleExitPracticeHall()" class="px-2.5 py-1 rounded ' + (isQualified ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]') + ' font-bold uppercase text-[10px] cursor-pointer">← Exit to Guild</button>' +
+          '</div>' +
+        '</div>';
+      practiceBanner.classList.remove('hidden');
+    }
+
+    if (practiceTrialBtn) {
+      if (trialDef) {
+        const statusTxt = trialTargeting ? 'SELECT TARGET' : (trialReadiness ? trialReadiness.badgeText : 'READY');
+        practiceTrialBtn.textContent = (trialDef.icon || '⚔️') + ' Use ' + trialDef.name + ' (' + statusTxt + ')';
+        practiceTrialBtn.title = (trialDef.desc || trialDef.name) + ' — ' + (trialReadiness ? trialReadiness.detailText : '');
+        practiceTrialBtn.disabled = Boolean(trialReadiness && !trialReadiness.ready);
+        practiceTrialBtn.className = 'px-3 py-1.5 rounded font-bold text-xs font-mono transition ' + (
+          trialTargeting
+            ? 'bg-[#fbbf24] text-[#080b11] ring-2 ring-white cursor-pointer'
+            : (trialReadiness && trialReadiness.ready
+              ? 'bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] cursor-pointer shadow'
+              : 'bg-[#1a2232] border border-[#334155] text-[#94a3b8] opacity-75 cursor-not-allowed')
+        );
+        practiceTrialBtn.classList.remove('hidden');
+      } else {
+        practiceTrialBtn.classList.add('hidden');
+      }
+    }
+
+    if (practiceTrialDetails) {
+      if (trialDef) {
+        practiceTrialDetails.innerHTML = renderSingleAbilityDetailCardHtml(h, trialAbId, {
+          context: 'tactical_dungeon',
+          allowCast: false,
+          allowAssign: false,
+          showSources: false
+        });
+        practiceTrialDetails.classList.remove('hidden');
+      } else {
+        practiceTrialDetails.classList.add('hidden');
+        practiceTrialDetails.innerHTML = '';
+      }
+    }
+  } else {
+    if (practiceBanner) {
+      practiceBanner.classList.add('hidden');
+      practiceBanner.innerHTML = '';
+    }
+    if (practiceTrialBtn) {
+      practiceTrialBtn.classList.add('hidden');
+      practiceTrialBtn.disabled = false;
+    }
+    if (practiceTrialDetails) {
+      practiceTrialDetails.classList.add('hidden');
+      practiceTrialDetails.innerHTML = '';
+    }
+  }
+
   const titleEl = document.getElementById('wgDungeonTitleText');
-  if (titleEl) titleEl.textContent = dng.name || 'The Starfall Vaults';
+  if (titleEl) titleEl.textContent = inPractice ? 'Guild Practice Hall' : (dng.name || 'The Starfall Vaults');
   const floorEl = document.getElementById('wgDungeonFloorText');
-  if (floorEl) floorEl.textContent = 'Floor ' + (dng.currentFloor || 1);
+  if (floorEl) floorEl.textContent = inPractice ? 'Supervised Trial' : ('Floor ' + (dng.currentFloor || 1));
   const turnEl = document.getElementById('wgDungeonTurnText');
   if (turnEl) turnEl.textContent = 'Turn ' + (gameState.turn || 0);
   const vitalsEl = document.getElementById('wgDungeonHeroVitalsText');
@@ -52120,16 +59741,19 @@ function syncIntegratedDungeonHud() {
 
   const skillBtn = document.getElementById('wgBtnDungeonSkill');
   if (skillBtn) {
-    skillBtn.textContent = '⚡ ' + skillName + ' (' + skillCost + ' MP) [Q]';
-    skillBtn.title = skillName + ' (' + skillCost + ' MP, Range ' + skillRange + '): ' + skillDesc + ' [' + skillStatusText + ']';
-    skillBtn.classList.toggle('opacity-60', !skillReady);
+    skillBtn.textContent = dungeonSpellbookOpen ? '✕ Close [Q] Abilities' : '📖 [Q] Abilities';
+    skillBtn.title = 'Toggle Abilities list [Q] (Use Quick Slots [1-4] or Practice Trial button to activate)';
+    skillBtn.classList.toggle('opacity-60', false);
   }
   const tonicCount = getHeroConsumableCount(h, 'potions');
   const recallCount = getHeroConsumableCount(h, 'recalls');
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
   if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
-  if (recallBtn) recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
+  if (recallBtn) {
+    recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
+    recallBtn.classList.toggle('hidden', inPractice);
+  }
 
   const statsEl = document.getElementById('wgDungeonHeroStatsGrid');
   if (statsEl) {
@@ -52181,7 +59805,7 @@ function syncIntegratedDungeonHud() {
         '<span class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Quick Slots [1-4]</span>' +
         '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="px-2 py-0.5 rounded border text-[10px] font-mono cursor-pointer ' +
           (dungeonSpellbookOpen ? 'bg-[#60a5fa]/20 border-[#60a5fa] text-[#93c5fd] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
-          (dungeonSpellbookOpen ? '✕ Close [Q]' : '📖 Spellbook [Q]') +
+          (dungeonSpellbookOpen ? '✕ Close [Q]' : '📖 [Q] Abilities') +
         '</button>' +
       '</div>';
 
@@ -52197,29 +59821,21 @@ function syncIntegratedDungeonHud() {
     } else {
       bodyHtml = '<div class="space-y-1.5">' + quickSlots.map(function(ab) {
         if (ab.empty) {
-          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open Spellbook [Q] to assign</button>';
+          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities to assign</button>';
         }
         const isTargeting = manualId === ab.id;
-        const costText = ab.effectiveMp > 0
-          ? (ab.effectiveMp + ' MP' + (ab.chilledPenalty > 0 ? '❄' : ''))
-          : (ab.cooldown > 0 ? (ab.cooldown + 't CD') : 'Free');
-        const stateTag = !ab.granted
-          ? '<span class="text-[#f87171]">NO ACCESS</span>'
-          : (!ab.availableInContext
-            ? '<span class="text-[#f87171]">WRONG CTX</span>'
-            : (ab.silenced
-              ? '<span class="text-[#e879f9]">SILENCED</span>'
-              : (ab.cooldownRemaining > 0
-                ? '<span class="text-[#f87171]">CD ' + ab.cooldownRemaining + 't</span>'
-                : (ab.unavailableReason === 'requires_ranged_weapon'
-                  ? '<span class="text-[#fb923c]">NEED BOW</span>'
-                  : (ab.canAfford ? '<span class="text-[#34d399]">READY</span>' : '<span class="text-[#f87171]">LOW MP</span>')))));
+        const rd = evaluateAbilityReadiness(h, ab.id, { context: 'tactical_dungeon' });
+        const costText = rd.costText || (ab.effectiveMp > 0 ? (ab.effectiveMp + ' MP') : (ab.cooldown > 0 ? (ab.cooldown + 't CD') : 'Free'));
+        const badgeTone = rd.ready
+          ? 'text-[#34d399]'
+          : (rd.reason === 'silenced' ? 'text-[#e879f9]' : (rd.reason === 'requires_ranged_weapon' ? 'text-[#fb923c]' : 'text-[#f87171]'));
+        const stateTag = '<span class="' + badgeTone + '">' + rd.badgeText + '</span>';
         const borderCls = isTargeting
           ? 'border-[#fbbf24] bg-[#1e293b]'
-          : (ab.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
-        return '<button title="' + (ab.desc || '') + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+          : (rd.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
+        return '<button title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
           '<div class="flex items-center justify-between gap-1">' +
-            '<span class="font-bold ' + (ab.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
+            '<span class="font-bold ' + (rd.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
             '<span class="text-[10px] text-[#fbbf24] shrink-0">' + costText + '</span>' +
           '</div>' +
           '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
@@ -52351,6 +59967,9 @@ function wireIntegratedDungeonCallbacksOnce() {
     onDungeonReturn: function(returnPayload) {
       appContext.exitDungeon(returnPayload);
     },
+    onExitPracticeHall: function() {
+      handleExitPracticeHall();
+    },
     onLevelUp: function(levelUpPayload) {
       enqueueLevelUpNotification(levelUpPayload);
     }
@@ -52396,9 +60015,19 @@ function wireIntegratedDungeonCallbacksOnce() {
           syncIntegratedDungeonHud();
           return;
         }
-        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
+        // Ranged basic bow attack when clicking a visible living enemy within bow range
         const dx = gx - gameState.hero.x;
         const dy = gy - gameState.hero.y;
+        const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+        const clickedMon = (floor.monsters || []).find(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
+        });
+        if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
+          const shotRes = rangedBasicAttack(clickedMon, gameState);
+          syncIntegratedDungeonHud();
+          if (shotRes && shotRes.ok) return;
+        }
+        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
           handlePlayerAction(dx, dy);
           syncIntegratedDungeonHud();
@@ -52450,6 +60079,7 @@ const appContext = createAppContextController({
 const devConsole = createDevConsoleController({
   simHost: simHost,
   dungeonState: gameState,
+  appContext: appContext,
   getContext: function() {
     return appContext.getActiveContext() === APP_CONTEXTS.DUNGEON ? 'dungeon' : 'strategy';
   },
@@ -52458,6 +60088,15 @@ const devConsole = createDevConsoleController({
   },
   onExitDungeon: function() {
     handleDungeonSurfaceExit();
+  },
+  onEnterPracticeHall: function(heroId, courseId) {
+    return handleEnterTrainingPractice(heroId, courseId);
+  },
+  onResetPracticeHall: function() {
+    return handleResetPracticeHall();
+  },
+  onExitPracticeHall: function() {
+    return handleExitPracticeHall();
   },
   onTriggerSkill: function() {
     handleDungeonSkill();
@@ -53251,7 +60890,10 @@ function handleSetOverallLeader(heroId) {
 function handleDismissHero(heroId) {
   simHost.dispatch({
     type: COMMAND_TYPES.DISMISS_HERO,
-    payload: { heroId: heroId }
+    payload: {
+      heroId: heroId,
+      confirmCancelTraining: Boolean(simHost.state && simHost.state._confirmRetireHero)
+    }
   });
   if (simHost.state && simHost.state._openHeroSheetId === heroId) {
     delete simHost.state._openHeroSheetId;
@@ -53368,7 +61010,7 @@ function handleBrewProvision(kind) {
   });
   simHost.state._provisionFeedback = (res && res.ok)
     ? { ok: true, text: 'Added 1 ' + (kind === 'recalls' ? 'Astral Recall Scroll' : 'Healing Tonic') + ' to City Provisions.' }
-    : { ok: false, text: (res && res.error) || 'Could not brew provision.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not brew provision.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -53397,7 +61039,7 @@ function handleTransferCityProvision(heroId, kind, quantity, direction) {
   } else {
     simHost.state._provisionFeedback = {
       ok: false,
-      text: (res && res.error) || 'Could not transfer provisions.'
+      text: (res && (res.reason || res.error)) || 'Could not transfer provisions.'
     };
   }
   simHost.state._dirty = true;
@@ -53420,7 +61062,7 @@ function handleForgeEquipment(slot) {
   const res = simHost.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Forged ' + res.data.item.name + ' -> delivered to City Vault Storage (open Hero Sheet -> Take -> Equip).' }
-    : { ok: false, text: (res && res.error) || 'Could not forge item.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not forge item.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -53437,7 +61079,7 @@ function handleTemperEquipment(itemUid, source, heroId) {
   });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Tempered ' + res.data.item.name + ' to +' + res.data.temperRank + ' (' + res.data.statLabel + ' ' + res.data.prevStat + ' → ' + res.data.nextStat + ').' }
-    : { ok: false, text: (res && res.error) || 'Could not temper item.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not temper item.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -53661,14 +61303,25 @@ function handleDungeonDropItem(itemUid) {
 
 function handleDungeonSkill() {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  const qSlots = getHeroQuickAccessBar(gameState);
-  const first = qSlots[0] && !qSlots[0].empty ? qSlots[0] : null;
-  if (first) {
-    handleDungeonAbilityClick(first.id);
-    return;
+  handleToggleDungeonSpellbook();
+}
+
+function handleTriggerPracticeTrialAbility() {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return { ok: false, reason: 'not_in_dungeon' };
+  if (!isPracticeSession(gameState) || !gameState.practiceSession) return { ok: false, reason: 'not_in_practice_hall' };
+  const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
+  if (!trialAbId) {
+    appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
+    syncIntegratedDungeonHud();
+    return { ok: false, reason: 'no_trial_ability' };
   }
-  executeClassSkill(gameState);
-  syncIntegratedDungeonHud();
+  const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
+  if (!rd.ready) {
+    appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
+    syncIntegratedDungeonHud();
+    return { ok: false, reason: rd.reason || 'not_ready' };
+  }
+  return handleDungeonAbilityClick(trialAbId);
 }
 
 function handleToggleDungeonSpellbook(forceOpen) {
@@ -53689,7 +61342,8 @@ function resolveSpellbookHero() {
 }
 
 function mirrorQuickSlotsToCanonicalHero(hero) {
-  if (!hero || !simHost || !simHost.state || !simHost.state.world || !Array.isArray(simHost.state.world.heroes)) return;
+  if (!hero || isPracticeSession(gameState)) return;
+  if (!simHost || !simHost.state || !simHost.state.world || !Array.isArray(simHost.state.world.heroes)) return;
   const canonical = simHost.state.world.heroes.find(function(h) { return h && h.id === hero.id; });
   if (canonical && canonical !== hero && hero.quickSlots) {
     canonical.quickSlots = JSON.parse(JSON.stringify(hero.quickSlots));
@@ -53716,8 +61370,10 @@ function handleAssignQuickSlot(contextId, slotIndex, abilityId) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = assignQuickSlot(hero, contextId, slotIndex, abilityId);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -53729,8 +61385,10 @@ function handleClearQuickSlot(contextId, slotIndex) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = clearQuickSlot(hero, contextId, slotIndex);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -53742,8 +61400,10 @@ function handleSwapQuickSlots(contextId, idxA, idxB) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = swapQuickSlots(hero, contextId, idxA, idxB);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -53786,7 +61446,7 @@ function handleDungeonQuickSlot(slotIndex) {
   const qSlots = getHeroQuickAccessBar(gameState);
   const slot = qSlots[slotIndex];
   if (!slot || slot.empty || !slot.id) {
-    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Spellbook and assign a spell or skill.', 'info');
+    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
     syncIntegratedDungeonHud();
     return { ok: false, reason: 'empty_slot' };
   }
@@ -53883,11 +61543,84 @@ function handleDungeonRecall() {
 
 function handleDungeonSurfaceExit() {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
+  if (isPracticeSession(gameState)) {
+    handleExitPracticeHall();
+    return;
+  }
   if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
     extractToGuild('Dungeon Surface Exit', gameState);
     return;
   }
   appContext.exitDungeon(null);
+}
+
+function handleEnterTrainingPractice(heroId, courseId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'no_world' };
+  const returnFac = simHost.state._trainingSourceFacilityId || simHost.state._openFacilityId || 'guild_hall';
+  handleCloseTrainingHub(simHost);
+  simHost.state._openHeroSheetId = null;
+  const res = appContext.enterPracticeHall({
+    heroId: heroId,
+    courseId: courseId,
+    returnFacilityId: returnFac
+  });
+  if (res && res.ok) {
+    const psInfo = res.practiceSession || res;
+    appendUnifiedDungeonLog('Entered Guild Practice Hall for ' + (psInfo.courseName || courseId) + '. Objective: ' + (psInfo.objectiveLabel || 'Complete trial'), 'gold');
+    syncIntegratedDungeonHud();
+  } else {
+    simHost.state._trainingFeedbackMsg = (res && (res.reason || res.error)) || 'Could not enter Practice Hall.';
+    syncWargameUI(simHost);
+  }
+  return res || { ok: false };
+}
+
+function handleResetPracticeHall() {
+  const res = appContext.resetPracticeHall();
+  if (res && res.ok) {
+    appendUnifiedDungeonLog('Practice Hall layout, dummies, and HP/MP reset.', 'good');
+    updateFOV();
+    syncIntegratedDungeonHud();
+  }
+  return res || { ok: false };
+}
+
+function handleExitPracticeHall() {
+  const res = appContext.exitPracticeHall();
+  if (res && res.ok) {
+    if (res.qualified && res.abilityLearned) {
+      enqueueLevelUpNotification({
+        kind: 'ability_learned',
+        title: (res.heroName || 'Hero') + ' learned ' + res.abilityLearned + '!',
+        subtitle: 'Passed Guild Practice Hall qualification for ' + (res.courseName || res.courseId) + '.'
+      });
+    }
+    simHost.save();
+    drainPendingProgressionNotices();
+    syncWargameUI(simHost);
+  }
+  return res || { ok: false };
+}
+
+function handleOpenDevTrainingTab() {
+  handleCloseDevPortal(simHost);
+  devConsole.setOpen(true);
+  devConsole.setTab('training');
+  renderDevConsoleDrawer();
+  return true;
+}
+
+function handleDevStepClock(sec) {
+  const res = devConsole.devAdvanceSimClock(sec);
+  drainPendingProgressionNotices();
+  syncWargameUI(simHost);
+  return res;
+}
+
+function handleDevSetCampaignPhase(phaseId) {
+  const res = handleDevSetCampaignPhaseAction(simHost, phaseId);
+  syncWargameUI(simHost);
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -54246,10 +61979,12 @@ function wargameMainLoop(timestamp) {
 
   if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
     renderDungeonCanvas();
-    autoSaveAccumulatorMs += elapsedRealMs;
-    if (autoSaveAccumulatorMs >= 5000) {
-      autoSaveAccumulatorMs = 0;
-      simHost.save();
+    if (!isPracticeSession(gameState)) {
+      autoSaveAccumulatorMs += elapsedRealMs;
+      if (autoSaveAccumulatorMs >= 5000) {
+        autoSaveAccumulatorMs = 0;
+        simHost.save();
+      }
     }
   } else if (simHost.state.world && simHost.state.campaignPhase !== CAMPAIGN_PHASES.TITLE) {
     appContext.syncFromCampaignPhase();
@@ -54279,7 +62014,7 @@ function wargameMainLoop(timestamp) {
     if (simHost.state._dirty || (timestamp - lastUiSyncRealMs >= 400)) {
       lastUiSyncRealMs = timestamp;
       simHost.state._dirty = false;
-      tickWorldProgression(simHost);
+      drainPendingProgressionNotices();
       syncWargameUI(simHost);
     }
   }
@@ -54411,11 +62146,14 @@ const WargameApp = {
   handleSelectResearchTree: function(treeId) { handleSelectResearchTree(simHost, treeId); },
   handleBackToResearchOverview: function() { handleBackToResearchOverview(simHost); },
   handleSelectResearchNode: function(itemId) { handleSelectResearchNode(simHost, itemId); },
-  handleOpenTrainingHub: function(treeId) { handleOpenTrainingHub(simHost, treeId); },
+  handleOpenTrainingHub: function(optsOrTreeId) { handleOpenTrainingHub(simHost, optsOrTreeId); },
   handleCloseTrainingHub: function() { handleCloseTrainingHub(simHost); },
   handleSelectTrainingTree: function(treeId) { handleSelectTrainingTree(simHost, treeId); },
   handleBackToTrainingOverview: function() { handleBackToTrainingOverview(simHost); },
   handleSelectTrainingNode: function(tid) { handleSelectTrainingNode(simHost, tid); },
+  handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
+  handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
+  handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
   handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId); },
   handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId); },
   handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId); },
@@ -54423,8 +62161,19 @@ const WargameApp = {
   handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
   handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid); },
   handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid); },
+  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId); },
+  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx); },
+  handleEnterTrainingPractice: handleEnterTrainingPractice,
+  handleTriggerPracticeTrialAbility: handleTriggerPracticeTrialAbility,
+  handleResetPracticeHall: handleResetPracticeHall,
+  handleExitPracticeHall: handleExitPracticeHall,
+  handleNavigateToPrerequisite: function(kind, id) { return handleNavigateToPrerequisiteAction(simHost, kind, id); },
+  handleReturnFromPrerequisite: function() { return handleReturnFromPrerequisiteAction(simHost); },
   handleOpenDevPortal: function() { handleOpenDevPortal(simHost); },
   handleCloseDevPortal: function() { handleCloseDevPortal(simHost); },
+  handleOpenDevTrainingTab: handleOpenDevTrainingTab,
+  handleDevStepClock: handleDevStepClock,
+  handleDevSetCampaignPhase: handleDevSetCampaignPhase,
   handleToggleDevConsole: handleToggleDevConsole,
   handleSelectDevConsoleTab: handleSelectDevConsoleTab,
   handleRunDevConsoleCommand: handleRunDevConsoleCommand,

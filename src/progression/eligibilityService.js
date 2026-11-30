@@ -155,7 +155,113 @@ function evaluateLeafCondition(cond, ctx) {
     };
   }
 
-  return { passed: true, restriction: null, unmet: null };
+  if (type === 'hero_present_at_city') {
+    const present = c.heroPresentAtCity === true || (c.heroPresentAtCity === undefined && c.subjectAvailable === true);
+    const ok = present === (expected !== false);
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.SUBJECT_UNAVAILABLE,
+      unmet: ok ? null : { type: type, expected: expected !== false, actual: present, reason: cond.label || 'Hero must be physically present in the city' }
+    };
+  }
+
+  if (type === 'hero_not_busy') {
+    const busy = Boolean(c.heroBusy) || Boolean(c.hero && c.hero.development && c.hero.development.activityLock);
+    const ok = (!busy) === (expected !== false);
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.SUBJECT_UNAVAILABLE,
+      unmet: ok ? null : { type: type, expected: expected !== false, actual: !busy, reason: cond.label || 'Hero is currently busy with another committed activity' }
+    };
+  }
+
+  if (type === 'hero_class' || type === 'hero_class_in') {
+    const cls = c.hero ? String(c.hero.classId || '') : String(c.heroClassId || '');
+    let ok = false;
+    if (type === 'hero_class_in' || Array.isArray(expected)) {
+      ok = compareValues(cls, 'in', Array.isArray(expected) ? expected : [expected]);
+    } else {
+      ok = compareValues(cls, op === 'greater_than_or_equal' ? 'equals' : op, expected);
+    }
+    return {
+      passed: ok,
+      restriction: ok ? null : EVALUATION_STATUS.LOCKED,
+      unmet: ok ? null : { type: type, expected: expected, actual: cls, reason: cond.label || ('Requires hero class: ' + (Array.isArray(expected) ? expected.join(' or ') : String(expected))) }
+    };
+  }
+
+  if (type === 'training_level') {
+    const trMap = c.trainingProgress || {};
+    const tid = cond.trainingDefinitionId || cond.training_definition_id;
+    const inst = trMap[tid];
+    const actual = inst ? (inst.currentLevel || 0) : 0;
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, trainingDefinitionId: tid, expected: expected, actual: actual, reason: 'Requires ' + (cond.label || tid) + ' Lv ' + expected + ' (have Lv ' + actual + ')' }
+    };
+  }
+
+  if (type === 'subject_level') {
+    const sid = cond.subjectId || cond.subject_id;
+    const devSubjects = (c.hero && c.hero.development && c.hero.development.subjects) ? c.hero.development.subjects : (c.subjectLevels || {});
+    const entry = devSubjects[sid];
+    const actual = typeof entry === 'number' ? entry : (entry ? (entry.level || 0) : 0);
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, subjectId: sid, expected: expected, actual: actual, reason: 'Requires ' + (cond.label || sid) + ' Lv ' + expected + ' (have Lv ' + actual + ')' }
+    };
+  }
+
+  if (type === 'qualification_completed') {
+    const cid = cond.courseId || cond.trainingDefinitionId;
+    const quals = (c.hero && c.hero.development && c.hero.development.qualifications) ? c.hero.development.qualifications : {};
+    const qualified = Boolean(quals[cid] && quals[cid].qualified === true);
+    const ok = qualified === (expected !== false);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, courseId: cid, expected: expected !== false, actual: qualified, reason: cond.label || ('Must complete qualification for ' + cid) }
+    };
+  }
+
+  if (type === 'hero_attribute') {
+    const attr = cond.attribute || cond.stat;
+    const perm = (c.hero && c.hero.permanentAttributes) ? c.hero.permanentAttributes : ((c.hero && c.hero.attributes) ? c.hero.attributes : {});
+    const actual = Number(perm[attr] || 0);
+    const ok = compareValues(actual, op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, attribute: attr, expected: expected, actual: actual, reason: 'Requires permanent ' + String(attr).toUpperCase() + ' ' + expected + ' (have ' + actual + ')' }
+    };
+  }
+
+  if (type === 'campaign_phase') {
+    const phaseOrder = { settler_pioneer: 1, city_founded: 2, frontier_expansion: 3, endgame: 4 };
+    const actualPhase = c.campaignPhase || 'city_founded';
+    const ok = typeof expected === 'string' && phaseOrder[actualPhase] && phaseOrder[expected]
+      ? compareValues(phaseOrder[actualPhase], op, phaseOrder[expected])
+      : compareValues(actualPhase, op === 'greater_than_or_equal' ? 'equals' : op, expected);
+    return {
+      passed: ok,
+      restriction: null,
+      unmet: ok ? null : { type: type, expected: expected, actual: actualPhase, reason: cond.label || ('Requires campaign phase: ' + String(expected)) }
+    };
+  }
+
+  // Fail-closed for unsupported eligibility leaf types (TR-02 security requirement)
+  return {
+    passed: false,
+    restriction: EVALUATION_STATUS.LOCKED,
+    unmet: {
+      type: type || 'unknown',
+      reason: 'Unsupported eligibility condition: ' + String(type || 'unknown')
+    }
+  };
 }
 
 export function evaluateConditionNode(node, ctx) {

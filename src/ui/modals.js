@@ -9,6 +9,7 @@ import {
 import { CLASSES, normalizeHeroClassId } from '../data/classes.js';
 import { TALENT_TREES } from '../data/talents.js';
 import { GEM_IDS, GEM_CATALOG } from '../data/gems.js';
+import { evaluateEquipmentLoreIdentification } from '../progression/heroDevelopment.js';
 import { LAYOUT_STYLES } from '../data/dungeons.js';
 import {
   gameState,
@@ -560,6 +561,13 @@ export function openItemInspectModal(refId, isEquippedSlot = false, fromExpediti
 
   const affEl = document.getElementById('inspectAffixesBody');
   const affHtml = [];
+  if (item.appraisalNotes) {
+    affHtml.push(`<div class="text-[11px] px-2 py-1 rounded bg-[#0c1a16] border border-[#34d399]/40 text-[#34d399]">🔍 Appraised: ${item.appraisalNotes}</div>`);
+  }
+  const loreIdent = evaluateEquipmentLoreIdentification(h, item);
+  if (loreIdent && Array.isArray(loreIdent.disclosures) && loreIdent.disclosures.length > 0) {
+    affHtml.push(`<div class="text-[10px] px-2 py-1 rounded bg-[#0a1220] border border-[#283347] text-[#94a3b8]"><strong class="text-[#60a5fa]">Lore:</strong> ${loreIdent.disclosures.join(' • ')}</div>`);
+  }
   if (item.affixes && item.affixes.length > 0) {
     item.affixes.forEach(a => {
       affHtml.push(`<div class="text-[#fbbf24]">★ +${a.val} ${a.stat.toUpperCase()} (${a.label})</div>`);

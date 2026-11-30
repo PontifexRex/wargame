@@ -79,8 +79,12 @@ export function startOrEnqueueResearch(progression, params) {
   if (!itemDef) return { ok: false, reason: 'unknown_research_item' };
 
   // Prevent duplicate active or pending entries for same item
+  const ignorePendingId = params.ignorePendingEntryId || null;
   const isDupActive = queue.activeItems.some(function(a) { return a.researchItemId === researchItemId; });
-  const isDupPending = queue.pendingItems.some(function(p) { return p.researchItemId === researchItemId; });
+  const isDupPending = queue.pendingItems.some(function(p) {
+    if (ignorePendingId && p.queueEntryId === ignorePendingId) return false;
+    return p.researchItemId === researchItemId;
+  });
   if (isDupActive || isDupPending) {
     return { ok: false, reason: 'already_in_queue' };
   }
@@ -130,6 +134,7 @@ export function startOrEnqueueResearch(progression, params) {
     ownerId: ownerId,
     ownerType: ownerType,
     stockpile: params.stockpile || null,
+    goldTreasury: params.goldTreasury || null,
     nowMs: nowMs,
     source: 'research_start:' + researchItemId,
     referenceId: researchItemId + ':L' + targetLevel,
@@ -246,7 +251,9 @@ export function cancelResearchItem(progression, researchItemId, options) {
       if (c.consumed === false) continue;
       const refundAmt = Number(c.amount || 0) * ratio;
       if (refundAmt <= 0) continue;
-      if ((c.kind || 'currency') === 'currency') {
+      if ((c.kind || 'currency') === 'currency' && c.currencyId === 'gold' && opts.goldTreasury === 'stockpile' && opts.stockpile) {
+        opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(refundAmt);
+      } else if ((c.kind || 'currency') === 'currency') {
         recordCurrencyTransaction(progression.currencyLedger, {
           ownerId: c.ownerId || entry.ownerId,
           ownerType: c.ownerType || entry.ownerType,
@@ -308,9 +315,11 @@ export function advanceResearchProgress(progression, nowMs, options) {
     }
   }
 
-  // Auto-promote eligible pending items into freed active queue slots
+  const blockedItems = [];
+
+  // Auto-promote eligible pending items into freed active queue slots (peek head — NEVER shift-and-drop!)
   while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
-    const nextPending = queue.pendingItems.shift();
+    const nextPending = queue.pendingItems[0];
     const startRes = startOrEnqueueResearch(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
@@ -318,18 +327,37 @@ export function advanceResearchProgress(progression, nowMs, options) {
       nowMs: nowMs,
       queue: queue,
       allowPending: false,
+      ignorePendingEntryId: nextPending.queueEntryId,
       stockpile: opts.stockpile || null,
+      goldTreasury: opts.goldTreasury || null,
       eligibilityCtx: opts.eligibilityCtx || {},
       speedBonus: opts.speedBonus || 0,
       catalog: opts.catalog
     });
     if (startRes.ok) {
+      queue.pendingItems.shift();
       promotedItems.push(startRes.entry);
+    } else {
+      let reasonMsg = String(startRes.reason || 'blocked');
+      if (startRes.reason === EVALUATION_STATUS.UNAFFORDABLE && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0) {
+        reasonMsg = 'Insufficient funds (' + startRes.shortfalls.map(function(s) {
+          return (s.resourceId || s.currencyId || 'cost') + ' ' + Math.ceil(s.required || 0);
+        }).join(', ') + ')';
+      } else if (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions.length > 0) {
+        reasonMsg = startRes.unmetConditions[0].reason || reasonMsg;
+      }
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = startRes.reason || 'blocked';
+      nextPending.blockedReason = reasonMsg;
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
     }
   }
 
   return {
     completedItems: completedItems,
-    promotedItems: promotedItems
+    promotedItems: promotedItems,
+    blockedItems: blockedItems
   };
 }

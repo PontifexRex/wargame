@@ -240,6 +240,66 @@ function dcpRenderProgressionTab(snap) {
   );
 }
 
+function dcpRenderResearchTab(snap) {
+  const res = snap.research;
+  if (!snap.world || !res) {
+    return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">Start or load a campaign to inspect and grant Research Points.</div>';
+  }
+  const pools = Array.isArray(res.rpPools) ? res.rpPools : [];
+  const poolRows = pools.map(function(p) {
+    const tone = p.functional ? 'text-[#34d399]' : 'text-[#94a3b8]';
+    return (
+      '<div class="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-[#1e293b]/70 last:border-b-0">' +
+        '<div class="min-w-0">' +
+          '<div class="text-xs font-bold text-[#e6edf3]">' + dcpEscapeHtml(p.icon + ' ' + p.name) + ' <span class="text-[10px] font-mono text-[#64748b]">(' + dcpEscapeHtml(p.currencyId) + ')</span></div>' +
+          '<div class="text-[10px] font-mono ' + tone + '">' + dcpEscapeHtml(p.rateLabel) + '</div>' +
+        '</div>' +
+        '<div class="flex items-center gap-1.5 shrink-0 font-mono">' +
+          '<strong class="text-[#fbbf24] text-xs mr-1">' + dcpEscapeHtml(p.formatted) + '</strong>' +
+          '<button type="button" data-dev-act="res-grant-rp-quick" data-pool="' + dcpEscapeHtml(p.currencyId) + '" data-val="1" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/40 text-[#34d399] text-[10px] cursor-pointer">+1</button>' +
+          '<button type="button" data-dev-act="res-grant-rp-quick" data-pool="' + dcpEscapeHtml(p.currencyId) + '" data-val="10" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#fbbf24]/40 text-[#fbbf24] text-[10px] cursor-pointer">+10</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const poolOptions = pools.map(function(p) {
+    return '<option value="' + dcpEscapeHtml(p.currencyId) + '">' + dcpEscapeHtml(p.name + ' (' + p.currencyId + ') — ' + p.formatted) + '</option>';
+  }).join('');
+
+  return (
+    '<div class="space-y-3">' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#283347] pb-1.5">' +
+          '<span class="text-[11px] font-bold uppercase text-[#fbbf24]">Authoritative Research Point Pools</span>' +
+          '<span class="text-[10px] font-mono text-[#38bdf8]">SimTime ' + snap.world.simTimeSec + 's • Queue ' + res.activeCount + '/' + res.capacity + ' (Pending ' + res.pendingCount + ')</span>' +
+        '</div>' +
+        '<div>' + poolRows + '</div>' +
+      '</div>' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] grid grid-cols-1 md:grid-cols-2 gap-3">' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#34d399]">Grant Research Points (Debug Only)</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="resPoolSelect" class="flex-1 min-w-[160px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + poolOptions + '</select>' +
+            '<input data-dev-field="resGrantAmount" type="number" step="0.1" min="0.00001" value="10" class="w-20 px-1.5 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3] text-right" />' +
+            '<button type="button" data-dev-act="res-grant-rp" class="px-2.5 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/30 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Grant RP</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#64748b]">Grants directly into the canonical currency ledger without altering passive/activity accrual rates. CLI: <code>rp grant rp_general 10</code></div>' +
+        '</div>' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#38bdf8]">Advance Authoritative Sim Clock</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="60" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+1m (60s)</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+10m (600s)</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="3600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#fbbf24]/40 text-[#fbbf24] cursor-pointer">+1h (3600s)</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#64748b]">Exercises canonical chronological clock progression for General RP passive accrual and active Research/Training queues.</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
 function dcpRenderCombatTab(snap) {
   const isDng = snap.context === 'dungeon';
   const h = snap.activeHero;
@@ -515,6 +575,148 @@ function dcpRenderWorldTab(snap) {
   );
 }
 
+function dcpRenderTrainingTab(snap) {
+  const tr = snap.training;
+  if (!tr) {
+    return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">Start or load a campaign to inspect Hero Development &amp; Training.</div>';
+  }
+  const heroOptions = snap.heroes.length > 0
+    ? snap.heroes.map(function(item) {
+      return '<option value="' + dcpEscapeHtml(item.id) + '"' + (item.id === tr.selectedHeroId ? ' selected' : '') + '>' + dcpEscapeHtml(item.name + ' (' + item.className + ' Lv ' + item.level + ')') + '</option>';
+    }).join('')
+    : '<option value="">No heroes</option>';
+
+  const courseOptions = (tr.courseCatalog || []).map(function(c) {
+    return '<option value="' + dcpEscapeHtml(c.id) + '">' + dcpEscapeHtml('[' + c.domain + '] ' + c.name + ' (' + c.id + ')') + '</option>';
+  }).join('');
+
+  const subjectOptions = (tr.subjects || []).map(function(s) {
+    return '<option value="' + dcpEscapeHtml(s.id) + '">' + dcpEscapeHtml((s.icon ? (s.icon + ' ') : '') + s.name + ' (Lv ' + s.level + '/' + s.cap + ')') + '</option>';
+  }).join('');
+
+  const phaseVal = tr.campaignPhaseOverride || 'auto';
+  const phaseOptions = ['auto', 'settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(p) {
+    return '<option value="' + p + '"' + (p === phaseVal ? ' selected' : '') + '>' + p + '</option>';
+  }).join('');
+
+  const activeHtml = tr.queue.activeItems.length > 0
+    ? tr.queue.activeItems.map(function(a) {
+        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / Math.max(1, a.effectiveDurationMs || 1)) * 100));
+        return (
+          '<div class="p-2 rounded bg-[#070b12] border border-[#34d399]/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span><strong class="text-[#34d399]">ACTIVE:</strong> ' + dcpEscapeHtml(a.courseName) + ' (' + dcpEscapeHtml(a.heroId) + ') — ' + pct + '%</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-complete-active" class="px-2 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Finish Active</button>' +
+              '<button type="button" data-dev-act="tr-cancel-active" data-hero-id="' + dcpEscapeHtml(a.heroId) + '" data-course-id="' + dcpEscapeHtml(a.courseId) + '" class="px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-red-300 cursor-pointer">Cancel (0%)</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[11px] text-[#64748b] italic">No active training course (0/' + tr.queue.capacity + ').</div>';
+
+  const pendingHtml = tr.queue.pendingItems.length > 0
+    ? tr.queue.pendingItems.map(function(p, idx) {
+        const isBlocked = p.status === 'blocked';
+        return (
+          '<div class="p-1.5 rounded bg-[#070b12] border ' + (isBlocked ? 'border-[#f59e0b]/60' : 'border-[#1e293b]') + ' flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span>#' + (idx + 1) + ' <strong>' + dcpEscapeHtml(p.courseName) + '</strong> (' + dcpEscapeHtml(p.heroId) + ')' + (isBlocked ? (' <span class="text-[#fbbf24]">[BLOCKED: ' + dcpEscapeHtml(p.blockedReason || 'blocked') + ']</span>') : '') + '</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-reorder" data-from="' + idx + '" data-to="' + Math.max(0, idx - 1) + '" class="px-1.5 py-0.5 rounded bg-[#1a2232] text-[#cbd5e1] cursor-pointer">↑</button>' +
+              '<button type="button" data-dev-act="tr-reorder" data-from="' + idx + '" data-to="' + Math.min(tr.queue.pendingItems.length - 1, idx + 1) + '" class="px-1.5 py-0.5 rounded bg-[#1a2232] text-[#cbd5e1] cursor-pointer">↓</button>' +
+              '<button type="button" data-dev-act="tr-remove-pending" data-entry-id="' + dcpEscapeHtml(p.queueEntryId) + '" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[10px] text-[#64748b] italic">Pending queue empty (0/' + tr.queue.pendingCapacity + ').</div>';
+
+  const qualHtml = tr.pendingQualifications.length > 0
+    ? tr.pendingQualifications.map(function(q) {
+        return (
+          '<div class="p-2 rounded bg-amber-950/30 border border-[#fbbf24]/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">' +
+            '<span><strong class="text-[#fbbf24]">' + dcpEscapeHtml(q.courseId) + '</strong> — Progress ' + (q.progress || 0) + '/' + (q.target || 1) + '</span>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-dev-act="tr-enter-practice" data-course-id="' + dcpEscapeHtml(q.courseId) + '" class="px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold cursor-pointer">Enter Practice</button>' +
+              '<button type="button" data-dev-act="tr-complete-qual" data-course-id="' + dcpEscapeHtml(q.courseId) + '" class="px-2 py-0.5 rounded bg-[#34d399]/20 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Force Complete</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('')
+    : '<div class="text-[10px] text-[#64748b] italic">No pending Practice Hall qualifications for selected hero.</div>';
+
+  const subjectGrid = (tr.subjects || []).map(function(s) {
+    const isLore = s.category === 'lore';
+    return '<div class="px-2 py-1 rounded bg-[#070b12] border ' + (s.level > 0 ? (isLore ? 'border-[#c084fc]/40 text-[#e9d5ff]' : 'border-[#34d399]/40 text-[#a7f3d0]') : 'border-[#1e293b] text-[#94a3b8]') + ' text-[10px] flex justify-between gap-1">' +
+      '<span class="truncate">' + dcpEscapeHtml((s.icon ? (s.icon + ' ') : '') + s.name) + '</span>' +
+      '<span class="font-bold shrink-0">Lv ' + s.level + '/' + s.cap + ' (' + s.progress + '/' + s.threshold + ')</span>' +
+    '</div>';
+  }).join('');
+
+  return (
+    '<div class="space-y-3">' +
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] grid grid-cols-1 md:grid-cols-2 gap-3">' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#38bdf8]">Hero Presence &amp; Lock State</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="heroSelect" class="flex-1 min-w-[150px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + heroOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-presence" data-val="in" class="px-2 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] cursor-pointer">Move To City</button>' +
+            '<button type="button" data-dev-act="tr-presence" data-val="away" class="px-2 py-1 rounded bg-[#f59e0b]/20 hover:bg-[#f59e0b]/35 border border-[#f59e0b]/50 text-[#fbbf24] cursor-pointer">Move Away</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#94a3b8]">In City: <strong class="' + (tr.heroPresentAtCity ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + (tr.heroPresentAtCity ? 'YES' : 'NO') + '</strong> • Lock: <strong>' + dcpEscapeHtml(tr.activityLock ? tr.activityLock.courseId : 'None') + '</strong></div>' +
+        '</div>' +
+        '<div class="space-y-1.5">' +
+          '<div class="text-[11px] font-bold uppercase text-[#fbbf24]">Authoritative Sim Clock &amp; Phase</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="30" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+30s</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="300" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+5m</button>' +
+            '<button type="button" data-dev-act="tr-step-clock" data-val="3600" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer">+1h</button>' +
+            '<select data-dev-field="trPhaseSelect" class="px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + phaseOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-set-phase" class="px-2 py-1 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 border border-[#c084fc]/50 text-[#e9d5ff] cursor-pointer">Set Phase</button>' +
+          '</div>' +
+          '<div class="text-[10px] text-[#94a3b8]">Active Phase: <strong class="text-[#c084fc]">' + dcpEscapeHtml(tr.campaignPhase) + '</strong></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#34d399]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#34d399]">Combined Queue (Active ' + tr.queue.activeItems.length + '/' + tr.queue.capacity + ' • Pending ' + tr.queue.pendingItems.length + '/' + tr.queue.pendingCapacity + ')</span>' +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<select data-dev-field="trCourseSelect" class="max-w-[260px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + courseOptions + '</select>' +
+            '<button type="button" data-dev-act="tr-start-course" class="px-2.5 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] font-bold cursor-pointer">Start / Enqueue</button>' +
+          '</div>' +
+        '</div>' +
+        activeHtml +
+        pendingHtml +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#fbbf24]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#fbbf24]">Guild Practice Hall &amp; Qualifications</span>' +
+          '<div class="flex flex-wrap items-center gap-1">' +
+            '<button type="button" data-dev-act="tr-enter-practice-selected" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[#fbbf24] cursor-pointer">Enter Selected Course</button>' +
+            '<button type="button" data-dev-act="tr-reset-practice" class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#38bdf8]/40 text-[#38bdf8] cursor-pointer"' + (!tr.inPracticeHall ? ' disabled' : '') + '>↺ Reset Hall</button>' +
+            '<button type="button" data-dev-act="tr-exit-practice" class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#94a3b8]/40 text-[#e6edf3] cursor-pointer"' + (!tr.inPracticeHall ? ' disabled' : '') + '>← Exit Hall</button>' +
+          '</div>' +
+        '</div>' +
+        qualHtml +
+      '</div>' +
+
+      '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#c084fc]/35 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-bold uppercase text-[#c084fc]">Disciplines, Study &amp; 9 Lore Subjects</span>' +
+          '<div class="flex flex-wrap items-center gap-1">' +
+            '<select data-dev-field="trSubjectSelect" class="max-w-[220px] px-2 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3]">' + subjectOptions + '</select>' +
+            '<input data-dev-field="trSubjectLevel" type="number" min="0" max="20" value="3" class="w-14 px-1.5 py-1 rounded bg-[#05080f] border border-[#334155] text-[#e6edf3] text-right" />' +
+            '<button type="button" data-dev-act="tr-set-subject" class="px-2 py-1 rounded bg-[#c084fc]/20 border border-[#c084fc]/50 text-[#e9d5ff] font-bold cursor-pointer">Set Lv</button>' +
+            '<button type="button" data-dev-act="tr-add-credit" data-val="25" class="px-2 py-1 rounded bg-[#34d399]/20 border border-[#34d399]/50 text-[#34d399] cursor-pointer">+25 Credit</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">' + subjectGrid + '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
 function dcpRenderHelpListHtml(catalog) {
   if (!catalog.categories || catalog.categories.length === 0) {
     return '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#283347] text-[#94a3b8]">No help entries matched "' + dcpEscapeHtml(catalog.query) + '". Try clearing the filter.</div>';
@@ -622,6 +824,8 @@ export function renderDevConsolePanel(devConsole) {
       if (tabId === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
       else if (tabId === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
       else if (tabId === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
+      else if (tabId === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
+      else if (tabId === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
       else if (tabId === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
       else if (tabId === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
       else if (tabId === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
@@ -771,6 +975,40 @@ export function attachDevConsolePanelListeners(devConsole, onRender) {
     } else if (act === 'resource-set') {
       const rk = actBtn.getAttribute('data-key');
       devConsole.adjustCityResource(rk, 0, fieldVal('resSet_' + rk));
+    } else if (act === 'res-grant-rp') {
+      devConsole.devGrantResearchPoints(fieldVal('resPoolSelect') || 'rp_general', Number(fieldVal('resGrantAmount')));
+    } else if (act === 'res-grant-rp-quick') {
+      devConsole.devGrantResearchPoints(actBtn.getAttribute('data-pool') || 'rp_general', Number(actBtn.getAttribute('data-val') || 1));
+    } else if (act === 'tr-presence') {
+      devConsole.setHeroPresence(fieldVal('heroSelect') || null, actBtn.getAttribute('data-val') === 'in');
+    } else if (act === 'tr-step-clock') {
+      devConsole.devAdvanceSimClock(Number(actBtn.getAttribute('data-val') || 30));
+    } else if (act === 'tr-set-phase') {
+      devConsole.devSetCampaignPhase(fieldVal('trPhaseSelect') || 'auto');
+    } else if (act === 'tr-start-course') {
+      devConsole.devStartTraining(fieldVal('heroSelect') || null, fieldVal('trCourseSelect'));
+    } else if (act === 'tr-complete-active') {
+      devConsole.devCompleteActiveTraining();
+    } else if (act === 'tr-cancel-active') {
+      devConsole.devCancelTraining(actBtn.getAttribute('data-hero-id'), actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-reorder') {
+      devConsole.devReorderTraining(Number(actBtn.getAttribute('data-from')), Number(actBtn.getAttribute('data-to')));
+    } else if (act === 'tr-remove-pending') {
+      devConsole.devRemovePendingTraining(actBtn.getAttribute('data-entry-id'));
+    } else if (act === 'tr-enter-practice') {
+      devConsole.devEnterPracticeHall(fieldVal('heroSelect') || null, actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-enter-practice-selected') {
+      devConsole.devEnterPracticeHall(fieldVal('heroSelect') || null, fieldVal('trCourseSelect'));
+    } else if (act === 'tr-complete-qual') {
+      devConsole.devCompleteQualification(fieldVal('heroSelect') || null, actBtn.getAttribute('data-course-id'));
+    } else if (act === 'tr-reset-practice') {
+      devConsole.devResetPracticeHall();
+    } else if (act === 'tr-exit-practice') {
+      devConsole.devExitPracticeHall();
+    } else if (act === 'tr-set-subject') {
+      devConsole.setHeroSubject(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(fieldVal('trSubjectLevel')));
+    } else if (act === 'tr-add-credit') {
+      devConsole.addHeroSubjectCredit(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(actBtn.getAttribute('data-val') || 25));
     } else if (act === 'run-example') {
       const cmd = actBtn.getAttribute('data-cmd') || '';
       devConsole.setTab('commands');

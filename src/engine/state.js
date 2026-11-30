@@ -22,6 +22,7 @@ import { hydrateLegacyFloorObjects } from './objects.js';
 import { CANONICAL_PLAYER_ID } from '../core/canonicalIdentity.js';
 import { computeHeroDerivedStats, normalizeHeroBonusStats } from '../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../core/knowledge.js';
+import { normalizeHeroDevelopment } from '../progression/heroDevelopment.js';
 import { normalizeActorAbilityState } from '../core/abilityEngine.js';
 
 let itemSeq = 1000;
@@ -334,6 +335,7 @@ export function migrateSaveData(raw) {
       statPoints: data.hero.statPoints || 0,
       bonusStats: normalizeHeroBonusStats(data.hero.bonusStats),
       knowledge: normalizeHeroKnowledge(data.hero.knowledge),
+      development: data.hero.development ? JSON.parse(JSON.stringify(data.hero.development)) : null,
       hp: data.hero.hp || cls.hpBase,
       maxHp: data.hero.maxHp || cls.hpBase,
       mp: data.hero.mp || cls.mpBase,
@@ -383,6 +385,7 @@ export function migrateSaveData(raw) {
       srcVault.potions !== undefined || srcVault.recallScrolls !== undefined
     );
     normalizeHeroConsumablesFromLegacy(migrated.hero, hasExplicitLegacyCons ? migrated.hero.consumables : null);
+    normalizeHeroDevelopment(migrated.hero);
     normalizeActorAbilityState(migrated.hero);
   }
 
@@ -443,6 +446,12 @@ export function migrateSaveData(raw) {
     ensureCodexState(migrated);
   }
 
+  if (migrated.dungeons && migrated.dungeons.guild_practice_hall) {
+    delete migrated.dungeons.guild_practice_hall;
+  }
+  if (migrated.hero && migrated.hero.abilityGrants && Array.isArray(migrated.hero.abilityGrants.practice_trial)) {
+    migrated.hero.abilityGrants.practice_trial = [];
+  }
   migrated.version = SCHEMA_VERSION;
   return migrated;
 }
@@ -457,10 +466,14 @@ export function getPickaxeMaxDurability(state = gameState) {
 export function recomputeHeroDerivedStats(fullRestore = false, state = gameState) {
   const h = state.hero;
   if (!h) return;
+  normalizeHeroDevelopment(h);
   normalizeActorAbilityState(h);
   const derived = computeHeroDerivedStats(h);
   if (!derived) return;
 
+  h._devModifiers = derived.devModifiers || null;
+  h.permanentAttributes = derived.permanentAttributes || null;
+  h.permanentDerived = derived.permanentDerived || null;
   h.computedStr = derived.attributes.str;
   h.computedDex = derived.attributes.dex;
   h.computedInt = derived.attributes.int;
@@ -493,6 +506,7 @@ export function serializeStateForStorage(state = gameState) {
   const packedDungeons = {};
   const srcDungeons = state.dungeons || {};
   Object.keys(srcDungeons).forEach(dId => {
+    if (dId === 'guild_practice_hall') return;
     const dng = srcDungeons[dId];
     if (!dng) return;
     const packedFloors = {};
@@ -525,9 +539,16 @@ export function serializeStateForStorage(state = gameState) {
     inGuild: state.inGuild !== false,
     audioEnabled: state.audioEnabled !== false,
     maxCharteredDungeons: state.maxCharteredDungeons || DEFAULT_MAX_CHARTERED_DUNGEONS,
-    activeDungeonId: state.activeDungeonId,
+    activeDungeonId: (state.activeDungeonId === 'guild_practice_hall') ? (Object.keys(packedDungeons)[0] || 'dng_starfall') : state.activeDungeonId,
     dungeons: packedDungeons,
-    hero: state.hero,
+    hero: (function() {
+      if (!state.hero) return null;
+      const clonedHero = JSON.parse(JSON.stringify(state.hero));
+      if (clonedHero.abilityGrants && Array.isArray(clonedHero.abilityGrants.practice_trial)) {
+        clonedHero.abilityGrants.practice_trial = [];
+      }
+      return clonedHero;
+    })(),
     guildVault: state.guildVault,
     guildResearch: state.guildResearch,
     guildBounties: state.guildBounties,
@@ -576,6 +597,7 @@ export function loadGame() {
 
 export function packDungeonWorldSnapshot(state = gameState) {
   if (!state || typeof state !== 'object') return null;
+  if (state.practiceSession && state.practiceSession.active) return null;
   const serialized = serializeStateForStorage(state);
   const hasActiveSession = Boolean(
     state.wargameSession &&

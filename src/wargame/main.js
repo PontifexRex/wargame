@@ -23,7 +23,6 @@ import {
 } from './ui/overworldView.js';
 import { syncWargameUI, updateHeaderFastTick, renderOverworldHoverTooltip } from './ui/wargameUiSync.js';
 import {
-  tickWorldProgression,
   handleOpenResearchHub,
   handleCloseResearchHub,
   handleSelectResearchTree,
@@ -39,8 +38,15 @@ import {
   handleResumeResearchAction,
   handleCancelResearchAction,
   handleSelectTrainingHeroAction,
+  handleSetTrainingFilterAction,
+  handleClearTrainingSourceFilterAction,
+  handleArmCancelActiveTrainingAction,
   handleStartHeroTrainingAction,
-  handleCancelHeroTrainingAction
+  handleCancelHeroTrainingAction,
+  handleRemovePendingHeroTrainingAction,
+  handleReorderHeroTrainingQueueAction,
+  handleNavigateToPrerequisiteAction,
+  handleReturnFromPrerequisiteAction
 } from './ui/progressionUi.js';
 import {
   handleOpenDevPortal,
@@ -52,6 +58,7 @@ import {
   handleDevResetConfigsAction,
   handleDevTimeJumpAction,
   handleDevCompleteQueuesAction,
+  handleDevSetCampaignPhaseAction,
   handleDevSpawnCombatSiteAction
 } from './ui/devPortal.js';
 import { attachCityIsoControls, renderCityIsoCanvas } from './ui/cityIsoCanvas.js';
@@ -77,8 +84,9 @@ import { CLASSES } from '../data/classes.js';
 import { formatAttributeDisplay, normalizeHeroBonusStats, getClassLevelGrowth } from '../core/heroStats.js';
 import { evaluateMonsterKnowledgeReveal } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { getHeroConsumableCount } from '../data/items.js';
+import { getHeroConsumableCount, isRangedWeaponItem } from '../data/items.js';
 import { gameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../engine/state.js';
+import { isPracticeSession } from '../engine/practiceHall.js';
 import {
   registerActionCallbacks,
   useHealingTonic,
@@ -91,6 +99,7 @@ import {
 } from '../engine/actions.js';
 import {
   handlePlayerAction,
+  rangedBasicAttack,
   executeClassSkill,
   executeAbility,
   getSkillTargetingInfo,
@@ -109,9 +118,11 @@ import {
   getHeroQuickSlots,
   assignQuickSlot,
   clearQuickSlot,
-  swapQuickSlots
+  swapQuickSlots,
+  evaluateAbilityReadiness
 } from '../core/abilityEngine.js';
-import { renderHeroSpellbookHtml } from '../ui/shared/spellbook.js';
+import { getAbilityDefinition } from '../data/abilities.js';
+import { renderHeroSpellbookHtml, renderSingleAbilityDetailCardHtml } from '../ui/shared/spellbook.js';
 import {
   renderDungeonCanvas,
   updateFOV,
@@ -151,6 +162,36 @@ export function renderLevelUpNotification() {
     return;
   }
   const ev = levelUpNotificationQueue[0];
+  const moreBadge = levelUpNotificationQueue.length > 1
+    ? '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[10px] font-mono text-[#fde68a]">+' + (levelUpNotificationQueue.length - 1) + ' more</span>'
+    : '';
+  const noticeKind = ev.kind || 'level_up';
+  if (noticeKind !== 'level_up') {
+    const borderCol = noticeKind === 'ability_learned'
+      ? 'border-[#34d399]'
+      : (noticeKind === 'training_milestone' ? 'border-[#c084fc]' : 'border-[#38bdf8]');
+    const titleText = noticeKind === 'ability_learned'
+      ? '✨ ABILITY LEARNED!'
+      : (noticeKind === 'training_milestone' ? '🎯 MASTERY MILESTONE!' : '📚 TRAINING COMPLETE!');
+    const titleCol = noticeKind === 'ability_learned'
+      ? 'text-[#34d399]'
+      : (noticeKind === 'training_milestone' ? 'text-[#c084fc]' : 'text-[#38bdf8]');
+    el.innerHTML =
+      '<div class="p-3.5 rounded-xl bg-[#111722]/95 border-2 ' + borderCol + ' shadow-2xl backdrop-blur-md space-y-1.5 text-xs">' +
+        '<div class="flex items-center justify-between gap-2">' +
+          '<div class="flex items-center gap-2">' +
+            '<span class="text-sm font-display font-extrabold tracking-wider uppercase ' + titleCol + '">' + titleText + '</span>' +
+            moreBadge +
+          '</div>' +
+          '<button onclick="window.WargameApp.handleDismissLevelUpNotification()" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] font-mono text-[#cbd5e1] cursor-pointer">✕ Dismiss</button>' +
+        '</div>' +
+        '<div class="font-bold text-sm text-[#f8fafc]">' + (ev.title || ev.heroName || 'Hero Development') + '</div>' +
+        (ev.subtitle ? ('<div class="text-[11px] font-mono text-[#cbd5e1]">' + ev.subtitle + '</div>') : '') +
+      '</div>';
+    el.classList.remove('hidden');
+    return;
+  }
+
   const cls = (ev.classId && CLASSES[ev.classId]) ? CLASSES[ev.classId] : null;
   const classLabel = cls ? cls.name : (ev.classId || 'Hero');
   const ag = ev.autoGrowth || {};
@@ -160,9 +201,6 @@ export function renderLevelUpNotification() {
   const levelSpan = (ev.levelsGained && ev.levelsGained > 1 && ev.fromLevel)
     ? ('Lv ' + ev.fromLevel + ' → Lv ' + ev.newLevel)
     : ('Level ' + ev.newLevel);
-  const moreBadge = levelUpNotificationQueue.length > 1
-    ? '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[10px] font-mono text-[#fde68a]">+' + (levelUpNotificationQueue.length - 1) + ' more</span>'
-    : '';
   el.innerHTML =
     '<div class="p-3.5 rounded-xl bg-[#111722]/95 border-2 border-[#fbbf24] shadow-2xl backdrop-blur-md space-y-1.5 text-xs">' +
       '<div class="flex items-center justify-between gap-2">' +
@@ -180,6 +218,14 @@ export function renderLevelUpNotification() {
       '</div>' +
     '</div>';
   el.classList.remove('hidden');
+}
+
+function drainPendingProgressionNotices() {
+  if (!simHost || !simHost.state || !Array.isArray(simHost.state._pendingProgressionNotices)) return;
+  while (simHost.state._pendingProgressionNotices.length > 0) {
+    const notice = simHost.state._pendingProgressionNotices.shift();
+    if (notice) enqueueLevelUpNotification(notice);
+  }
 }
 
 function scheduleLevelUpAutoDismiss() {
@@ -298,10 +344,92 @@ function syncIntegratedDungeonHud() {
   const h = gameState.hero;
   const cls = CLASSES[h.classId] || { name: h.className || h.classId || 'Unknown', skillName: 'None', skillCost: 0 };
   const dng = gameState.dungeon || {};
+  const inPractice = Boolean(isPracticeSession(gameState));
+  const practiceBanner = document.getElementById('wgPracticeHallBanner');
+  const practiceTrialBtn = document.getElementById('wgBtnPracticeTrialAbility');
+  const practiceTrialDetails = document.getElementById('wgPracticeTrialDetails');
+  if (inPractice && gameState.practiceSession) {
+    const ps = gameState.practiceSession;
+    const qualRec = (h.development && h.development.qualifications && h.development.qualifications[ps.courseId]) || null;
+    const prog = qualRec ? (qualRec.progress || 0) : (ps.progress || 0);
+    const tgt = qualRec ? (qualRec.target || 1) : (ps.target || 1);
+    const isQualified = Boolean((qualRec && qualRec.qualified) || ps.qualified || prog >= tgt);
+    const trialAbId = ps.abilityId || ps.trialAbilityId || null;
+    const trialDef = trialAbId ? getAbilityDefinition(trialAbId) : null;
+    const trialReadiness = trialDef ? evaluateAbilityReadiness(h, trialDef, { context: 'tactical_dungeon' }) : null;
+    const trialTargeting = Boolean(trialAbId && getManualTargetingAbility() === trialAbId);
+
+    if (practiceBanner) {
+      practiceBanner.innerHTML =
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<div class="min-w-0 flex flex-wrap items-center gap-1.5">' +
+            '<span class="px-1.5 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold uppercase text-[10px]">GUILD PRACTICE HALL</span>' +
+            '<strong class="text-[#fde68a]">' + (ps.courseName || ps.courseId) + '</strong>' +
+            ' <span class="px-2 py-0.5 rounded ' + (isQualified ? 'bg-[#34d399]/20 border border-[#34d399] text-[#34d399] font-bold' : 'bg-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24]') + '">' +
+              (isQualified ? ('✓ QUALIFIED (' + prog + '/' + tgt + ') — Learned!') : ('Objective: ' + (ps.objectiveLabel || 'Perform trial technique') + ' (' + prog + '/' + tgt + ')')) +
+            '</span>' +
+            ' <span class="text-[10px] text-[#94a3b8]">0 XP • 0 Loot • Quick Slots [1-4] Unchanged</span>' +
+          '</div>' +
+          '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' +
+            '<button type="button" onclick="window.WargameApp.handleResetPracticeHall()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/50 text-[#38bdf8] font-bold uppercase text-[10px] cursor-pointer">↺ Reset Hall</button>' +
+            '<button type="button" onclick="window.WargameApp.handleExitPracticeHall()" class="px-2.5 py-1 rounded ' + (isQualified ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]') + ' font-bold uppercase text-[10px] cursor-pointer">← Exit to Guild</button>' +
+          '</div>' +
+        '</div>';
+      practiceBanner.classList.remove('hidden');
+    }
+
+    if (practiceTrialBtn) {
+      if (trialDef) {
+        const statusTxt = trialTargeting ? 'SELECT TARGET' : (trialReadiness ? trialReadiness.badgeText : 'READY');
+        practiceTrialBtn.textContent = (trialDef.icon || '⚔️') + ' Use ' + trialDef.name + ' (' + statusTxt + ')';
+        practiceTrialBtn.title = (trialDef.desc || trialDef.name) + ' — ' + (trialReadiness ? trialReadiness.detailText : '');
+        practiceTrialBtn.disabled = Boolean(trialReadiness && !trialReadiness.ready);
+        practiceTrialBtn.className = 'px-3 py-1.5 rounded font-bold text-xs font-mono transition ' + (
+          trialTargeting
+            ? 'bg-[#fbbf24] text-[#080b11] ring-2 ring-white cursor-pointer'
+            : (trialReadiness && trialReadiness.ready
+              ? 'bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] cursor-pointer shadow'
+              : 'bg-[#1a2232] border border-[#334155] text-[#94a3b8] opacity-75 cursor-not-allowed')
+        );
+        practiceTrialBtn.classList.remove('hidden');
+      } else {
+        practiceTrialBtn.classList.add('hidden');
+      }
+    }
+
+    if (practiceTrialDetails) {
+      if (trialDef) {
+        practiceTrialDetails.innerHTML = renderSingleAbilityDetailCardHtml(h, trialAbId, {
+          context: 'tactical_dungeon',
+          allowCast: false,
+          allowAssign: false,
+          showSources: false
+        });
+        practiceTrialDetails.classList.remove('hidden');
+      } else {
+        practiceTrialDetails.classList.add('hidden');
+        practiceTrialDetails.innerHTML = '';
+      }
+    }
+  } else {
+    if (practiceBanner) {
+      practiceBanner.classList.add('hidden');
+      practiceBanner.innerHTML = '';
+    }
+    if (practiceTrialBtn) {
+      practiceTrialBtn.classList.add('hidden');
+      practiceTrialBtn.disabled = false;
+    }
+    if (practiceTrialDetails) {
+      practiceTrialDetails.classList.add('hidden');
+      practiceTrialDetails.innerHTML = '';
+    }
+  }
+
   const titleEl = document.getElementById('wgDungeonTitleText');
-  if (titleEl) titleEl.textContent = dng.name || 'The Starfall Vaults';
+  if (titleEl) titleEl.textContent = inPractice ? 'Guild Practice Hall' : (dng.name || 'The Starfall Vaults');
   const floorEl = document.getElementById('wgDungeonFloorText');
-  if (floorEl) floorEl.textContent = 'Floor ' + (dng.currentFloor || 1);
+  if (floorEl) floorEl.textContent = inPractice ? 'Supervised Trial' : ('Floor ' + (dng.currentFloor || 1));
   const turnEl = document.getElementById('wgDungeonTurnText');
   if (turnEl) turnEl.textContent = 'Turn ' + (gameState.turn || 0);
   const vitalsEl = document.getElementById('wgDungeonHeroVitalsText');
@@ -374,16 +502,19 @@ function syncIntegratedDungeonHud() {
 
   const skillBtn = document.getElementById('wgBtnDungeonSkill');
   if (skillBtn) {
-    skillBtn.textContent = '⚡ ' + skillName + ' (' + skillCost + ' MP) [Q]';
-    skillBtn.title = skillName + ' (' + skillCost + ' MP, Range ' + skillRange + '): ' + skillDesc + ' [' + skillStatusText + ']';
-    skillBtn.classList.toggle('opacity-60', !skillReady);
+    skillBtn.textContent = dungeonSpellbookOpen ? '✕ Close [Q] Abilities' : '📖 [Q] Abilities';
+    skillBtn.title = 'Toggle Abilities list [Q] (Use Quick Slots [1-4] or Practice Trial button to activate)';
+    skillBtn.classList.toggle('opacity-60', false);
   }
   const tonicCount = getHeroConsumableCount(h, 'potions');
   const recallCount = getHeroConsumableCount(h, 'recalls');
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
   if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
-  if (recallBtn) recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
+  if (recallBtn) {
+    recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
+    recallBtn.classList.toggle('hidden', inPractice);
+  }
 
   const statsEl = document.getElementById('wgDungeonHeroStatsGrid');
   if (statsEl) {
@@ -435,7 +566,7 @@ function syncIntegratedDungeonHud() {
         '<span class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Quick Slots [1-4]</span>' +
         '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="px-2 py-0.5 rounded border text-[10px] font-mono cursor-pointer ' +
           (dungeonSpellbookOpen ? 'bg-[#60a5fa]/20 border-[#60a5fa] text-[#93c5fd] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
-          (dungeonSpellbookOpen ? '✕ Close [Q]' : '📖 Spellbook [Q]') +
+          (dungeonSpellbookOpen ? '✕ Close [Q]' : '📖 [Q] Abilities') +
         '</button>' +
       '</div>';
 
@@ -451,29 +582,21 @@ function syncIntegratedDungeonHud() {
     } else {
       bodyHtml = '<div class="space-y-1.5">' + quickSlots.map(function(ab) {
         if (ab.empty) {
-          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open Spellbook [Q] to assign</button>';
+          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities to assign</button>';
         }
         const isTargeting = manualId === ab.id;
-        const costText = ab.effectiveMp > 0
-          ? (ab.effectiveMp + ' MP' + (ab.chilledPenalty > 0 ? '❄' : ''))
-          : (ab.cooldown > 0 ? (ab.cooldown + 't CD') : 'Free');
-        const stateTag = !ab.granted
-          ? '<span class="text-[#f87171]">NO ACCESS</span>'
-          : (!ab.availableInContext
-            ? '<span class="text-[#f87171]">WRONG CTX</span>'
-            : (ab.silenced
-              ? '<span class="text-[#e879f9]">SILENCED</span>'
-              : (ab.cooldownRemaining > 0
-                ? '<span class="text-[#f87171]">CD ' + ab.cooldownRemaining + 't</span>'
-                : (ab.unavailableReason === 'requires_ranged_weapon'
-                  ? '<span class="text-[#fb923c]">NEED BOW</span>'
-                  : (ab.canAfford ? '<span class="text-[#34d399]">READY</span>' : '<span class="text-[#f87171]">LOW MP</span>')))));
+        const rd = evaluateAbilityReadiness(h, ab.id, { context: 'tactical_dungeon' });
+        const costText = rd.costText || (ab.effectiveMp > 0 ? (ab.effectiveMp + ' MP') : (ab.cooldown > 0 ? (ab.cooldown + 't CD') : 'Free'));
+        const badgeTone = rd.ready
+          ? 'text-[#34d399]'
+          : (rd.reason === 'silenced' ? 'text-[#e879f9]' : (rd.reason === 'requires_ranged_weapon' ? 'text-[#fb923c]' : 'text-[#f87171]'));
+        const stateTag = '<span class="' + badgeTone + '">' + rd.badgeText + '</span>';
         const borderCls = isTargeting
           ? 'border-[#fbbf24] bg-[#1e293b]'
-          : (ab.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
-        return '<button title="' + (ab.desc || '') + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+          : (rd.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
+        return '<button title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
           '<div class="flex items-center justify-between gap-1">' +
-            '<span class="font-bold ' + (ab.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
+            '<span class="font-bold ' + (rd.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
             '<span class="text-[10px] text-[#fbbf24] shrink-0">' + costText + '</span>' +
           '</div>' +
           '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
@@ -605,6 +728,9 @@ function wireIntegratedDungeonCallbacksOnce() {
     onDungeonReturn: function(returnPayload) {
       appContext.exitDungeon(returnPayload);
     },
+    onExitPracticeHall: function() {
+      handleExitPracticeHall();
+    },
     onLevelUp: function(levelUpPayload) {
       enqueueLevelUpNotification(levelUpPayload);
     }
@@ -650,9 +776,19 @@ function wireIntegratedDungeonCallbacksOnce() {
           syncIntegratedDungeonHud();
           return;
         }
-        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
+        // Ranged basic bow attack when clicking a visible living enemy within bow range
         const dx = gx - gameState.hero.x;
         const dy = gy - gameState.hero.y;
+        const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+        const clickedMon = (floor.monsters || []).find(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
+        });
+        if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
+          const shotRes = rangedBasicAttack(clickedMon, gameState);
+          syncIntegratedDungeonHud();
+          if (shotRes && shotRes.ok) return;
+        }
+        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
           handlePlayerAction(dx, dy);
           syncIntegratedDungeonHud();
@@ -704,6 +840,7 @@ export const appContext = createAppContextController({
 const devConsole = createDevConsoleController({
   simHost: simHost,
   dungeonState: gameState,
+  appContext: appContext,
   getContext: function() {
     return appContext.getActiveContext() === APP_CONTEXTS.DUNGEON ? 'dungeon' : 'strategy';
   },
@@ -712,6 +849,15 @@ const devConsole = createDevConsoleController({
   },
   onExitDungeon: function() {
     handleDungeonSurfaceExit();
+  },
+  onEnterPracticeHall: function(heroId, courseId) {
+    return handleEnterTrainingPractice(heroId, courseId);
+  },
+  onResetPracticeHall: function() {
+    return handleResetPracticeHall();
+  },
+  onExitPracticeHall: function() {
+    return handleExitPracticeHall();
   },
   onTriggerSkill: function() {
     handleDungeonSkill();
@@ -1505,7 +1651,10 @@ export function handleSetOverallLeader(heroId) {
 export function handleDismissHero(heroId) {
   simHost.dispatch({
     type: COMMAND_TYPES.DISMISS_HERO,
-    payload: { heroId: heroId }
+    payload: {
+      heroId: heroId,
+      confirmCancelTraining: Boolean(simHost.state && simHost.state._confirmRetireHero)
+    }
   });
   if (simHost.state && simHost.state._openHeroSheetId === heroId) {
     delete simHost.state._openHeroSheetId;
@@ -1622,7 +1771,7 @@ export function handleBrewProvision(kind) {
   });
   simHost.state._provisionFeedback = (res && res.ok)
     ? { ok: true, text: 'Added 1 ' + (kind === 'recalls' ? 'Astral Recall Scroll' : 'Healing Tonic') + ' to City Provisions.' }
-    : { ok: false, text: (res && res.error) || 'Could not brew provision.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not brew provision.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -1651,7 +1800,7 @@ export function handleTransferCityProvision(heroId, kind, quantity, direction) {
   } else {
     simHost.state._provisionFeedback = {
       ok: false,
-      text: (res && res.error) || 'Could not transfer provisions.'
+      text: (res && (res.reason || res.error)) || 'Could not transfer provisions.'
     };
   }
   simHost.state._dirty = true;
@@ -1674,7 +1823,7 @@ export function handleForgeEquipment(slot) {
   const res = simHost.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Forged ' + res.data.item.name + ' -> delivered to City Vault Storage (open Hero Sheet -> Take -> Equip).' }
-    : { ok: false, text: (res && res.error) || 'Could not forge item.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not forge item.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -1691,7 +1840,7 @@ export function handleTemperEquipment(itemUid, source, heroId) {
   });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Tempered ' + res.data.item.name + ' to +' + res.data.temperRank + ' (' + res.data.statLabel + ' ' + res.data.prevStat + ' → ' + res.data.nextStat + ').' }
-    : { ok: false, text: (res && res.error) || 'Could not temper item.' };
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not temper item.' };
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -1915,14 +2064,25 @@ export function handleDungeonDropItem(itemUid) {
 
 export function handleDungeonSkill() {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  const qSlots = getHeroQuickAccessBar(gameState);
-  const first = qSlots[0] && !qSlots[0].empty ? qSlots[0] : null;
-  if (first) {
-    handleDungeonAbilityClick(first.id);
-    return;
+  handleToggleDungeonSpellbook();
+}
+
+export function handleTriggerPracticeTrialAbility() {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return { ok: false, reason: 'not_in_dungeon' };
+  if (!isPracticeSession(gameState) || !gameState.practiceSession) return { ok: false, reason: 'not_in_practice_hall' };
+  const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
+  if (!trialAbId) {
+    appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
+    syncIntegratedDungeonHud();
+    return { ok: false, reason: 'no_trial_ability' };
   }
-  executeClassSkill(gameState);
-  syncIntegratedDungeonHud();
+  const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
+  if (!rd.ready) {
+    appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
+    syncIntegratedDungeonHud();
+    return { ok: false, reason: rd.reason || 'not_ready' };
+  }
+  return handleDungeonAbilityClick(trialAbId);
 }
 
 export function handleToggleDungeonSpellbook(forceOpen) {
@@ -1943,7 +2103,8 @@ function resolveSpellbookHero() {
 }
 
 function mirrorQuickSlotsToCanonicalHero(hero) {
-  if (!hero || !simHost || !simHost.state || !simHost.state.world || !Array.isArray(simHost.state.world.heroes)) return;
+  if (!hero || isPracticeSession(gameState)) return;
+  if (!simHost || !simHost.state || !simHost.state.world || !Array.isArray(simHost.state.world.heroes)) return;
   const canonical = simHost.state.world.heroes.find(function(h) { return h && h.id === hero.id; });
   if (canonical && canonical !== hero && hero.quickSlots) {
     canonical.quickSlots = JSON.parse(JSON.stringify(hero.quickSlots));
@@ -1970,8 +2131,10 @@ export function handleAssignQuickSlot(contextId, slotIndex, abilityId) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = assignQuickSlot(hero, contextId, slotIndex, abilityId);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -1983,8 +2146,10 @@ export function handleClearQuickSlot(contextId, slotIndex) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = clearQuickSlot(hero, contextId, slotIndex);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -1996,8 +2161,10 @@ export function handleSwapQuickSlots(contextId, idxA, idxB) {
   if (!hero) return { ok: false, reason: 'no_hero' };
   const res = swapQuickSlots(hero, contextId, idxA, idxB);
   if (res.ok) {
-    mirrorQuickSlotsToCanonicalHero(hero);
-    simHost.save();
+    if (!isPracticeSession(gameState)) {
+      mirrorQuickSlotsToCanonicalHero(hero);
+      simHost.save();
+    }
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
     else syncWargameUI(simHost);
   }
@@ -2040,7 +2207,7 @@ export function handleDungeonQuickSlot(slotIndex) {
   const qSlots = getHeroQuickAccessBar(gameState);
   const slot = qSlots[slotIndex];
   if (!slot || slot.empty || !slot.id) {
-    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Spellbook and assign a spell or skill.', 'info');
+    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
     syncIntegratedDungeonHud();
     return { ok: false, reason: 'empty_slot' };
   }
@@ -2137,11 +2304,84 @@ export function handleDungeonRecall() {
 
 export function handleDungeonSurfaceExit() {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
+  if (isPracticeSession(gameState)) {
+    handleExitPracticeHall();
+    return;
+  }
   if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
     extractToGuild('Dungeon Surface Exit', gameState);
     return;
   }
   appContext.exitDungeon(null);
+}
+
+export function handleEnterTrainingPractice(heroId, courseId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'no_world' };
+  const returnFac = simHost.state._trainingSourceFacilityId || simHost.state._openFacilityId || 'guild_hall';
+  handleCloseTrainingHub(simHost);
+  simHost.state._openHeroSheetId = null;
+  const res = appContext.enterPracticeHall({
+    heroId: heroId,
+    courseId: courseId,
+    returnFacilityId: returnFac
+  });
+  if (res && res.ok) {
+    const psInfo = res.practiceSession || res;
+    appendUnifiedDungeonLog('Entered Guild Practice Hall for ' + (psInfo.courseName || courseId) + '. Objective: ' + (psInfo.objectiveLabel || 'Complete trial'), 'gold');
+    syncIntegratedDungeonHud();
+  } else {
+    simHost.state._trainingFeedbackMsg = (res && (res.reason || res.error)) || 'Could not enter Practice Hall.';
+    syncWargameUI(simHost);
+  }
+  return res || { ok: false };
+}
+
+export function handleResetPracticeHall() {
+  const res = appContext.resetPracticeHall();
+  if (res && res.ok) {
+    appendUnifiedDungeonLog('Practice Hall layout, dummies, and HP/MP reset.', 'good');
+    updateFOV();
+    syncIntegratedDungeonHud();
+  }
+  return res || { ok: false };
+}
+
+export function handleExitPracticeHall() {
+  const res = appContext.exitPracticeHall();
+  if (res && res.ok) {
+    if (res.qualified && res.abilityLearned) {
+      enqueueLevelUpNotification({
+        kind: 'ability_learned',
+        title: (res.heroName || 'Hero') + ' learned ' + res.abilityLearned + '!',
+        subtitle: 'Passed Guild Practice Hall qualification for ' + (res.courseName || res.courseId) + '.'
+      });
+    }
+    simHost.save();
+    drainPendingProgressionNotices();
+    syncWargameUI(simHost);
+  }
+  return res || { ok: false };
+}
+
+export function handleOpenDevTrainingTab() {
+  handleCloseDevPortal(simHost);
+  devConsole.setOpen(true);
+  devConsole.setTab('training');
+  renderDevConsoleDrawer();
+  return true;
+}
+
+export function handleDevStepClock(sec) {
+  const res = devConsole.devAdvanceSimClock(sec);
+  drainPendingProgressionNotices();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleDevSetCampaignPhase(phaseId) {
+  const res = handleDevSetCampaignPhaseAction(simHost, phaseId);
+  syncWargameUI(simHost);
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -2500,10 +2740,12 @@ function wargameMainLoop(timestamp) {
 
   if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
     renderDungeonCanvas();
-    autoSaveAccumulatorMs += elapsedRealMs;
-    if (autoSaveAccumulatorMs >= 5000) {
-      autoSaveAccumulatorMs = 0;
-      simHost.save();
+    if (!isPracticeSession(gameState)) {
+      autoSaveAccumulatorMs += elapsedRealMs;
+      if (autoSaveAccumulatorMs >= 5000) {
+        autoSaveAccumulatorMs = 0;
+        simHost.save();
+      }
     }
   } else if (simHost.state.world && simHost.state.campaignPhase !== CAMPAIGN_PHASES.TITLE) {
     appContext.syncFromCampaignPhase();
@@ -2533,7 +2775,7 @@ function wargameMainLoop(timestamp) {
     if (simHost.state._dirty || (timestamp - lastUiSyncRealMs >= 400)) {
       lastUiSyncRealMs = timestamp;
       simHost.state._dirty = false;
-      tickWorldProgression(simHost);
+      drainPendingProgressionNotices();
       syncWargameUI(simHost);
     }
   }
@@ -2665,11 +2907,14 @@ export const WargameApp = {
   handleSelectResearchTree: function(treeId) { handleSelectResearchTree(simHost, treeId); },
   handleBackToResearchOverview: function() { handleBackToResearchOverview(simHost); },
   handleSelectResearchNode: function(itemId) { handleSelectResearchNode(simHost, itemId); },
-  handleOpenTrainingHub: function(treeId) { handleOpenTrainingHub(simHost, treeId); },
+  handleOpenTrainingHub: function(optsOrTreeId) { handleOpenTrainingHub(simHost, optsOrTreeId); },
   handleCloseTrainingHub: function() { handleCloseTrainingHub(simHost); },
   handleSelectTrainingTree: function(treeId) { handleSelectTrainingTree(simHost, treeId); },
   handleBackToTrainingOverview: function() { handleBackToTrainingOverview(simHost); },
   handleSelectTrainingNode: function(tid) { handleSelectTrainingNode(simHost, tid); },
+  handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
+  handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
+  handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
   handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId); },
   handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId); },
   handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId); },
@@ -2677,8 +2922,19 @@ export const WargameApp = {
   handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
   handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid); },
   handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid); },
+  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId); },
+  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx); },
+  handleEnterTrainingPractice: handleEnterTrainingPractice,
+  handleTriggerPracticeTrialAbility: handleTriggerPracticeTrialAbility,
+  handleResetPracticeHall: handleResetPracticeHall,
+  handleExitPracticeHall: handleExitPracticeHall,
+  handleNavigateToPrerequisite: function(kind, id) { return handleNavigateToPrerequisiteAction(simHost, kind, id); },
+  handleReturnFromPrerequisite: function() { return handleReturnFromPrerequisiteAction(simHost); },
   handleOpenDevPortal: function() { handleOpenDevPortal(simHost); },
   handleCloseDevPortal: function() { handleCloseDevPortal(simHost); },
+  handleOpenDevTrainingTab: handleOpenDevTrainingTab,
+  handleDevStepClock: handleDevStepClock,
+  handleDevSetCampaignPhase: handleDevSetCampaignPhase,
   handleToggleDevConsole: handleToggleDevConsole,
   handleSelectDevConsoleTab: handleSelectDevConsoleTab,
   handleRunDevConsoleCommand: handleRunDevConsoleCommand,

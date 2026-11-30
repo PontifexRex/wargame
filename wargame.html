@@ -499,6 +499,7 @@
         <button id="wgBtnDungeonExit" onclick="window.WargameApp.handleDungeonSurfaceExit()" class="px-2.5 py-1 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24]/30 border border-[#fbbf24]/50 text-xs font-mono font-bold text-[#fbbf24] cursor-pointer">🗺 Return to Overworld</button>
       </div>
     </header>
+    <div id="wgPracticeHallBanner" class="hidden border-b border-[#34d399]/50 bg-[#071513] px-3 md:px-5 py-2 shrink-0"></div>
     <div class="flex-1 max-w-[1640px] w-full mx-auto p-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
       <!-- LEFT COLUMN: HERO VITALS, ATTRIBUTES, GEAR & PACK -->
       <aside class="lg:col-span-3 flex flex-col gap-3 order-2 lg:order-1">
@@ -531,7 +532,8 @@
         </div>
         <div class="w-full flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#080b11] border border-[#283347]">
           <div class="flex flex-wrap items-center gap-1.5">
-            <button id="wgBtnDungeonSkill" onclick="window.WargameApp.handleDungeonSkill()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-xs font-mono text-[#60a5fa] cursor-pointer">⚡ Skill [Q]</button>
+            <button id="wgBtnPracticeTrialAbility" type="button" onclick="window.WargameApp.handleTriggerPracticeTrialAbility()" class="hidden px-3 py-1.5 rounded bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] font-bold text-xs font-mono cursor-pointer shadow">⚔️ Use Ability</button>
+            <button id="wgBtnDungeonSkill" onclick="window.WargameApp.handleDungeonSkill()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-xs font-mono text-[#60a5fa] cursor-pointer">📖 [Q] Abilities</button>
             <button id="wgBtnDungeonTonic" onclick="window.WargameApp.handleDungeonTonic()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/40 text-xs font-mono text-[#34d399] cursor-pointer">🧪 Tonic [H]</button>
             <button id="wgBtnDungeonRecall" onclick="window.WargameApp.handleDungeonRecall()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#c084fc]/40 text-xs font-mono text-[#c084fc] cursor-pointer">📜 Recall [R]</button>
             <button id="wgBtnDungeonStairs" onclick="window.WargameApp.handleDungeonUseStairs()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-xs font-mono text-[#38bdf8] cursor-pointer">🪜 Stairs/Portal [E]</button>
@@ -544,6 +546,7 @@
             <button onclick="window.WargameApp.handleDungeonMove(0, 1)" class="w-8 h-8 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] font-bold cursor-pointer" title="Move South [S]">▼</button>
           </div>
         </div>
+        <div id="wgPracticeTrialDetails" class="hidden w-full"></div>
       </section>
 
       <!-- RIGHT COLUMN: MINIMAP, SKILL CARD & CHRONICLE -->
@@ -558,7 +561,7 @@
           </div>
         </div>
         <div class="card-surface p-3 space-y-2">
-          <div class="text-xs font-bold uppercase tracking-wider text-[#60a5fa] border-b border-[#283347] pb-1.5">Active Class Skill</div>
+          <div class="text-xs font-bold uppercase tracking-wider text-[#60a5fa] border-b border-[#283347] pb-1.5">Abilities &amp; Quick Slots</div>
           <div id="wgDungeonSkillCard" class="text-xs font-mono text-[#cbd5e1] space-y-1.5"></div>
         </div>
         <div class="card-surface p-3 space-y-2">

@@ -257,7 +257,7 @@ $bundleCode
   // Trigger real keydown 'q' -> must open Hero Sheet Spellbook without casting any Overworld ability
   window.dispatchEvent({ type: 'keydown', key: 'q', preventDefault: function(){}, target: { tagName: 'BODY', id: '' } });
   var sheetOpenedByQ = Boolean(app.simHost.state._openHeroSheetId);
-  var sheetHtmlRendered = Boolean(document.getElementById('wgSheetStatsGrid').innerHTML.indexOf('Spells, Prayers') !== -1);
+  var sheetHtmlRendered = Boolean(document.getElementById('wgSheetStatsGrid').innerHTML.indexOf('Abilities') !== -1);
   var smokeCdAfterOpen = smokeHero ? JSON.stringify(smokeHero.abilityCooldownUntilSimMs || {}) : '{}';
   // Second 'q' closes Hero Sheet without casting
   window.dispatchEvent({ type: 'keydown', key: 'q', preventDefault: function(){}, target: { tagName: 'BODY', id: '' } });
@@ -300,6 +300,46 @@ $bundleCode
     var reEquippedOnHero = Boolean(smokeHero.equipment.helm && smokeHero.equipment.helm.uid === 'smoke_crown_1' && !smokeHero.bagGear.some(function(g){ return g && g.uid === 'smoke_crown_1'; }));
     if (!dngInvHasCrown || !owSheetHasCrown || !owSheetHasResupply || !reEquippedOnHero || !smokeRemoteRejected || recallsAfterFirst !== 1 || recallsAfterSecond !== 0) {
       throw new Error('Smoke AR-02.1/02.3 UI inventory & consumable round-trip failed (dng=' + dngInvHasCrown + ', ow=' + owSheetHasCrown + ', resup=' + owSheetHasResupply + ', reEq=' + reEquippedOnHero + ', remRej=' + smokeRemoteRejected + ', r1=' + recallsAfterFirst + ', r2=' + recallsAfterSecond + ')');
+    }
+
+    // Exercise TR-02 UI Smoke: Training Hub filters, Character Sheet Lore/Proficiency card, Dev Console Training tab & Practice Hall Banner
+    smokeCity.buildings.fighters_guild = 1;
+    smokeCity.stockpile.gold = 500;
+    smokeUnit.x = smokeCity.x; smokeUnit.y = smokeCity.y; smokeUnit.status = 'idle';
+    app.handleOpenTrainingHub({ domain: 'fighters', sourceFacilityId: 'fighters_guild', heroId: smokeHero.id });
+    var trModalHasQueue = document.getElementById('wgTrainingBody').innerHTML.indexOf('Combined Hero Development Queue') !== -1;
+    var trModalNoDeprecated = document.getElementById('wgTrainingBody').innerHTML.indexOf('train_shield_wall') === -1;
+    app.handleSetTrainingFilter('category', 'lore');
+    var trLoreFilterRendered = document.getElementById('wgTrainingBody').innerHTML.indexOf('Lore') !== -1;
+    app.handleClearTrainingSourceFilter();
+    app.handleCloseTrainingHub();
+
+    app.handleOpenHeroSheet(smokeHero.id);
+    var sheetHasProfLore = document.getElementById('wgSheetStatsGrid').innerHTML.indexOf('Proficiency, Lore') !== -1;
+    app.handleCloseHeroSheet();
+
+    app.handleOpenDevTrainingTab();
+    var devTrTabRendered = document.getElementById('wgDevConsolePanelBody').innerHTML.indexOf('Guild Practice Hall') !== -1;
+    app.handleToggleDevConsole(false);
+
+    // Practice Hall UI banner + TR-02.2 Use [Ability] button placement & detail card smoke
+    app.handleStartHeroTraining(smokeHero.id, 'course_cleave');
+    app.handleDevStepClock(35);
+    app.handleEnterTrainingPractice(smokeHero.id, 'course_cleave');
+    var practiceBannerHtml = document.getElementById('wgPracticeHallBanner').innerHTML;
+    var practiceBannerRendered = practiceBannerHtml.indexOf('GUILD PRACTICE HALL') !== -1 && practiceBannerHtml.indexOf('wgBtnPracticeTrialAbility') === -1;
+    var trialBtnEl = document.getElementById('wgBtnPracticeTrialAbility');
+    var skillBtnEl = document.getElementById('wgBtnDungeonSkill');
+    var trialDetEl = document.getElementById('wgPracticeTrialDetails');
+    var tr022UiOk = Boolean(
+      trialBtnEl && trialBtnEl.textContent.indexOf('Use Cleave') !== -1 &&
+      skillBtnEl && skillBtnEl.textContent.indexOf('[Q] Abilities') !== -1 &&
+      trialDetEl && trialDetEl.innerHTML.indexOf('Cleave') !== -1
+    );
+    app.handleResetPracticeHall();
+    app.handleExitPracticeHall();
+    if (!trModalHasQueue || !trModalNoDeprecated || !trLoreFilterRendered || !sheetHasProfLore || !devTrTabRendered || !practiceBannerRendered || !tr022UiOk) {
+      throw new Error('Smoke TR-02/TR-02.2 Training/Practice UI check failed (q=' + trModalHasQueue + ', noDep=' + trModalNoDeprecated + ', lore=' + trLoreFilterRendered + ', sheet=' + sheetHasProfLore + ', devTr=' + devTrTabRendered + ', prac=' + practiceBannerRendered + ', tr022=' + tr022UiOk + ')');
     }
   }
 

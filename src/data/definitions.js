@@ -130,6 +130,7 @@ registerObjectDefinition({
   objectType: WORLD_OBJECT_TYPES.PICKUP,
   name: 'Item Pickup',
   description: 'An item resting upon the dungeon floor.',
+  stackable: true,
   tags: ['pickup', 'ground_loot'],
   defaultPermeability: {
     movement: true,
@@ -1372,4 +1373,44 @@ registerObjectDefinition({
   isStackable: true,
   maxStackSize: 99,
   carryable: true
+});
+
+registerObjectDefinition({
+  definitionId: 'mech_practice_reset',
+  category: OBJECT_CATEGORIES.WORLD_OBJECT,
+  objectType: WORLD_OBJECT_TYPES.MECHANISM,
+  name: 'Practice Reset Station',
+  description: 'Guild training console that resets practice dummies, traps, doors, cooldowns, HP, and MP.',
+  tags: ['practice', 'mechanism', 'reset_station'],
+  stackable: false,
+  carryable: false,
+  defaultState: {
+    mechanical: 'closed',
+    security: 'unlocked',
+    discovery: 'revealed',
+    structural: 'intact',
+    power: 'powered'
+  },
+  defaultPermeability: {
+    movement: false,
+    lineOfSight: true,
+    light: true,
+    sound: true,
+    projectiles: true,
+    magic: true
+  },
+  defaultComponents: {
+    interactable: {
+      prompt: 'Reset Practice Hall',
+      actions: {
+        activate: {
+          id: 'activate',
+          name: 'Reset Practice Hall',
+          requirements: null,
+          costs: null,
+          effects: []
+        }
+      }
+    }
+  }
 });

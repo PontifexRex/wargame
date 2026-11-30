@@ -602,7 +602,9 @@ export function renderCodexTab() {
   setTxt('uiCodexGemsUnearthed', codex.totalGemsUnearthed || 0);
   setTxt('uiCodexExtractions', codex.totalExtractions || 0);
 
-  const allMonsters = Object.values(MONSTER_ARCHETYPES).concat(Object.values(BOSS_ARCHETYPES));
+  const allMonsters = Object.values(MONSTER_ARCHETYPES)
+    .filter(m => !m.isPracticeTarget)
+    .concat(Object.values(BOSS_ARCHETYPES).map(b => Object.assign({ isBoss: true }, b)));
   let masteredCount = 0;
 
   for (let i = 0; i < allMonsters.length; i++) {
@@ -653,7 +655,7 @@ export function renderCodexTab() {
           <div class="bg-[#111722] p-2.5 rounded border border-[#fbbf24]/40 flex items-center justify-between">
             <div>
               <div class="text-xs font-bold" style="color:${rar.color}">★ ${r.name}</div>
-              <div class="text-[10px] text-[#8b949e] uppercase">${r.slot} • Fl ${r.floorDepth || 1}</div>
+              <div class="text-[10px] text-[#8b949e] uppercase">${r.slot} • Fl ${r.floorDepth || r.floor || 1}</div>
             </div>
             <span class="text-[10px] font-mono-num text-[#fbbf24] px-1.5 py-0.5 rounded bg-[#080b11]">Relic</span>
           </div>

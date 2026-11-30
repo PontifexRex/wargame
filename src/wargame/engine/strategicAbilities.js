@@ -7,9 +7,11 @@ import {
   normalizeActorAbilityState,
   getGrantedAbilityIds,
   hasAbilityAccess,
+  grantAbilityAccess,
   getStrategicAbilityCooldownRemainingMs,
   setStrategicAbilityCooldownMs
 } from '../../core/abilityEngine.js';
+import { STREAM_TOPICS } from '../constants.js';
 import {
   OW_TERRAIN_PLAINS,
   OW_TERRAIN_FOREST,
@@ -18,7 +20,10 @@ import {
 } from '../data/terrain.js';
 import { revealOverworldVision } from './pathfinding.js';
 import { checkAndDiscoverDungeonsInVision } from './queues.js';
-import { getPrimaryCity, getSelectedOverworldUnit } from './state.js';
+import { getPrimaryCity, getSelectedOverworldUnit, refreshHeroDerivedStats } from './state.js';
+import { FIELD_ACTIVITY_TYPES, processHeroFieldActivity } from '../../progression/fieldExperienceService.js';
+import { getHeroCampaignPhase } from '../../progression/heroDevelopment.js';
+import { getAllTrainingDefinitions } from '../../progression/researchCatalog.js';
 
 const FORAGEABLE_TERRAINS = [
   OW_TERRAIN_FERTILE_VALE,
@@ -32,6 +37,63 @@ const CAMOUFLAGE_TERRAINS = [
   OW_TERRAIN_HILLS,
   OW_TERRAIN_FERTILE_VALE
 ];
+
+function _saRecordStrategicOutcome(simHost, state, hero, def, eventPayload, fieldSpec) {
+  const nowMs = (state.world && state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
+  if (simHost && simHost.eventStream) {
+    simHost.eventStream.publish(STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED, Object.assign({
+      heroId: hero.id,
+      heroName: hero.name,
+      abilityId: def.id,
+      abilityName: def.name
+    }, eventPayload || {}), nowMs);
+  }
+  if (fieldSpec && hero) {
+    const phase = getHeroCampaignPhase(state.world);
+    const fRes = processHeroFieldActivity(hero, Object.assign({
+      simNowMs: nowMs,
+      requiresDifficulty: false,
+      targetDifficulty: Math.max(1, hero.level || 1)
+    }, fieldSpec), {
+      campaignPhase: phase,
+      autoCompleteQualification: true
+    });
+    if (fRes && fRes.ok) {
+      if (Array.isArray(fRes.qualificationUpdates)) {
+        const allCourses = getAllTrainingDefinitions();
+        for (let qi = 0; qi < fRes.qualificationUpdates.length; qi++) {
+          const qu = fRes.qualificationUpdates[qi];
+          if (qu && (qu.qualified || qu.completed) && qu.courseId) {
+            const cDef = allCourses[qu.courseId];
+            if (cDef && (cDef.abilityGrant || cDef.abilityId)) {
+              const abId = cDef.abilityGrant || cDef.abilityId;
+              grantAbilityAccess(hero, abId, 'learned');
+              if (simHost && simHost.eventStream) {
+                simHost.eventStream.publish(STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED, {
+                  heroId: hero.id,
+                  heroName: hero.name,
+                  courseId: qu.courseId,
+                  courseName: cDef.name || qu.courseId,
+                  abilityId: abId
+                }, nowMs);
+                simHost.eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+                  heroId: hero.id,
+                  heroName: hero.name,
+                  courseId: qu.courseId,
+                  courseName: cDef.name || qu.courseId,
+                  abilityId: abId
+                }, nowMs);
+              }
+            }
+          }
+        }
+      }
+      if (fRes.grants && fRes.grants.length > 0) {
+        refreshHeroDerivedStats(hero, state.world ? state.world.progression : null);
+      }
+    }
+  }
+}
 
 export function resolveHeroForOverworldUnit(state, unit) {
   if (!state || !state.world || !unit || !Array.isArray(state.world.heroes)) return null;
@@ -114,6 +176,15 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
     state._lastStrategicFeedback = 'Reconnaissance surveyed ' + surveyRadius + ' hexes: ' +
       newlyDiscovered.length + ' new POI(s), ' + hostilesNear.length + ' hostile(s), ' + targetsNear.length + ' camp(s).';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      surveyRadius: surveyRadius,
+      discoveredPois: newlyDiscovered.length
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_RECON,
+      activityKey: 'overworld_recon',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -135,6 +206,14 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Forced Pace active for ' + unit.shortName + ' (+25% individual march speed for 30s).';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      speedBonusRatio: 0.25
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE,
+      activityKey: 'overworld_forced_pace',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -164,6 +243,15 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Foraged +' + foodGain + ' Food' + (woodGain > 0 ? (' and +' + woodGain + ' Wood') : '') + ' from local wilderness.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      foodGained: foodGain,
+      woodGained: woodGain
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.FORAGE,
+      activityKey: 'forage',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -191,6 +279,14 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
       ? ('Tracking clues: ' + clues.length + ' trail(s) detected (' + clues.slice(0, 3).map(function(c) { return c.bearing + ' ' + c.distBand; }).join(', ') + ').')
       : 'Tracking found no fresh hostile trails within 8 hexes.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      clueCount: clues.length
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.TRACK,
+      activityKey: 'tracking',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -206,6 +302,14 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = unit.shortName + ' is Camouflaged in natural cover for 25s.';
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      expiresAtSimTimeMs: unit.camouflagedUntilSimTimeMs
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.ABILITY_CAST,
+      activityKey: 'camouflage',
+      abilityId: def.id
+    });
     return {
       ok: true,
       abilityId: def.id,
@@ -231,13 +335,30 @@ export function executeStrategicAbility(simHost, abilityId, opts) {
       return { ok: false, reason: 'nothing_to_appraise' };
     }
     targetItem.appraised = true;
-    targetItem.appraisalNotes = (targetItem.rarity ? String(targetItem.rarity).toUpperCase() : 'COMMON') +
-      ' • Est. ' + (targetItem.value || 15) + 'g' +
-      (targetItem.magicPower ? (' • Magic +' + targetItem.magicPower) : '') +
-      (targetItem.isRanged ? ' • Ranged' : '');
+    const affList = Array.isArray(targetItem.affixes) ? targetItem.affixes.map(function(a) { return a.label || a.stat; }).join(', ') : '';
+    const props = [];
+    if (targetItem.rarity) props.push(String(targetItem.rarity).toUpperCase());
+    props.push('Est. ' + (targetItem.value || 15) + 'g');
+    if (targetItem.weaponFamily) props.push('Family: ' + targetItem.weaponFamily);
+    if (targetItem.armorClass) props.push('Armor: ' + targetItem.armorClass);
+    if (targetItem.magicPower) props.push('Arcane/Divine +' + targetItem.magicPower);
+    if (targetItem.isRanged || targetItem.weaponClass === 'ranged') props.push('Ranged');
+    if ((targetItem.maxSockets || 0) > 0) props.push(targetItem.maxSockets + ' Socket(s)');
+    if (affList) props.push('Affixes: ' + affList);
+    targetItem.appraisalNotes = props.join(' • ');
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
     state._lastStrategicFeedback = 'Appraised ' + targetItem.name + ': ' + targetItem.appraisalNotes;
     state._dirty = true;
+    _saRecordStrategicOutcome(simHost, state, hero, def, {
+      unitId: unit.id,
+      itemUid: targetItem.uid,
+      itemName: targetItem.name
+    }, {
+      actionType: FIELD_ACTIVITY_TYPES.APPRAISE,
+      abilityId: def.id,
+      itemSlot: targetItem.slot,
+      itemKey: targetItem.uid || targetItem.archetypeId || targetItem.name
+    });
     return {
       ok: true,
       abilityId: def.id,

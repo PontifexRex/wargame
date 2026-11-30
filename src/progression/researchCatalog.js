@@ -6,6 +6,7 @@
 // =============================================================================
 
 import { OWNER_TYPES, DEFAULT_CURRENCY_DEFINITIONS } from './currencyService.js';
+import { HERO_TRAINING_TREES, HERO_TRAINING_COURSES } from './heroDevelopment.js';
 
 export const RESEARCH_DOMAINS = {
   adventuring:       { domainId: 'adventuring',       name: 'Adventuring',       icon: '🧭', sortOrder: 1,  enabled: true, version: '1.0.0' },
@@ -307,12 +308,14 @@ export const PROTOTYPE_RESEARCH_ITEMS = {
     nodePos: { col: 0, row: 1 },
     parentIds: [],
     name: 'Tower Shield Foundations',
-    description: 'Unlocks Shield Wall Conditioning for individual heroes (+3 DEF per training rank).',
+    description: 'Legacy display-only prototype node (retired from active UI until off-hand shield equipment is implemented).',
     icon: '🛡️',
     itemType: 'capability_unlock',
     ownershipType: OWNER_TYPES.PLAYER,
     subjectType: 'player',
     prerequisites: null,
+    deprecated: true,
+    hiddenInUi: true,
     levelLimit: 3,
     levelDefinitions: [
       { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 4 },  { kind: 'currency', currencyId: 'gold', amount: 45 }],  benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 1 }] },
@@ -331,12 +334,14 @@ export const PROTOTYPE_RESEARCH_ITEMS = {
     nodePos: { col: 1, row: 1 },
     parentIds: ['WAR_SHIELD_WALL_001'],
     name: 'Phalanx Polearm Reach',
-    description: 'Extends melee formation discipline, granting +6% defense in dungeon corridors.',
+    description: 'Legacy display-only prototype node (retired from active UI until polearm weapon reach is implemented).',
     icon: '🔱',
     itemType: 'modifier',
     ownershipType: OWNER_TYPES.PLAYER,
     subjectType: 'player',
     prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
+    deprecated: true,
+    hiddenInUi: true,
     levelLimit: 2,
     levelDefinitions: [
       { level: 1, durationSec: 150, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 7 },  { kind: 'currency', currencyId: 'gold', amount: 110 }, { kind: 'stockpile', resourceId: 'wood', amount: 20 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] },
@@ -571,13 +576,17 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
   train_heavy_weapons: {
     trainingDefinitionId: 'train_heavy_weapons',
     treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
     nodePos: { col: 0, row: 0 },
     parentIds: [],
     icon: '⚔️',
     name: 'Heavy Weapon Proficiency',
-    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level.',
+    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level and Heavy Blades mastery credit.',
     subjectType: 'hero',
     skillRef: 'heavy_weapon_proficiency',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 10 },
     prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
     queueType: 'hero_training',
     levels: [
@@ -590,13 +599,17 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
   train_crushing_blows: {
     trainingDefinitionId: 'train_crushing_blows',
     treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
     nodePos: { col: 1, row: 0 },
     parentIds: ['train_heavy_weapons'],
     icon: '🔨',
     name: 'Crushing Blow Drills',
-    description: 'Armor-breaking heavy strike drills granting +6 ATK per level to this Hero.',
+    description: 'Armor-breaking heavy strike drills granting +6 ATK per level and Heavy Blades mastery credit.',
     subjectType: 'hero',
     skillRef: 'crushing_blows',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 15 },
     prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
     queueType: 'hero_training',
     levels: [
@@ -608,13 +621,18 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
   train_shield_wall: {
     trainingDefinitionId: 'train_shield_wall',
     treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
     nodePos: { col: 0, row: 1 },
     parentIds: [],
     icon: '🛡️',
     name: 'Shield Wall Conditioning',
-    description: 'Defensive stance training granting +3 DEF per level to this Hero.',
+    description: 'Legacy display-only prototype training node (retired from active UI until off-hand shield equipment is implemented).',
     subjectType: 'hero',
     skillRef: 'shield_wall',
+    deprecated: true,
+    hiddenInUi: true,
     prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
     queueType: 'hero_training',
     levels: [
@@ -627,13 +645,17 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
   train_armor_conditioning: {
     trainingDefinitionId: 'train_armor_conditioning',
     treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
     nodePos: { col: 1, row: 1 },
-    parentIds: ['train_shield_wall'],
+    parentIds: [],
     icon: '🥋',
     name: 'Heavy Plate Conditioning',
-    description: 'Endurance drills in full plate granting +20 Max HP and +2 DEF per level.',
+    description: 'Endurance drills in full plate granting +20 Max HP, +2 DEF per level, and Armor Conditioning mastery credit.',
     subjectType: 'hero',
     skillRef: 'armor_conditioning',
+    subjectGrant: { subjectId: 'disc_armor_conditioning', credit: 10 },
     prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
     queueType: 'hero_training',
     levels: [
@@ -645,13 +667,17 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
   train_dungeon_survival: {
     trainingDefinitionId: 'train_dungeon_survival',
     treeId: 'tr_tree_delving',
+    guildId: 'guild_adventurers',
+    domain: 'adventuring',
+    category: 'discipline',
     nodePos: { col: 0, row: 0 },
     parentIds: [],
     icon: '🔥',
     name: 'Dungeon Survival Drills',
-    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level.',
+    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level and Fieldcraft mastery credit.',
     subjectType: 'hero',
     skillRef: 'dungeon_survival',
+    subjectGrant: { subjectId: 'disc_fieldcraft', credit: 10 },
     prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
     queueType: 'hero_training',
     levels: [
@@ -661,6 +687,14 @@ export const PROTOTYPE_TRAINING_DEFINITIONS = {
     version: '1.0.0'
   }
 };
+
+export function getAllTrainingTrees() {
+  return Object.assign({}, HERO_TRAINING_TREES, PROTOTYPE_TRAINING_TREES);
+}
+
+export function getAllTrainingDefinitions() {
+  return Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, HERO_TRAINING_COURSES);
+}
 
 export function validateResearchCatalog(trees, items, currencies) {
   const errors = [];

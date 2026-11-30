@@ -22,6 +22,8 @@ import { CLEANSEABLE_STATUS_IDS, getAbilityDefinition } from '../data/abilities.
 import {
   normalizeActorAbilityState,
   getGrantedAbilityIds,
+  grantAbilityAccess,
+  revokeAbilityAccess,
   getHeroQuickSlots,
   getAbilityCooldownRemaining,
   setAbilityCooldown,
@@ -36,7 +38,9 @@ import {
 } from '../core/abilityEngine.js';
 import { grantHeroKnowledge } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { addHeroConsumable } from '../data/items.js';
+import { addHeroConsumable, isRangedWeaponItem } from '../data/items.js';
+import { isPracticeSession, resetPracticeHallFloor, evaluatePracticeActionProgress } from './practiceHall.js';
+import { FIELD_ACTIVITY_TYPES, processHeroFieldActivity } from '../progression/fieldExperienceService.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
 import {
   gameState,
@@ -479,6 +483,16 @@ export function killMonster(monster, state = gameState) {
   const ui = getActionCallbacks();
   const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
   if (!floor) return;
+  // Practice Hall hard isolation: immortal practice targets reset cleanly with ZERO XP, loot, codex, or bounty awards
+  if (isPracticeSession(state) || monster.isPracticeTarget || monster.immortal) {
+    monster.hp = monster.maxHp || 200;
+    monster.statuses = [];
+    monster._dead = false;
+    if (state === gameState) {
+      ui.floatingText(monster.x, monster.y, 'DUMMY RESET', '#34d399');
+    }
+    return;
+  }
   const wasOnFloor = Array.isArray(floor.monsters) && floor.monsters.indexOf(monster) !== -1;
   if (monster._dead && (wasOnFloor || monster.uid)) return;
   monster._dead = true;
@@ -607,6 +621,14 @@ export function killMonster(monster, state = gameState) {
     }
   }
 
+  if (h && !isPracticeSession(state)) {
+    const killDiff = Math.max(1, (floor.depth || 1) + (monster.isBoss ? 3 : (monster.isElite ? 1 : 0)));
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MONSTER_KILL,
+      monsterId: monster.id,
+      targetDifficulty: killDiff
+    });
+  }
   if (state === gameState) {
     gainExperience(monster.xp, state);
   }
@@ -708,12 +730,98 @@ export function attackMonster(monster, state = gameState) {
 
   if (monster.hp <= 0) {
     killMonster(monster, state);
+  } else if (h && !isPracticeSession(state) && !monster.isPracticeTarget) {
+    const flNow = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      outcome: 'hit',
+      targetDifficulty: Math.max(1, (flNow && flNow.depth) || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
   }
+}
+
+// Approved Basic Ranged Bow Attack (TR-02 §3: range + LoS, 0 MP, 0 CD, no ammo, consumes turn)
+export function rangedBasicAttack(targetMonster, state = gameState) {
+  const ui = getActionCallbacks();
+  const h = state && state.hero ? state.hero : null;
+  if (!h || !targetMonster || targetMonster._dead || targetMonster.hp <= 0) {
+    return { ok: false, reason: 'invalid_target' };
+  }
+  const wep = h.equipment ? h.equipment.weapon : null;
+  if (!isRangedWeaponItem(wep)) {
+    return { ok: false, reason: 'requires_ranged_weapon' };
+  }
+  const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+  if (!floor) return { ok: false, reason: 'no_floor' };
+  const range = (typeof wep.range === 'number' && wep.range > 0) ? wep.range : 5;
+  const dist = Math.hypot(targetMonster.x - h.x, targetMonster.y - h.y);
+  if (dist > range + 0.35) {
+    return { ok: false, reason: 'out_of_range', range: range };
+  }
+  if (!hasLineOfSight(floor, h.x, h.y, targetMonster.x, targetMonster.y)) {
+    return { ok: false, reason: 'no_line_of_sight' };
+  }
+
+  // Break Camouflage on ranged attack
+  if (Array.isArray(h.statuses)) {
+    const camIdx = h.statuses.findIndex(function(s) { return s && s.id === 'camouflaged'; });
+    if (camIdx !== -1) h.statuses.splice(camIdx, 1);
+  }
+
+  const isCrit = Math.random() * 100 < (h.crit || 5);
+  const critMult = isCrit ? 1.65 : 1.0;
+  const weakMult = (h.statuses || []).some(function(s) { return s && s.id === 'weakened'; }) ? 0.80 : 1.0;
+  const isGuarding = (targetMonster.statuses || []).some(function(s) { return s && s.id === 'guarding'; });
+  const effDef = isGuarding ? Math.round((targetMonster.def || 0) * 1.60) : (targetMonster.def || 0);
+  const masteryMult = getCodexMasteryMultiplier(targetMonster.id, state);
+  const dmg = Math.max(2, Math.round((h.atk || 8) * weakMult * critMult * masteryMult) - effDef);
+  targetMonster.hp -= dmg;
+
+  if (state === gameState) {
+    playSound('hit');
+    ui.floatingText(targetMonster.x, targetMonster.y, `${isCrit ? 'CRIT! ' : ''}-${dmg} 🏹`, isCrit ? '#fbbf24' : '#34d399');
+    ui.log(`You loose an arrow at ${targetMonster.name} for ${dmg} damage${isCrit ? ' (CRITICAL!)' : ''}.`, isCrit ? 'gold' : 'info');
+    if (typeof ui.combatAnim === 'function') {
+      ui.combatAnim(targetMonster.x, targetMonster.y, 'projectile', isCrit ? '#fbbf24' : '#34d399');
+    }
+  }
+
+  if (!isPracticeSession(state) && !targetMonster.isPracticeTarget) {
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.RANGED_ATTACK,
+      outcome: 'hit',
+      weaponFamily: 'bow',
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
+  }
+
+  let killed = false;
+  if (targetMonster.hp <= 0) {
+    killed = !targetMonster.immortal && !isPracticeSession(state);
+    killMonster(targetMonster, state);
+  }
+  processTurn(state);
+  return { ok: true, dmg: dmg, isCrit: isCrit, killed: killed, range: range };
 }
 
 export function checkHeroFatalDamage(killerName, state = gameState) {
   const ui = getActionCallbacks();
   const h = state.hero;
+  if (isPracticeSession(state)) {
+    h.hp = h.maxHp;
+    h.mp = h.maxMp;
+    h.statuses = [];
+    if (state === gameState) {
+      ui.floatingText(h.x, h.y, 'PRACTICE RESET', '#34d399');
+    }
+    return;
+  }
   if (h.godMode) {
     h.hp = h.maxHp;
     return;
@@ -744,6 +852,15 @@ export function monsterAttackHero(m, isRanged, state = gameState) {
     return;
   }
   if (Math.random() * 100 < h.dodge) {
+    if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+      const flD = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+      processHeroFieldActivity(h, {
+        actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+        outcome: 'miss',
+        dodged: true,
+        targetDifficulty: Math.max(1, (flD && flD.depth) || 1)
+      });
+    }
     if (state === gameState) {
       ui.floatingText(h.x, h.y, 'DODGE!', '#34d399');
       ui.log(`You dodged ${m.name}'s attack!`, 'good');
@@ -768,6 +885,15 @@ export function monsterAttackHero(m, isRanged, state = gameState) {
 
   const dmg = Math.max(1, raw - Math.floor(h.def * 0.6));
   const shieldRes = applyDamageWithShield(h, dmg);
+  if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+    const flH = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+      outcome: 'hit',
+      dodged: false,
+      targetDifficulty: Math.max(1, (flH && flH.depth) || 1)
+    });
+  }
 
   if (state === gameState) {
     playSound('hit');
@@ -934,7 +1060,7 @@ function resolveTelegraphedAbility(m, floor, state) {
   if (h.classId === 'bruiser') raw = Math.round(raw * 0.85);
   if ((h.ward || 0) > 0) raw = Math.max(1, raw - h.ward);
   const dmg = Math.max(2, raw - Math.floor((h.def || 0) * 0.6));
-  h.hp -= dmg;
+  const teleShieldRes = applyDamageWithShield(h, dmg);
 
   if (ability && ability.statusId) {
     applyStatusEffect(h, ability.statusId, ability.statusDuration || 2);
@@ -948,8 +1074,16 @@ function resolveTelegraphedAbility(m, floor, state) {
 
   if (state === gameState) {
     playSound('hit');
-    ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
-    ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    if (teleShieldRes.absorbed > 0 && teleShieldRes.hpLoss === 0) {
+      ui.floatingText(h.x, h.y, `ABSORBED (${teleShieldRes.absorbed})`, '#818cf8');
+      ui.log(`🛡️ Your barrier absorbed ${m.name}'s ${tg.name || 'ability'} (${teleShieldRes.absorbed} dmg)!`, 'good');
+    } else if (teleShieldRes.absorbed > 0) {
+      ui.floatingText(h.x, h.y, `-${teleShieldRes.hpLoss} (${teleShieldRes.absorbed} blk)`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits for ${dmg} (${teleShieldRes.absorbed} absorbed, -${teleShieldRes.hpLoss} HP)!`, 'bad');
+    } else {
+      ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    }
     if (typeof ui.combatAnim === 'function') {
       ui.combatAnim(h.x, h.y, 'spell', (ability && ability.color) || '#ef4444');
     }
@@ -1181,7 +1315,8 @@ export function processTurn(state = gameState) {
       if (h.pendingCast.turnsLeft <= 0) {
         const committed = h.pendingCast;
         h.pendingCast = null;
-        resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        const delayedSummary = resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        _cbtRecordAbilityOutcome(pDef, delayedSummary, floor, state);
       }
     }
   }
@@ -1245,6 +1380,11 @@ export function processTurn(state = gameState) {
         }
         continue;
       }
+    }
+
+    // Inert Practice Hall targets never pursue, attack, or telegraph
+    if (m.isInert || m.isPracticeTarget) {
+      continue;
     }
 
     // Active Telegraph Resolution runs before distance culling so stale telegraphs never persist
@@ -1341,7 +1481,9 @@ export function processTurn(state = gameState) {
   }
 
   if (state === gameState) {
-    saveGame();
+    if (!isPracticeSession(state)) {
+      saveGame();
+    }
     ui.updateUI();
   }
 }
@@ -2273,12 +2415,20 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (!floor.foragedCoords || typeof floor.foragedCoords !== 'object') floor.foragedCoords = {};
       const fKey = `${Math.floor(h.x / 4)},${Math.floor(h.y / 4)}`;
       floor.foragedCoords[fKey] = true;
-      addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
-      addHeroConsumable(h, 'potions', 1, { isSecured: false });
-      summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
-      if (state === gameState) {
-        ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
-        ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+      if (isPracticeSession(state)) {
+        summary.foraged = { item: 'Practice Drill (No Loot)', potionsGained: 0 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, 'PRACTICE FORAGE', '#4ade80');
+          ui.log('Practice Forage drill completed (zero items/tonics granted in Practice Hall).', 'info');
+        }
+      } else {
+        addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
+        addHeroConsumable(h, 'potions', 1, { isSecured: false });
+        summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
+          ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+        }
       }
     } else if (eff.type === 'appraise_item') {
       const targetItem = commitCtx.appraiseTarget || null;
@@ -2318,10 +2468,22 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       }
       if (disarmed) {
         summary.disarmedTrap = { x: tx, y: ty };
-        gainExperience(12, state);
+        const inPracDisarm = isPracticeSession(state);
+        if (!inPracDisarm) {
+          gainExperience(12, state);
+          emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, {
+            disarmed: true,
+            triggered: false,
+            trapType: (floor.traps && floor.traps[`${tx},${ty}`] && floor.traps[`${tx},${ty}`].type) || 'spike',
+            x: tx,
+            y: ty,
+            floorDepth: floor.depth,
+            dungeonId: state.activeDungeonId
+          }, state);
+        }
         if (state === gameState) {
-          ui.floatingText(tx, ty, 'DISARMED (+12 XP)', '#34d399');
-          ui.log(`Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
+          ui.floatingText(tx, ty, inPracDisarm ? 'PRACTICE DISARMED' : 'DISARMED (+12 XP)', '#34d399');
+          ui.log(inPracDisarm ? `Disarmed practice trap at (${tx}, ${ty}).` : `Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
         }
       }
     } else if (eff.type === 'lockpick') {
@@ -2329,10 +2491,13 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (obj && obj.runtimeState) {
         obj.runtimeState.security = 'unlocked';
         summary.unlockedObject = obj;
-        gainExperience(10, state);
+        const inPracLock = isPracticeSession(state) || Boolean(obj.isPractice);
+        if (!inPracLock) {
+          gainExperience(10, state);
+        }
         if (state === gameState) {
-          ui.floatingText(obj.x, obj.y, 'UNLOCKED (+10 XP)', '#fbbf24');
-          ui.log(`Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
+          ui.floatingText(obj.x, obj.y, inPracLock ? 'PRACTICE UNLOCKED' : 'UNLOCKED (+10 XP)', '#fbbf24');
+          ui.log(inPracLock ? `Picked practice lock on ${obj.name}.` : `Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
         }
       }
     } else if (eff.type === 'persistent_area') {
@@ -2427,6 +2592,90 @@ export function triggerReactiveAbilities(actor, eventName, state = gameState) {
   return triggered;
 }
 
+function _cbtRecordAbilityOutcome(def, summary, floor, state) {
+  if (!def || !state || !state.hero) return null;
+  const ui = getActionCallbacks();
+  const h = state.hero;
+
+  if (isPracticeSession(state)) {
+    const pRes = evaluatePracticeActionProgress(state.practiceSession, {
+      abilityId: def.id,
+      ok: true,
+      hits: (summary && summary.hits) || 0,
+      detectedCount: ((summary && summary.revealedCount) || 0) + ((summary && summary.detectedItems) ? summary.detectedItems.length : 0),
+      disarmed: Boolean(summary && summary.disarmedTrap),
+      unlocked: Boolean(summary && summary.unlockedObject),
+      appraised: Boolean(summary && summary.appraisedItem),
+      moved: Boolean(summary && summary.movedTo),
+      healed: Boolean(summary && summary.healAmt > 0),
+      shielded: Boolean(summary && summary.shieldAmt > 0),
+      cleansed: Boolean(summary && summary.cleansedCount > 0),
+      snared: Boolean(summary && summary.placedSnare)
+    });
+    if (pRes && pRes.matched && h.development && h.development.qualifications && state.practiceSession && state.practiceSession.courseId) {
+      const qRec = h.development.qualifications[state.practiceSession.courseId];
+      if (qRec) {
+        qRec.progress = Math.max(qRec.progress || 0, pRes.progress || 0);
+        if (pRes.justCompleted) {
+          qRec.qualified = true;
+          const learnedAbId = state.practiceSession.abilityId || state.practiceSession.trialAbilityId || def.id;
+          if (learnedAbId) {
+            grantAbilityAccess(h, learnedAbId, 'learned');
+            revokeAbilityAccess(h, learnedAbId, 'practice_trial');
+          }
+        }
+      }
+    }
+    if (pRes && pRes.matched && state === gameState) {
+      if (pRes.justCompleted) {
+        playSound('lvl');
+        ui.floatingText(h.x, h.y, 'QUALIFIED!', '#34d399');
+        ui.log(`✅ Qualification complete (${pRes.progress}/${pRes.target})! Permanently learned ${def.name} — now available in Abilities & Quick Slots.`, 'gold');
+      } else {
+        ui.log(`Practice progress: ${pRes.progress}/${pRes.target} (${state.practiceSession.objectiveLabel || def.name}).`, 'info');
+      }
+    }
+    return pRes;
+  }
+
+  // Real dungeon: record deterministic Field Experience & Lore credit
+  const depth = Math.max(1, (floor && floor.depth) || 1);
+  let fieldType = FIELD_ACTIVITY_TYPES.ABILITY_CAST;
+  const fieldEv = {
+    actionType: fieldType,
+    abilityId: def.id,
+    targetDifficulty: depth,
+    outcome: 'hit'
+  };
+  if (def.id === 'appraise' && summary && summary.appraisedItem) {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.APPRAISE;
+    fieldEv.itemSlot = summary.appraisedItem.slot;
+    fieldEv.itemKey = summary.appraisedItem.uid || summary.appraisedItem.archetypeId || summary.appraisedItem.name;
+  } else if (def.id === 'disarm_trap') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRAP_DISARM;
+  } else if (def.id === 'lockpicking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.LOCKPICK;
+  } else if (def.id === 'forage') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.FORAGE;
+  } else if (def.id === 'tracking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRACK;
+  } else if (def.id === 'detect_magic') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'magical';
+  } else if (def.id === 'divine_sight') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'spiritual';
+  } else if (def.id === 'careful_search') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'physical';
+  }
+  const fRes = processHeroFieldActivity(h, fieldEv);
+  if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+    recomputeHeroDerivedStats(false, state);
+  }
+  return fRes;
+}
+
 export function executeAbility(abilityId, targetOpts = null, state = gameState) {
   const ui = getActionCallbacks();
   cancelAutoWalk();
@@ -2508,6 +2757,9 @@ export function executeAbility(abilityId, targetOpts = null, state = gameState) 
   } else if (def.id === 'appraise') {
     const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
     const candidates = [];
+    if (isPracticeSession(state) && floor.practiceAppraiseItem && !floor.practiceAppraiseItem.appraised) {
+      candidates.push(floor.practiceAppraiseItem);
+    }
     if (Array.isArray(h.expeditionGear)) {
       for (let i = 0; i < h.expeditionGear.length; i++) candidates.push(h.expeditionGear[i]);
     }
@@ -2601,6 +2853,8 @@ export function executeAbility(abilityId, targetOpts = null, state = gameState) 
     lockpickTarget: lockpickTarget
   }, floor, state);
 
+  const practiceOrFieldRes = _cbtRecordAbilityOutcome(def, summary, floor, state);
+
   if (state === gameState) {
     processTurn(state);
   }
@@ -2625,7 +2879,8 @@ export function executeAbility(abilityId, targetOpts = null, state = gameState) 
     unlockedObject: summary.unlockedObject || null,
     destTile: info.destTile,
     movedTo: summary.movedTo,
-    knockbackCollided: summary.knockbackCollided
+    knockbackCollided: summary.knockbackCollided,
+    practiceProgress: isPracticeSession(state) ? practiceOrFieldRes : null
   };
 }
 
@@ -2806,6 +3061,23 @@ export function handlePlayerAction(dx, dy, state = gameState) {
     ? floor.objects.find(function(o) { return o.x === nx && o.y === ny && isClosedContainer(o); })
     : null;
   if (containerAtTarget) {
+    if (isPracticeSession(state) || containerAtTarget.isPractice) {
+      if (containerAtTarget.runtimeState && containerAtTarget.runtimeState.security === 'locked') {
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'LOCKED PRACTICE BOX', '#94a3b8');
+          ui.log('Practice Lockbox is locked — use Lockpicking to practice opening it.', 'info');
+        }
+      } else {
+        if (!containerAtTarget.runtimeState) containerAtTarget.runtimeState = {};
+        containerAtTarget.runtimeState.mechanical = 'open';
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'EMPTY PRACTICE BOX', '#34d399');
+          ui.log('Opened Practice Lockbox (zero loot granted in Practice Hall).', 'info');
+        }
+      }
+      processTurn(state);
+      return;
+    }
     const cRes = openContainerObject(containerAtTarget, floor, state);
     if (cRes.opened && state === gameState) {
       playSound('chest');
@@ -2846,6 +3118,17 @@ export function handlePlayerAction(dx, dy, state = gameState) {
     if (floor.objects && floor.objects.length > 0) {
       const mechAtTile = floor.objects.find(function(o) { return o.x === nx && o.y === ny && isMechanism(o); });
       if (mechAtTile) {
+        if (mechAtTile.definitionId === 'mech_practice_reset' && isPracticeSession(state)) {
+          resetPracticeHallFloor(floor, state.hero);
+          state.practiceSession.resetCount = (state.practiceSession.resetCount || 0) + 1;
+          if (state === gameState) {
+            playSound('lvl');
+            ui.floatingText(state.hero.x, state.hero.y, 'PRACTICE RESET!', '#34d399');
+            ui.log('Practice Reset Station restored dummies, traps, doors, cooldowns, HP, and MP.', 'good');
+            ui.updateUI();
+          }
+          return true;
+        }
         const mRes = toggleLinkedMechanisms(mechAtTile, floor);
         if (state === gameState && mRes.toggled > 0) {
           playSound('chest');
@@ -2913,6 +3196,12 @@ export function useStairsAtPlayer(state = gameState) {
 
   // 2. Stairs Traversal
   if (tile === TILE_STAIRS_UP) {
+    if (isPracticeSession(state)) {
+      if (typeof ui.onExitPracticeHall === 'function') {
+        ui.onExitPracticeHall();
+      }
+      return true;
+    }
     if (state.dungeon.currentFloor === 1) {
       clearFloorTelegraphs(floor);
       extractToGuild('Floor 1 Ascending Stairs (<)', state);

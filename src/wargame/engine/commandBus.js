@@ -69,11 +69,43 @@ import {
   recordCurrencyTransaction
 } from '../../progression/currencyService.js';
 import { EFFECT_TYPES, collectActiveEffects, resolveNumericStat } from '../../progression/benefitService.js';
-import { advanceResearchProgress } from '../../progression/queueService.js';
-import { advanceTrainingProgress } from '../../progression/trainingService.js';
+import { processPassiveAccrual } from '../../progression/accrualService.js';
+import {
+  startOrEnqueueResearch,
+  pauseResearchItem,
+  resumeResearchItem,
+  cancelResearchItem,
+  reorderPendingQueue,
+  advanceResearchProgress,
+  REFUND_POLICIES
+} from '../../progression/queueService.js';
+import {
+  startOrEnqueueTraining,
+  cancelTrainingItem,
+  advanceTrainingProgress,
+  promotePendingTrainingQueue,
+  SUBJECT_TYPES
+} from '../../progression/trainingService.js';
+import {
+  PROTOTYPE_RESEARCH_ITEMS,
+  getAllTrainingDefinitions
+} from '../../progression/researchCatalog.js';
+import {
+  normalizeHeroDevelopment,
+  grantHeroSubjectCredit,
+  getSubjectThresholdForNextLevel,
+  ensureQualificationRecord,
+  recordQualificationProgress,
+  completeQualification,
+  getHeroCampaignPhase
+} from '../../progression/heroDevelopment.js';
 import { evaluateTreeMilestones } from '../../progression/milestonesAndAnalytics.js';
 import { getConfigValue } from '../../progression/configRegistry.js';
-import { normalizeActorAbilityState } from '../../core/abilityEngine.js';
+import {
+  normalizeActorAbilityState,
+  grantAbilityAccess,
+  revokeAbilityAccess
+} from '../../core/abilityEngine.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { CAMPAIGN_TASKS_DAG } from '../data/tasks.js';
 import {
@@ -205,6 +237,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const unit = (ow.units || []).find(function(u) { return u.id === unitId && u.alive; });
     if (!unit) return reject('No active unit selected for march');
     if (unit.status === 'in_dungeon') return reject('Unit is currently delving inside a dungeon');
+    const marchLockedHero = _cbGetUnitLockedHero(world, unit);
+    if (marchLockedHero) {
+      return reject(marchLockedHero.name + ' is committed to active formal training and cannot march');
+    }
 
     const targetX = Number(payload.targetX);
     const targetY = Number(payload.targetY);
@@ -1820,6 +1856,27 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (heroIdx === -1) return reject('Hero not found in roster');
     const hero = world.heroes[heroIdx];
     const city = getPrimaryCity(state);
+    const activeLock = _cbGetHeroActivityLock(world, hero);
+    if (activeLock && payload.confirmCancelTraining !== true) {
+      return reject(hero.name + ' is currently committed to active training (' + (activeLock.courseName || activeLock.courseId) + '). Confirm training cancellation (0% refund) before dismissing.');
+    }
+    const progDismiss = ensureProgressionState(world);
+    if (activeLock && progDismiss && progDismiss.trainingQueue) {
+      cancelTrainingItem(progDismiss, hero.id, activeLock.courseId, {
+        queueEntryId: activeLock.queueEntryId || null,
+        nowMs: simTimeMs,
+        refundPolicy: REFUND_POLICIES.NONE,
+        refundRatio: 0,
+        stockpile: city ? city.stockpile : null,
+        goldTreasury: 'stockpile'
+      });
+      if (hero.development) hero.development.activityLock = null;
+    }
+    if (progDismiss && progDismiss.trainingQueue && Array.isArray(progDismiss.trainingQueue.pendingItems)) {
+      progDismiss.trainingQueue.pendingItems = progDismiss.trainingQueue.pendingItems.filter(function(p) {
+        return !(p && p.subjectType === 'hero' && p.subjectId === hero.id);
+      });
+    }
 
     // Safely deposit all hero equipment & bag gear into City Vault Storage!
     if (city) {
@@ -1922,6 +1979,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!party) return reject('Party not found');
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    const assignLock = _cbGetHeroActivityLock(world, hero);
+    if (assignLock) {
+      return reject(hero.name + ' is committed to active formal training and cannot join a field party');
+    }
     if (!Array.isArray(party.memberIds)) party.memberIds = [];
     if (party.memberIds.indexOf(hero.id) !== -1) return reject('Hero is already in this party');
     if (party.memberIds.length >= maxSize) {
@@ -2445,17 +2506,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }
       const levelMult = 1 + (Math.max(0, mktLvl - 1) * 0.05);
       const goldEarned = Math.round(rate.sellGold * levelMult);
+      // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
       city.stockpile.gold = (city.stockpile.gold || 0) + goldEarned;
-      recordCurrencyTransaction(prog.currencyLedger, {
-        ownerId: pid,
-        ownerType: OWNER_TYPES.PLAYER,
-        currencyId: 'gold',
-        amount: goldEarned,
-        transactionType: TRANSACTION_TYPES.AWARD,
-        source: 'market_sell:' + resId,
-        referenceId: city.id,
-        nowMs: simTimeMs
-      });
       if (eventStream) {
         eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
           cityId: city.id,
@@ -2516,17 +2568,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const appraisalMult = resolveNumericStat(1 + (Math.max(0, mktLvl - 1) * 0.05), 'relic_gold_mult', activeEffs.modifiers).finalValue;
     const payoutGold = Math.max(1, Math.round((baseVal + temperBonus + gemBonus) * appraisalMult));
 
+    // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
     city.stockpile.gold = (city.stockpile.gold || 0) + payoutGold;
-    recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: 'gold',
-      amount: payoutGold,
-      transactionType: TRANSACTION_TYPES.AWARD,
-      source: 'market_liquidate:' + item.uid,
-      referenceId: item.name,
-      nowMs: simTimeMs
-    });
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
@@ -2598,6 +2641,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (marchLeaderHero ? !isHeroDungeonEligible(marchLeaderHero) : !isClassDungeonEligible(unit.heroClassId)) {
       return reject('Selected unit leader is not eligible to enter a Dungeon');
     }
+    const dngMarchLockHero = _cbGetUnitLockedHero(world, unit);
+    if (dngMarchLockHero) {
+      return reject(dngMarchLockHero.name + ' is committed to active formal training and cannot march on a dungeon');
+    }
     if (unit.status === 'in_dungeon') {
       return reject('Party is already delving inside a dungeon');
     }
@@ -2648,6 +2695,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }
     } else if (!isClassDungeonEligible(unit.heroClassId)) {
       return reject('Party leader class (' + (unit.heroClassId || 'unknown') + ') is not eligible to enter a Dungeon');
+    }
+    const enterDngLockedHero = _cbGetUnitLockedHero(world, unit);
+    if (enterDngLockedHero) {
+      return reject(enterDngLockedHero.name + ' is committed to active formal training and cannot enter a Dungeon');
     }
 
     const poi = (ow.pois || []).find(function(p) {
@@ -2793,6 +2844,14 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       if (payload.heroKnowledge && typeof payload.heroKnowledge === 'object') {
         hero.knowledge = normalizeHeroKnowledge(payload.heroKnowledge);
       }
+      if (payload.heroDevelopment && typeof payload.heroDevelopment === 'object') {
+        const preservedLock = (hero.development && hero.development.activityLock) ? hero.development.activityLock : null;
+        hero.development = JSON.parse(JSON.stringify(payload.heroDevelopment));
+        if (preservedLock && !hero.development.activityLock) {
+          hero.development.activityLock = preservedLock;
+        }
+        normalizeHeroDevelopment(hero);
+      }
       if (typeof payload.heroStatPoints === 'number' && payload.heroStatPoints >= 0) {
         hero.statPoints = payload.heroStatPoints;
       }
@@ -2855,7 +2914,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         hero.abilityCooldownUntilSimMs = Object.assign({}, hero.abilityCooldownUntilSimMs || {}, payload.heroAbilityCooldownUntilSimMs);
       }
       normalizeActorAbilityState(hero);
-      refreshHeroDerivedStats(hero);
+      refreshHeroDerivedStats(hero, world.progression);
     }
 
     const poiId = payload.dungeonPoiId || unit.activeDungeonPoiId;
@@ -3069,12 +3128,628 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     return accept({ activeView: state.activeView });
   }
 
+  // ---------------------------------------------------------------------------
+  // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.START_RESEARCH) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before conducting Personal Research');
+    const prog = ensureProgressionState(world);
+    const pid = getCanonicalPlayerId(state);
+    const researchItemId = String(payload.researchItemId || '');
+    const itemDef = PROTOTYPE_RESEARCH_ITEMS[researchItemId] || null;
+    if (!itemDef) return reject('Unknown research project: ' + researchItemId);
+    if (itemDef.deprecated === true && payload.allowDeprecated !== true) {
+      return reject(itemDef.name + ' is retired from active research');
+    }
+    const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+    const acadEffects = getCityAcademyBenefitEffects(city);
+    const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+    const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+    const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+    const speedBonus = ((1 + speedAdditive) * globalResMult) - 1;
+    const res = startOrEnqueueResearch(prog, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      researchItemId: researchItemId,
+      nowMs: simTimeMs,
+      stockpile: city.stockpile,
+      goldTreasury: 'stockpile',
+      speedBonus: speedBonus,
+      eligibilityCtx: {
+        city: city,
+        buildings: city.buildings || {},
+        heroLevel: maxHeroLvl,
+        playerLevel: maxHeroLvl
+      }
+    });
+    if (!res.ok) {
+      const msg = (Array.isArray(res.unmetConditions) && res.unmetConditions[0] && res.unmetConditions[0].reason)
+        ? res.unmetConditions[0].reason
+        : (res.reason === 'unaffordable' && Array.isArray(res.shortfalls) && res.shortfalls.length > 0
+          ? ('Insufficient funds: ' + res.shortfalls.map(function(s) { return (s.resourceId || s.currencyId) + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          : ('Cannot start research: ' + res.reason));
+      return reject(msg);
+    }
+    return accept({ queuedAs: res.queuedAs, entry: res.entry });
+  }
+
+  if (cmdType === COMMAND_TYPES.PAUSE_RESEARCH) {
+    const prog = ensureProgressionState(world);
+    const res = pauseResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    if (!res.ok) return reject('Cannot pause research: ' + res.reason);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.RESUME_RESEARCH) {
+    const prog = ensureProgressionState(world);
+    const res = resumeResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    if (!res.ok) return reject('Cannot resume research: ' + res.reason);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.CANCEL_RESEARCH) {
+    const city = getPrimaryCity(state);
+    const prog = ensureProgressionState(world);
+    const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
+    const res = cancelResearchItem(prog, String(payload.researchItemId || ''), {
+      nowMs: simTimeMs,
+      refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
+      refundRatio: typeof refundRatio === 'number' ? refundRatio : 0.5,
+      stockpile: city ? city.stockpile : null,
+      goldTreasury: 'stockpile'
+    });
+    if (!res.ok) return reject('Cannot cancel research: ' + res.reason);
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.REORDER_RESEARCH_QUEUE) {
+    const prog = ensureProgressionState(world);
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.researchQueue);
+    if (!res.ok) return reject('Cannot reorder research queue: ' + res.reason);
+    if (prog.researchQueue && prog.researchQueue.pendingItems[0]) {
+      prog.researchQueue.pendingItems[0].status = 'pending';
+      prog.researchQueue.pendingItems[0].blockedReason = null;
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.START_HERO_TRAINING) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before enrolling a Hero in formal training');
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+
+    const courseId = String(payload.trainingDefinitionId || payload.courseId || '');
+    const catalog = getAllTrainingDefinitions();
+    const courseDef = catalog[courseId] || null;
+    if (!courseDef) return reject('Unknown training course: ' + courseId);
+    if (courseDef.deprecated === true && payload.allowDeprecated !== true) {
+      return reject(courseDef.name + ' is retired from active training');
+    }
+
+    const presentAtCity = isHeroPresentAtCity(world, city, hero);
+    if (!presentAtCity) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to enroll in formal training');
+    }
+
+    const prog = ensureProgressionState(world);
+    const pid = getCanonicalPlayerId(state);
+    const acadEffects = getCityAcademyBenefitEffects(city);
+    const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+    const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+    const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
+    const speedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+
+    // Prevent enrolling a course whose qualification is already pending or already qualified
+    const existingQual = hero.development && hero.development.qualifications && hero.development.qualifications[courseId];
+    if (existingQual && existingQual.courseCompleted && !existingQual.qualified) {
+      return reject(hero.name + ' already completed instruction for ' + courseDef.name + ' — complete the Guild Practice Hall trial to qualify');
+    }
+    if (courseDef.abilityGrant && hero.abilityGrants && Array.isArray(hero.abilityGrants.learned) && hero.abilityGrants.learned.indexOf(courseDef.abilityGrant) !== -1) {
+      return reject(hero.name + ' has already learned ' + courseDef.name);
+    }
+
+    const eligCtx = _cbBuildTrainingEligContext(state, hero, city);
+    const startRes = startOrEnqueueTraining(prog, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      subjectType: SUBJECT_TYPES.HERO,
+      subjectId: hero.id,
+      trainingDefinitionId: courseId,
+      nowMs: simTimeMs,
+      subjectAvailable: presentAtCity,
+      stockpile: city.stockpile,
+      goldTreasury: 'stockpile',
+      speedBonus: speedBonus,
+      eligibilityCtx: eligCtx,
+      trainingCatalog: catalog,
+      allowPending: payload.allowPending !== false
+    });
+
+    if (!startRes.ok) {
+      const msg = (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions[0] && startRes.unmetConditions[0].reason)
+        ? startRes.unmetConditions[0].reason
+        : (startRes.reason === 'unaffordable' && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0
+          ? ('Insufficient funds: ' + startRes.shortfalls.map(function(s) { return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          : (startRes.reason === 'already_in_training_queue'
+            ? (hero.name + ' already has ' + courseDef.name + ' in the Training Queue')
+            : ('Cannot enroll ' + courseDef.name + ': ' + startRes.reason)));
+      return reject(msg);
+    }
+
+    if (startRes.queuedAs === 'active') {
+      hero.development.activityLock = {
+        type: 'formal_training',
+        queueEntryId: startRes.entry.queueEntryId,
+        courseId: courseId,
+        courseName: courseDef.name,
+        guildId: courseDef.guildId || null,
+        cityId: city.id,
+        startedAtSimMs: simTimeMs
+      };
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+          heroId: hero.id,
+          heroName: hero.name,
+          courseId: courseId,
+          courseName: courseDef.name,
+          guildId: courseDef.guildId || null,
+          queuedAs: 'active',
+          durationMs: startRes.entry.effectiveDurationMs
+        }, simTimeMs);
+      }
+    } else if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: courseId,
+        courseName: courseDef.name,
+        guildId: courseDef.guildId || null,
+        queuedAs: 'pending'
+      }, simTimeMs);
+    }
+
+    return accept({ queuedAs: startRes.queuedAs, entry: startRes.entry, goldRemaining: city.stockpile.gold });
+  }
+
+  if (cmdType === COMMAND_TYPES.CANCEL_HERO_TRAINING || cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
+    const city = getPrimaryCity(state);
+    const prog = ensureProgressionState(world);
+    const heroId = payload.heroId ? String(payload.heroId) : null;
+    const courseId = payload.trainingDefinitionId || payload.courseId || null;
+    const queueEntryId = payload.queueEntryId || null;
+
+    if (cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
+      const pIdx = (prog.trainingQueue && Array.isArray(prog.trainingQueue.pendingItems))
+        ? prog.trainingQueue.pendingItems.findIndex(function(p) {
+          if (queueEntryId && p.queueEntryId === queueEntryId) return true;
+          return p.subjectId === heroId && p.trainingDefinitionId === courseId;
+        })
+        : -1;
+      if (pIdx === -1) return reject('Queued training entry not found');
+      const removed = prog.trainingQueue.pendingItems.splice(pIdx, 1)[0];
+      if (prog.trainingQueue.pendingItems[0]) {
+        prog.trainingQueue.pendingItems[0].status = 'pending';
+        prog.trainingQueue.pendingItems[0].blockedReason = null;
+      }
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.TRAINING_CANCELLED, {
+          heroId: removed.subjectId,
+          courseId: removed.trainingDefinitionId,
+          courseName: removed.courseName || removed.trainingDefinitionId,
+          removedFrom: 'pending',
+          refundedRatio: 0
+        }, simTimeMs);
+      }
+      advanceSimClockProgression(state, eventStream);
+      return accept({ removedFrom: 'pending', entry: removed, refundedRatio: 0 });
+    }
+
+    // Active cancellation: NO REFUND policy default (TR-02 §2.1), unfinished instruction lost, slot freed
+    const refundRatioCfg = Number(getConfigValue(prog, 'training_active_cancel_refund') || 0);
+    const cancelRes = cancelTrainingItem(prog, heroId, courseId, {
+      queueEntryId: queueEntryId,
+      nowMs: simTimeMs,
+      refundPolicy: refundRatioCfg > 0 ? REFUND_POLICIES.FIXED_PERCENT : REFUND_POLICIES.NONE,
+      refundRatio: refundRatioCfg,
+      stockpile: city ? city.stockpile : null,
+      goldTreasury: 'stockpile'
+    });
+    if (!cancelRes.ok) return reject('Cannot cancel training: ' + cancelRes.reason);
+
+    const affectedHeroId = (cancelRes.entry && cancelRes.entry.subjectId) || heroId;
+    const affectedHero = (world.heroes || []).find(function(h) { return h && h.id === affectedHeroId; }) || null;
+    if (affectedHero && cancelRes.removedFrom === 'active') {
+      normalizeHeroDevelopment(affectedHero);
+      affectedHero.development.activityLock = null;
+    }
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_CANCELLED, {
+        heroId: affectedHeroId,
+        heroName: affectedHero ? affectedHero.name : affectedHeroId,
+        courseId: cancelRes.entry ? cancelRes.entry.trainingDefinitionId : courseId,
+        courseName: (cancelRes.entry && cancelRes.entry.courseName) || courseId,
+        removedFrom: cancelRes.removedFrom,
+        refundedRatio: cancelRes.refundedRatio || 0
+      }, simTimeMs);
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(cancelRes);
+  }
+
+  if (cmdType === COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE) {
+    const prog = ensureProgressionState(world);
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.trainingQueue);
+    if (!res.ok) return reject('Cannot reorder training queue: ' + res.reason);
+    if (prog.trainingQueue && prog.trainingQueue.pendingItems[0]) {
+      prog.trainingQueue.pendingItems[0].status = 'pending';
+      prog.trainingQueue.pendingItems[0].blockedReason = null;
+      prog.trainingQueue.pendingItems[0].blockedCode = null;
+    }
+    advanceSimClockProgression(state, eventStream);
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.ENTER_PRACTICE_HALL) {
+    const city = getPrimaryCity(state);
+    if (!city) return reject('Establish a Bastion City before entering a Guild Practice Hall');
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+    if (!isHeroPresentAtCity(world, city, hero)) {
+      return reject(hero.name + ' must be at ' + city.name + ' to enter the Guild Practice Hall');
+    }
+    const lock = _cbGetHeroActivityLock(world, hero);
+    if (lock) {
+      return reject(hero.name + ' is currently committed to active instruction (' + (lock.courseName || lock.courseId) + ')');
+    }
+    const courseId = String(payload.courseId || '');
+    const courseDef = getAllTrainingDefinitions()[courseId] || null;
+    if (!courseDef || !courseDef.qualification) {
+      return reject('Selected course does not require a Practice Hall qualification');
+    }
+    if (courseDef.qualification.type === 'assigned_activity') {
+      return reject(courseDef.name + ' qualifies through Overworld field activity rather than the indoor Practice Hall');
+    }
+    const qual = hero.development.qualifications && hero.development.qualifications[courseId];
+    if (!qual || !qual.courseCompleted) {
+      return reject(hero.name + ' must finish formal instruction for ' + courseDef.name + ' before entering the Practice Hall');
+    }
+    if (qual.qualified) {
+      return reject(hero.name + ' has already passed qualification for ' + courseDef.name);
+    }
+    return accept({
+      heroId: hero.id,
+      courseId: courseId,
+      courseName: courseDef.name,
+      abilityGrant: courseDef.abilityGrant || null,
+      guildId: courseDef.guildId || null,
+      qualification: JSON.parse(JSON.stringify(qual))
+    });
+  }
+
+  if (cmdType === COMMAND_TYPES.EXIT_PRACTICE_HALL) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+    if (!hero) return reject('Hero not found');
+    normalizeHeroDevelopment(hero);
+    const courseId = String(payload.courseId || '');
+    const courseDef = getAllTrainingDefinitions()[courseId] || null;
+    if (!courseDef) return reject('Unknown training course: ' + courseId);
+
+    // Strictly revoke any temporary practice_trial grant on exit (never leaks!)
+    if (courseDef.abilityGrant) {
+      revokeAbilityAccess(hero, courseDef.abilityGrant, 'practice_trial');
+    }
+
+    const qual = hero.development.qualifications && hero.development.qualifications[courseId];
+    if (!qual || !qual.courseCompleted) {
+      return accept({ heroId: hero.id, courseId: courseId, qualified: false, progress: 0, target: 0 });
+    }
+
+    // Merge ONLY authorized qualification progress (never accepts XP/loot/gold/codex from Practice Hall!)
+    const reportedProgress = Math.max(0, Math.floor(Number(payload.progress || 0)));
+    const delta = Math.max(0, reportedProgress - (qual.progress || 0));
+    if (delta > 0 && !qual.qualified) {
+      recordQualificationProgress(hero, courseId, delta, simTimeMs);
+    }
+
+    let newlyQualified = false;
+    if (!qual.qualified && qual.progress >= (qual.target || 1)) {
+      const doneRes = completeQualification(hero, courseId, simTimeMs);
+      if (doneRes.ok && doneRes.newlyQualified) {
+        newlyQualified = true;
+        hero.development.completedCourses[courseId] = {
+          completedAt: simTimeMs,
+          qualifiedAt: simTimeMs
+        };
+        if (courseDef.abilityGrant) {
+          grantAbilityAccess(hero, courseDef.abilityGrant, 'learned');
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+              heroId: hero.id,
+              heroName: hero.name,
+              abilityId: courseDef.abilityGrant,
+              courseId: courseId,
+              courseName: courseDef.name
+            }, simTimeMs);
+          }
+          _cbPushProgressionNotice(state, {
+            kind: 'ability_learned',
+            heroId: hero.id,
+            heroName: hero.name,
+            courseId: courseId,
+            courseName: courseDef.name,
+            abilityId: courseDef.abilityGrant,
+            simTimeMs: simTimeMs
+          });
+        }
+        if (courseDef.subjectGrant && courseDef.subjectGrant.subjectId) {
+          grantHeroSubjectCredit(hero, courseDef.subjectGrant.subjectId, courseDef.subjectGrant.credit || 100, {
+            campaignPhase: getHeroCampaignPhase(world),
+            source: 'practice_qualification:' + courseId
+          });
+        }
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED, {
+            heroId: hero.id,
+            heroName: hero.name,
+            courseId: courseId,
+            courseName: courseDef.name,
+            abilityId: courseDef.abilityGrant || null
+          }, simTimeMs);
+        }
+        refreshHeroDerivedStats(hero, world.progression);
+      }
+    }
+
+    return accept({
+      heroId: hero.id,
+      courseId: courseId,
+      qualified: Boolean(qual.qualified),
+      newlyQualified: newlyQualified,
+      progress: qual.progress,
+      target: qual.target
+    });
+  }
+
+  if (cmdType === COMMAND_TYPES.RESET_PRACTICE_HALL) {
+    return accept({ resetAtSimMs: simTimeMs });
+  }
+
   return reject('Unsupported command type: ' + cmdType);
 }
 
 export const MAX_CLOCK_STEPS_PER_ADVANCE = 500;
+export const MAX_OFFLINE_CATCHUP_MS = 24 * 60 * 60 * 1000;
+const MAX_OFFLINE_CATCHUP_ITERATIONS = 20;
 
-function advanceSimClockProgression(state) {
+function _cbGetHeroActivityLock(world, hero) {
+  if (!world || !hero) return null;
+  const prog = world.progression;
+  if (prog && prog.trainingQueue && Array.isArray(prog.trainingQueue.activeItems)) {
+    const active = prog.trainingQueue.activeItems.find(function(a) {
+      return a && a.subjectType === 'hero' && a.subjectId === hero.id;
+    });
+    if (active) {
+      return {
+        type: 'formal_training',
+        queueEntryId: active.queueEntryId || null,
+        courseId: active.trainingDefinitionId,
+        courseName: active.courseName || active.trainingDefinitionId
+      };
+    }
+  }
+  if (hero.development && hero.development.activityLock) {
+    return hero.development.activityLock;
+  }
+  return null;
+}
+
+function _cbGetUnitLockedHero(world, unit) {
+  if (!world || !unit || !Array.isArray(world.heroes)) return null;
+  const candidateIds = {};
+  if (unit.leaderHeroId) candidateIds[unit.leaderHeroId] = true;
+  if (Array.isArray(unit.heroIds)) {
+    for (let i = 0; i < unit.heroIds.length; i++) {
+      if (unit.heroIds[i]) candidateIds[unit.heroIds[i]] = true;
+    }
+  }
+  if (Array.isArray(world.parties)) {
+    for (let p = 0; p < world.parties.length; p++) {
+      const pt = world.parties[p];
+      if (!pt) continue;
+      if (pt.id === unit.partyId || pt.unitId === unit.id || (unit.leaderHeroId && pt.leaderHeroId === unit.leaderHeroId)) {
+        const mids = Array.isArray(pt.memberIds) ? pt.memberIds : [];
+        for (let m = 0; m < mids.length; m++) {
+          if (mids[m]) candidateIds[mids[m]] = true;
+        }
+      }
+    }
+  }
+  const ids = Object.keys(candidateIds);
+  for (let k = 0; k < ids.length; k++) {
+    const h = world.heroes.find(function(hero) { return hero && hero.id === ids[k]; });
+    if (h && _cbGetHeroActivityLock(world, h)) return h;
+  }
+  return null;
+}
+
+function _cbPushProgressionNotice(state, notice) {
+  if (!state || !notice) return;
+  if (!Array.isArray(state._pendingProgressionNotices)) {
+    state._pendingProgressionNotices = [];
+  }
+  state._pendingProgressionNotices.push(notice);
+  if (state._pendingProgressionNotices.length > 24) {
+    state._pendingProgressionNotices.splice(0, state._pendingProgressionNotices.length - 24);
+  }
+}
+
+function _cbBuildTrainingEligContext(state, hero, city) {
+  const world = state && state.world ? state.world : null;
+  const presentAtCity = Boolean(world && city && hero && isHeroPresentAtCity(world, city, hero));
+  const locked = Boolean(world && hero && _cbGetHeroActivityLock(world, hero));
+  return {
+    hero: hero,
+    heroLevel: hero ? (hero.level || 1) : 1,
+    heroClassId: hero ? hero.classId : '',
+    heroPresentAtCity: presentAtCity,
+    heroBusy: locked,
+    city: city,
+    buildings: (city && city.buildings) ? city.buildings : {},
+    campaignPhase: getHeroCampaignPhase(world)
+  };
+}
+
+function _cbApplyCompletedTraining(state, completedItem, simNowMs, eventStream) {
+  if (!state || !state.world || !completedItem || completedItem.subjectType !== 'hero') return;
+  const world = state.world;
+  const hero = (world.heroes || []).find(function(h) { return h && h.id === completedItem.subjectId; }) || null;
+  if (!hero) return;
+  normalizeHeroDevelopment(hero);
+  hero.development.activityLock = null;
+
+  const catalog = getAllTrainingDefinitions();
+  const courseDef = catalog[completedItem.trainingDefinitionId] || null;
+  const courseName = (courseDef && courseDef.name) || completedItem.courseName || completedItem.trainingDefinitionId;
+  const phase = getHeroCampaignPhase(world);
+
+  if (courseDef && courseDef.qualification) {
+    ensureQualificationRecord(hero, courseDef, simNowMs);
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_COMPLETED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        requiresQualification: true,
+        qualificationType: courseDef.qualification.type || 'practice_hall'
+      }, simNowMs);
+    }
+    _cbPushProgressionNotice(state, {
+      kind: 'training_completed',
+      heroId: hero.id,
+      heroName: hero.name,
+      courseId: completedItem.trainingDefinitionId,
+      courseName: courseName,
+      requiresQualification: true,
+      qualificationType: courseDef.qualification.type || 'practice_hall',
+      simTimeMs: simNowMs
+    });
+  } else {
+    hero.development.completedCourses[completedItem.trainingDefinitionId] = {
+      completedAt: simNowMs,
+      level: completedItem.completedLevel || 1
+    };
+    if (courseDef && courseDef.abilityGrant) {
+      grantAbilityAccess(hero, courseDef.abilityGrant, 'learned');
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ABILITY_LEARNED, {
+          heroId: hero.id,
+          heroName: hero.name,
+          abilityId: courseDef.abilityGrant,
+          courseId: completedItem.trainingDefinitionId,
+          courseName: courseName
+        }, simNowMs);
+      }
+      _cbPushProgressionNotice(state, {
+        kind: 'ability_learned',
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        abilityId: courseDef.abilityGrant,
+        simTimeMs: simNowMs
+      });
+    }
+    const completedLvlDef = (courseDef && Array.isArray(courseDef.levels))
+      ? courseDef.levels.find(function(l) { return l.level === (completedItem.completedLevel || 1); })
+      : null;
+    const subGrant = (completedLvlDef && completedLvlDef.subjectGrant) || (courseDef && courseDef.subjectGrant) || null;
+    if (subGrant && subGrant.subjectId) {
+      let creditToGrant = subGrant.credit || subGrant.creditBonus || getSubjectThresholdForNextLevel(subGrant.subjectId, 0);
+      if (typeof subGrant.targetLevel === 'number' && subGrant.targetLevel > 0) {
+        const curSub = hero.development.subjects[subGrant.subjectId];
+        const curLvl = curSub ? (curSub.level || 0) : 0;
+        const curCred = curSub ? (curSub.credit || 0) : 0;
+        if (curLvl < subGrant.targetLevel) {
+          let exactNeed = 0;
+          for (let lvIdx = curLvl; lvIdx < subGrant.targetLevel; lvIdx++) {
+            exactNeed += getSubjectThresholdForNextLevel(subGrant.subjectId, lvIdx);
+          }
+          creditToGrant = Math.max(1, Math.round((exactNeed - curCred) * 10000) / 10000);
+        } else {
+          // Already at or above course target level -> grant modest bounded training credit bonus (1/2 next threshold)
+          const nextTh = getSubjectThresholdForNextLevel(subGrant.subjectId, curLvl);
+          creditToGrant = Math.max(4, Math.min(nextTh, subGrant.creditBonus || Math.round(nextTh * 0.5)));
+        }
+      }
+      const subRes = grantHeroSubjectCredit(hero, subGrant.subjectId, creditToGrant, {
+        campaignPhase: phase,
+        nowMs: simNowMs,
+        source: 'formal_course:' + completedItem.trainingDefinitionId
+      });
+      // Stamp legacy migration key so reload backfill NEVER double-credits this completed rank
+      const legacyMigKey = 'legacy_train:' + completedItem.trainingDefinitionId + ':' + (completedItem.completedLevel || 1);
+      hero.development.completedCourses[legacyMigKey] = {
+        completedAt: simNowMs,
+        level: completedItem.completedLevel || 1
+      };
+      const unlockedMs = (subRes && Array.isArray(subRes.milestonesUnlocked)) ? subRes.milestonesUnlocked : [];
+      if (unlockedMs.length > 0) {
+        for (let mi = 0; mi < unlockedMs.length; mi++) {
+          const ms = unlockedMs[mi];
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.TRAINING_MILESTONE, {
+              heroId: hero.id,
+              heroName: hero.name,
+              subjectId: subGrant.subjectId,
+              subjectName: (subRes && subRes.subjectName) || subGrant.subjectId,
+              newLevel: ms.level,
+              milestone: ms
+            }, simNowMs);
+          }
+          _cbPushProgressionNotice(state, {
+            kind: 'training_milestone',
+            heroId: hero.id,
+            heroName: hero.name,
+            title: hero.name + ' — ' + ((subRes && subRes.subjectName) || subGrant.subjectId) + ' Lv ' + ms.level,
+            subtitle: ms.label || ('Reached Level ' + ms.level),
+            subjectId: subGrant.subjectId,
+            milestoneLabel: ms.label || ('Level ' + ms.level),
+            simTimeMs: simNowMs
+          });
+        }
+      }
+    }
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.TRAINING_COMPLETED, {
+        heroId: hero.id,
+        heroName: hero.name,
+        courseId: completedItem.trainingDefinitionId,
+        courseName: courseName,
+        requiresQualification: false
+      }, simNowMs);
+    }
+    _cbPushProgressionNotice(state, {
+      kind: 'training_completed',
+      heroId: hero.id,
+      heroName: hero.name,
+      courseId: completedItem.trainingDefinitionId,
+      courseName: courseName,
+      requiresQualification: false,
+      simTimeMs: simNowMs
+    });
+  }
+
+  refreshHeroDerivedStats(hero, world.progression);
+}
+
+function advanceSimClockProgression(state, eventStream) {
   if (!state || !state.world || !state.world.progression || !state.world.clock) return;
   const world = state.world;
   const prog = world.progression;
@@ -3083,16 +3758,145 @@ function advanceSimClockProgression(state) {
   const city = getPrimaryCity(state);
   const acadEffects = getCityAcademyBenefitEffects(city);
   const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+  const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
+  if (typeof prog.lastAccrualAtMs !== 'number' || !isFinite(prog.lastAccrualAtMs)) {
+    prog.lastAccrualAtMs = simNowMs;
+  } else if (simNowMs > prog.lastAccrualAtMs && typeof baseGenRate === 'number' && baseGenRate > 0) {
+    processPassiveAccrual(prog, pid, simNowMs, {
+      baseRatePerSec: baseGenRate,
+      generationModifiers: { additiveBonus: genAdditive }
+    });
+  }
   const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
   const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
-  const globalResMult = getConfigValue(prog, 'global_research_speed_mult');
-  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult');
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
   const researchSpeedBonus = ((1 + speedAdditive) * globalResMult) - 1;
   const trainingSpeedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
+  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+  const trainingCatalog = getAllTrainingDefinitions();
 
-  advanceResearchProgress(prog, simNowMs, { speedBonus: researchSpeedBonus });
-  advanceTrainingProgress(prog, simNowMs, { speedBonus: trainingSpeedBonus });
-  evaluateTreeMilestones(prog, pid, { nowMs: simNowMs, worldId: world.meta ? world.meta.worldName : 'aethelgard_prime' });
+  const resAdv = advanceResearchProgress(prog, simNowMs, {
+    speedBonus: researchSpeedBonus,
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile',
+    eligibilityCtx: {
+      city: city,
+      buildings: city ? (city.buildings || {}) : {},
+      heroLevel: maxHeroLvl,
+      playerLevel: maxHeroLvl
+    }
+  });
+
+  // If personal research completed, refresh hero derived stats so warrior research modifiers apply immediately
+  if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0 && Array.isArray(world.heroes)) {
+    for (let hi = 0; hi < world.heroes.length; hi++) {
+      if (world.heroes[hi]) refreshHeroDerivedStats(world.heroes[hi], prog);
+    }
+  }
+
+  const trainingAdvOpts = {
+    speedBonus: trainingSpeedBonus,
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile',
+    trainingCatalog: trainingCatalog,
+    skipAutoPromote: true,
+    resolveTrainingContext: function(pendingEntry) {
+      const h = (world.heroes || []).find(function(x) { return x && x.id === pendingEntry.subjectId; }) || null;
+      const present = Boolean(h && city && isHeroPresentAtCity(world, city, h));
+      return {
+        hero: h,
+        city: city,
+        stockpile: city ? city.stockpile : null,
+        goldTreasury: 'stockpile',
+        subjectAvailable: present,
+        speedBonus: trainingSpeedBonus,
+        eligibilityCtx: h ? _cbBuildTrainingEligContext(state, h, city) : { heroPresentAtCity: false }
+      };
+    }
+  };
+  const trAdv = advanceTrainingProgress(prog, simNowMs, trainingAdvOpts);
+
+  // 1. Apply completed course rewards & release hero activityLock BEFORE promoting pending head (MED-03 fix)
+  if (trAdv && Array.isArray(trAdv.completedItems)) {
+    for (let ci = 0; ci < trAdv.completedItems.length; ci++) {
+      _cbApplyCompletedTraining(state, trAdv.completedItems[ci], simNowMs, eventStream);
+    }
+  }
+
+  // 2. Now promote eligible pending queue head with freshly cleared locks and granted prerequisites
+  const trProm = promotePendingTrainingQueue(prog, simNowMs, trainingAdvOpts);
+  if (trProm && Array.isArray(trProm.promotedItems)) {
+    for (let pi = 0; pi < trProm.promotedItems.length; pi++) {
+      const entry = trProm.promotedItems[pi];
+      if (!entry || entry.subjectType !== 'hero') continue;
+      const h = (world.heroes || []).find(function(x) { return x && x.id === entry.subjectId; }) || null;
+      if (h) {
+        normalizeHeroDevelopment(h);
+        h.development.activityLock = {
+          type: 'formal_training',
+          queueEntryId: entry.queueEntryId,
+          courseId: entry.trainingDefinitionId,
+          courseName: entry.courseName || entry.trainingDefinitionId,
+          guildId: entry.guildId || null,
+          cityId: city ? city.id : null,
+          startedAtSimMs: simNowMs
+        };
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+            heroId: h.id,
+            heroName: h.name,
+            courseId: entry.trainingDefinitionId,
+            courseName: entry.courseName || entry.trainingDefinitionId,
+            queuedAs: 'promoted',
+            durationMs: entry.effectiveDurationMs
+          }, simNowMs);
+        }
+      }
+    }
+  }
+
+  evaluateTreeMilestones(prog, pid, {
+    nowMs: simNowMs,
+    worldId: world.meta ? world.meta.worldName : 'aethelgard_prime',
+    stockpile: city ? city.stockpile : null,
+    goldTreasury: 'stockpile'
+  });
+}
+
+// Chronological, monotonic, bounded, idempotent offline elapsed-time catch-up (TR-02 §2.2)
+export function applyOfflineSimulationCatchUp(state, scheduler, eventStream, wallNowMs) {
+  if (!state || !state.world || !state.world.clock) return { elapsedMs: 0, steps: 0 };
+  const clock = state.world.clock;
+  const nowWall = (typeof wallNowMs === 'number' && isFinite(wallNowMs)) ? wallNowMs : Date.now();
+  const prevWall = (typeof clock.lastRealTimestamp === 'number' && isFinite(clock.lastRealTimestamp) && clock.lastRealTimestamp > 0)
+    ? clock.lastRealTimestamp
+    : nowWall;
+  const rawElapsed = Math.max(0, nowWall - prevWall);
+  clock.lastRealTimestamp = nowWall;
+
+  if (clock.paused || rawElapsed < 1000) {
+    return { elapsedMs: 0, steps: 0 };
+  }
+
+  const boundedElapsed = Math.min(rawElapsed, MAX_OFFLINE_CATCHUP_MS);
+  const mult = clock.speedMultiplier || 1;
+  const targetSimTime = clock.simTimeMs + Math.round(boundedElapsed * mult);
+  let totalJobs = 0;
+  let iterations = 0;
+  const offlineIterLimit = Math.max(MAX_OFFLINE_CATCHUP_ITERATIONS, 50);
+
+  while (clock.simTimeMs < targetSimTime && iterations < offlineIterLimit) {
+    const remSim = targetSimTime - clock.simTimeMs;
+    const remReal = Math.max(1, Math.ceil(remSim / Math.max(0.1, mult)));
+    const prevSim = clock.simTimeMs;
+    totalJobs += advanceSimulationClock(remReal, state, scheduler, eventStream, { maxSteps: 2000 });
+    iterations++;
+    if (clock.simTimeMs <= prevSim) break;
+  }
+
+  return { elapsedMs: boundedElapsed, jobsExecuted: totalJobs, iterations: iterations, reachedTarget: clock.simTimeMs >= targetSimTime };
 }
 
 // Advance the authoritative simulation clock by deltaRealMs (multiplied by clock.speedMultiplier).
@@ -3180,7 +3984,7 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
   }
 
   // Advance sim-time progression queues authoritatively from the simulation clock
-  advanceSimClockProgression(state);
+  advanceSimClockProgression(state, eventStream);
 
   return jobsExecuted;
 }

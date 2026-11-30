@@ -12,8 +12,9 @@ import {
   recordCurrencyTransaction
 } from './currencyService.js';
 import { evaluateConditionNode, EVALUATION_STATUS } from './eligibilityService.js';
-import { PROTOTYPE_TRAINING_DEFINITIONS } from './researchCatalog.js';
+import { PROTOTYPE_TRAINING_DEFINITIONS, getAllTrainingDefinitions } from './researchCatalog.js';
 import { buildOwnerProgressLookup, REFUND_POLICIES } from './queueService.js';
+import { getConfigValue } from './configRegistry.js';
 import {
   EFFECT_TYPES,
   collectActiveEffects,
@@ -33,8 +34,44 @@ export function makeTrainingKey(subjectType, subjectId, trainingDefinitionId) {
 }
 
 function getTrainingDefinition(trainingDefinitionId, customCatalog) {
-  const cat = customCatalog || PROTOTYPE_TRAINING_DEFINITIONS;
+  const cat = customCatalog || getAllTrainingDefinitions();
   return cat[trainingDefinitionId] || null;
+}
+
+function buildSubjectTrainingLookup(progression, subjectType, subjectId) {
+  const map = {};
+  const prefix = String(subjectType) + ':' + String(subjectId) + ':';
+  const instMap = (progression && progression.trainingInstances) ? progression.trainingInstances : {};
+  const keys = Object.keys(instMap);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(prefix) === 0) {
+      const tid = keys[i].slice(prefix.length);
+      map[tid] = instMap[keys[i]];
+    }
+  }
+  return map;
+}
+
+export function peekTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
+  const key = makeTrainingKey(subjectType, subjectId, trainingDefinitionId);
+  if (progression && progression.trainingInstances && progression.trainingInstances[key]) {
+    return progression.trainingInstances[key];
+  }
+  return {
+    trainingInstanceId: 'trn_' + key,
+    trainingDefinitionId: String(trainingDefinitionId),
+    subjectId: String(subjectId),
+    subjectType: String(subjectType),
+    currentLevel: 0,
+    targetLevel: 0,
+    status: 'not_started',
+    startedAt: null,
+    completedAt: null,
+    totalTimeSpentMs: 0,
+    completionCount: 0,
+    definitionVersion: '1.0.0',
+    lastUpdated: 0
+  };
 }
 
 export function getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId) {
@@ -84,7 +121,7 @@ export function evaluateTrainingEligibility(progression, params) {
     return { canStart: false, status: EVALUATION_STATUS.SUBJECT_UNAVAILABLE, unmetConditions: [{ reason: 'Training requires subject type ' + def.subjectType }] };
   }
 
-  const inst = getTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
+  const inst = peekTrainingInstance(progression, subjectType, subjectId, trainingDefinitionId);
   const targetLevel = typeof params.targetLevel === 'number' ? params.targetLevel : ((inst.currentLevel || 0) + 1);
   const lvlDef = Array.isArray(def.levels)
     ? def.levels.find(function(l) { return l.level === targetLevel; })
@@ -96,7 +133,8 @@ export function evaluateTrainingEligibility(progression, params) {
   const unmet = [];
 
   // 1. Verify capability unlock via BenefitService (if unlocked via research)
-  if (params.requireUnlock !== false) {
+  const needsResearchUnlock = params.requireUnlock !== false && def.requireUnlock !== false;
+  if (needsResearchUnlock) {
     const activeEffects = collectActiveEffects(progression, {
       playerId: ownerId,
       researchCatalog: params.researchCatalog,
@@ -124,6 +162,8 @@ export function evaluateTrainingEligibility(progression, params) {
     ownerType: ownerType,
     ledger: progression.currencyLedger,
     researchProgress: buildOwnerProgressLookup(progression, ownerType, ownerId),
+    trainingProgress: buildSubjectTrainingLookup(progression, subjectType, subjectId),
+    subjectAvailable: params.subjectAvailable !== false,
     alignment: progression.alignment,
     discoveries: progression.discoveries
   });
@@ -178,10 +218,12 @@ export function startOrEnqueueTraining(progression, params) {
   if (!subjectId) return { ok: false, reason: EVALUATION_STATUS.SUBJECT_UNAVAILABLE };
 
   // Prevent duplicate active or pending training of the same definition for the same subject
+  const ignorePendingId = params.ignorePendingEntryId || null;
   const isDupActive = queue.activeItems.some(function(a) {
     return a.subjectType === subjectType && a.subjectId === subjectId && a.trainingDefinitionId === trainingDefinitionId;
   });
   const isDupPending = queue.pendingItems.some(function(p) {
+    if (ignorePendingId && p.queueEntryId === ignorePendingId) return false;
     return p.subjectType === subjectType && p.subjectId === subjectId && p.trainingDefinitionId === trainingDefinitionId;
   });
   if (isDupActive || isDupPending) {
@@ -196,24 +238,42 @@ export function startOrEnqueueTraining(progression, params) {
   const def = elig.definition;
   const lvlDef = elig.levelDefinition;
   const targetLevel = elig.targetLevel;
-  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1);
+  const isSubjectActive = queue.activeItems.some(function(a) {
+    return a.subjectType === subjectType && a.subjectId === subjectId;
+  });
+  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1) || isSubjectActive;
 
   if (isQueueFull && !allowPending) {
-    return { ok: false, reason: EVALUATION_STATUS.QUEUE_FULL };
+    return { ok: false, reason: isSubjectActive ? 'subject_already_training' : EVALUATION_STATUS.QUEUE_FULL };
   }
 
-  // Pending entries do not deduct costs until promoted to active
+  // Pending entries do not deduct costs until promoted to active; enforce finite configurable cap
   if (isQueueFull) {
+    const pendingCap = typeof params.pendingCapacity === 'number'
+      ? Math.max(1, Math.floor(params.pendingCapacity))
+      : Math.max(1, Math.floor(Number(getConfigValue(progression, 'training_pending_capacity') || 5)));
+    if (queue.pendingItems.length >= pendingCap) {
+      return {
+        ok: false,
+        reason: EVALUATION_STATUS.QUEUE_FULL,
+        pendingCapacity: pendingCap,
+        unmetConditions: [{ reason: 'Training pending queue is full (' + queue.pendingItems.length + '/' + pendingCap + ')' }]
+      };
+    }
     const pendingEntry = {
-      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
+      queueEntryId: 'tpend_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs + '_' + queue.pendingItems.length,
       trainingDefinitionId: trainingDefinitionId,
+      courseName: def.name || trainingDefinitionId,
+      guildId: def.guildId || null,
       ownerId: ownerId,
       ownerType: String(ownerType),
       subjectType: subjectType,
       subjectId: subjectId,
       targetLevel: targetLevel,
       enqueuedAt: nowMs,
-      status: 'pending'
+      status: 'pending',
+      blockedReason: null,
+      blockedCode: null
     };
     queue.pendingItems.push(pendingEntry);
     return { ok: true, queuedAs: 'pending', entry: pendingEntry };
@@ -224,6 +284,7 @@ export function startOrEnqueueTraining(progression, params) {
     ownerId: ownerId,
     ownerType: ownerType,
     stockpile: params.stockpile || null,
+    goldTreasury: params.goldTreasury || null,
     nowMs: nowMs,
     source: 'training_start:' + trainingDefinitionId + ':' + subjectId,
     referenceId: subjectId + ':' + trainingDefinitionId + ':L' + targetLevel,
@@ -242,6 +303,8 @@ export function startOrEnqueueTraining(progression, params) {
   const activeEntry = {
     queueEntryId: 'tact_' + subjectId + '_' + trainingDefinitionId + '_' + targetLevel + '_' + nowMs,
     trainingDefinitionId: trainingDefinitionId,
+    courseName: def.name || trainingDefinitionId,
+    guildId: def.guildId || null,
     ownerId: ownerId,
     ownerType: String(ownerType),
     subjectType: subjectType,
@@ -256,7 +319,11 @@ export function startOrEnqueueTraining(progression, params) {
       definitionVersion: def.version || '1.0.0',
       durationSec: lvlDef.durationSec,
       costs: JSON.parse(JSON.stringify(lvlDef.costs || [])),
-      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || []))
+      benefits: JSON.parse(JSON.stringify(lvlDef.benefits || [])),
+      abilityGrant: def.abilityGrant || null,
+      subjectGrant: def.subjectGrant ? JSON.parse(JSON.stringify(def.subjectGrant)) : null,
+      qualification: def.qualification ? JSON.parse(JSON.stringify(def.qualification)) : null,
+      guildId: def.guildId || null
     }
   };
 
@@ -306,8 +373,10 @@ export function cancelTrainingItem(progression, subjectId, trainingDefinitionId,
   const queue = opts.queue || progression.trainingQueue;
   const subjectType = String(opts.subjectType || SUBJECT_TYPES.HERO);
   const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : 0;
+  const queueEntryId = opts.queueEntryId || null;
 
   const pIdx = queue.pendingItems.findIndex(function(p) {
+    if (queueEntryId && p.queueEntryId === queueEntryId) return true;
     return p.subjectType === subjectType && p.subjectId === String(subjectId) && p.trainingDefinitionId === trainingDefinitionId;
   });
   if (pIdx !== -1) {
@@ -316,6 +385,7 @@ export function cancelTrainingItem(progression, subjectId, trainingDefinitionId,
   }
 
   const aIdx = queue.activeItems.findIndex(function(a) {
+    if (queueEntryId && a.queueEntryId === queueEntryId) return true;
     return a.subjectType === subjectType && a.subjectId === String(subjectId) && a.trainingDefinitionId === trainingDefinitionId;
   });
   if (aIdx === -1) return { ok: false, reason: 'not_found_in_queue' };
@@ -327,7 +397,9 @@ export function cancelTrainingItem(progression, subjectId, trainingDefinitionId,
 
   const policy = opts.refundPolicy || REFUND_POLICIES.FIXED_PERCENT;
   let ratio = 0;
-  if (policy === REFUND_POLICIES.FULL) {
+  if (policy === REFUND_POLICIES.NONE) {
+    ratio = 0;
+  } else if (policy === REFUND_POLICIES.FULL) {
     ratio = 1.0;
   } else if (policy === REFUND_POLICIES.FIXED_PERCENT) {
     ratio = typeof opts.refundRatio === 'number' ? opts.refundRatio : 0.5;
@@ -342,14 +414,16 @@ export function cancelTrainingItem(progression, subjectId, trainingDefinitionId,
       if (c.consumed === false) continue;
       const refundAmt = Number(c.amount || 0) * ratio;
       if (refundAmt <= 0) continue;
-      if ((c.kind || 'currency') === 'currency') {
+      if ((c.kind || 'currency') === 'currency' && c.currencyId === 'gold' && opts.goldTreasury === 'stockpile' && opts.stockpile) {
+        opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(refundAmt);
+      } else if ((c.kind || 'currency') === 'currency') {
         recordCurrencyTransaction(progression.currencyLedger, {
           ownerId: c.ownerId || entry.ownerId,
           ownerType: c.ownerType || entry.ownerType,
           currencyId: c.currencyId,
           amount: refundAmt,
           transactionType: TRANSACTION_TYPES.REFUND,
-          source: 'training_cancel:' + trainingDefinitionId,
+          source: 'training_cancel:' + entry.trainingDefinitionId,
           referenceId: entry.queueEntryId,
           idempotencyKey: 'tcancel:' + entry.queueEntryId + ':c' + i,
           nowMs: nowMs
@@ -360,7 +434,7 @@ export function cancelTrainingItem(progression, subjectId, trainingDefinitionId,
     }
   }
 
-  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, trainingDefinitionId);
+  const inst = getTrainingInstance(progression, entry.subjectType, entry.subjectId, entry.trainingDefinitionId);
   inst.status = inst.currentLevel > 0 ? 'completed' : 'not_started';
   inst.targetLevel = inst.currentLevel;
   inst.lastUpdated = nowMs;
@@ -373,6 +447,7 @@ export function advanceTrainingProgress(progression, nowMs, options) {
   const queue = opts.queue || progression.trainingQueue;
   const completedItems = [];
   const promotedItems = [];
+  const blockedItems = [];
 
   for (let i = queue.activeItems.length - 1; i >= 0; i--) {
     const entry = queue.activeItems[i];
@@ -394,7 +469,10 @@ export function advanceTrainingProgress(progression, nowMs, options) {
       inst.lastUpdated = nowMs;
 
       completedItems.push({
+        queueEntryId: entry.queueEntryId,
         trainingDefinitionId: entry.trainingDefinitionId,
+        courseName: entry.courseName || entry.trainingDefinitionId,
+        guildId: entry.guildId || (entry.snapshot ? entry.snapshot.guildId : null),
         completedLevel: entry.targetLevel,
         subjectType: entry.subjectType,
         subjectId: entry.subjectId,
@@ -405,8 +483,35 @@ export function advanceTrainingProgress(progression, nowMs, options) {
     }
   }
 
+  if (opts.skipAutoPromote === true) {
+    return {
+      completedItems: completedItems,
+      promotedItems: promotedItems,
+      blockedItems: blockedItems
+    };
+  }
+
+  const promRes = promotePendingTrainingQueue(progression, nowMs, opts);
+  return {
+    completedItems: completedItems,
+    promotedItems: promRes.promotedItems,
+    blockedItems: promRes.blockedItems
+  };
+}
+
+export function promotePendingTrainingQueue(progression, nowMs, options) {
+  const opts = options || {};
+  const queue = opts.queue || progression.trainingQueue;
+  const promotedItems = [];
+  const blockedItems = [];
+
+  // Auto-promote eligible pending items (peek head — NEVER shift-and-drop!)
   while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
-    const nextPending = queue.pendingItems.shift();
+    const nextPending = queue.pendingItems[0];
+    const resolved = typeof opts.resolveTrainingContext === 'function'
+      ? (opts.resolveTrainingContext(nextPending) || {})
+      : {};
+
     const startRes = startOrEnqueueTraining(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
@@ -416,22 +521,47 @@ export function advanceTrainingProgress(progression, nowMs, options) {
       nowMs: nowMs,
       queue: queue,
       allowPending: false,
-      stockpile: opts.stockpile || null,
-      eligibilityCtx: opts.eligibilityCtx || {},
-      speedBonus: opts.speedBonus || 0,
+      ignorePendingEntryId: nextPending.queueEntryId,
+      subjectAvailable: resolved.subjectAvailable !== undefined ? resolved.subjectAvailable : opts.subjectAvailable,
+      stockpile: resolved.stockpile !== undefined ? resolved.stockpile : (opts.stockpile || null),
+      goldTreasury: resolved.goldTreasury !== undefined ? resolved.goldTreasury : (opts.goldTreasury || null),
+      eligibilityCtx: resolved.eligibilityCtx || opts.eligibilityCtx || {},
+      speedBonus: typeof resolved.speedBonus === 'number' ? resolved.speedBonus : (opts.speedBonus || 0),
       researchCatalog: opts.researchCatalog,
       orgCatalog: opts.orgCatalog,
       trainingCatalog: opts.trainingCatalog,
       requireUnlock: opts.requireUnlock
     });
     if (startRes.ok) {
+      queue.pendingItems.shift();
       promotedItems.push(startRes.entry);
+    } else {
+      let reasonMsg = String(startRes.reason || 'blocked');
+      if (startRes.reason === EVALUATION_STATUS.UNAFFORDABLE && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0) {
+        reasonMsg = 'Insufficient funds (' + startRes.shortfalls.map(function(s) {
+          return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0);
+        }).join(', ') + ')';
+      } else if (startRes.reason === EVALUATION_STATUS.SUBJECT_UNAVAILABLE) {
+        reasonMsg = (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions[0] && startRes.unmetConditions[0].reason)
+          ? startRes.unmetConditions[0].reason
+          : 'Hero is unavailable or away from city';
+      } else if (startRes.reason === 'subject_already_training') {
+        reasonMsg = 'Hero is already in an active course';
+      } else if (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions.length > 0) {
+        reasonMsg = startRes.unmetConditions[0].reason || reasonMsg;
+      }
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = startRes.reason || 'blocked';
+      nextPending.blockedReason = reasonMsg;
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
     }
   }
 
   return {
-    completedItems: completedItems,
-    promotedItems: promotedItems
+    promotedItems: promotedItems,
+    blockedItems: blockedItems
   };
 }
 

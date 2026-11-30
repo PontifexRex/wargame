@@ -38,6 +38,8 @@ import {
   parseArmyDisplayNumber
 } from '../data/troops.js';
 import { createDefaultProgressionState, ensureProgressionState } from '../../progression/progressionState.js';
+import { normalizeHeroDevelopment, grantHeroSubjectCredit } from '../../progression/heroDevelopment.js';
+import { PROTOTYPE_TRAINING_DEFINITIONS } from '../../progression/researchCatalog.js';
 import { CANONICAL_PLAYER_ID, ensureCanonicalPlayerIdentity } from '../../core/canonicalIdentity.js';
 import { packDungeonWorldSnapshot } from '../../engine/state.js';
 
@@ -360,10 +362,14 @@ export const DEFAULT_PERSISTENT_HERO_MAX_XP = 60;
 
 // Recomputes authoritative derived stats onto a persistent Wargame hero instance
 // using the shared src/core/heroStats.js calculator (HR-13).
-export function refreshHeroDerivedStats(hero) {
+export function refreshHeroDerivedStats(hero, progression) {
   if (!hero || typeof hero !== 'object') return null;
-  const derived = computeHeroDerivedStats(hero);
+  normalizeHeroDevelopment(hero);
+  const derived = computeHeroDerivedStats(hero, progression ? { progression: progression } : undefined);
   if (!derived) return null;
+  hero._devModifiers = derived.devModifiers || null;
+  hero.permanentAttributes = derived.permanentAttributes || null;
+  hero.permanentDerived = derived.permanentDerived || null;
   hero.stats = {
     str: derived.attributes.str,
     dex: derived.attributes.dex,
@@ -410,7 +416,11 @@ export function normalizePersistentHeroInstance(hero) {
 
   hero.bonusStats = normalizeHeroBonusStats(hero.bonusStats);
   hero.knowledge = normalizeHeroKnowledge(hero.knowledge);
+  normalizeHeroDevelopment(hero);
   normalizeActorAbilityState(hero);
+  if (hero.abilityGrants && Array.isArray(hero.abilityGrants.practice_trial) && hero.abilityGrants.practice_trial.length > 0) {
+    hero.abilityGrants.practice_trial = [];
+  }
   if (hero.equipment && typeof hero.equipment === 'object') {
     const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
     for (let ei = 0; ei < eqKeys.length; ei++) {
@@ -1096,6 +1106,73 @@ export function reconcileLoadedWorldIntegrity(parsed) {
     }
   }
 
+  // 8. Reconcile Hero Development, Training Queue & Activity Locks (TR-02)
+  const prog = ensureProgressionState(w);
+  const tq = prog && prog.trainingQueue ? prog.trainingQueue : null;
+  const activeTrainingByHero = {};
+  if (tq) {
+    if (Array.isArray(tq.activeItems)) {
+      tq.activeItems = tq.activeItems.filter(function(item) {
+        if (!item) return false;
+        if (item.subjectType === 'hero' && !heroIdSet[item.subjectId]) return false;
+        if (item.subjectType === 'hero') activeTrainingByHero[item.subjectId] = item;
+        return true;
+      });
+    }
+    if (Array.isArray(tq.pendingItems)) {
+      tq.pendingItems = tq.pendingItems.filter(function(item) {
+        if (!item) return false;
+        if (item.subjectType === 'hero' && !heroIdSet[item.subjectId]) return false;
+        return true;
+      });
+    }
+  }
+  const trainInstMap = (prog && prog.trainingInstances) ? prog.trainingInstances : {};
+  const heroById = {};
+  for (let hi = 0; hi < w.heroes.length; hi++) {
+    const h = w.heroes[hi];
+    if (!h) continue;
+    heroById[h.id] = h;
+    normalizeHeroDevelopment(h);
+    const activeEntry = activeTrainingByHero[h.id] || null;
+    if (activeEntry) {
+      h.development.activityLock = {
+        type: 'formal_training',
+        queueEntryId: activeEntry.queueEntryId || null,
+        courseId: activeEntry.trainingDefinitionId,
+        courseName: activeEntry.courseName || activeEntry.trainingDefinitionId,
+        cityId: w.activeCityId || null,
+        startedAtSimMs: activeEntry.startedAt || simTimeMs
+      };
+    } else if (h.development.activityLock && h.development.activityLock.type === 'formal_training') {
+      h.development.activityLock = null;
+    }
+  }
+  // Idempotent legacy prototype training -> Hero Development subject backfill
+  const tKeys = Object.keys(trainInstMap);
+  for (let ti = 0; ti < tKeys.length; ti++) {
+    const inst = trainInstMap[tKeys[ti]];
+    if (!inst || inst.subjectType !== 'hero' || !(inst.currentLevel > 0)) continue;
+    const targetHero = heroById[inst.subjectId];
+    if (!targetHero) continue;
+    const legDef = PROTOTYPE_TRAINING_DEFINITIONS[inst.trainingDefinitionId];
+    if (legDef && legDef.subjectGrant && legDef.subjectGrant.subjectId) {
+      const migKey = 'legacy_train:' + inst.trainingDefinitionId + ':' + inst.currentLevel;
+      if (!targetHero.development.completedCourses[migKey]) {
+        grantHeroSubjectCredit(targetHero, legDef.subjectGrant.subjectId, (legDef.subjectGrant.credit || 100) * inst.currentLevel, {
+          source: 'legacy_training_migration'
+        });
+        targetHero.development.completedCourses[migKey] = {
+          migratedAt: simTimeMs,
+          level: inst.currentLevel
+        };
+      }
+    }
+  }
+  for (let hi = 0; hi < w.heroes.length; hi++) {
+    if (w.heroes[hi]) refreshHeroDerivedStats(w.heroes[hi], prog);
+  }
+
   w.scheduledJobs = cleanJobs;
   return cleanJobs;
 }
@@ -1112,7 +1189,8 @@ export function saveWargameState(state, scheduler = null, dungeonState = null) {
       scheduledJobs: jobs,
       clock: Object.assign({}, payload.world.clock, { lastRealTimestamp: nowTs })
     });
-    if (dungeonState && dungeonState.dungeons) {
+    const isInPractice = Boolean(dungeonState && dungeonState.practiceSession && dungeonState.practiceSession.active);
+    if (dungeonState && dungeonState.dungeons && !isInPractice) {
       const dngSnap = packDungeonWorldSnapshot(dungeonState);
       if (dngSnap) {
         worldCopy.dungeonWorld = dngSnap;

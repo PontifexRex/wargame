@@ -13,6 +13,7 @@ import {
 } from '../data/classes.js';
 import { normalizeHeroBonusStats } from './heroStats.js';
 import { normalizeHeroKnowledge } from './knowledge.js';
+import { normalizeHeroDevelopment } from '../progression/heroDevelopment.js';
 import { normalizeActorAbilityState } from './abilityEngine.js';
 import { syncHeroConsumablesMirror } from '../data/items.js';
 import {
@@ -125,6 +126,7 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
     },
     bonusStats: normalizeHeroBonusStats(canonicalHero && canonicalHero.bonusStats),
     knowledge: normalizeHeroKnowledge(canonicalHero && canonicalHero.knowledge),
+    development: (canonicalHero && canonicalHero.development) ? JSON.parse(JSON.stringify(canonicalHero.development)) : null,
     statPoints: (canonicalHero && typeof canonicalHero.statPoints === 'number') ? canonicalHero.statPoints : 0,
     talentPoints: (canonicalHero && typeof canonicalHero.talentPoints === 'number') ? canonicalHero.talentPoints : 0,
     talentsAllocated: (canonicalHero && canonicalHero.talentsAllocated) ? Object.assign({}, canonicalHero.talentsAllocated) : {},
@@ -150,6 +152,7 @@ export function createDungeonHeroForClass(classId, canonicalHero, ownerPlayerId)
     pendingCast: null,
     godMode: false
   };
+  normalizeHeroDevelopment(created);
   normalizeActorAbilityState(created);
   syncHeroConsumablesMirror(created);
   return created;
@@ -217,6 +220,10 @@ export function bindCanonicalHeroToDungeonState(simHost, dungeonState, entryInfo
     if (canonicalHero.knowledge && typeof canonicalHero.knowledge === 'object') {
       dungeonState.hero.knowledge = normalizeHeroKnowledge(canonicalHero.knowledge);
     }
+    if (canonicalHero.development && typeof canonicalHero.development === 'object') {
+      dungeonState.hero.development = JSON.parse(JSON.stringify(canonicalHero.development));
+    }
+    normalizeHeroDevelopment(dungeonState.hero);
     if (typeof canonicalHero.statPoints === 'number') {
       dungeonState.hero.statPoints = canonicalHero.statPoints;
     }
@@ -318,7 +325,7 @@ export function applyDungeonOutcomeToStrategy(simHost, outcomePayload) {
   });
 
   if (!res || !res.ok) {
-    return { ok: false, reason: (res && res.error) || 'resolve_dungeon_return_failed' };
+    return { ok: false, reason: (res && (res.reason || res.error)) || 'resolve_dungeon_return_failed' };
   }
 
   // Ensure canonical ownership remains intact on hero & party

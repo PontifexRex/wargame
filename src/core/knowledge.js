@@ -3,6 +3,15 @@
 // INT supports reasoning/checks without substituting for topic expertise.
 
 import { getMonsterDefinition, getMonsterAbilityDefinition } from '../data/monsters.js';
+import {
+  HERO_DEVELOPMENT_SUBJECTS,
+  LEGACY_KNOWLEDGE_TO_LORE,
+  normalizeHeroDevelopment,
+  ensureHeroSubjectEntry,
+  getSubjectThresholdForNextLevel,
+  syncHeroKnowledgeMirrorFromDevelopment,
+  evaluateEnhancedMonsterLore
+} from '../progression/heroDevelopment.js';
 
 export const KNOWLEDGE_CATEGORIES = [
   'monster_knowledge',
@@ -41,6 +50,33 @@ export function grantHeroKnowledge(hero, categoryKey, delta) {
   if (!hero || typeof hero !== 'object' || !categoryKey) return 0;
   const amount = Number(delta);
   if (!isFinite(amount) || amount <= 0) return 0;
+
+  // Single-source-of-truth routing (TR-02): map the 4 legacy categories into hero.development.subjects
+  // so there are ZERO duplicate mutable counters; hero.knowledge is synchronized as a read mirror.
+  const mappedLoreId = LEGACY_KNOWLEDGE_TO_LORE[categoryKey] || null;
+  if (mappedLoreId) {
+    normalizeHeroDevelopment(hero);
+    const subj = ensureHeroSubjectEntry(hero, mappedLoreId);
+    const def = HERO_DEVELOPMENT_SUBJECTS[mappedLoreId];
+    if (subj && def) {
+      const curThresh = getSubjectThresholdForNextLevel(mappedLoreId, subj.level || 0);
+      const curRank = (subj.level || 0) + (curThresh > 0 ? ((subj.credit || 0) / curThresh) : 0);
+      const maxLvl = def.maxLevel || 20;
+      const nextRank = Math.min(maxLvl, Math.round((curRank + amount) * 1000) / 1000);
+      const nextLvl = Math.floor(nextRank);
+      const nextFrac = Math.max(0, nextRank - nextLvl);
+      subj.level = nextLvl;
+      if (nextLvl >= maxLvl) {
+        subj.credit = 0;
+      } else {
+        const nextThresh = getSubjectThresholdForNextLevel(mappedLoreId, nextLvl);
+        subj.credit = Math.round(nextFrac * nextThresh * 10000) / 10000;
+      }
+      syncHeroKnowledgeMirrorFromDevelopment(hero);
+    }
+    return (hero.knowledge && typeof hero.knowledge[categoryKey] === 'number') ? hero.knowledge[categoryKey] : 0;
+  }
+
   hero.knowledge = normalizeHeroKnowledge(hero.knowledge);
   const prev = typeof hero.knowledge[categoryKey] === 'number' ? hero.knowledge[categoryKey] : 0;
   hero.knowledge[categoryKey] = Math.round((prev + amount) * 1000) / 1000;
@@ -139,14 +175,29 @@ export function evaluateMonsterKnowledgeReveal(hero, monster) {
   if (traitNote) parts.push(traitNote);
   if (tacticalTip) parts.push(tacticalTip);
 
+  // Enrich with structured Monster Lore fields (traits, magicDef, family, kiteWhenAdjacent)
+  const enhanced = evaluateEnhancedMonsterLore(hero, monster);
+  if (enhanced && enhanced.tier >= 2 && enhanced.disclosures && enhanced.disclosures.length > 0) {
+    const extraBits = [];
+    if (enhanced.traits && enhanced.traits.length > 0) extraBits.push('Traits: ' + enhanced.traits.join(', '));
+    if (typeof enhanced.magicDef === 'number') extraBits.push('MDEF ' + enhanced.magicDef);
+    if (enhanced.kiteWhenAdjacent) extraBits.push('Kites if cornered');
+    if (extraBits.length > 0) parts.push(extraBits.join(' • '));
+  }
+
   return {
-    tier: tier,
+    tier: Math.max(tier, enhanced ? enhanced.tier : 0),
     topicRank: topicRank,
     intSupport: intSupport,
     effectiveScore: effectiveScore,
     threatLabel: tier >= 1 ? threatLabel : null,
     traitNote: traitNote,
     tacticalTip: tacticalTip,
+    family: enhanced ? enhanced.family : null,
+    traits: enhanced ? enhanced.traits : null,
+    magicDef: enhanced ? enhanced.magicDef : null,
+    kiteWhenAdjacent: enhanced ? enhanced.kiteWhenAdjacent : false,
+    factualDiscovered: enhanced ? enhanced.factualDiscovered : false,
     summary: parts.join(' • ')
   };
 }

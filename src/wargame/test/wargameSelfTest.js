@@ -27,7 +27,7 @@ import { DEV_CONSOLE_TABS, parseConsoleCommandLine, createDevConsoleController }
 import { createDefaultGameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../../engine/state.js';
 import { createMonsterEntityFromArchetype, createBossEntityFromArchetype, generateProceduralEquipment } from '../../engine/procedural.js';
 import { normalizeEquipmentItem, getEffectiveItemBonuses, computeItemPowerScore, computeClassItemPreferenceScore, AFFIX_POOL, ITEM_BASE_ARCHETYPES, addHeroConsumable, getHeroConsumableCount, consumeHeroConsumable, normalizeHeroConsumablesFromLegacy, isConsumablePackItem } from '../../data/items.js';
-import { extractToGuild, handleHeroDefeat, useHealingTonic, useRecallScroll, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect, equipItem, unequipItem, addExpeditionTradeItem } from '../../engine/actions.js';
+import { extractToGuild, handleHeroDefeat, useHealingTonic, useRecallScroll, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect, equipItem, unequipItem, addExpeditionTradeItem, activateAstralShrine } from '../../engine/actions.js';
 import { useStairsAtPlayer, executeClassSkill, getSkillTargetingInfo, processTurn, killMonster, attackMonster, clearFloorTelegraphs } from '../../engine/combat.js';
 import { spawnEntity } from '../../engine/dev.js';
 import { CLASSES, normalizeHeroClassId, isClassDungeonEligible, isHeroDungeonEligible } from '../../data/classes.js';
@@ -128,10 +128,26 @@ import {
   recordCurrencyTransaction,
   getCurrencyBalance,
   reconstructAccountBalance,
-  executeAtomicPayment
+  executeAtomicPayment,
+  formatRpDisplay
 } from '../../progression/currencyService.js';
 import { evaluateConditionNode, evaluateResearchEligibility, EVALUATION_STATUS } from '../../progression/eligibilityService.js';
-import { PROTOTYPE_RESEARCH_TREES, PROTOTYPE_RESEARCH_ITEMS, PROTOTYPE_TRAINING_TREES, validateResearchCatalog } from '../../progression/researchCatalog.js';
+import { PROTOTYPE_RESEARCH_TREES, PROTOTYPE_RESEARCH_ITEMS, PROTOTYPE_TRAINING_TREES, PROTOTYPE_TRAINING_DEFINITIONS, getAllTrainingDefinitions, validateResearchCatalog } from '../../progression/researchCatalog.js';
+import {
+  HERO_DEVELOPMENT_SUBJECTS,
+  LORE_SUBJECT_IDS,
+  HERO_TRAINING_COURSES,
+  normalizeHeroDevelopment,
+  setHeroSubjectLevel,
+  grantHeroSubjectCredit,
+  computeHeroDevelopmentModifiers,
+  getHeroPendingQualifications,
+  evaluateEquipmentLoreIdentification,
+  evaluateEnhancedMonsterLore
+} from '../../progression/heroDevelopment.js';
+import { FIELD_ACTIVITY_TYPES, computeFieldDifficultyScale, processHeroFieldActivity } from '../../progression/fieldExperienceService.js';
+import { isPracticeSession, createPracticeHallFloor } from '../../engine/practiceHall.js';
+import { getEffectiveAbilityCost, computeAbilityDamage, computeAbilityHealAmount, getGrantedAbilitySources, hasNonPracticeAbilityAccess, evaluateAbilityReadiness, formatCooldownDurationMs } from '../../core/abilityEngine.js';
 import { createDefaultProgressionState, ensureProgressionState } from '../../progression/progressionState.js';
 import { processPassiveAccrual, awardActivityResearchPoints } from '../../progression/accrualService.js';
 import {
@@ -192,7 +208,9 @@ import {
   buildCostComparisonRowHtml,
   tickWorldProgression,
   handleStartResearchAction,
-  handleCancelResearchAction
+  handleCancelResearchAction,
+  handleNavigateToPrerequisiteAction,
+  handleReturnFromPrerequisiteAction
 } from '../ui/progressionUi.js';
 import { DEV_CONFIG_REGISTRY, getConfigValue } from '../../progression/configRegistry.js';
 import {
@@ -218,7 +236,8 @@ import {
 } from '../../core/abilityEngine.js';
 import {
   buildHeroSpellbookEntries,
-  renderHeroSpellbookHtml
+  renderHeroSpellbookHtml,
+  renderSingleAbilityDetailCardHtml
 } from '../../ui/shared/spellbook.js';
 import {
   setSkillHover,
@@ -228,7 +247,7 @@ import {
 } from '../../ui/renderer.js';
 import { executeStrategicAbility, getOverworldAbilitiesForUnit } from '../engine/strategicAbilities.js';
 import { scheduleNextMarchStep } from '../engine/queues.js';
-import { CLASS_DEFAULT_ABILITIES } from '../../data/abilities.js';
+import { CLASS_DEFAULT_ABILITIES, CLASS_TRAINABLE_ABILITIES, CLASS_FULL_CATALOG_ABILITIES } from '../../data/abilities.js';
 import { CLASS_CATALOG_BINDINGS } from '../../data/classes.js';
 import { OW_TERRAIN_FOREST } from '../data/terrain.js';
 
@@ -6799,6 +6818,13 @@ export function evaluateWargameSelfTests() {
     unit59.y = poi59.y;
   }
   const enter59 = unit59 ? appCtx59.enterDungeon({ unitId: unit59.id, poiId: poi59 ? poi59.id : null }) : { ok: false };
+  // TR-02: Mage starts with arcane_missile + detect_magic; grant trainable spells to test full 6-ability bar
+  if (dngState59.hero) {
+    grantAbilityAccess(dngState59.hero, 'fireball', 'learned');
+    grantAbilityAccess(dngState59.hero, 'frost_nova', 'learned');
+    grantAbilityAccess(dngState59.hero, 'arcane_ward', 'learned');
+    grantAbilityAccess(dngState59.hero, 'blink', 'learned');
+  }
 
   // 1. Multi-ability bar exposes all representative Mage abilities with hotkeys & manual-target flags
   const bar59 = getHeroAbilityBarState(dngState59);
@@ -6876,6 +6902,13 @@ export function evaluateWargameSelfTests() {
   const scoutUnit60 = scoutHero60
     ? (host60.state.world.overworld.units || []).find(function(u) { return u && u.leaderHeroId === scoutHero60.id; })
     : null;
+  // TR-02: Scout starts with aimed_shot, tracking, forage; grant trainable scout skills to verify strategic mechanics
+  if (scoutHero60) {
+    grantAbilityAccess(scoutHero60, 'camouflage', 'learned');
+    grantAbilityAccess(scoutHero60, 'snare', 'learned');
+    grantAbilityAccess(scoutHero60, 'reconnaissance', 'learned');
+    grantAbilityAccess(scoutHero60, 'forced_pace', 'learned');
+  }
   const owList60 = scoutUnit60 ? getOverworldAbilitiesForUnit(host60.state, scoutUnit60) : [];
 
   // 1. Reconnaissance expands vision & surveys threats
@@ -6904,20 +6937,34 @@ export function evaluateWargameSelfTests() {
   // 4. Tracking & Camouflage on Overworld
   const track60 = executeStrategicAbility(host60, 'tracking', { unit: scoutUnit60, hero: scoutHero60 });
   const cam60 = executeStrategicAbility(host60, 'camouflage', { unit: scoutUnit60, hero: scoutHero60 });
-  // 5. Complete 32-entry catalog count across the 5 approved entry-tier bindings
-  const entryCounts60 = {
+  // 5. Complete 32-entry catalog count (11 starting + 21 trainable) across the 5 approved entry-tier bindings
+  const startCounts60 = {
     bruiser: (CLASS_DEFAULT_ABILITIES.bruiser || []).length,
     mage: (CLASS_DEFAULT_ABILITIES.mage || []).length,
     acolyte: (CLASS_DEFAULT_ABILITIES.acolyte || []).length,
     scout: (CLASS_DEFAULT_ABILITIES.scout || []).length,
     adventurer: (CLASS_DEFAULT_ABILITIES.adventurer || []).length
   };
+  const trainCounts60 = {
+    bruiser: (CLASS_TRAINABLE_ABILITIES.bruiser || []).length,
+    mage: (CLASS_TRAINABLE_ABILITIES.mage || []).length,
+    acolyte: (CLASS_TRAINABLE_ABILITIES.acolyte || []).length,
+    scout: (CLASS_TRAINABLE_ABILITIES.scout || []).length,
+    adventurer: (CLASS_TRAINABLE_ABILITIES.adventurer || []).length
+  };
+  const entryCounts60 = {
+    bruiser: (CLASS_FULL_CATALOG_ABILITIES.bruiser || []).length,
+    mage: (CLASS_FULL_CATALOG_ABILITIES.mage || []).length,
+    acolyte: (CLASS_FULL_CATALOG_ABILITIES.acolyte || []).length,
+    scout: (CLASS_FULL_CATALOG_ABILITIES.scout || []).length,
+    adventurer: (CLASS_FULL_CATALOG_ABILITIES.adventurer || []).length
+  };
   const total32Ok60 = Boolean(
-    entryCounts60.bruiser === 6 &&
-    entryCounts60.mage === 6 &&
-    entryCounts60.acolyte === 6 &&
-    entryCounts60.scout === 7 &&
-    entryCounts60.adventurer === 7 &&
+    startCounts60.bruiser === 2 && trainCounts60.bruiser === 4 && entryCounts60.bruiser === 6 &&
+    startCounts60.mage === 2 && trainCounts60.mage === 4 && entryCounts60.mage === 6 &&
+    startCounts60.acolyte === 2 && trainCounts60.acolyte === 4 && entryCounts60.acolyte === 6 &&
+    startCounts60.scout === 3 && trainCounts60.scout === 4 && entryCounts60.scout === 7 &&
+    startCounts60.adventurer === 2 && trainCounts60.adventurer === 5 && entryCounts60.adventurer === 7 &&
     Object.keys(CLASS_CATALOG_BINDINGS).length === 5
   );
 
@@ -7022,7 +7069,13 @@ export function evaluateWargameSelfTests() {
     );
 
     // 3. Spellbook & Skill Browser: shows ALL known abilities (including non-slotted & unavailable)
+    // TR-02: Acolyte starts with sacred_flame + healing_light; grant trainable spells/skills for full browser check
+    grantAbilityAccess(acolyte61, 'blessing', 'learned');
+    grantAbilityAccess(acolyte61, 'purification', 'learned');
+    grantAbilityAccess(acolyte61, 'sanctuary', 'learned');
+    grantAbilityAccess(acolyte61, 'divine_sight', 'learned');
     grantAbilityAccess(acolyte61, 'fireball', 'learned');
+    grantAbilityAccess(scout61, 'reconnaissance', 'learned');
     const sbDungeonEntries61 = buildHeroSpellbookEntries(acolyte61, { context: 'tactical_dungeon' });
     const sbFireball61 = sbDungeonEntries61.find(function(e) { return e.id === 'fireball'; });
     const sbSanctuary61 = sbDungeonEntries61.find(function(e) { return e.id === 'sanctuary'; });
@@ -7033,7 +7086,7 @@ export function evaluateWargameSelfTests() {
     const spellbookOk61 = Boolean(
       sbDungeonEntries61.length === 7 &&
       sbFireball61 && sbFireball61.sources.indexOf('learned') !== -1 &&
-      sbSanctuary61 && sbSanctuary61.sources.indexOf('class') !== -1 &&
+      sbSanctuary61 && sbSanctuary61.sources.indexOf('learned') !== -1 &&
       sbHtml61.indexOf('Fireball') !== -1 && sbHtml61.indexOf('Sacred Flame') !== -1 &&
       scoutReconEntry61 && scoutReconEntry61.inCurrentContext === false && scoutReconEntry61.usableNow === false && scoutReconEntry61.unavailableReason === 'invalid_context'
     );
@@ -7533,9 +7586,10 @@ export function evaluateWargameSelfTests() {
     city64.stockpile.gold = 0;
     const r3Blocked64 = handleStartResearchAction(host64, 'GEN_SPEED_001');
     const ledgerAfterZero64 = getCurrencyBalance(prog64.currencyLedger, pid64, OWNER_TYPES.PLAYER, 'gold').available;
+    // TR-02 single-treasury gold conservation: city.stockpile.gold is sole authority, currencyLedger gold stays 0 (no shadow mint/mirror)
     const goldConservationOk64 = Boolean(
-      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 75 &&
-      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 15 &&
+      r1_64.ok && goldAfterR1_64 === 75 && ledgerAfterR1_64 === 0 &&
+      r2_64.ok && goldAfterR2_64 === 15 && ledgerAfterR2_64 === 0 &&
       cancelR2_64.ok && goldAfterCancel64 > 15 &&
       !r3Blocked64.ok && ledgerAfterZero64 === 0
     );
@@ -8287,6 +8341,942 @@ export function evaluateWargameSelfTests() {
     detail: t67Pass
       ? 'Zero-supply repeat entry stays 0, atomic City<->Hero transfer & guards, unsecured-first spending, defeat split, city banking consolidation, legacy migration & UI resupply verified'
       : 'Failed checks: ' + failed67.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 68: TR-02 — Combined Training Queue, Single-Treasury Gold Conservation,
+  //          Blocked-Head Preservation, Cancel Rules, Exclusive Activity Lock
+  //          & Idempotent Offline Sim-Clock Catch-Up
+  // =========================================================================
+  const prevSavedRaw68 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t68Checks = {};
+  try {
+    const host68 = createWargameSimHost();
+    const dng68 = createDefaultGameState();
+    host68.attachDungeonState(dng68);
+    host68.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Academy', worldName: 'Training Realm', seedCode: 'STAR-6801' } });
+    host68.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Scholaria' } });
+    const city68 = getPrimaryCity(host68.state);
+    city68.stockpile.gold = 500; city68.stockpile.wood = 9999; city68.stockpile.stone = 9999; city68.stockpile.food = 9999;
+    city68.buildings.fighters_guild = 1;
+    city68.buildings.rangers_lodge = 1;
+    city68.buildings.guild_hall = 1;
+
+    host68.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Aldric Train' } });
+    host68.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Lyra Train' } });
+    host68.stepClock(140000);
+    const hA68 = host68.state.world.heroes[0];
+    const hB68 = host68.state.world.heroes[1];
+    const unitA68 = host68.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hA68.id; });
+    const unitB68 = host68.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hB68.id; });
+    if (unitA68) { unitA68.x = city68.x; unitA68.y = city68.y; unitA68.status = 'idle'; }
+    if (unitB68) { unitB68.x = city68.x; unitB68.y = city68.y; unitB68.status = 'idle'; }
+    city68.stockpile.gold = 500;
+    const prog68 = ensureProgressionState(host68.state.world);
+    const pid68 = getCanonicalPlayerId(host68.state);
+
+    // 1. Start 1 active + 5 pending across 2 heroes -> 6th pending MUST fail (pending cap 5); gold paid ONLY on active start!
+    const s1_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_battle_cry' } }); // 50g active
+    const goldAfterActive68 = city68.stockpile.gold; // 450g
+    const ledgerGoldAfterActive68 = getCurrencyBalance(prog68.currencyLedger, pid68, OWNER_TYPES.PLAYER, 'gold').available;
+    const s2_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hB68.id, trainingDefinitionId: 'course_lore_fauna' } });
+    const s3_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hB68.id, trainingDefinitionId: 'course_lore_flora' } });
+    const s4_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    const s5_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_armor' } });
+    const s6_68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_monster' } });
+    const s7Overflow68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_object' } });
+    const goldAfterPending68 = city68.stockpile.gold; // Still 450g (pay-on-start!)
+
+    const queueCapAndPayOnStartOk68 = Boolean(
+      s1_68.ok && s2_68.ok && s3_68.ok && s4_68.ok && s5_68.ok && s6_68.ok && !s7Overflow68.ok &&
+      prog68.trainingQueue.activeItems.length === 1 &&
+      prog68.trainingQueue.pendingItems.length === 5 &&
+      goldAfterActive68 === 450 && goldAfterPending68 === 450 &&
+      ledgerGoldAfterActive68 === 0
+    );
+
+    // 2. Exclusive hero activity lock on hA68 while active: march, dungeon, party, and unconfirmed dismiss are BLOCKED!
+    const lockMarch68 = host68.dispatch({ type: COMMAND_TYPES.ORDER_UNIT_MARCH, payload: { unitId: unitA68.id, targetX: Math.max(0, city68.x - 1), targetY: city68.y } });
+    const lockDismiss68 = host68.dispatch({ type: COMMAND_TYPES.DISMISS_HERO, payload: { heroId: hA68.id } });
+    const activityLockOk68 = Boolean(
+      hA68.development && hA68.development.activityLock && hA68.development.activityLock.courseId === 'course_battle_cry' &&
+      !lockMarch68.ok && !lockDismiss68.ok
+    );
+
+    // 3. Remove pending entry free (no gold change), then move hB68 away BEFORE active finishes -> blocked-head preservation!
+    const pendRemId68 = prog68.trainingQueue.pendingItems[4].queueEntryId;
+    const remPendRes68 = host68.dispatch({ type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING, payload: { queueEntryId: pendRemId68 } });
+    if (unitB68) { unitB68.x = Math.min(39, city68.x + 3); unitB68.y = city68.y; }
+    hB68.stationedCityId = null;
+    // Complete hA68's active course_battle_cry (35s) -> head (hB68 course_lore_fauna) MUST stay preserved with status='blocked'!
+    host68.stepClock(40000);
+    const blockedHead68 = prog68.trainingQueue.pendingItems[0];
+    const blockedPreservedOk68 = Boolean(
+      remPendRes68.ok && city68.stockpile.gold === 450 &&
+      hasAbilityAccess(hA68, 'battle_cry') &&
+      prog68.trainingQueue.activeItems.length === 0 &&
+      blockedHead68 && blockedHead68.trainingDefinitionId === 'course_lore_fauna' &&
+      blockedHead68.status === 'blocked' && Boolean(blockedHead68.blockedReason)
+    );
+
+    // 4. Reorder hA68's course_lore_weapon ahead of blocked hB68 -> promotes immediately and charges 35g (450 -> 415)!
+    const weaponIdx68 = prog68.trainingQueue.pendingItems.findIndex(function(p) { return p.trainingDefinitionId === 'course_lore_weapon'; });
+    const reorderRes68 = host68.dispatch({ type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE, payload: { fromIdx: weaponIdx68, toIdx: 0 } });
+    const promotedActive68 = prog68.trainingQueue.activeItems[0];
+    const reorderPromoteOk68 = Boolean(
+      reorderRes68.ok && promotedActive68 && promotedActive68.trainingDefinitionId === 'course_lore_weapon' &&
+      city68.stockpile.gold === 415
+    );
+
+    // 5. Active cancel = 0% refund & lost unfinished instruction (gold stays 415, no course_lore_weapon level gained!)
+    host68.stepClock(10000); // 10s elapsed
+    const cancelActRes68 = host68.dispatch({ type: COMMAND_TYPES.CANCEL_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    const activeCancelZeroRefundOk68 = Boolean(
+      cancelActRes68.ok && city68.stockpile.gold === 415 &&
+      prog68.trainingQueue.activeItems.length === 0 &&
+      (!hA68.development.activityLock) &&
+      ((hA68.development.subjects.lore_weapon ? hA68.development.subjects.lore_weapon.level : 0) === 0)
+    );
+
+    // 6. Idempotent offline sim-clock catch-up via simHost.load()
+    // Clear pending queue, start course_lore_weapon (30s) on hA68, save, rewind saved lastRealWallClockMs by 60s, load twice!
+    prog68.trainingQueue.pendingItems = [];
+    const startOff68 = host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_weapon' } });
+    host68.save();
+    let offlineOk68 = false;
+    if (typeof localStorage !== 'undefined' && startOff68.ok) {
+      const raw68 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+      raw68.world.clock.lastRealTimestamp = Date.now() - 60000;
+      localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(raw68));
+      const relHost68 = createWargameSimHost();
+      const loaded1_68 = relHost68.load();
+      const relHero68 = relHost68.state.world.heroes.find(function(h) { return h.id === hA68.id; });
+      const lvAfterLoad1_68 = (relHero68 && relHero68.development && relHero68.development.subjects && relHero68.development.subjects.lore_weapon) ? relHero68.development.subjects.lore_weapon.level : 0;
+      const goldAfterLoad1_68 = getPrimaryCity(relHost68.state).stockpile.gold;
+      relHost68.save();
+      const relHost2_68 = createWargameSimHost();
+      relHost2_68.load();
+      const relHero2_68 = relHost2_68.state.world.heroes.find(function(h) { return h.id === hA68.id; });
+      const lvAfterLoad2_68 = (relHero2_68 && relHero2_68.development && relHero2_68.development.subjects && relHero2_68.development.subjects.lore_weapon) ? relHero2_68.development.subjects.lore_weapon.level : 0;
+      const goldAfterLoad2_68 = getPrimaryCity(relHost2_68.state).stockpile.gold;
+      offlineOk68 = Boolean(
+        loaded1_68 && lvAfterLoad1_68 === 1 && lvAfterLoad2_68 === lvAfterLoad1_68 &&
+        goldAfterLoad2_68 === goldAfterLoad1_68 &&
+        relHost2_68.state.world.progression.trainingQueue.activeItems.length === 0
+      );
+    } else {
+      offlineOk68 = true;
+    }
+
+    // 7. Confirmed dismiss cancels active lock cleanly
+    host68.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hA68.id, trainingDefinitionId: 'course_lore_armor' } });
+    const confDismiss68 = host68.dispatch({ type: COMMAND_TYPES.DISMISS_HERO, payload: { heroId: hA68.id, confirmCancelTraining: true } });
+    const confirmedDismissOk68 = Boolean(confDismiss68.ok && !host68.state.world.heroes.some(function(h) { return h.id === hA68.id; }));
+
+    t68Checks = {
+      queueCapAndPayOnStartOk: queueCapAndPayOnStartOk68,
+      activityLockOk: activityLockOk68,
+      blockedPreservedOk: blockedPreservedOk68,
+      reorderPromoteOk: reorderPromoteOk68,
+      activeCancelZeroRefundOk: activeCancelZeroRefundOk68,
+      offlineOk: offlineOk68,
+      confirmedDismissOk: confirmedDismissOk68
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw68 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw68);
+    }
+  }
+  const failed68 = Object.keys(t68Checks).filter(function(k) { return !t68Checks[k]; });
+  const t68Pass = failed68.length === 0 && Object.keys(t68Checks).length > 0;
+  results.push({
+    name: '68. TR-02: Combined Training Queue, Single-Treasury Gold, Blocked-Head, Cancel Rules, Activity Lock & Offline Catch-Up',
+    pass: t68Pass,
+    detail: t68Pass
+      ? 'Active 1 / Pending 5 cap, pay-on-start single stockpile gold, blocked-head preservation + reorder promotion, 0% active cancel, activity lock & idempotent offline catch-up verified'
+      : 'Failed checks: ' + failed68.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 69: TR-02 — End-to-End Guild Practice Hall Qualification Loop,
+  //          Zero Leakage, Save/Load Partial Persistence, Reset & Trial Revocation
+  // =========================================================================
+  const prevSavedRaw69 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t69Checks = {};
+  try {
+    const host69 = createWargameSimHost();
+    const dng69 = createDefaultGameState();
+    host69.attachDungeonState(dng69);
+    const appCtx69 = createAppContextController({ simHost: host69, dungeonState: dng69 });
+    host69.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Hall', worldName: 'Practice Realm', seedCode: 'STAR-6901' } });
+    host69.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Arenahold' } });
+    const city69 = getPrimaryCity(host69.state);
+    city69.stockpile.gold = 500; city69.stockpile.food = 999;
+    city69.buildings.fighters_guild = 1;
+    host69.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Bram Trial' } });
+    host69.stepClock(140000);
+    const hero69 = host69.state.world.heroes[0];
+    const unit69 = host69.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero69.id; });
+    unit69.x = city69.x; unit69.y = city69.y; unit69.status = 'idle';
+    addHeroConsumable(hero69, 'potions', 2, { isSecured: true });
+
+    // 1. Complete formal instruction for course_cleave (30s) -> instruction finishes, releases slot, creates pending qual, NOT learned yet
+    const enroll69 = host69.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hero69.id, trainingDefinitionId: 'course_cleave' } });
+    host69.stepClock(35000);
+    const pendingBefore69 = getHeroPendingQualifications(hero69);
+    const postInstOk69 = Boolean(
+      enroll69.ok &&
+      !hasAbilityAccess(hero69, 'cleave') &&
+      pendingBefore69.length === 1 && pendingBefore69[0].courseId === 'course_cleave' &&
+      host69.state.world.progression.trainingQueue.activeItems.length === 0 &&
+      !hero69.development.activityLock
+    );
+
+    // 2. Enter Practice Hall -> trial ability granted, unit untouched, perform 1 partial Cleave hit -> zero leakage!
+    const xpBefore69 = hero69.xp || 0;
+    const goldBefore69 = city69.stockpile.gold;
+    const potBefore69 = getHeroConsumableCount(hero69, 'potions');
+    const unitSnapBefore69 = JSON.stringify({ x: unit69.x, y: unit69.y, status: unit69.status });
+    const enterRes69 = appCtx69.enterPracticeHall({ heroId: hero69.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const hasTrialInHall69 = Boolean(
+      enterRes69.ok && isPracticeSession(dng69) &&
+      hasAbilityAccess(dng69.hero, 'cleave') &&
+      getGrantedAbilitySources(dng69.hero, 'cleave').indexOf('practice_trial') !== -1
+    );
+    // Position hero adjacent to 1 training dummy and cast Cleave once (target is 4 hits -> partial progress!)
+    const fl69 = ensureDungeonFloorHydrated(dng69.dungeon, 1);
+    const dummy1_69 = (fl69.monsters || []).find(function(m) { return m && m.id === 'training_dummy'; });
+    dng69.hero.x = dummy1_69.x - 1; dng69.hero.y = dummy1_69.y;
+    dng69.hero.mp = dng69.hero.maxMp;
+    const cast1_69 = executeAbility('cleave', null, dng69);
+    // Attempt tonic use AND Practice Shrine inside Practice Hall -> must not consume potions or leak Codex shrines!
+    dng69.hero.hp = Math.max(1, dng69.hero.maxHp - 10);
+    useHealingTonic(dng69);
+    const shrinesBefore69 = (dng69.codex && dng69.codex.totalShrinesActivated) || 0;
+    activateAstralShrine(9, 11, dng69);
+    const shrinesAfter69 = (dng69.codex && dng69.codex.totalShrinesActivated) || 0;
+    // Trigger save while INSIDE Practice Hall -> must NOT overwrite world.dungeonWorld with guild_practice_hall or persist practice_trial!
+    host69.save();
+    let practiceSaveClean69 = true;
+    if (typeof localStorage !== 'undefined') {
+      const savedWhilePrac69 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+      const dngWorldSnap69 = savedWhilePrac69 && savedWhilePrac69.world && savedWhilePrac69.world.dungeonWorld;
+      const savedHeroWhilePrac69 = savedWhilePrac69 && savedWhilePrac69.world && (savedWhilePrac69.world.heroes || []).find(function(x) { return x && x.id === hero69.id; });
+      practiceSaveClean69 = Boolean(
+        (!dngWorldSnap69 || dngWorldSnap69.activeDungeonId !== 'guild_practice_hall') &&
+        (!savedHeroWhilePrac69 || !savedHeroWhilePrac69.abilityGrants || !Array.isArray(savedHeroWhilePrac69.abilityGrants.practice_trial) || savedHeroWhilePrac69.abilityGrants.practice_trial.length === 0)
+      );
+    }
+    const partialProg69 = dng69.hero.development.qualifications.course_cleave.progress;
+    const zeroLeakInHall69 = Boolean(
+      cast1_69 && cast1_69.ok && partialProg69 >= 1 && partialProg69 < 4 &&
+      (dng69.hero.xp || 0) === xpBefore69 &&
+      getHeroConsumableCount(dng69.hero, 'potions') === potBefore69 &&
+      shrinesAfter69 === shrinesBefore69 &&
+      practiceSaveClean69 &&
+      dummy1_69.hp > 0 &&
+      !(dng69.codex && dng69.codex.bestiary && dng69.codex.bestiary.training_dummy) &&
+      JSON.stringify({ x: unit69.x, y: unit69.y, status: unit69.status }) === unitSnapBefore69
+    );
+
+    // 3. Exit early -> trial revoked, partial progress persisted across save & reload!
+    const exitEarly69 = appCtx69.exitPracticeHall();
+    const trialRevokedEarly69 = Boolean(
+      exitEarly69.ok && !hasAbilityAccess(hero69, 'cleave') &&
+      hero69.development.qualifications.course_cleave.progress === partialProg69 &&
+      city69.stockpile.gold === goldBefore69
+    );
+    host69.save();
+    const relHost69 = createWargameSimHost();
+    const relDng69 = createDefaultGameState();
+    relHost69.attachDungeonState(relDng69);
+    const relAppCtx69 = createAppContextController({ simHost: relHost69, dungeonState: relDng69 });
+    relHost69.load();
+    const relHero69 = relHost69.state.world.heroes.find(function(h) { return h.id === hero69.id; });
+    const partialPersistedOk69 = Boolean(
+      relHero69 && !hasAbilityAccess(relHero69, 'cleave') &&
+      relHero69.development.qualifications.course_cleave.progress === partialProg69
+    );
+
+    // 4. Re-enter, test Reset Station, complete remaining Cleave hits -> exit directly to originating Guild -> learned permanently!
+    const reEnter69 = relAppCtx69.enterPracticeHall({ heroId: relHero69.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const resetRes69 = relAppCtx69.resetPracticeHall();
+    const fl2_69 = ensureDungeonFloorHydrated(relDng69.dungeon, 1);
+    const dummy2_69 = (fl2_69.monsters || []).find(function(m) { return m && m.id === 'training_dummy'; });
+    relDng69.hero.x = dummy2_69.x - 1; relDng69.hero.y = dummy2_69.y;
+    for (let k69 = 0; k69 < 4; k69++) {
+      relDng69.hero.mp = relDng69.hero.maxMp;
+      if (relDng69.hero.abilityCooldowns) relDng69.hero.abilityCooldowns.cleave = 0;
+      executeAbility('cleave', null, relDng69);
+    }
+    const exitDone69 = relAppCtx69.exitPracticeHall();
+    const exitRepeat69 = relAppCtx69.exitPracticeHall();
+    const finishQualOk69 = Boolean(
+      reEnter69.ok && resetRes69.ok && exitDone69.ok && exitDone69.qualified &&
+      !exitRepeat69.ok &&
+      hasAbilityAccess(relHero69, 'cleave') &&
+      getGrantedAbilitySources(relHero69, 'cleave').indexOf('learned') !== -1 &&
+      getGrantedAbilitySources(relHero69, 'cleave').indexOf('practice_trial') === -1 &&
+      relHost69.state.activeView === WARGAME_VIEWS.GUILD &&
+      relHost69.state._openFacilityId === 'fighters_guild'
+    );
+
+    t69Checks = {
+      postInstOk: postInstOk69,
+      hasTrialInHall: hasTrialInHall69,
+      zeroLeakInHall: zeroLeakInHall69,
+      trialRevokedEarly: trialRevokedEarly69,
+      partialPersistedOk: partialPersistedOk69,
+      finishQualOk: finishQualOk69
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSavedRaw69 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSavedRaw69);
+    }
+  }
+  const failed69 = Object.keys(t69Checks).filter(function(k) { return !t69Checks[k]; });
+  const t69Pass = failed69.length === 0 && Object.keys(t69Checks).length > 0;
+  results.push({
+    name: '69. TR-02: Guild Practice Hall E2E Qualification, Zero Leakage, Save/Load Persistence, Reset & Trial Revocation',
+    pass: t69Pass,
+    detail: t69Pass
+      ? 'Instruction->pending qual, Practice Hall trial grant, zero XP/loot/consumable/codex/unit leak, partial save/load, reset, permanent learned grant & guild return verified'
+      : 'Failed checks: ' + failed69.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 70: TR-02 — Field Experience, Difficulty Scaling, Strict Contextual
+  //          Modifiers (Weapon/Armor/School), Perm vs Eff Stats & Camouflage
+  // =========================================================================
+  let t70Checks = {};
+  {
+    const host70 = createWargameSimHost();
+    host70.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Field', worldName: 'Mastery Realm', seedCode: 'STAR-7001' } });
+    host70.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Fieldhold' } });
+    const city70 = getPrimaryCity(host70.state);
+    city70.stockpile.gold = 999; city70.stockpile.food = 999;
+    city70.buildings.fighters_guild = 1;
+    host70.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'bruiser', heroName: 'Varek Master' } });
+    host70.stepClock(140000);
+    const hero70 = host70.state.world.heroes[0];
+    hero70.development = normalizeHeroDevelopment(hero70);
+
+    // 1. Difficulty scale clamping + Practice Hall block + idempotency + hit/miss shared base credit
+    const diffTrivial70 = computeFieldDifficultyScale(5, 0);
+    const diffLowClamp70 = computeFieldDifficultyScale(20, 1);
+    const diffHighClamp70 = computeFieldDifficultyScale(1, 30);
+    hero70.equipment.weapon = normalizeEquipmentItem({ uid: 'gs_field_70', name: 'Iron Greatsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', atk: 14, rarity: 'common' });
+    const pracBlock70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_prac_70',
+      isPractice: true,
+      targetDifficulty: 3,
+      hit: true
+    });
+    const hitRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_hit_70',
+      targetDifficulty: 3,
+      hit: true
+    }, { campaignPhase: 'endgame' });
+    const dupRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_hit_70',
+      targetDifficulty: 3,
+      hit: true
+    }, { campaignPhase: 'endgame' });
+    const missRes70 = processHeroFieldActivity(hero70, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      idempotencyKey: 'ev_miss_70',
+      targetDifficulty: 3,
+      hit: false
+    }, { campaignPhase: 'endgame' });
+    const fieldCreditOk70 = Boolean(
+      diffTrivial70 === 0 && diffLowClamp70 >= 0.4 && diffHighClamp70 <= 2.0 &&
+      !pracBlock70.ok && pracBlock70.reason === 'practice_mode_blocked' &&
+      hitRes70.ok && hitRes70.grants.length > 0 &&
+      dupRes70.ok && dupRes70.duplicate === true && dupRes70.grants.length === 0 &&
+      missRes70.ok && missRes70.grants.length > 0 &&
+      ((hero70.development.subjects.disc_archery ? hero70.development.subjects.disc_archery.credit : 0) === 0)
+    );
+
+    // 2. Finite phase cap & zero hidden overflow
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 15, { campaignPhase: 'settler_pioneer' });
+    const pioneerCapLv70 = hero70.development.subjects.disc_heavy_blades.level;
+    const pioneerOverflow70 = hero70.development.subjects.disc_heavy_blades.credit;
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 10, { campaignPhase: 'endgame' });
+    const endgameCapLv70 = hero70.development.subjects.disc_heavy_blades.level;
+    const phaseCapOk70 = Boolean(pioneerCapLv70 === 3 && pioneerOverflow70 === 0 && endgameCapLv70 === 10);
+
+    // 3. Strict contextual weapon/armor/school scoping + Perm vs Eff stats
+    setHeroSubjectLevel(hero70, 'disc_heavy_blades', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_archery', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_armor_conditioning', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_arcane_spellcraft', 6, { campaignPhase: 'endgame' });
+    setHeroSubjectLevel(hero70, 'disc_divine_devotion', 6, { campaignPhase: 'endgame' });
+
+    const heavySword70 = normalizeEquipmentItem({ uid: 'gs_70', name: 'Iron Greatsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', atk: 14, rarity: 'common' });
+    const shortBow70 = normalizeEquipmentItem({ uid: 'bow_70', name: 'Hunter Bow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', atk: 14, rarity: 'common' });
+    const dagger70 = normalizeEquipmentItem({ uid: 'dag_70', name: 'Iron Dagger', slot: 'weapon', weaponFamily: 'dagger', handedness: 'one_handed', weightClass: 'light', atk: 14, rarity: 'common' });
+    const plate70 = normalizeEquipmentItem({ uid: 'pl_70', name: 'Iron Plate', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', def: 10, rarity: 'common' });
+
+    hero70.equipment.weapon = heavySword70;
+    hero70.equipment.armor = plate70;
+    const modHeavy70 = computeHeroDevelopmentModifiers(hero70);
+    const statsHeavy70 = computeHeroDerivedStats(hero70);
+
+    hero70.equipment.weapon = dagger70;
+    hero70.equipment.armor = null;
+    hero70.equipment.helm = null;
+    hero70.equipment.boots = null;
+    const modDaggerUnarm70 = computeHeroDevelopmentModifiers(hero70);
+
+    hero70.equipment.weapon = shortBow70;
+    const modBow70 = computeHeroDevelopmentModifiers(hero70);
+
+    // Arcane vs Divine contextual MP discount, heal bonus & strict zero cross-domain magicPower leakage (HIGH-05)
+    hero70._devModifiers = modHeavy70;
+    const arcaneOnlyHero70 = { classId: 'mage', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 10, divineMagicPower: 0 } };
+    const divineOnlyHero70 = { classId: 'acolyte', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 0, divineMagicPower: 10 } };
+    const baseCaster70 = { classId: 'mage', level: 1, magicPower: 12, crit: 0, equipment: {}, _devModifiers: { arcaneMagicPower: 0, divineMagicPower: 0 } };
+    const arcDmgBase70 = computeAbilityDamage(baseCaster70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const arcDmgArcane70 = computeAbilityDamage(arcaneOnlyHero70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const arcDmgDivine70 = computeAbilityDamage(divineOnlyHero70, { mult: 1.0, scaling: 'arcane', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgBase70 = computeAbilityDamage(baseCaster70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgArcane70 = computeAbilityDamage(arcaneOnlyHero70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+    const divDmgDivine70 = computeAbilityDamage(divineOnlyHero70, { mult: 1.0, scaling: 'divine', damageType: 'magical' }, { def: 0, magicDef: 0 }, 1.0).damage;
+
+    const arcaneCostBase70 = getEffectiveAbilityCost({ classId: 'mage', statuses: [] }, { id: 'fireball', domain: 'arcane', costs: { mp: 14, cooldown: 0 } });
+    const arcaneCostMod70 = getEffectiveAbilityCost(hero70, { id: 'fireball', domain: 'arcane', costs: { mp: 14, cooldown: 0 } });
+    const divineHealBase70 = computeAbilityHealAmount({ classId: 'acolyte', level: 1, magicPower: 10, equipment: {} }, { baseAmount: 20, magicMult: 0.5 });
+    const divineHealMod70 = computeAbilityHealAmount({ classId: 'acolyte', level: 1, magicPower: 10, equipment: {}, _devModifiers: modHeavy70 }, { baseAmount: 20, magicMult: 0.5 });
+
+    const contextualScopingOk70 = Boolean(
+      modHeavy70.atk > 0 && modHeavy70.def > 0 &&
+      modDaggerUnarm70.atk === 0 && modDaggerUnarm70.def === 0 &&
+      modBow70.atk > 0 &&
+      statsHeavy70.permanentDerived && statsHeavy70.atk > statsHeavy70.permanentDerived.atk &&
+      arcDmgArcane70 > arcDmgBase70 && arcDmgDivine70 === arcDmgBase70 &&
+      divDmgDivine70 > divDmgBase70 && divDmgArcane70 === divDmgBase70 &&
+      arcaneCostMod70.mp < arcaneCostBase70.mp &&
+      divineHealMod70 > divineHealBase70
+    );
+
+    // 4. Overworld Camouflage evading wandering hostile ambush during march onto hostile hex
+    const unit70 = host70.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero70.id; });
+    const ow70 = host70.state.world.overworld;
+    const nbr70 = getHexNeighbors(unit70.x, unit70.y, ow70).find(function(pt) { return ow70.tiles[pt.y][pt.x] !== OW_TERRAIN_MOUNTAINS; });
+    const camHostile70 = { id: 'hostile_cam_70', name: 'Ambush Stalker', x: nbr70.x, y: nbr70.y, hp: 30, power: 15, alive: true };
+    ow70.hostiles.push(camHostile70);
+    unit70.camouflagedUntilSimTimeMs = (host70.state.world.clock.simTimeMs || 0) + 120000;
+    const marchCamo70 = host70.dispatch({ type: COMMAND_TYPES.ORDER_UNIT_MARCH, payload: { unitId: unit70.id, targetX: nbr70.x, targetY: nbr70.y } });
+    host70.stepClock(60000);
+    const camoOk70 = Boolean(
+      marchCamo70.ok &&
+      unit70.x === nbr70.x && unit70.y === nbr70.y &&
+      camHostile70.alive === true &&
+      typeof host70.state._lastStrategicFeedback === 'string' &&
+      host70.state._lastStrategicFeedback.indexOf('Camouflage') !== -1
+    );
+
+    t70Checks = {
+      fieldCreditOk: fieldCreditOk70,
+      phaseCapOk: phaseCapOk70,
+      contextualScopingOk: contextualScopingOk70,
+      camoOk: camoOk70
+    };
+  }
+  const failed70 = Object.keys(t70Checks).filter(function(k) { return !t70Checks[k]; });
+  const t70Pass = failed70.length === 0 && Object.keys(t70Checks).length > 0;
+  results.push({
+    name: '70. TR-02: Field Experience, Difficulty Scaling, Contextual Modifiers, Perm vs Eff Stats & Camouflage',
+    pass: t70Pass,
+    detail: t70Pass
+      ? 'Hit/miss credit, difficulty clamping, Practice Hall block, phase caps, strict weapon/armor/school modifier scoping, perm vs eff stats & Camouflage ambush evasion verified'
+      : 'Failed checks: ' + failed70.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 71: TR-02 — 9 Explicit Broad Lore Subjects, Single-Source Legacy Knowledge,
+  //          Functional Disclosures (Zero Combat Bloat), Legacy Save Migration &
+  //          Fail-Closed Eligibility Evaluation
+  // =========================================================================
+  let t71Checks = {};
+  {
+    const expectedLoreIds71 = ['lore_weapon', 'lore_armor', 'lore_object', 'lore_monster', 'lore_fauna', 'lore_flora', 'lore_mineral', 'lore_magical', 'lore_divine'];
+    const allNineExist71 = expectedLoreIds71.every(function(id) {
+      return Boolean(HERO_DEVELOPMENT_SUBJECTS[id] && HERO_DEVELOPMENT_SUBJECTS[id].kind === 'lore');
+    }) && LORE_SUBJECT_IDS.length === 9;
+
+    // Zero duplicate mutable counters: grantHeroKnowledge routes directly into hero.development.subjects
+    const hero71 = { id: 'h_lore_71', name: 'Sage Merin', classId: 'mage', level: 3, equipment: {}, knowledge: {} };
+    hero71.development = normalizeHeroDevelopment(hero71);
+    grantHeroKnowledge(hero71, 'monster_knowledge', 2.5);
+    const singleSourceKnowledgeOk71 = Boolean(
+      hero71.knowledge.monster_knowledge === 2.5 &&
+      hero71.development.subjects.lore_monster.level === 2 &&
+      hero71.development.subjects.lore_monster.credit > 0
+    );
+
+    // Zero arbitrary combat/loot bonus from Lore subjects even at max Lore level!
+    for (let li = 0; li < expectedLoreIds71.length; li++) {
+      setHeroSubjectLevel(hero71, expectedLoreIds71[li], 10, { campaignPhase: 'endgame' });
+    }
+    const loreOnlyMods71 = computeHeroDevelopmentModifiers(hero71);
+    const noLoreCombatBloat71 = Boolean(
+      loreOnlyMods71.atk === 0 && loreOnlyMods71.def === 0 && loreOnlyMods71.crit === 0 &&
+      loreOnlyMods71.atkPct === 0 && loreOnlyMods71.defPct === 0 && loreOnlyMods71.critPct === 0 &&
+      loreOnlyMods71.arcaneMpDiscount === 0 && loreOnlyMods71.divineMpDiscount === 0 && loreOnlyMods71.prayerHealPct === 0
+    );
+
+    // Functional disclosures for equipment and monsters
+    const eqDisc71 = evaluateEquipmentLoreIdentification(hero71, {
+      slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'epic', def: 14, affixes: ['Warding'], cursed: true
+    });
+    const monDisc71 = evaluateEnhancedMonsterLore(hero71, {
+      id: 'boss_vespera', name: 'Vespera', hp: 300, maxHp: 300, atk: 24, def: 10, isBoss: true, traits: ['shadow', 'astral'], magicalSignature: true
+    });
+    const disclosuresOk71 = Boolean(
+      eqDisc71 && eqDisc71.loreSubjectId === 'lore_armor' && eqDisc71.disclosures.length > 0 &&
+      monDisc71 && monDisc71.monsterLoreLevel >= 10 && Array.isArray(monDisc71.traits) && monDisc71.traits.length > 0
+    );
+
+    // Legacy save migration preserves legacy knowledge + legacy ability grants
+    const legacyHero71 = {
+      id: 'legacy_h_71', name: 'Old Guard', classId: 'fighter', level: 4,
+      knowledge: { monster_knowledge: 3, object_item_knowledge: 2, flora_knowledge: 1, fauna_knowledge: 4 },
+      abilityGrants: { class: ['power_strike', 'brace'], learned: ['cleave'] }
+    };
+    normalizePersistentHeroInstance(legacyHero71);
+    const legacyMigrateOk71 = Boolean(
+      legacyHero71.classId === 'bruiser' &&
+      legacyHero71.development && legacyHero71.development._tr02Migrated === true &&
+      legacyHero71.development.subjects.lore_monster.level === 3 &&
+      legacyHero71.development.subjects.lore_object.level === 2 &&
+      legacyHero71.development.subjects.lore_flora.level === 1 &&
+      legacyHero71.development.subjects.lore_fauna.level === 4 &&
+      hasAbilityAccess(legacyHero71, 'cleave')
+    );
+
+    // Fail-closed unknown eligibility condition leaf
+    const prog71 = createDefaultProgressionState();
+    const unknownLeafRes71 = evaluateConditionNode(prog71, { type: 'completely_unknown_condition_xyz', value: 1 }, {});
+    const failClosedEligOk71 = Boolean(unknownLeafRes71 && unknownLeafRes71.passed === false);
+
+    t71Checks = {
+      allNineExist: allNineExist71,
+      singleSourceKnowledgeOk: singleSourceKnowledgeOk71,
+      noLoreCombatBloat: noLoreCombatBloat71,
+      disclosuresOk: disclosuresOk71,
+      legacyMigrateOk: legacyMigrateOk71,
+      failClosedEligOk: failClosedEligOk71
+    };
+  }
+  const failed71 = Object.keys(t71Checks).filter(function(k) { return !t71Checks[k]; });
+  const t71Pass = failed71.length === 0 && Object.keys(t71Checks).length > 0;
+  results.push({
+    name: '71. TR-02: 9 Broad Lore Subjects, Single-Source Knowledge Sync, Functional Disclosures, Legacy Migration & Fail-Closed Eligibility',
+    pass: t71Pass,
+    detail: t71Pass
+      ? '9 broad Lore subjects, unified knowledge sync, functional gear/monster disclosures with zero combat bloat, legacy save migration & fail-closed eligibility verified'
+      : 'Failed checks: ' + failed71.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 72: TR-02 — 11 Starting / 21 Trainable Abilities + Resilient Grit,
+  //          Overworld Assigned Qualification, Hidden Deprecated Nodes &
+  //          Dev Console Visual/CLI Parity
+  // =========================================================================
+  let t72Checks = {};
+  {
+    const primaryFive72 = ['bruiser', 'mage', 'acolyte', 'scout', 'adventurer'];
+    const startTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_DEFAULT_ABILITIES[k] ? CLASS_DEFAULT_ABILITIES[k].length : 0); }, 0);
+    const trainTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_TRAINABLE_ABILITIES[k] ? CLASS_TRAINABLE_ABILITIES[k].length : 0); }, 0);
+    const fullTotal72 = primaryFive72.reduce(function(acc, k) { return acc + (CLASS_FULL_CATALOG_ABILITIES[k] ? CLASS_FULL_CATALOG_ABILITIES[k].length : 0); }, 0);
+    const allCourses72 = getAllTrainingDefinitions();
+    const courseAbilitySet72 = {};
+    Object.values(allCourses72).forEach(function(c) {
+      if (c && (c.abilityGrant || c.abilityId)) courseAbilitySet72[c.abilityGrant || c.abilityId] = true;
+    });
+    let all21Covered72 = Boolean(HERO_TRAINING_COURSES.course_resilient_grit && courseAbilitySet72.second_wind_reactive);
+    Object.keys(CLASS_TRAINABLE_ABILITIES).forEach(function(clsId) {
+      const list = CLASS_TRAINABLE_ABILITIES[clsId];
+      for (let i = 0; i < list.length; i++) {
+        if (!courseAbilitySet72[list[i]]) all21Covered72 = false;
+      }
+    });
+    const catalogSplitOk72 = Boolean(startTotal72 === 11 && trainTotal72 === 21 && fullTotal72 === 32 && all21Covered72);
+
+    // Deprecated prototype nodes hidden in UI but preserved in catalog for legacy saves
+    const depHiddenOk72 = Boolean(
+      PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001 && PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001.deprecated === true && PROTOTYPE_RESEARCH_ITEMS.WAR_SHIELD_WALL_001.hiddenInUi === true &&
+      PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001 && PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001.deprecated === true && PROTOTYPE_RESEARCH_ITEMS.WAR_POLEARM_REACH_001.hiddenInUi === true &&
+      PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall && PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall.deprecated === true && PROTOTYPE_TRAINING_DEFINITIONS.train_shield_wall.hiddenInUi === true
+    );
+
+    // Assigned Overworld qualification (course_reconnaissance -> cast Overworld tracking -> permanently learns reconnaissance!)
+    const host72 = createWargameSimHost();
+    const dng72 = createDefaultGameState();
+    host72.attachDungeonState(dng72);
+    const appCtx72 = createAppContextController({ simHost: host72, dungeonState: dng72 });
+    host72.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Dev', worldName: 'Console Realm', seedCode: 'STAR-7201' } });
+    host72.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Devkeep' } });
+    const city72 = getPrimaryCity(host72.state);
+    city72.stockpile.gold = 999; city72.stockpile.food = 999;
+    city72.buildings.rangers_lodge = 1;
+    city72.buildings.fighters_guild = 1;
+    host72.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'scout', heroName: 'Kael Scout' } });
+    host72.stepClock(140000);
+    const hero72 = host72.state.world.heroes[0];
+    const unit72 = host72.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero72.id; });
+    unit72.x = city72.x; unit72.y = city72.y; unit72.status = 'idle';
+    host72.state.world.overworld.selectedUnitId = unit72.id;
+
+    const startRecon72 = host72.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: hero72.id, trainingDefinitionId: 'course_reconnaissance' } });
+    host72.stepClock(50000);
+    const pendingRecon72 = getHeroPendingQualifications(hero72).some(function(q) { return q.courseId === 'course_reconnaissance'; });
+    const trackExec72 = executeStrategicAbility(host72, 'tracking');
+    const overworldQualOk72 = Boolean(
+      startRecon72.ok && pendingRecon72 && trackExec72 && trackExec72.ok &&
+      hasAbilityAccess(hero72, 'reconnaissance')
+    );
+
+    // Dev Console visual training tab + CLI parity
+    const dc72 = createDevConsoleController({ simHost: host72, dungeonState: dng72, appContext: appCtx72 });
+    const hasTrainingTab72 = DEV_CONSOLE_TABS.some(function(t) { return t.id === 'training'; });
+    const phaseCli72 = dc72.execute('phase endgame');
+    const subjCli72 = dc72.execute('training subject lore_mineral 5');
+    const presenceAway72 = dc72.setHeroPresence(hero72.id, false);
+    const presenceIn72 = dc72.setHeroPresence(hero72.id, true);
+    const stepCli72 = dc72.execute('stepclock 30');
+    const statusCli72 = dc72.execute('training status');
+    const forceQualCli72 = dc72.execute('practice complete course_cleave');
+    const prog72 = ensureProgressionState(host72.state.world);
+    const instCountBeforeRender72 = Object.keys(prog72.trainingInstances || {}).length;
+    host72.state._trainingModalOpen = true;
+    renderTrainingModal(host72);
+    host72.state._trainingModalOpen = false;
+    const instCountAfterRender72 = Object.keys(prog72.trainingInstances || {}).length;
+    const snap72 = dc72.getInspectorSnapshot();
+    const devConsoleParityOk72 = Boolean(
+      hasTrainingTab72 && phaseCli72.ok && subjCli72.ok &&
+      presenceAway72.ok && presenceAway72.inCity === false &&
+      presenceIn72.ok && presenceIn72.inCity === true &&
+      stepCli72.ok && statusCli72.ok &&
+      forceQualCli72.ok && hasAbilityAccess(hero72, 'cleave') &&
+      instCountAfterRender72 === instCountBeforeRender72 &&
+      snap72.training && snap72.training.campaignPhase === 'endgame' &&
+      snap72.training.subjects.some(function(s) { return s.id === 'lore_mineral' && s.level === 5; })
+    );
+
+    t72Checks = {
+      catalogSplitOk: catalogSplitOk72,
+      depHiddenOk: depHiddenOk72,
+      overworldQualOk: overworldQualOk72,
+      devConsoleParityOk: devConsoleParityOk72
+    };
+  }
+  const failed72 = Object.keys(t72Checks).filter(function(k) { return !t72Checks[k]; });
+  const t72Pass = failed72.length === 0 && Object.keys(t72Checks).length > 0;
+  results.push({
+    name: '72. TR-02: 11/21 Ability Split + Resilient Grit, Overworld Qualification, Hidden Deprecated Nodes & Dev Console Parity',
+    pass: t72Pass,
+    detail: t72Pass
+      ? '11 starting + 21 trainable + Resilient Grit catalog coverage, Overworld assigned qualification, hidden deprecated prototype nodes & Dev Console visual/CLI parity verified'
+      : 'Failed checks: ' + failed72.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 73: TR-02.1 Playtest Corrections (RP Sim-Clock Accrual, Fractional
+  // Display, Dev Console Research Tab, Prereq Navigation, Practice Trial
+  // Routing with Arcane Missile in Slot 1, Shared Cooldowns & Starter Kits)
+  // =========================================================================
+  let t73Checks = {};
+  {
+    const host73 = createWargameSimHost();
+    const dng73 = createDefaultGameState();
+    host73.attachDungeonState(dng73);
+    const appCtx73 = createAppContextController({ simHost: host73, dungeonState: dng73 });
+    host73.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House TR021', worldName: 'Correction Vale', seedCode: 'TR02-1' } });
+    host73.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Correction Bastion' } });
+    const city73 = getPrimaryCity(host73.state);
+    city73.buildings.guild_hall = 1;
+    city73.buildings.fighters_guild = 1;
+    city73.buildings.mages_guild = 1;
+    city73.stockpile.gold = 2000;
+
+    // 1. Authoritative General RP passive accrual under simHost.stepClock & offline catch-up + fractional display
+    const prog73 = ensureProgressionState(host73.state.world);
+    const pid73 = getCanonicalPlayerId(host73.state);
+    const rpBefore73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    host73.stepClock(1000000); // 1000s @ 0.00001/sec -> +0.01 rp_general
+    const rpAfter1000s73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const delta1000s73 = Math.round((rpAfter1000s73 - rpBefore73) * 100000) / 100000;
+    // Offline catch-up for +1 hour (3600s -> +0.036 rp_general) + duplicate prevention
+    const wallBase73 = host73.state.world.clock.lastRealTimestamp || Date.now();
+    host73.state.world.clock.lastRealTimestamp = wallBase73;
+    applyOfflineSimulationCatchUp(host73.state, host73.scheduler, host73.eventStream, wallBase73 + 3600000);
+    const rpAfterOffline73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const offlineDelta73 = Math.round((rpAfterOffline73 - rpAfter1000s73) * 100000) / 100000;
+    // Re-running offline catch-up at same wall timestamp must NOT double-credit; paused clock must mint 0!
+    applyOfflineSimulationCatchUp(host73.state, host73.scheduler, host73.eventStream, wallBase73 + 3600000);
+    host73.state.world.clock.paused = true;
+    host73.stepClock(600000);
+    host73.state.world.clock.paused = false;
+    const rpAfterDupOffline73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const fracDisplayOk73 = Boolean(
+      formatRpDisplay(0) === '0' &&
+      formatRpDisplay(0.0005) === '0.0005' &&
+      formatRpDisplay(0.046) === '0.046' &&
+      formatRpDisplay(12.5) === '12.5'
+    );
+    const rpAccrualOk73 = Boolean(
+      Math.abs(delta1000s73 - 0.01) < 1e-6 &&
+      Math.abs(offlineDelta73 - 0.036) < 1e-6 &&
+      Math.abs(rpAfterDupOffline73 - rpAfterOffline73) < 1e-9 &&
+      fracDisplayOk73
+    );
+
+    // 2. Dev Console Research Tab + CLI rp list/grant parity (without altering passive rate)
+    const dc73 = createDevConsoleController({ simHost: host73, dungeonState: dng73, appContext: appCtx73 });
+    const hasResearchTab73 = DEV_CONSOLE_TABS.some(function(t) { return t.id === 'research'; });
+    const rateBeforeGrant73 = getConfigValue(prog73, 'passive_rp_general_per_sec');
+    const rpListCli73 = dc73.execute('rp list');
+    const rpGrantCli73 = dc73.execute('rp grant rp_general 15.25');
+    const rpGrantBad73 = dc73.execute('rp grant rp_general -5');
+    const rpGrantWar73 = dc73.devGrantResearchPoints('rp_warrior', 4.5);
+    const rpGenAfterGrant73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const rpWarAfterGrant73 = getCurrencyBalance(prog73.currencyLedger, pid73, OWNER_TYPES.PLAYER, 'rp_warrior').available;
+    const snap73 = dc73.getInspectorSnapshot();
+    const costRow73 = buildCostComparisonRowHtml({ kind: 'currency', currencyId: 'rp_general', amount: 1 }, prog73, city73, pid73);
+    const devConsoleResearchOk73 = Boolean(
+      hasResearchTab73 && rpListCli73.ok && rpGrantCli73.ok && !rpGrantBad73.ok && rpGrantWar73.ok &&
+      Math.abs(rpGenAfterGrant73 - (rpAfterOffline73 + 15.25)) < 1e-5 &&
+      Math.abs(rpWarAfterGrant73 - 4.5) < 1e-5 &&
+      getConfigValue(prog73, 'passive_rp_general_per_sec') === rateBeforeGrant73 &&
+      snap73.research && Array.isArray(snap73.research.rpPools) && snap73.research.rpPools.length === 7 &&
+      costRow73.indexOf('0.0/') === -1
+    );
+
+    // 3. Research start -> immediate active state + Cross-Tree Prerequisite Navigation & Return
+    const startRes73 = handleStartResearchAction(host73, 'GEN_SCHOLAR_001');
+    const dupStartRes73 = handleStartResearchAction(host73, 'GEN_SCHOLAR_001');
+    host73.state._trainingModalOpen = true;
+    host73.state._trainingDomainFilter = 'mages';
+    host73.state._trainingSelectedItemId = 'course_overpower';
+    const navToRes73 = handleNavigateToPrerequisiteAction(host73, 'research', 'WAR_WEAPON_HEAVY_001');
+    const navResStateOk73 = Boolean(
+      navToRes73.ok && host73.state._researchModalOpen === true &&
+      host73.state._trainingModalOpen === false &&
+      host73.state._researchSelectedItemId === 'WAR_WEAPON_HEAVY_001' &&
+      host73.state._researchSelectedTreeId === 'tree_weapon_proficiency'
+    );
+    const retFromRes73 = handleReturnFromPrerequisiteAction(host73);
+    const retBackOk73 = Boolean(
+      retFromRes73.ok && host73.state._trainingModalOpen === true &&
+      host73.state._researchModalOpen === false &&
+      host73.state._trainingSelectedItemId === 'course_overpower'
+    );
+    const navToTr73 = handleNavigateToPrerequisiteAction(host73, 'training', 'course_cleave');
+    const navTrFilterClearedOk73 = Boolean(
+      navToTr73.ok && host73.state._trainingModalOpen === true &&
+      host73.state._trainingSelectedItemId === 'course_cleave' &&
+      host73.state._trainingDomainFilter === 'all'
+    );
+    const researchNavOk73 = Boolean(
+      startRes73 && startRes73.ok &&
+      prog73.researchQueue.activeItems.some(function(a) { return a.researchItemId === 'GEN_SCHOLAR_001'; }) &&
+      !(dupStartRes73 && dupStartRes73.ok) &&
+      navResStateOk73 && retBackOk73 && navTrFilterClearedOk73
+    );
+
+    // 4. Objective-Relevant Practice Hall Rooms + Mage Cleave Trial with Arcane Missile in Slot 1 + Shared Cooldowns
+    const cleaveFloor73 = createPracticeHallFloor(HERO_TRAINING_COURSES.course_cleave, 'fighters_guild');
+    const lockFloor73 = createPracticeHallFloor(HERO_TRAINING_COURSES.course_lockpicking, 'guild_hall');
+    const roomRelevanceOk73 = Boolean(
+      cleaveFloor73.monsters.length === 3 &&
+      Object.keys(cleaveFloor73.traps || {}).length === 0 &&
+      Object.keys(cleaveFloor73.shrines || {}).length === 0 &&
+      cleaveFloor73.objects.every(function(o) { return o.instanceId === 'practice_reset_station'; }) &&
+      lockFloor73.monsters.length === 0 &&
+      lockFloor73.objects.some(function(o) { return o.instanceId === 'practice_door_1'; }) &&
+      lockFloor73.objects.some(function(o) { return o.instanceId === 'practice_chest_1'; })
+    );
+
+    // Recruit a Mage (Arcane Missile in Slot 1), qualify Cleave directly without altering Slot 1, and verify cooldowns
+    city73.stockpile.gold = 2000; city73.stockpile.food = 9999; city73.stockpile.wood = 9999; city73.stockpile.stone = 9999;
+    host73.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'TestMage73' } });
+    host73.stepClock(120000);
+    const mage73 = host73.state.world.heroes.find(function(h) { return h && h.classId === 'mage'; });
+    const slotsBefore73 = JSON.stringify(getHeroQuickSlots(mage73, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const enrollCleave73 = host73.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: mage73.id, trainingDefinitionId: 'course_cleave' } });
+    host73.stepClock(60000);
+    const enterCleave73 = appCtx73.enterPracticeHall({ heroId: mage73.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    const fl73 = ensureDungeonFloorHydrated(dng73.dungeon, 1);
+    dng73.hero.x = 9; dng73.hero.y = 7; // Adjacent to all 3 clustered dummies at (10,6), (10,7), (10,8)
+    const readyBefore73 = evaluateAbilityReadiness(dng73.hero, 'cleave', { context: 'tactical_dungeon' });
+    const cleaveRes73 = executeAbility('cleave', null, dng73);
+    const readyAfter73 = evaluateAbilityReadiness(dng73.hero, 'cleave', { context: 'tactical_dungeon' });
+    const slotsInHall73 = JSON.stringify(getHeroQuickSlots(dng73.hero, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const exitCleave73 = appCtx73.exitPracticeHall();
+    const slotsAfterExit73 = JSON.stringify(getHeroQuickSlots(mage73, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const cdFmtOk73 = Boolean(
+      formatCooldownDurationMs(500) === '1s' &&
+      formatCooldownDurationMs(90000) === '1m 30s' &&
+      formatCooldownDurationMs(3660000) === '1h 1m'
+    );
+    const practiceAndCooldownOk73 = Boolean(
+      enrollCleave73.ok && enterCleave73.ok && exitCleave73.ok &&
+      readyBefore73.ready === true && readyBefore73.badgeText === 'READY' &&
+      cleaveRes73 && cleaveRes73.ok &&
+      readyAfter73.ready === false && readyAfter73.reason === 'on_cooldown' && readyAfter73.cdTurns >= 2 && readyAfter73.badgeText.indexOf('CD ') === 0 &&
+      slotsBefore73.indexOf('arcane_missile') !== -1 &&
+      slotsInHall73 === slotsBefore73 &&
+      slotsAfterExit73 === slotsBefore73 &&
+      cdFmtOk73
+    );
+
+    // 5. Approved Starter Kits exact verification
+    const starterKitsOk73 = Boolean(
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.bruiser) === JSON.stringify(['power_strike', 'brace']) &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.mage) === JSON.stringify(['arcane_missile', 'detect_magic']) &&
+      CLASS_DEFAULT_ABILITIES.acolyte.indexOf('healing_light') !== -1 && CLASS_DEFAULT_ABILITIES.acolyte.indexOf('sacred_flame') !== -1 &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.scout) === JSON.stringify(['aimed_shot', 'tracking', 'forage']) &&
+      JSON.stringify(CLASS_DEFAULT_ABILITIES.adventurer) === JSON.stringify(['second_wind', 'careful_search'])
+    );
+
+    t73Checks = {
+      rpAccrualOk: rpAccrualOk73,
+      devConsoleResearchOk: devConsoleResearchOk73,
+      researchNavOk: researchNavOk73,
+      roomRelevanceOk: roomRelevanceOk73,
+      practiceAndCooldownOk: practiceAndCooldownOk73,
+      starterKitsOk: starterKitsOk73
+    };
+  }
+  const failed73 = Object.keys(t73Checks).filter(function(k) { return !t73Checks[k]; });
+  const t73Pass = failed73.length === 0 && Object.keys(t73Checks).length > 0;
+  results.push({
+    name: '73. TR-02.1: RP Sim-Clock Accrual, Fractional Display, Dev Console Research Tab, Prereq Navigation, Practice Trial, Cooldowns & Starter Kits',
+    pass: t73Pass,
+    detail: t73Pass
+      ? 'Chronological RP accrual, fractional display, Dev Console Research tab/CLI, cross-tree prereq nav, objective-relevant practice rooms, Cleave trial w/ Slot 1 intact, shared cooldowns & starter kits verified'
+      : 'Failed checks: ' + failed73.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 74: TR-02.2 Practice Ability UI Correction (Provenance Filtering,
+  // Immediate In-Room Learned Grant, Independent Grant Preservation,
+  // Shared Detail Card Reuse & Abilities/Quick Slots Terminology)
+  // =========================================================================
+  let t74Checks = {};
+  {
+    const host74 = createWargameSimHost();
+    const dng74 = createDefaultGameState();
+    host74.attachDungeonState(dng74);
+    const appCtx74 = createAppContextController({ simHost: host74, dungeonState: dng74 });
+    host74.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House TR022', worldName: 'Practice Vale', seedCode: 'TR02-2' } });
+    host74.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Practice Bastion' } });
+    const city74 = getPrimaryCity(host74.state);
+    city74.buildings.guild_hall = 1;
+    city74.buildings.fighters_guild = 1;
+    city74.buildings.mages_guild = 1;
+    city74.stockpile.gold = 2000; city74.stockpile.food = 9999; city74.stockpile.wood = 9999; city74.stockpile.stone = 9999;
+
+    // 1. Recruit Mage (Arcane Missile in Slot 1), independently learn Fireball, enroll Cleave & enter Practice Hall
+    host74.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'mage', heroName: 'TrialMage74' } });
+    host74.stepClock(120000);
+    const mage74 = host74.state.world.heroes.find(function(h) { return h && h.classId === 'mage'; });
+    grantAbilityAccess(mage74, 'fireball', 'learned');
+    const slotsBefore74 = JSON.stringify(getHeroQuickSlots(mage74, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+
+    host74.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, payload: { heroId: mage74.id, trainingDefinitionId: 'course_cleave' } });
+    host74.stepClock(60000);
+    const enter1_74 = appCtx74.enterPracticeHall({ heroId: mage74.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+
+    // 2. Provenance filtering: unearned trial-only Cleave MUST be hidden from Abilities list & rejected by assignQuickSlot,
+    // while independently granted Fireball (even if also given practice_trial) MUST remain visible & assignable!
+    grantAbilityAccess(dng74.hero, 'fireball', 'practice_trial');
+    const entriesBefore74 = buildHeroSpellbookEntries(dng74.hero, { context: 'tactical_dungeon' });
+    const cleaveHiddenBefore74 = !entriesBefore74.some(function(e) { return e.id === 'cleave'; });
+    const fireballVisible74 = entriesBefore74.some(function(e) { return e.id === 'fireball'; });
+    const assignTrialBlocked74 = assignQuickSlot(dng74.hero, 'tactical_dungeon', 2, 'cleave');
+    const detailCardHtml74 = renderSingleAbilityDetailCardHtml(dng74.hero, 'cleave', { context: 'tactical_dungeon' });
+    const normalHtml74 = renderHeroSpellbookHtml(dng74.hero, { context: 'tactical_dungeon' });
+    const provenanceAndDetailOk74 = Boolean(
+      enter1_74.ok &&
+      hasAbilityAccess(dng74.hero, 'cleave') &&
+      !hasNonPracticeAbilityAccess(dng74.hero, 'cleave') &&
+      hasNonPracticeAbilityAccess(dng74.hero, 'fireball') &&
+      cleaveHiddenBefore74 && fireballVisible74 &&
+      !assignTrialBlocked74.ok && assignTrialBlocked74.reason === 'practice_trial_not_assignable' &&
+      detailCardHtml74.indexOf('Cleave') !== -1 &&
+      normalHtml74.indexOf('Quick Slots') !== -1 &&
+      normalHtml74.indexOf('Quick-Access Slots') === -1
+    );
+
+    // 3. Partial progress (hit 3 dummies -> 3/4) -> exit early -> trial revoked & progress retained -> reenter -> complete 4/4!
+    ensureDungeonFloorHydrated(dng74.dungeon, 1);
+    dng74.hero.x = 9; dng74.hero.y = 7;
+    const cast1_74 = executeAbility('cleave', null, dng74);
+    const progAfter1_74 = dng74.hero.development.qualifications.course_cleave.progress;
+    const exitEarly74 = appCtx74.exitPracticeHall();
+    const afterEarlyExitOk74 = Boolean(
+      cast1_74 && cast1_74.ok && progAfter1_74 === 3 &&
+      exitEarly74.ok && !hasAbilityAccess(mage74, 'cleave') &&
+      mage74.development.qualifications.course_cleave.progress === 3
+    );
+
+    // Reenter and land final hit -> MUST grant permanent 'learned' IMMEDIATELY inside the room!
+    const enter2_74 = appCtx74.enterPracticeHall({ heroId: mage74.id, courseId: 'course_cleave', returnFacilityId: 'fighters_guild' });
+    ensureDungeonFloorHydrated(dng74.dungeon, 1);
+    dng74.hero.x = 9; dng74.hero.y = 7;
+    const cast2_74 = executeAbility('cleave', null, dng74);
+    const entriesAfterCompleteInRoom74 = buildHeroSpellbookEntries(dng74.hero, { context: 'tactical_dungeon' });
+    const cleaveNowVisibleInRoom74 = entriesAfterCompleteInRoom74.some(function(e) { return e.id === 'cleave'; });
+    const cleaveSourcesInRoom74 = getGrantedAbilitySources(dng74.hero, 'cleave');
+    const assignAfterComplete74 = assignQuickSlot(dng74.hero, 'tactical_dungeon', 2, 'cleave');
+    const immediateLearnedInRoomOk74 = Boolean(
+      enter2_74.ok && cast2_74 && cast2_74.ok &&
+      hasNonPracticeAbilityAccess(dng74.hero, 'cleave') &&
+      cleaveSourcesInRoom74.indexOf('learned') !== -1 &&
+      cleaveSourcesInRoom74.indexOf('practice_trial') === -1 &&
+      cleaveNowVisibleInRoom74 &&
+      assignAfterComplete74.ok
+    );
+
+    // 4. Exit after completion -> learned grant persisted once, Slot 1 (arcane_missile) untouched!
+    const exitFinal74 = appCtx74.exitPracticeHall();
+    const slotsAfterFinal74 = JSON.stringify(getHeroQuickSlots(mage74, 'tactical_dungeon').map(function(s) { return s.abilityId; }));
+    const learnedCount74 = (mage74.abilityGrants && Array.isArray(mage74.abilityGrants.learned))
+      ? mage74.abilityGrants.learned.filter(function(id) { return id === 'cleave'; }).length
+      : 0;
+    const finalExitOk74 = Boolean(
+      exitFinal74.ok &&
+      hasNonPracticeAbilityAccess(mage74, 'cleave') &&
+      learnedCount74 === 1 &&
+      getHeroQuickSlots(mage74, 'tactical_dungeon')[0].abilityId === 'arcane_missile' &&
+      slotsBefore74.indexOf('arcane_missile') !== -1 &&
+      slotsAfterFinal74.indexOf('arcane_missile') !== -1
+    );
+
+    t74Checks = {
+      provenanceAndDetailOk: provenanceAndDetailOk74,
+      afterEarlyExitOk: afterEarlyExitOk74,
+      immediateLearnedInRoomOk: immediateLearnedInRoomOk74,
+      finalExitOk: finalExitOk74
+    };
+  }
+  const failed74 = Object.keys(t74Checks).filter(function(k) { return !t74Checks[k]; });
+  const t74Pass = failed74.length === 0 && Object.keys(t74Checks).length > 0;
+  results.push({
+    name: '74. TR-02.2: Practice Ability UI Placement, Trial Provenance Filtering, Immediate Learned Grant & Abilities/Quick Slots Labels',
+    pass: t74Pass,
+    detail: t74Pass
+      ? 'Trial-only Abilities/QuickSlot provenance filtering, independent grant preservation, immediate in-room learned grant, detail card reuse & Abilities/Quick Slots labels verified'
+      : 'Failed checks: ' + failed74.join(', ')
   });
 
   return results;

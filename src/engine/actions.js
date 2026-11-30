@@ -43,6 +43,8 @@ import { generateFloor, generateProceduralEquipment, rollSocketCountForRarity } 
 import { writeDungeonReturnHandoff } from './wargameBridge.js';
 import { playSound } from './audio.js';
 import { ENGINE_EVENTS, onEngineEvent, offEngineEvent, emitEngineEvent } from './events.js';
+import { isPracticeSession } from './practiceHall.js';
+import { FIELD_ACTIVITY_TYPES, processHeroFieldActivity } from '../progression/fieldExperienceService.js';
 import {
   createWorldItemPickupInstance,
   addWorldObject,
@@ -64,6 +66,7 @@ const actionCallbacks = {
   combatAnim: (x, y, type, color) => {},
   heroLunge: (dx, dy) => {},
   onDungeonReturn: null,
+  onExitPracticeHall: null,
   onLevelUp: null
 };
 
@@ -105,6 +108,9 @@ export function registerActionCallbacks(cbs) {
   }
   if (cbs.onDungeonReturn === null || typeof cbs.onDungeonReturn === 'function') {
     actionCallbacks.onDungeonReturn = cbs.onDungeonReturn;
+  }
+  if (cbs.onExitPracticeHall === null || typeof cbs.onExitPracticeHall === 'function') {
+    actionCallbacks.onExitPracticeHall = cbs.onExitPracticeHall;
   }
   if (cbs.onLevelUp === null || typeof cbs.onLevelUp === 'function') {
     actionCallbacks.onLevelUp = cbs.onLevelUp;
@@ -545,6 +551,13 @@ export function mineTile(x, y, state = gameState) {
     }
   }
 
+  if (!isPracticeSession(state) && state.hero) {
+    processHeroFieldActivity(state.hero, {
+      actionType: FIELD_ACTIVITY_TYPES.MINE,
+      oreId: ore.id,
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+  }
   emitEngineEvent(ENGINE_EVENTS.ORE_MINED, {
     oreId: ore.id,
     tile,
@@ -699,7 +712,7 @@ export function detectNearbyTraps(floor, state = gameState) {
   const vision = h.visionRadius || 5;
   const spotScore = (h.computedDex || 10) * 2 + vision * 6;
   const threshold = 26 + (floor.depth || 1) * 3;
-  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger';
+  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout';
   let spottedCount = 0;
 
   const minY = Math.max(0, Math.floor(h.y - vision - 1));
@@ -789,10 +802,10 @@ export function activateAstralShrine(x, y, state = gameState) {
   }
 
   const codex = ensureCodexState(state);
-  codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
+  if (!isPracticeSession(state)) codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
 
   detectNearbyTraps(floor, state);
-  emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
+  if (!isPracticeSession(state)) emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
     shrineType: sDef.id,
     floorDepth: floor.depth,
     dungeonId: state.activeDungeonId
@@ -816,9 +829,18 @@ export function resolveTrapInteraction(x, y, state = gameState) {
   h.x = x;
   h.y = y;
 
-  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger');
+  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout');
   if (canDisarm) {
-    const xpGain = 15 + (floor.depth || 1) * 5;
+    const inPracticeD = isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice);
+    const xpGain = inPracticeD ? 0 : (15 + (floor.depth || 1) * 5);
+    if (!inPracticeD && xpGain > 0) {
+      processHeroFieldActivity(h, { actionType: FIELD_ACTIVITY_TYPES.TRAP_DISARM, targetDifficulty: Math.max(1, floor.depth || 1) });
+      emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: true, triggered: false, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
+    }
+    if (inPracticeD) {
+      if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE DISARMED', '#34d399'); actionCallbacks.log('Disarmed practice trap (0 XP).', 'good'); }
+      return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
+    }
     gainExperience(xpGain, state);
     if (state === gameState) {
       playSound('gold');
@@ -829,7 +851,12 @@ export function resolveTrapInteraction(x, y, state = gameState) {
     return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
   }
 
+  if (isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice)) {
+    if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE TRAP (0 DMG)', tDef.color); actionCallbacks.log('Triggered practice trap (0 damage).', 'info'); }
+    return { ok: true, disarmed: false, triggered: true, dmg: 0, statusId: null, trapType: tDef.id, fatal: false };
+  }
   const rawDmg = tDef.baseDmg + (floor.depth || 1) * tDef.depthScale;
+  emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: false, triggered: true, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
   const dmg = Math.max(3, rawDmg - Math.floor((h.def || 0) * 0.4));
   h.hp -= dmg;
   applyStatusEffect(h, tDef.statusId, tDef.statusDuration);
@@ -858,6 +885,12 @@ export function resolveTrapInteraction(x, y, state = gameState) {
 // ============================================================================
 
 export function useHealingTonic(state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) { ph.hp = ph.maxHp; ph.mp = ph.maxMp; ph.statuses = []; }
+    if (state === gameState && ph) { actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESTORE', '#34d399'); actionCallbacks.log('Practice Hall: Restored HP/MP without spending a Healing Tonic.', 'info'); }
+    return true;
+  }
   if (state.inGuild) {
     if (state === gameState) actionCallbacks.log('Use the Sanctuary Hearth to rest for free while in the Guild.', 'info');
     return false;
@@ -1017,6 +1050,7 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},
@@ -1054,6 +1088,10 @@ export function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = 
 }
 
 export function useRecallScroll(state = gameState) {
+  if (isPracticeSession(state)) {
+    if (state === gameState) actionCallbacks.log('Recall Scrolls are disabled in the Guild Practice Hall (no scroll consumed). Use the Exit Gate (<) or Exit Practice Hall.', 'info');
+    return false;
+  }
   if (state.inGuild) return false;
   const h = state.hero;
   if (getHeroConsumableCount(h, 'recalls') <= 0) {
@@ -1071,6 +1109,19 @@ export function useRecallScroll(state = gameState) {
 }
 
 export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) {
+      ph.hp = ph.maxHp;
+      ph.mp = ph.maxMp;
+      ph.statuses = [];
+      if (state === gameState) {
+        actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESET', '#34d399');
+        actionCallbacks.log('Practice Hall safety ward prevented defeat and restored full HP/MP.', 'info');
+      }
+    }
+    return;
+  }
   const h = state.hero;
   const vRank = state.guildResearch.vanguard || 0;
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
@@ -1176,6 +1227,7 @@ export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameSt
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},

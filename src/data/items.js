@@ -22,6 +22,9 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Obsidian Cleaver',
       profile: 'heavy_physical',
+      weaponFamily: 'heavy_blade',
+      handedness: 'two_handed',
+      weightClass: 'heavy',
       atkMult: 1.20,
       strBase: 1,
       desc: 'Heavy melee blade favoring raw physical damage.'
@@ -31,6 +34,9 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Star-Shard Blade',
       profile: 'finesse',
+      weaponFamily: 'sword',
+      handedness: 'one_handed',
+      weightClass: 'light',
       atkMult: 0.90,
       critBase: 5,
       critPerDepth: 0.8,
@@ -42,6 +48,9 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Astral Focus Staff',
       profile: 'arcane',
+      weaponFamily: 'staff',
+      handedness: 'two_handed',
+      weightClass: 'light',
       atkMult: 0.55,
       magicBase: 6,
       magicPerDepth: 2.2,
@@ -55,6 +64,9 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Sanctified Mace',
       profile: 'sacred',
+      weaponFamily: 'mace',
+      handedness: 'one_handed',
+      weightClass: 'medium',
       atkMult: 0.85,
       magicBase: 4,
       magicPerDepth: 1.6,
@@ -67,13 +79,16 @@ export const ITEM_BASE_ARCHETYPES = {
       name: 'Hunting Shortbow',
       profile: 'ranged',
       weaponClass: 'ranged',
+      weaponFamily: 'bow',
+      handedness: 'two_handed',
+      weightClass: 'light',
       isRanged: true,
       range: 5,
       atkMult: 0.92,
       critBase: 4,
       critPerDepth: 0.7,
       dexBase: 2,
-      desc: 'Ranged bow enabling Scout Aimed Shot and precision skirmishing.'
+      desc: 'Ranged bow enabling basic ranged attacks, Scout Aimed Shot, and precision skirmishing.'
     }
   ],
   armor: [
@@ -82,6 +97,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Star-Forged Plate',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.25,
       maxHpBase: 12,
       maxHpPerDepth: 4.5,
@@ -92,6 +109,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Deepwood Brigandine',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       dodgeBase: 4,
       dodgePerDepth: 0.7,
@@ -103,6 +122,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Astral Vestments',
       profile: 'mystic_vestments',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.65,
       wardBase: 2,
       wardPerDepth: 0.5,
@@ -118,6 +139,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Ironbound Sallet',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.15,
       maxHpBase: 10,
       maxHpPerDepth: 4.0,
@@ -128,6 +151,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Starweaver Hood',
       profile: 'arcane',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.70,
       magicBase: 3,
       magicPerDepth: 1.1,
@@ -140,6 +165,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Stalker Mask',
       profile: 'finesse',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       critBase: 3,
       critPerDepth: 0.6,
@@ -153,6 +180,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Dwarven Marchers',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.30,
       maxHpBase: 8,
       maxHpPerDepth: 3.0,
@@ -165,6 +194,8 @@ export const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Windrunner Boots',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.80,
       dodgeBase: 3,
       dodgePerDepth: 1.1,
@@ -261,12 +292,12 @@ export const SHOP_ITEMS = [
   { id: 'buy_heal',   name: 'Healing Tonic',             type: 'consumable', cost: 18,  reqQM: 0, desc: 'Restores 45% Max HP & cures Bleed/Poison.' },
   { id: 'buy_recall', name: 'Astral Recall Scroll',      type: 'consumable', cost: 30,  reqQM: 0, desc: 'Safely extracts you & your pack from any floor.' },
   { id: 'buy_pick_1', name: 'Dwarven Steel Pickaxe',     type: 'gear', slot: 'pickaxe',   rarity: 'uncommon', maxDur: 50,  cost: 65,  reqQM: 0, desc: '50 Base Durability.' },
-  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
-  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
+  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'medium', rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
+  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     armorClass: 'heavy', weightClass: 'heavy', rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
   { id: 'buy_pick_2', name: 'Mithril Star-Pickaxe',      type: 'gear', slot: 'pickaxe',   rarity: 'rare',     maxDur: 85,  cost: 145, reqQM: 1, desc: '85 Base Durability.' },
   { id: 'buy_acc_2',  name: 'Amulet of the Fallen Star', type: 'gear', slot: 'accessory', rarity: 'epic',     atk: 6, magicPower: 8, maxHp: 35, crit: 8, cost: 240, reqQM: 2, desc: '+6 ATK, +8 MAG, +35 HP, +8% Crit.' },
   { id: 'buy_pick_3', name: 'Titanium Master Pick',      type: 'gear', slot: 'pickaxe',   rarity: 'epic',     maxDur: 140, cost: 260, reqQM: 2, desc: '140 Base Durability.' },
-  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
+  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
   { id: 'buy_pick_4', name: 'Void Astralite Drill',      type: 'gear', slot: 'pickaxe',   rarity: 'relic',    maxDur: 240, cost: 450, reqQM: 3, desc: '240 Base Durability.' }
 ];
 
@@ -404,6 +435,49 @@ export function normalizeEquipmentItem(item) {
   }
   if (item.sockets.length > item.maxSockets) {
     item.maxSockets = item.sockets.length;
+  }
+
+  // 4. Conservative item taxonomy backfill (TR-02) from archetype or explicit weapon/armor clues
+  const arch = item.archetypeId ? getItemBaseArchetype(item.archetypeId) : null;
+  if (item.slot === 'weapon') {
+    if (!item.weaponFamily) {
+      if (arch && arch.weaponFamily) {
+        item.weaponFamily = arch.weaponFamily;
+      } else if (isRangedWeaponItem(item)) {
+        item.weaponFamily = 'bow';
+      } else {
+        const nm = String(item.name || '').toLowerCase();
+        if (nm.indexOf('staff') !== -1 || nm.indexOf('rod') !== -1 || nm.indexOf('wand') !== -1) item.weaponFamily = 'staff';
+        else if (nm.indexOf('mace') !== -1 || nm.indexOf('hammer') !== -1) item.weaponFamily = 'mace';
+        else if (nm.indexOf('cleaver') !== -1 || nm.indexOf('greatsword') !== -1 || nm.indexOf('axe') !== -1 || nm.indexOf('broadsword') !== -1) item.weaponFamily = 'heavy_blade';
+        else if (nm.indexOf('dagger') !== -1 || nm.indexOf('stiletto') !== -1) item.weaponFamily = 'dagger';
+        else item.weaponFamily = 'sword';
+      }
+    }
+    if (!item.handedness) {
+      item.handedness = (arch && arch.handedness) ? arch.handedness : ((item.weaponFamily === 'bow' || item.weaponFamily === 'staff' || item.weaponFamily === 'heavy_blade') ? 'two_handed' : 'one_handed');
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.weaponFamily === 'heavy_blade' ? 'heavy' : (item.weaponFamily === 'mace' ? 'medium' : 'light'));
+    }
+  } else if (item.slot === 'armor' || item.slot === 'helm' || item.slot === 'boots') {
+    if (!item.armorClass) {
+      if (arch && arch.armorClass) {
+        item.armorClass = arch.armorClass;
+      } else {
+        const anm = String(item.name || '').toLowerCase();
+        if (anm.indexOf('plate') !== -1 || anm.indexOf('mail') !== -1 || anm.indexOf('hauberk') !== -1 || anm.indexOf('sallet') !== -1 || anm.indexOf('sabatons') !== -1 || anm.indexOf('greaves') !== -1 || anm.indexOf('carapace') !== -1 || anm.indexOf('cuirass') !== -1 || anm.indexOf('coif') !== -1) {
+          item.armorClass = 'heavy';
+        } else if (anm.indexOf('robe') !== -1 || anm.indexOf('vestment') !== -1 || anm.indexOf('circlet') !== -1 || anm.indexOf('slipper') !== -1 || anm.indexOf('sandal') !== -1 || anm.indexOf('hood') !== -1) {
+          item.armorClass = 'cloth';
+        } else {
+          item.armorClass = 'light';
+        }
+      }
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.armorClass === 'heavy' ? 'heavy' : 'light');
+    }
   }
 
   return item;

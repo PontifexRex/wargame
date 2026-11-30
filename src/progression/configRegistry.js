@@ -81,13 +81,24 @@ export const DEV_CONFIG_REGISTRY = [
   {
     key: 'training_queue_capacity',
     category: CONFIG_CATEGORIES.QUEUES,
-    label: 'Hero Training Queue Capacity',
+    label: 'Hero Training Active Slot Capacity',
     type: 'integer',
     step: 1,
     min: 1,
     max: 5,
     defaultValue: 1,
-    desc: 'Concurrent active Hero Training slots on the separate Training Queue.'
+    desc: 'Concurrent active Hero Training slots on the combined player Training Queue (baseline 1 across all heroes).'
+  },
+  {
+    key: 'training_pending_capacity',
+    category: CONFIG_CATEGORIES.QUEUES,
+    label: 'Hero Training Pending Queue Cap',
+    type: 'integer',
+    step: 1,
+    min: 1,
+    max: 20,
+    defaultValue: 5,
+    desc: 'Maximum finite number of pending Hero Training courses queued across all heroes (provisional default 5).'
   },
   {
     key: 'global_research_speed_mult',
@@ -114,13 +125,24 @@ export const DEV_CONFIG_REGISTRY = [
   {
     key: 'cancel_refund_ratio',
     category: CONFIG_CATEGORIES.REFUNDS,
-    label: 'Active Cancel Refund Ratio (0.0 - 1.0)',
+    label: 'Active Research Cancel Refund Ratio (0.0 - 1.0)',
     type: 'number',
     step: 0.05,
     min: 0,
     max: 1,
     defaultValue: 0.5,
-    desc: 'Fraction of costs refunded when cancelling an active Research or Training item.'
+    desc: 'Fraction of costs refunded when cancelling an active Research item.'
+  },
+  {
+    key: 'training_active_cancel_refund',
+    category: CONFIG_CATEGORIES.REFUNDS,
+    label: 'Active Hero Training Cancel Refund Ratio (0.0 - 1.0)',
+    type: 'number',
+    step: 0.05,
+    min: 0,
+    max: 1,
+    defaultValue: 0,
+    desc: 'Fraction of gold refunded when cancelling an active formal Hero Training course (policy default: 0.0 / no refund).'
   }
 ];
 

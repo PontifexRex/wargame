@@ -6,7 +6,7 @@
 // =============================================================================
 
 import { OWNER_TYPES } from './currencyService.js';
-import { PROTOTYPE_RESEARCH_ITEMS, PROTOTYPE_TRAINING_DEFINITIONS } from './researchCatalog.js';
+import { PROTOTYPE_RESEARCH_ITEMS, PROTOTYPE_TRAINING_DEFINITIONS, getAllTrainingDefinitions } from './researchCatalog.js';
 import { PROTOTYPE_ORG_RESEARCH_ITEMS, isPlayerEligibleForOrgBenefits } from './organizationService.js';
 
 export const EFFECT_TYPES = {
@@ -169,7 +169,7 @@ export function collectActiveEffects(progression, context) {
   const playerId = String(ctx.playerId || ctx.ownerId || 'player_1');
   const researchCatalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, ctx.researchCatalog || {});
   const orgCatalog = Object.assign({}, PROTOTYPE_ORG_RESEARCH_ITEMS, ctx.orgCatalog || {});
-  const trainingCatalog = Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, ctx.trainingCatalog || {});
+  const trainingCatalog = Object.assign({}, getAllTrainingDefinitions(), ctx.trainingCatalog || {});
 
   const allEffects = [];
 

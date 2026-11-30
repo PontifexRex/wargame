@@ -5,6 +5,7 @@
 
 import { CLASSES, HERO_ATTRIBUTE_KEYS, DEFAULT_HERO_SPI, DEFAULT_LEVEL_GROWTH, normalizeHeroClassId } from '../data/classes.js';
 import { GEM_CATALOG } from '../data/gems.js';
+import { computeHeroDevelopmentModifiers } from '../progression/heroDevelopment.js';
 
 function roundFrac(val) {
   return Math.round(val * 10000) / 10000;
@@ -78,24 +79,38 @@ export function computeHeroDerivedStats(hero, externalModifiers) {
   const growth = getClassLevelGrowth(classId);
   const autoLvls = level - 1;
 
-  // Fractional internal attribute totals (never floored prior to derived calculations; HR-14.1)
-  let str = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str + (ext.str || 0));
-  let dex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex + (ext.dex || 0));
-  let intel = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int + (ext.int || 0));
-  let vit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit + (ext.vit || 0));
-  let spi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi + (ext.spi || 0));
+  // Fractional internal PERMANENT attribute totals (base + auto-level growth + permanent bonusStats; pre-gear/pre-status)
+  const permStr = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str);
+  const permDex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex);
+  const permInt = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int);
+  const permVit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit);
+  const permSpi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi);
 
-  let flatAtk = ext.atk || 0;
-  let flatDef = ext.def || 0;
-  let flatCrit = ext.crit || 0;
-  let flatDodge = ext.dodge || 0;
-  let flatHp = ext.maxHp || 0;
-  let flatMp = ext.maxMp || 0;
-  let flatMagic = ext.magicPower || 0;
-  let visionBonus = ext.visionBonus || 0;
+  // Contextual Hero Development modifiers (disciplines/study/warrior research — strictly conditional on active weapon/armor/school)
+  const devMods = ext._skipDevMods ? null : computeHeroDevelopmentModifiers(hero, ext.progression || null);
+  const devFlat = devMods || {};
+
+  // Fractional internal EFFECTIVE attribute totals (never floored prior to derived calculations; HR-14.1)
+  let str = roundFrac(permStr + (ext.str || 0) + (devFlat.str || 0));
+  let dex = roundFrac(permDex + (ext.dex || 0) + (devFlat.dex || 0));
+  let intel = roundFrac(permInt + (ext.int || 0) + (devFlat.int || 0));
+  let vit = roundFrac(permVit + (ext.vit || 0) + (devFlat.vit || 0));
+  let spi = roundFrac(permSpi + (ext.spi || 0) + (devFlat.spi || 0));
+
+  let flatAtk = (ext.atk || 0) + (devFlat.atk || 0);
+  let flatDef = (ext.def || 0) + (devFlat.def || 0);
+  let flatCrit = (ext.crit || 0) + (devFlat.crit || 0);
+  let flatDodge = (ext.dodge || 0) + (devFlat.dodge || 0);
+  let flatHp = (ext.maxHp || 0) + (devFlat.maxHp || 0);
+  let flatMp = (ext.maxMp || 0) + (devFlat.maxMp || 0);
+  let flatMagic = (ext.magicPower || 0) + (devFlat.magicPower || 0);
+  let visionBonus = (ext.visionBonus || 0) + (devFlat.visionBonus || 0);
   let flatThorns = ext.thorns || 0;
   let flatLeech = ext.leech || 0;
-  let flatWard = ext.ward || 0;
+  let flatWard = (ext.ward || 0) + (devFlat.ward || 0);
+  const atkPct = (ext.atkPct || 0) + (devFlat.atkPct || 0);
+  const defPct = (ext.defPct || 0) + (devFlat.defPct || 0);
+  const critPct = (ext.critPct || 0) + (devFlat.critPct || 0);
 
   // Passive Class Bonuses
   if (classId === 'bruiser') flatHp += 10;
@@ -224,13 +239,35 @@ export function computeHeroDerivedStats(hero, externalModifiers) {
     ? (spi * 1.35 + intel * 0.65)
     : (intel * 1.2 + spi * 0.35);
 
-  const atk = Math.round(primaryOffensive + flatAtk);
+  const atkRaw = primaryOffensive + flatAtk;
+  const atk = Math.round(atkPct > 0 ? (atkRaw * (1 + atkPct)) : atkRaw);
   const magicPower = Math.round(magicBase + flatMagic);
-  const baseDef = Math.round(vit * 0.45) + flatDef;
+  const baseDefRaw = Math.round(vit * 0.45) + flatDef;
+  const baseDef = defPct > 0 ? Math.round(baseDefRaw * (1 + defPct)) : baseDefRaw;
   const def = heroGuarding ? Math.round(baseDef * 1.6) : baseDef;
-  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit));
+  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit + (critPct * 100)));
   const dodge = Math.max(0, Math.min(60, Math.round(4 + (dex * 0.35) + flatDodge)));
   const visionRadius = (cls.vision || 5) + visionBonus;
+
+  // Permanent (unequipped / unbuffed) baseline derived values for clear Perm vs. Effective UI & prerequisite checks
+  const permSpiMp = classId === 'acolyte' ? (permSpi * 1.5) : classId === 'paladin' ? (permSpi * 1.0) : classId === 'mage' ? (permSpi * 0.5) : 0;
+  const permOff = classId === 'mage'
+    ? (permInt * 1.1 + permStr * 0.3)
+    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
+      ? (permDex * 0.9 + permStr * 0.4)
+      : classId === 'acolyte'
+        ? (permStr * 0.65 + permSpi * 0.55)
+        : (permStr * 0.95 + permDex * 0.35);
+  const permMag = (classId === 'acolyte' || classId === 'paladin') ? (permSpi * 1.35 + permInt * 0.65) : (permInt * 1.2 + permSpi * 0.35);
+  const permanentDerived = {
+    maxHp: Math.round((cls.hpBase || 100) + (permVit * 4) + (classId === 'bruiser' ? 10 : 0)),
+    maxMp: Math.round((cls.mpBase || 40) + (permInt * 3) + permSpiMp),
+    atk: Math.round(permOff),
+    magicPower: Math.round(permMag),
+    def: Math.round(permVit * 0.45) + (classId === 'paladin' ? 10 : classId === 'acolyte' ? 5 : 0),
+    crit: Math.min(75, Math.round(5 + (permDex * 0.45) + (classId === 'thief' ? 15 : 0))),
+    dodge: Math.max(0, Math.min(60, Math.round(4 + (permDex * 0.35) + (classId === 'ranger' ? 15 : 0))))
+  };
 
   return {
     attributes: {
@@ -240,6 +277,13 @@ export function computeHeroDerivedStats(hero, externalModifiers) {
       vit: vit,
       spi: spi
     },
+    permanentAttributes: {
+      str: permStr,
+      dex: permDex,
+      int: permInt,
+      vit: permVit,
+      spi: permSpi
+    },
     displayAttributes: {
       str: formatAttributeDisplay(str),
       dex: formatAttributeDisplay(dex),
@@ -247,6 +291,15 @@ export function computeHeroDerivedStats(hero, externalModifiers) {
       vit: formatAttributeDisplay(vit),
       spi: formatAttributeDisplay(spi)
     },
+    displayPermanentAttributes: {
+      str: formatAttributeDisplay(permStr),
+      dex: formatAttributeDisplay(permDex),
+      int: formatAttributeDisplay(permInt),
+      vit: formatAttributeDisplay(permVit),
+      spi: formatAttributeDisplay(permSpi)
+    },
+    permanentDerived: permanentDerived,
+    devModifiers: devMods,
     maxHp: maxHp,
     maxMp: maxMp,
     atk: atk,

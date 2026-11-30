@@ -101,10 +101,10 @@ const CLASSES = {
     mpBase: 35,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', rarity: 'common', def: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'one_handed', weightClass: 'heavy', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', armorClass: 'heavy', weightClass: 'medium', rarity: 'common', def: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_f', name: 'Vanguard Signet', slot: 'accessory', rarity: 'common', atk: 1, crit: 2, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_f', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 30, maxDur: 30, value: 25, affixes: [] }
     },
@@ -153,19 +153,19 @@ const CLASSES = {
     mpBase: 80,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', weaponFamily: 'staff', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_m', name: 'Vespera Shard', slot: 'accessory', rarity: 'common', maxMp: 15, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_m', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
     },
     passiveName: 'Arcane Surge',
     passiveDesc: 'Regenerates +2 MP each turn and adds INT scaling to basic attacks.',
-    skillName: 'Starfall Nova',
-    skillCost: 16,
-    skillRange: 4,
-    skillDesc: 'Unleashes an astral detonation hitting all visible enemies within 4 tiles for 200% spell damage + Burn.'
+    skillName: 'Arcane Missile',
+    skillCost: 6,
+    skillRange: 5,
+    skillDesc: 'Fires an arcane bolt at a visible enemy within 5 tiles (6 MP).'
   },
   ranger: {
     id: 'ranger',
@@ -231,19 +231,19 @@ const CLASSES = {
     mpBase: 50,
     vision: 6,
     starterGear: {
-      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'light', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_a', name: 'Guild Compass', slot: 'accessory', rarity: 'common', crit: 3, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_a', name: 'Reinforced Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 34, maxDur: 34, value: 25, affixes: [] }
     },
     passiveName: 'Delver Grit',
     passiveDesc: 'Balanced dungeon explorer with +1 Torchlight vision and durable mining pickaxe.',
-    skillName: 'Torch Flare',
-    skillCost: 11,
-    skillRange: 1,
-    skillDesc: 'Blasts an adjacent foe with searing torchlight for 180% damage and stuns them for 1 turn.'
+    skillName: 'Second Wind',
+    skillCost: 0,
+    skillRange: 0,
+    skillDesc: 'Recovers 22% Max HP & 15% Max MP on demand (0 MP, 5t CD).'
   },
   acolyte: {
     id: 'acolyte',
@@ -257,10 +257,10 @@ const CLASSES = {
     mpBase: 65,
     vision: 5,
     starterGear: {
-      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', rarity: 'common', def: 2, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', weaponFamily: 'mace', handedness: 'one_handed', weightClass: 'medium', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_c', name: 'Blessing Charm', slot: 'accessory', rarity: 'common', maxHp: 10, maxMp: 8, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_c', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
     },
@@ -283,10 +283,10 @@ const CLASSES = {
     mpBase: 40,
     vision: 7,
     starterGear: {
-      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
+      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
       accessory: { uid: 'acc_start_s', name: 'Trail Compass', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
       pickaxe:   { uid: 'pick_start_s', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 26, maxDur: 26, value: 25, affixes: [] }
     },
@@ -457,6 +457,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Obsidian Cleaver',
       profile: 'heavy_physical',
+      weaponFamily: 'heavy_blade',
+      handedness: 'two_handed',
+      weightClass: 'heavy',
       atkMult: 1.20,
       strBase: 1,
       desc: 'Heavy melee blade favoring raw physical damage.'
@@ -466,6 +469,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Star-Shard Blade',
       profile: 'finesse',
+      weaponFamily: 'sword',
+      handedness: 'one_handed',
+      weightClass: 'light',
       atkMult: 0.90,
       critBase: 5,
       critPerDepth: 0.8,
@@ -477,6 +483,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Astral Focus Staff',
       profile: 'arcane',
+      weaponFamily: 'staff',
+      handedness: 'two_handed',
+      weightClass: 'light',
       atkMult: 0.55,
       magicBase: 6,
       magicPerDepth: 2.2,
@@ -490,6 +499,9 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'weapon',
       name: 'Sanctified Mace',
       profile: 'sacred',
+      weaponFamily: 'mace',
+      handedness: 'one_handed',
+      weightClass: 'medium',
       atkMult: 0.85,
       magicBase: 4,
       magicPerDepth: 1.6,
@@ -502,13 +514,16 @@ const ITEM_BASE_ARCHETYPES = {
       name: 'Hunting Shortbow',
       profile: 'ranged',
       weaponClass: 'ranged',
+      weaponFamily: 'bow',
+      handedness: 'two_handed',
+      weightClass: 'light',
       isRanged: true,
       range: 5,
       atkMult: 0.92,
       critBase: 4,
       critPerDepth: 0.7,
       dexBase: 2,
-      desc: 'Ranged bow enabling Scout Aimed Shot and precision skirmishing.'
+      desc: 'Ranged bow enabling basic ranged attacks, Scout Aimed Shot, and precision skirmishing.'
     }
   ],
   armor: [
@@ -517,6 +532,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Star-Forged Plate',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.25,
       maxHpBase: 12,
       maxHpPerDepth: 4.5,
@@ -527,6 +544,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Deepwood Brigandine',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       dodgeBase: 4,
       dodgePerDepth: 0.7,
@@ -538,6 +557,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'armor',
       name: 'Astral Vestments',
       profile: 'mystic_vestments',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.65,
       wardBase: 2,
       wardPerDepth: 0.5,
@@ -553,6 +574,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Ironbound Sallet',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.15,
       maxHpBase: 10,
       maxHpPerDepth: 4.0,
@@ -563,6 +586,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Starweaver Hood',
       profile: 'arcane',
+      armorClass: 'cloth',
+      weightClass: 'light',
       defMult: 0.70,
       magicBase: 3,
       magicPerDepth: 1.1,
@@ -575,6 +600,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'helm',
       name: 'Stalker Mask',
       profile: 'finesse',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.85,
       critBase: 3,
       critPerDepth: 0.6,
@@ -588,6 +615,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Dwarven Marchers',
       profile: 'heavy_armor',
+      armorClass: 'heavy',
+      weightClass: 'heavy',
       defMult: 1.30,
       maxHpBase: 8,
       maxHpPerDepth: 3.0,
@@ -600,6 +629,8 @@ const ITEM_BASE_ARCHETYPES = {
       slot: 'boots',
       name: 'Windrunner Boots',
       profile: 'light_armor',
+      armorClass: 'light',
+      weightClass: 'light',
       defMult: 0.80,
       dodgeBase: 3,
       dodgePerDepth: 1.1,
@@ -696,12 +727,12 @@ const SHOP_ITEMS = [
   { id: 'buy_heal',   name: 'Healing Tonic',             type: 'consumable', cost: 18,  reqQM: 0, desc: 'Restores 45% Max HP & cures Bleed/Poison.' },
   { id: 'buy_recall', name: 'Astral Recall Scroll',      type: 'consumable', cost: 30,  reqQM: 0, desc: 'Safely extracts you & your pack from any floor.' },
   { id: 'buy_pick_1', name: 'Dwarven Steel Pickaxe',     type: 'gear', slot: 'pickaxe',   rarity: 'uncommon', maxDur: 50,  cost: 65,  reqQM: 0, desc: '50 Base Durability.' },
-  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
-  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
+  { id: 'buy_wep_1',  name: 'Vespera Runeblade',         type: 'gear', slot: 'weapon',    weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'medium', rarity: 'rare',     atk: 14, crit: 6, cost: 115, reqQM: 1, desc: '+14 ATK, +6% Crit.' },
+  { id: 'buy_arm_1',  name: 'Carapace of the Deep',      type: 'gear', slot: 'armor',     armorClass: 'heavy', weightClass: 'heavy', rarity: 'rare',     def: 11, maxHp: 25, cost: 115, reqQM: 1, desc: '+11 DEF, +25 Max HP.' },
   { id: 'buy_pick_2', name: 'Mithril Star-Pickaxe',      type: 'gear', slot: 'pickaxe',   rarity: 'rare',     maxDur: 85,  cost: 145, reqQM: 1, desc: '85 Base Durability.' },
   { id: 'buy_acc_2',  name: 'Amulet of the Fallen Star', type: 'gear', slot: 'accessory', rarity: 'epic',     atk: 6, magicPower: 8, maxHp: 35, crit: 8, cost: 240, reqQM: 2, desc: '+6 ATK, +8 MAG, +35 HP, +8% Crit.' },
   { id: 'buy_pick_3', name: 'Titanium Master Pick',      type: 'gear', slot: 'pickaxe',   rarity: 'epic',     maxDur: 140, cost: 260, reqQM: 2, desc: '140 Base Durability.' },
-  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
+  { id: 'buy_wep_3',  name: 'Eclipse, Blade of Vespera', type: 'gear', slot: 'weapon',    weaponFamily: 'heavy_blade', handedness: 'two_handed', weightClass: 'heavy', rarity: 'relic',    atk: 28, str: 5, crit: 14, cost: 520, reqQM: 3, desc: '+28 ATK, +5 STR, +14% Crit.' },
   { id: 'buy_pick_4', name: 'Void Astralite Drill',      type: 'gear', slot: 'pickaxe',   rarity: 'relic',    maxDur: 240, cost: 450, reqQM: 3, desc: '240 Base Durability.' }
 ];
 
@@ -839,6 +870,49 @@ function normalizeEquipmentItem(item) {
   }
   if (item.sockets.length > item.maxSockets) {
     item.maxSockets = item.sockets.length;
+  }
+
+  // 4. Conservative item taxonomy backfill (TR-02) from archetype or explicit weapon/armor clues
+  const arch = item.archetypeId ? getItemBaseArchetype(item.archetypeId) : null;
+  if (item.slot === 'weapon') {
+    if (!item.weaponFamily) {
+      if (arch && arch.weaponFamily) {
+        item.weaponFamily = arch.weaponFamily;
+      } else if (isRangedWeaponItem(item)) {
+        item.weaponFamily = 'bow';
+      } else {
+        const nm = String(item.name || '').toLowerCase();
+        if (nm.indexOf('staff') !== -1 || nm.indexOf('rod') !== -1 || nm.indexOf('wand') !== -1) item.weaponFamily = 'staff';
+        else if (nm.indexOf('mace') !== -1 || nm.indexOf('hammer') !== -1) item.weaponFamily = 'mace';
+        else if (nm.indexOf('cleaver') !== -1 || nm.indexOf('greatsword') !== -1 || nm.indexOf('axe') !== -1 || nm.indexOf('broadsword') !== -1) item.weaponFamily = 'heavy_blade';
+        else if (nm.indexOf('dagger') !== -1 || nm.indexOf('stiletto') !== -1) item.weaponFamily = 'dagger';
+        else item.weaponFamily = 'sword';
+      }
+    }
+    if (!item.handedness) {
+      item.handedness = (arch && arch.handedness) ? arch.handedness : ((item.weaponFamily === 'bow' || item.weaponFamily === 'staff' || item.weaponFamily === 'heavy_blade') ? 'two_handed' : 'one_handed');
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.weaponFamily === 'heavy_blade' ? 'heavy' : (item.weaponFamily === 'mace' ? 'medium' : 'light'));
+    }
+  } else if (item.slot === 'armor' || item.slot === 'helm' || item.slot === 'boots') {
+    if (!item.armorClass) {
+      if (arch && arch.armorClass) {
+        item.armorClass = arch.armorClass;
+      } else {
+        const anm = String(item.name || '').toLowerCase();
+        if (anm.indexOf('plate') !== -1 || anm.indexOf('mail') !== -1 || anm.indexOf('hauberk') !== -1 || anm.indexOf('sallet') !== -1 || anm.indexOf('sabatons') !== -1 || anm.indexOf('greaves') !== -1 || anm.indexOf('carapace') !== -1 || anm.indexOf('cuirass') !== -1 || anm.indexOf('coif') !== -1) {
+          item.armorClass = 'heavy';
+        } else if (anm.indexOf('robe') !== -1 || anm.indexOf('vestment') !== -1 || anm.indexOf('circlet') !== -1 || anm.indexOf('slipper') !== -1 || anm.indexOf('sandal') !== -1 || anm.indexOf('hood') !== -1) {
+          item.armorClass = 'cloth';
+        } else {
+          item.armorClass = 'light';
+        }
+      }
+    }
+    if (!item.weightClass) {
+      item.weightClass = (arch && arch.weightClass) ? arch.weightClass : (item.armorClass === 'heavy' ? 'heavy' : 'light');
+    }
   }
 
   return item;
@@ -2366,6 +2440,7 @@ registerObjectDefinition({
   objectType: WORLD_OBJECT_TYPES.PICKUP,
   name: 'Item Pickup',
   description: 'An item resting upon the dungeon floor.',
+  stackable: true,
   tags: ['pickup', 'ground_loot'],
   defaultPermeability: {
     movement: true,
@@ -3610,6 +3685,46 @@ registerObjectDefinition({
   carryable: true
 });
 
+registerObjectDefinition({
+  definitionId: 'mech_practice_reset',
+  category: OBJECT_CATEGORIES.WORLD_OBJECT,
+  objectType: WORLD_OBJECT_TYPES.MECHANISM,
+  name: 'Practice Reset Station',
+  description: 'Guild training console that resets practice dummies, traps, doors, cooldowns, HP, and MP.',
+  tags: ['practice', 'mechanism', 'reset_station'],
+  stackable: false,
+  carryable: false,
+  defaultState: {
+    mechanical: 'closed',
+    security: 'unlocked',
+    discovery: 'revealed',
+    structural: 'intact',
+    power: 'powered'
+  },
+  defaultPermeability: {
+    movement: false,
+    lineOfSight: true,
+    light: true,
+    sound: true,
+    projectiles: true,
+    magic: true
+  },
+  defaultComponents: {
+    interactable: {
+      prompt: 'Reset Practice Hall',
+      actions: {
+        activate: {
+          id: 'activate',
+          name: 'Reset Practice Hall',
+          requirements: null,
+          costs: null,
+          effects: []
+        }
+      }
+    }
+  }
+});
+
   // --- Module: src/engine/objects.js ---
 // Foundational Game Object & Runtime Instance Engine (ADR-0010)
 // Manages object instances, spatial floor queries, item pickups, and the ItemStack stacking engine.
@@ -4538,269 +4653,6 @@ function ensureCanonicalPlayerIdentity(world) {
   return canonicalId;
 }
 
-  // --- Module: src/core/heroStats.js ---
-// Shared Authoritative Hero Derived-Stat Calculator (HR-13)
-// Used by BOTH the Turn-Based Dungeon Engine and Macro Wargame Engine.
-// Preserves fractional internal attribute values during calculation;
-// presentation layers display whole numbers via formatAttributeDisplay (Math.floor).
-
-
-
-function roundFrac(val) {
-  return Math.round(val * 10000) / 10000;
-}
-
-function getClassLevelGrowth(classId) {
-  const normId = normalizeHeroClassId(classId);
-  const cls = (normId && CLASSES[normId]) ? CLASSES[normId] : null;
-  const src = (cls && cls.levelGrowth && typeof cls.levelGrowth === 'object') ? cls.levelGrowth : DEFAULT_LEVEL_GROWTH;
-  return {
-    str: typeof src.str === 'number' && isFinite(src.str) ? src.str : DEFAULT_LEVEL_GROWTH.str,
-    dex: typeof src.dex === 'number' && isFinite(src.dex) ? src.dex : DEFAULT_LEVEL_GROWTH.dex,
-    int: typeof src.int === 'number' && isFinite(src.int) ? src.int : DEFAULT_LEVEL_GROWTH.int,
-    vit: typeof src.vit === 'number' && isFinite(src.vit) ? src.vit : DEFAULT_LEVEL_GROWTH.vit,
-    spi: typeof src.spi === 'number' && isFinite(src.spi) ? src.spi : DEFAULT_LEVEL_GROWTH.spi
-  };
-}
-
-function computeAutoLevelGrowthDelta(classId, levelsGained) {
-  const lvls = Math.max(0, Number(levelsGained) || 0);
-  const g = getClassLevelGrowth(classId);
-  return {
-    str: roundFrac(g.str * lvls),
-    dex: roundFrac(g.dex * lvls),
-    int: roundFrac(g.int * lvls),
-    vit: roundFrac(g.vit * lvls),
-    spi: roundFrac(g.spi * lvls)
-  };
-}
-
-function formatAttributeDisplay(value) {
-  const num = Number(value);
-  if (!isFinite(num)) return 0;
-  return Math.floor(num);
-}
-
-function createDefaultBonusStats() {
-  return { str: 0, dex: 0, int: 0, vit: 0, spi: 0 };
-}
-
-function normalizeHeroBonusStats(rawBonus) {
-  const out = createDefaultBonusStats();
-  if (!rawBonus || typeof rawBonus !== 'object' || Array.isArray(rawBonus)) {
-    return out;
-  }
-  for (let i = 0; i < HERO_ATTRIBUTE_KEYS.length; i++) {
-    const k = HERO_ATTRIBUTE_KEYS[i];
-    const v = rawBonus[k];
-    if (typeof v === 'number' && isFinite(v)) {
-      out[k] = v; // Preserve fractional values!
-    }
-  }
-  return out;
-}
-
-// Pure, authoritative derived-stat calculation from canonical class baselines, level,
-// fractional bonusStats, 6-slot equipment + socketed Astral Gems, talents, active statuses,
-// and optional externalModifiers (e.g. future Track F training / civic modifiers).
-// Returns null if hero or classId is invalid (no silent Fighter substitution).
-function computeHeroDerivedStats(hero, externalModifiers) {
-  if (!hero || typeof hero !== 'object') return null;
-  const classId = normalizeHeroClassId(hero.classId);
-  const cls = (classId && CLASSES[classId]) ? CLASSES[classId] : null;
-  if (!cls) return null;
-
-  const level = (typeof hero.level === 'number' && isFinite(hero.level) && hero.level >= 1) ? hero.level : 1;
-  const bonus = normalizeHeroBonusStats(hero.bonusStats);
-  const clsBase = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10, spi: DEFAULT_HERO_SPI };
-  const ext = (externalModifiers && typeof externalModifiers === 'object') ? externalModifiers : {};
-
-  const growth = getClassLevelGrowth(classId);
-  const autoLvls = level - 1;
-
-  // Fractional internal attribute totals (never floored prior to derived calculations; HR-14.1)
-  let str = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str + (ext.str || 0));
-  let dex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex + (ext.dex || 0));
-  let intel = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int + (ext.int || 0));
-  let vit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit + (ext.vit || 0));
-  let spi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi + (ext.spi || 0));
-
-  let flatAtk = ext.atk || 0;
-  let flatDef = ext.def || 0;
-  let flatCrit = ext.crit || 0;
-  let flatDodge = ext.dodge || 0;
-  let flatHp = ext.maxHp || 0;
-  let flatMp = ext.maxMp || 0;
-  let flatMagic = ext.magicPower || 0;
-  let visionBonus = ext.visionBonus || 0;
-  let flatThorns = ext.thorns || 0;
-  let flatLeech = ext.leech || 0;
-  let flatWard = ext.ward || 0;
-
-  // Passive Class Bonuses
-  if (classId === 'bruiser') flatHp += 10;
-  if (classId === 'thief')   flatCrit += 15;
-  if (classId === 'ranger')  flatDodge += 15;
-  if (classId === 'paladin') flatDef += 10;
-  if (classId === 'acolyte') flatDef += 5;
-
-  // Talent Bonuses
-  const t = (hero.talentsAllocated && typeof hero.talentsAllocated === 'object') ? hero.talentsAllocated : {};
-  if (t.f_a1) flatHp += t.f_a1 * 12;
-  if (t.f_a2) flatAtk += t.f_a2 * 3;
-  if (t.t_b1) flatCrit += t.t_b1 * 5;
-  if (t.t_b3) flatDodge += t.t_b3 * 10;
-  if (t.m_c1) flatMp += t.m_c1 * 15;
-  if (t.r_d1) { flatDodge += t.r_d1 * 4; visionBonus += t.r_d1; }
-  if (t.p_e1) { flatDef += t.p_e1 * 4; flatHp += t.p_e1 * 8; }
-  if (t.p_e2) flatAtk += t.p_e2 * 4;
-
-  // Sum 6-Slot Equipment & Socketed Astral Gems
-  const eq = (hero.equipment && typeof hero.equipment === 'object') ? hero.equipment : {};
-  const equipSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
-  for (let si = 0; si < equipSlots.length; si++) {
-    const it = eq[equipSlots[si]];
-    if (!it) continue;
-    if (it.str) str += it.str;
-    if (it.dex) dex += it.dex;
-    if (it.int) intel += it.int;
-    if (it.vit) vit += it.vit;
-    if (it.spi) spi += it.spi;
-    if (it.atk) flatAtk += it.atk;
-    if (it.def) flatDef += it.def;
-    if (it.crit) flatCrit += it.crit;
-    if (it.dodge) flatDodge += it.dodge;
-    if (it.maxHp) flatHp += it.maxHp;
-    if (it.maxMp) flatMp += it.maxMp;
-    if (it.magicPower) flatMagic += it.magicPower;
-    if (it.visionBonus) visionBonus += it.visionBonus;
-    if (it.thorns) flatThorns += it.thorns;
-    if (it.leech) flatLeech += it.leech;
-    if (it.ward) flatWard += it.ward;
-
-    if (Array.isArray(it.sockets)) {
-      for (let gIdx = 0; gIdx < it.sockets.length; gIdx++) {
-        const gem = GEM_CATALOG[it.sockets[gIdx]];
-        if (!gem || !gem.bonuses) continue;
-        const gb = gem.bonuses;
-        if (gb.str) str += gb.str;
-        if (gb.dex) dex += gb.dex;
-        if (gb.int) intel += gb.int;
-        if (gb.vit) vit += gb.vit;
-        if (gb.spi) spi += gb.spi;
-        if (gb.atk) flatAtk += gb.atk;
-        if (gb.def) flatDef += gb.def;
-        if (gb.crit) flatCrit += gb.crit;
-        if (gb.dodge) flatDodge += gb.dodge;
-        if (gb.maxHp) flatHp += gb.maxHp;
-        if (gb.maxMp) flatMp += gb.maxMp;
-        if (gb.magicPower) flatMagic += gb.magicPower;
-        if (gb.visionBonus) visionBonus += gb.visionBonus;
-      }
-    }
-  }
-
-  // Active Status & Shrine Buffs
-  let heroGuarding = false;
-  if (Array.isArray(hero.statuses)) {
-    for (let i = 0; i < hero.statuses.length; i++) {
-      const st = hero.statuses[i];
-      if (!st) continue;
-      if (st.id === 'shrine_starfire') {
-        flatAtk += 6;
-        flatCrit += 12;
-      } else if (st.id === 'shrine_aegis') {
-        flatDef += 6;
-        visionBonus += 1;
-      } else if (st.id === 'chilled') {
-        flatDodge -= 15;
-      } else if (st.id === 'slow') {
-        flatDodge -= 10;
-      } else if (st.id === 'ward_buff') {
-        flatWard += 4;
-      } else if (st.id === 'sanctuary_ward') {
-        flatWard += 4;
-        flatDef += 3;
-      } else if (st.id === 'battle_cry') {
-        flatAtk += 4;
-        flatCrit += 10;
-      } else if (st.id === 'blessed') {
-        flatAtk += 3;
-        flatMagic += 3;
-        flatDef += 3;
-        flatWard += 3;
-      } else if (st.id === 'disengaged') {
-        flatDodge += 25;
-      } else if (st.id === 'disrupted') {
-        flatAtk -= 4;
-      } else if (st.id === 'guarding') {
-        heroGuarding = true;
-      }
-    }
-  }
-
-  // Provisional SPI contributions (justified for divine/spiritual & arcane classes;
-  // fractional attributes are preserved until final rounding)
-  const spiMpBonus = classId === 'acolyte'
-    ? (spi * 1.5)
-    : classId === 'paladin'
-      ? (spi * 1.0)
-      : classId === 'mage'
-        ? (spi * 0.5)
-        : 0;
-
-  const maxHp = Math.round((cls.hpBase || 100) + (vit * 4) + flatHp);
-  const maxMp = Math.round((cls.mpBase || 40) + (intel * 3) + spiMpBonus + flatMp);
-
-  const primaryOffensive = classId === 'mage'
-    ? (intel * 1.1 + str * 0.3)
-    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
-      ? (dex * 0.9 + str * 0.4)
-      : classId === 'acolyte'
-        ? (str * 0.65 + spi * 0.55)
-        : (str * 0.95 + dex * 0.35);
-
-  const magicBase = (classId === 'acolyte' || classId === 'paladin')
-    ? (spi * 1.35 + intel * 0.65)
-    : (intel * 1.2 + spi * 0.35);
-
-  const atk = Math.round(primaryOffensive + flatAtk);
-  const magicPower = Math.round(magicBase + flatMagic);
-  const baseDef = Math.round(vit * 0.45) + flatDef;
-  const def = heroGuarding ? Math.round(baseDef * 1.6) : baseDef;
-  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit));
-  const dodge = Math.max(0, Math.min(60, Math.round(4 + (dex * 0.35) + flatDodge)));
-  const visionRadius = (cls.vision || 5) + visionBonus;
-
-  return {
-    attributes: {
-      str: str,
-      dex: dex,
-      int: intel,
-      vit: vit,
-      spi: spi
-    },
-    displayAttributes: {
-      str: formatAttributeDisplay(str),
-      dex: formatAttributeDisplay(dex),
-      int: formatAttributeDisplay(intel),
-      vit: formatAttributeDisplay(vit),
-      spi: formatAttributeDisplay(spi)
-    },
-    maxHp: maxHp,
-    maxMp: maxMp,
-    atk: atk,
-    magicPower: magicPower,
-    def: def,
-    crit: crit,
-    dodge: dodge,
-    visionRadius: visionRadius,
-    thorns: flatThorns,
-    leech: flatLeech,
-    ward: flatWard
-  };
-}
-
   // --- Module: src/data/monsters.js ---
 // Monster & Boss Archetype Registry and Immutable Ability Definitions (MS-01)
 
@@ -5093,6 +4945,67 @@ const MONSTER_ARCHETYPES = {
     xpMult: 1.3,
     color: '#cbd5e1',
     desc: 'Ancient shield-bearer guarding royal vaults with Shield Brace.'
+  },
+  training_dummy: {
+    id: 'training_dummy',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Guild Training Dummy',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 1,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#d97706',
+    desc: 'Reinforced guild practice dummy. Yields zero XP, loot, or codex progress.'
+  },
+  undead_effigy: {
+    id: 'undead_effigy',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Consecrated Undead Effigy',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 2,
+    traits: ['undead'],
+    spiritualSignature: true,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#a78bfa',
+    desc: 'Temple practice effigy carrying an undead spiritual signature for prayer drills.'
+  },
+  arcane_focus_pylon: {
+    id: 'arcane_focus_pylon',
+    bountyTag: 'practice',
+    family: 'practice',
+    role: 'dummy',
+    name: 'Arcane Focus Pylon',
+    isRanged: false,
+    range: 1,
+    hpMult: 2.0,
+    atkMult: 0,
+    defMult: 0.4,
+    magicDefBase: 2,
+    traits: ['magical'],
+    magicalSignature: true,
+    xpMult: 0,
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true,
+    color: '#38bdf8',
+    desc: 'Mages Guild practice crystal emitting an arcane signature for spell drills.'
   }
 };
 
@@ -5140,6 +5053,10 @@ const BOSS_ARCHETYPES = {
     hp: 210,
     atk: 18,
     def: 12,
+    magicDefBase: 6,
+    traits: ['undead', 'magical'],
+    magicalSignature: true,
+    spiritualSignature: true,
     xp: 240,
     dropRarity: 'epic',
     onHitStatus: 'burn',
@@ -5185,6 +5102,10 @@ const BOSS_ARCHETYPES = {
     hp: 1050,
     atk: 48,
     def: 26,
+    magicDefBase: 14,
+    traits: ['corrupted', 'magical'],
+    magicalSignature: true,
+    spiritualSignature: true,
     xp: 1500,
     dropRarity: 'relic',
     onHitStatus: 'weakened',
@@ -5212,10 +5133,1959 @@ function getMonsterAbilityDefinition(idOrMonster) {
   return abId && MONSTER_ABILITIES[abId] ? MONSTER_ABILITIES[abId] : null;
 }
 
+  // --- Module: src/progression/heroDevelopment.js ---
+// =============================================================================
+// CANONICAL HERO DEVELOPMENT, TRAINING COURSES, DISCIPLINES & LORE ENGINE (TR-02)
+// Single source of truth for:
+//   - Level-based Disciplines, 9 Broad Lore Subjects & Capability Masteries
+//   - Fractional internal credit, finite caps, campaign-phase cap input, milestones
+//   - Formal Courses & Practice Hall / Assigned Qualification State Machine
+//   - Contextual weapon/armor/spell/prayer modifiers (never generic unrelated boosts)
+//   - Functional Lore identification & independent factual discoveries
+// =============================================================================
+
+
+
+const DEVELOPMENT_SUBJECT_KINDS = {
+  DISCIPLINE: 'discipline',
+  LORE: 'lore',
+  STUDY: 'study'
+};
+
+const QUALIFICATION_OBJECTIVE_TYPES = {
+  PRACTICE_HITS: 'practice_hits',
+  PRACTICE_CASTS: 'practice_casts',
+  PRACTICE_KILLS_OR_RESETS: 'practice_resets',
+  PRACTICE_STUN_OR_CONTROL: 'practice_control',
+  PRACTICE_DEFENSE_OR_MOVE: 'practice_defense',
+  PRACTICE_HEAL_OR_CLEANSE: 'practice_support',
+  PRACTICE_DETECT: 'practice_detect',
+  PRACTICE_SNARE: 'practice_snare',
+  PRACTICE_DISARM: 'practice_disarm',
+  PRACTICE_LOCKPICK: 'practice_lockpick',
+  PRACTICE_APPRAISE: 'practice_appraise',
+  ASSIGNED_ACTIVITY: 'assigned_activity'
+};
+
+// Provisional phase cap multipliers/ceilings (input hook only; no full campaign engine)
+const PHASE_CAP_LIMITS = {
+  settler_pioneer: { discipline: 3, lore: 5, study: 1 },
+  city_founded: { discipline: 6, lore: 12, study: 2 },
+  frontier_expansion: { discipline: 10, lore: 20, study: 3 },
+  endgame: { discipline: 10, lore: 20, study: 3 }
+};
+
+// =============================================================================
+// 1. PRACTICAL DISCIPLINES, ASSIGNED STUDY TRACKS & 9 BROAD LORE SUBJECTS
+// =============================================================================
+const HERO_DEVELOPMENT_SUBJECTS = {
+  // --- 7 Practical Disciplines (functional contextual modifiers + milestones) ---
+  disc_melee_arms: {
+    id: 'disc_melee_arms',
+    name: 'Melee Arms',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '⚔️',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Close-quarters weapon handling. Improves ATK and Crit while wielding melee weapons.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Melee ATK', effect: { meleeAtk: 2 } },
+      { level: 3, label: '+3 Melee ATK, +3% Melee Crit', effect: { meleeAtk: 3, meleeCrit: 3 } },
+      { level: 5, label: '+4 Melee ATK, +4% Melee Crit', effect: { meleeAtk: 4, meleeCrit: 4 } },
+      { level: 8, label: '+5 Melee ATK, +5% Melee Crit', effect: { meleeAtk: 5, meleeCrit: 5 } },
+      { level: 10, label: 'Master of Arms (+6 Melee ATK, +6% Crit)', effect: { meleeAtk: 6, meleeCrit: 6 } }
+    ]
+  },
+  disc_heavy_blades: {
+    id: 'disc_heavy_blades',
+    name: 'Heavy Blades & Cleavers',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🪓',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Specialized leverage for heavy swords and cleavers. Applies ONLY when wielding heavy melee blades.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+3 Heavy Blade ATK', effect: { heavyBladeAtk: 3 } },
+      { level: 3, label: '+4 Heavy Blade ATK, +4% Crit', effect: { heavyBladeAtk: 4, heavyBladeCrit: 4 } },
+      { level: 5, label: '+5 Heavy Blade ATK, +4% Crit', effect: { heavyBladeAtk: 5, heavyBladeCrit: 4 } },
+      { level: 8, label: '+6 Heavy Blade ATK, +5% Crit', effect: { heavyBladeAtk: 6, heavyBladeCrit: 5 } },
+      { level: 10, label: 'Executioner Edge (+8 Heavy Blade ATK)', effect: { heavyBladeAtk: 8 } }
+    ]
+  },
+  disc_archery: {
+    id: 'disc_archery',
+    name: 'Archery & Marksmanship',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🏹',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Draw discipline and ranged precision. Applies ONLY when wielding bows or ranged weapons.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Ranged ATK, +3% Ranged Crit', effect: { rangedAtk: 2, rangedCrit: 3 } },
+      { level: 3, label: '+3 Ranged ATK, +4% Ranged Crit', effect: { rangedAtk: 3, rangedCrit: 4 } },
+      { level: 5, label: '+4 Ranged ATK, +5% Ranged Crit', effect: { rangedAtk: 4, rangedCrit: 5 } },
+      { level: 8, label: '+5 Ranged ATK, +5% Ranged Crit', effect: { rangedAtk: 5, rangedCrit: 5 } },
+      { level: 10, label: 'Deadeye Mastery (+7 Ranged ATK, +6% Crit)', effect: { rangedAtk: 7, rangedCrit: 6 } }
+    ]
+  },
+  disc_armor_conditioning: {
+    id: 'disc_armor_conditioning',
+    name: 'Armor & Conditioning',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🦺',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Hardens stamina and armor deflection. Grants DEF while armored and permanent Max HP milestones.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Armored DEF, +10 Max HP', effect: { armoredDef: 2, maxHp: 10 } },
+      { level: 3, label: '+2 Armored DEF, +15 Max HP', effect: { armoredDef: 2, maxHp: 15 } },
+      { level: 5, label: '+3 Armored DEF, +20 Max HP', effect: { armoredDef: 3, maxHp: 20 } },
+      { level: 8, label: '+3 Armored DEF, +25 Max HP', effect: { armoredDef: 3, maxHp: 25 } },
+      { level: 10, label: 'Ironclad Bastion (+4 Armored DEF, +30 Max HP)', effect: { armoredDef: 4, maxHp: 30 } }
+    ]
+  },
+  disc_arcane_spellcraft: {
+    id: 'disc_arcane_spellcraft',
+    name: 'Arcane Spellcraft',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '✨',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Disciplined arcane channeling. Increases Magic Power, Max MP, and reduces arcane MP cost at milestones.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Arcane MAG, +6 Max MP', effect: { arcaneMagic: 2, maxMp: 6 } },
+      { level: 3, label: '+3 Arcane MAG, -1 Arcane MP Cost', effect: { arcaneMagic: 3, arcaneMpDiscount: 1 } },
+      { level: 5, label: '+4 Arcane MAG, +12 Max MP', effect: { arcaneMagic: 4, maxMp: 12 } },
+      { level: 8, label: '+5 Arcane MAG, -1 Arcane MP Cost', effect: { arcaneMagic: 5, arcaneMpDiscount: 1 } },
+      { level: 10, label: 'Archmage Control (+6 Arcane MAG, +16 Max MP)', effect: { arcaneMagic: 6, maxMp: 16 } }
+    ]
+  },
+  disc_divine_devotion: {
+    id: 'disc_divine_devotion',
+    name: 'Divine Devotion',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    icon: '☀️',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Sacred focus for prayers. Enhances divine healing, Ward, and sacred spell power.',
+    contextual: true,
+    milestones: [
+      { level: 1, label: '+2 Divine MAG, +1 Ward', effect: { divineMagic: 2, ward: 1 } },
+      { level: 3, label: '+10% Prayer Heal, +2 Ward', effect: { prayerHealPct: 0.10, ward: 2 } },
+      { level: 5, label: '+4 Divine MAG, -1 Divine MP Cost', effect: { divineMagic: 4, divineMpDiscount: 1 } },
+      { level: 8, label: '+12% Prayer Heal, +2 Ward', effect: { prayerHealPct: 0.12, ward: 2 } },
+      { level: 10, label: 'Radiant Conduit (+6 Divine MAG, +3 Ward)', effect: { divineMagic: 6, ward: 3 } }
+    ]
+  },
+  disc_fieldcraft: {
+    id: 'disc_fieldcraft',
+    name: 'Delving & Fieldcraft',
+    kind: DEVELOPMENT_SUBJECT_KINDS.DISCIPLINE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '🧭',
+    maxLevel: 10,
+    baseThreshold: 10,
+    desc: 'Subterranean survival, footing, trap awareness, and mechanical deftness.',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+3% Dodge, +10 Max HP', effect: { dodge: 3, maxHp: 10 } },
+      { level: 3, label: '+3% Dodge, +1 Trap Detection Range', effect: { dodge: 3, trapDetectBonus: 1 } },
+      { level: 5, label: '+4% Dodge, +15 Max HP', effect: { dodge: 4, maxHp: 15 } },
+      { level: 8, label: '+4% Dodge, +1 Vision Radius', effect: { dodge: 4, visionBonus: 1 } },
+      { level: 10, label: 'Master Delver (+5% Dodge, +20 Max HP)', effect: { dodge: 5, maxHp: 20 } }
+    ]
+  },
+
+  // --- 2 Bounded Physical/Scholarly Conditioning Tracks (Assigned courses, cap Lv 3) ---
+  study_martial_conditioning: {
+    id: 'study_martial_conditioning',
+    name: 'Martial Conditioning',
+    kind: DEVELOPMENT_SUBJECT_KINDS.STUDY,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '💪',
+    maxLevel: 3,
+    baseThreshold: 10,
+    desc: 'Structured physical conditioning via assigned drills. Capped at Lv 3 (+1 STR, +1 VIT per level).',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } },
+      { level: 2, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } },
+      { level: 3, label: '+1 STR, +1 VIT', effect: { str: 1, vit: 1 } }
+    ]
+  },
+  study_scholarly_focus: {
+    id: 'study_scholarly_focus',
+    name: 'Scholarly Focus',
+    kind: DEVELOPMENT_SUBJECT_KINDS.STUDY,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '📖',
+    maxLevel: 3,
+    baseThreshold: 10,
+    desc: 'Disciplined arcane & contemplative study. Capped at Lv 3 (+1 INT, +1 SPI per level).',
+    contextual: false,
+    milestones: [
+      { level: 1, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } },
+      { level: 2, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } },
+      { level: 3, label: '+1 INT, +1 SPI', effect: { int: 1, spi: 1 } }
+    ]
+  },
+
+  // --- 9 Explicit Broad Level-Based Lore Subjects (NO arbitrary combat/loot boosts!) ---
+  lore_weapon: {
+    id: 'lore_weapon',
+    name: 'Weapon Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🗡️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of weapon families, balance, handedness, and construction. Unlocks physical weapon identification details.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Weapon Family & Handedness' },
+      { level: 4, label: 'Identifies Weight Class & Profile' },
+      { level: 8, label: 'Identifies Socket & Temper Quality' }
+    ]
+  },
+  lore_armor: {
+    id: 'lore_armor',
+    name: 'Armor Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    icon: '🛡️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of plate, brigandine, vestments, and protective construction. Unlocks physical armor identification details.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Armor Class & Weight' },
+      { level: 4, label: 'Identifies Defensive Profile & Ward Craft' },
+      { level: 8, label: 'Identifies Socket & Reinforcement Structure' }
+    ]
+  },
+  lore_object: {
+    id: 'lore_object',
+    name: 'Object Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '🏺',
+    legacyKnowledgeKey: 'object_item_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of artifacts, relics, mechanisms, and locks. Deepens Appraise reports and mechanism/relic disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Item Value & Rarity Context' },
+      { level: 4, label: 'Identifies Affix Composition & Lock Tier' },
+      { level: 8, label: 'Reveals Deep Relic Provenance Notes' }
+    ]
+  },
+  lore_monster: {
+    id: 'lore_monster',
+    name: 'Monster Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '👁️',
+    legacyKnowledgeKey: 'monster_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of subterranean foes, traits, magic defense, and tactical counters. Powers progressive Monster Inspection.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Tier 1: Threat Role & Family' },
+      { level: 3, label: 'Tier 2: Traits, Abilities & Magic DEF' },
+      { level: 6, label: 'Tier 3: Tactical Counter & Weaknesses' }
+    ]
+  },
+  lore_fauna: {
+    id: 'lore_fauna',
+    name: 'Fauna Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🐺',
+    legacyKnowledgeKey: 'fauna_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of beast tracks, territories, and predatory habits. Enriches Tracking clue reports.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Beast Family on Tracking' },
+      { level: 4, label: 'Reveals Hostile Behavior & Range Clues' }
+    ]
+  },
+  lore_flora: {
+    id: 'lore_flora',
+    name: 'Flora Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    icon: '🌿',
+    legacyKnowledgeKey: 'flora_knowledge',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of cavern fungi, wild herbs, and natural biomes. Enriches Forage specimen identification.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Biome Flora & Medicinal Herbs' },
+      { level: 4, label: 'Reveals Alchemical Reagent Notes' }
+    ]
+  },
+  lore_mineral: {
+    id: 'lore_mineral',
+    name: 'Mineral Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    icon: '💎',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of subterranean ore veins, strata depth, and Astral Gems. Reveals vein composition and gem resonance.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Identifies Ore Tier & Strata Value' },
+      { level: 4, label: 'Identifies Astral Gem Resonance & Bonuses' }
+    ]
+  },
+  lore_magical: {
+    id: 'lore_magical',
+    name: 'Magical Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    icon: '🔮',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of arcane seals, runic traps, portals, and astral signatures. Enriches Detect Magic disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Classifies Arcane Signatures & Runic Traps' },
+      { level: 4, label: 'Reveals Seal Complexity & Arcane Traits' }
+    ]
+  },
+  lore_divine: {
+    id: 'lore_divine',
+    name: 'Divine Lore',
+    kind: DEVELOPMENT_SUBJECT_KINDS.LORE,
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    icon: '🕊️',
+    maxLevel: 20,
+    baseThreshold: 8,
+    desc: 'Knowledge of consecrated shrines, undead corruption, and spiritual wards. Enriches Divine Sight disclosures.',
+    functionalIdentification: true,
+    milestones: [
+      { level: 1, label: 'Classifies Undead & Corrupted Signatures' },
+      { level: 4, label: 'Identifies Cursed Shrines & Sacred Vulnerability' }
+    ]
+  }
+};
+
+const LORE_SUBJECT_IDS = [
+  'lore_weapon', 'lore_armor', 'lore_object', 'lore_monster',
+  'lore_fauna', 'lore_flora', 'lore_mineral', 'lore_magical', 'lore_divine'
+];
+
+const DISCIPLINE_SUBJECT_IDS = [
+  'disc_melee_arms', 'disc_heavy_blades', 'disc_archery', 'disc_armor_conditioning',
+  'disc_arcane_spellcraft', 'disc_divine_devotion', 'disc_fieldcraft',
+  'study_martial_conditioning', 'study_scholarly_focus'
+];
+
+// Map legacy 4 knowledge keys <-> broad Lore subject IDs
+const LEGACY_KNOWLEDGE_TO_LORE = {
+  monster_knowledge: 'lore_monster',
+  object_item_knowledge: 'lore_object',
+  flora_knowledge: 'lore_flora',
+  fauna_knowledge: 'lore_fauna'
+};
+
+// =============================================================================
+// 2. TRAINING TREES & FUNCTIONAL COURSE CATALOG (5 GUILDS + LORE)
+// Covers all 21 trainable class capabilities + Resilient Grit + 7 disciplines +
+// 2 bounded conditioning/study courses + functional Lore study courses.
+// =============================================================================
+const HERO_TRAINING_TREES = {
+  tr_tree_fighters: {
+    treeId: 'tr_tree_fighters',
+    domain: 'fighters',
+    originFacilityId: 'fighters_guild',
+    name: 'Fighters Guild — Martial Mastery',
+    shortDescription: 'Combat yard techniques, melee arms, heavy blade drills, armor conditioning, and Weapon/Armor Lore.',
+    icon: '⚔️',
+    trainingIds: [
+      'course_cleave', 'course_overpower', 'course_charge', 'course_battle_cry', 'course_resilient_grit',
+      'train_heavy_weapons', 'train_crushing_blows', 'train_armor_conditioning',
+      'course_martial_conditioning', 'course_lore_weapon', 'course_lore_armor'
+    ]
+  },
+  tr_tree_mages: {
+    treeId: 'tr_tree_mages',
+    domain: 'mages',
+    originFacilityId: 'mages_guild',
+    name: 'Mages Guild — Arcane Arts',
+    shortDescription: 'Arcane spell instruction, spellcraft control, scholarly focus, and Magical Lore.',
+    icon: '🔮',
+    trainingIds: [
+      'course_fireball', 'course_frost_nova', 'course_arcane_ward', 'course_blink',
+      'course_arcane_spellcraft', 'course_scholarly_focus', 'course_lore_magical'
+    ]
+  },
+  tr_tree_temple: {
+    treeId: 'tr_tree_temple',
+    domain: 'temple',
+    originFacilityId: 'temple_chapterhouse',
+    name: 'Temple Chapterhouse — Sacred Arts',
+    shortDescription: 'Divine prayers, purification, sanctuary wards, devotion drills, and Divine Lore.',
+    icon: '☀️',
+    trainingIds: [
+      'course_blessing', 'course_purification', 'course_sanctuary', 'course_divine_sight',
+      'course_divine_devotion', 'course_lore_divine'
+    ]
+  },
+  tr_tree_rangers: {
+    treeId: 'tr_tree_rangers',
+    domain: 'rangers',
+    originFacilityId: 'rangers_lodge',
+    name: 'Rangers Lodge — Frontier & Archery',
+    shortDescription: 'Marksmanship, snares, stealth, overworld reconnaissance, forced pace, and Fauna/Flora Lore.',
+    icon: '🏹',
+    trainingIds: [
+      'course_snare', 'course_camouflage', 'course_reconnaissance', 'course_forced_pace',
+      'course_archery_drills', 'course_lore_fauna', 'course_lore_flora'
+    ]
+  },
+  tr_tree_adventurers: {
+    treeId: 'tr_tree_adventurers',
+    domain: 'adventurers',
+    originFacilityId: 'guild_hall',
+    name: 'Adventurers Guild — Delving & Lore',
+    shortDescription: 'Universal delving skills (Disengage, Dirty Fighting, Disarm, Lockpicking, Appraise), Fieldcraft, and Monster/Object/Mineral Lore.',
+    icon: '🧭',
+    trainingIds: [
+      'course_disengage', 'course_dirty_fighting', 'course_appraise', 'course_disarm_trap', 'course_lockpicking',
+      'train_dungeon_survival', 'course_lore_monster', 'course_lore_object', 'course_lore_mineral'
+    ]
+  }
+};
+
+function _hdBuildAbilityCourse(cfg) {
+  return {
+    trainingDefinitionId: cfg.id,
+    treeId: cfg.treeId,
+    domain: cfg.domain,
+    guildId: cfg.facilityId,
+    originFacilityId: cfg.facilityId,
+    nodePos: cfg.nodePos,
+    parentIds: cfg.parentIds || [],
+    icon: cfg.icon || '🎯',
+    name: cfg.name,
+    description: cfg.desc,
+    courseKind: 'capability',
+    category: 'capability',
+    subjectType: 'hero',
+    requireUnlock: Boolean(cfg.requireUnlock),
+    abilityId: cfg.abilityId,
+    abilityGrant: cfg.abilityId,
+    classRestriction: cfg.classRestriction || null, // null = broadly accessible to eligible heroes
+    prerequisites: cfg.prerequisites || null,
+    qualification: cfg.qualification || null,
+    queueType: 'hero_training',
+    levels: [
+      {
+        level: 1,
+        durationSec: cfg.durationSec || 35,
+        costs: [{ kind: 'stockpile', resourceId: 'gold', amount: cfg.goldCost || 45 }],
+        benefits: [{ effectType: 'ability_unlock', target: cfg.abilityId, op: 'unlock', value: 1 }]
+      }
+    ],
+    version: '2.0.0'
+  };
+}
+
+function _hdBuildSubjectCourse(cfg) {
+  const lvls = [];
+  for (let i = 0; i < cfg.levels.length; i++) {
+    const l = cfg.levels[i];
+    lvls.push({
+      level: l.level,
+      durationSec: l.durationSec,
+      costs: [{ kind: 'stockpile', resourceId: 'gold', amount: l.goldCost }],
+      prerequisites: l.prerequisites || null,
+      subjectGrant: { subjectId: cfg.subjectId, targetLevel: l.subjectLevel || l.level, creditBonus: l.creditBonus || 0 },
+      benefits: l.benefits || [{ effectType: 'skill_modifier', target: cfg.subjectId, op: 'additive', value: 1 }]
+    });
+  }
+  return {
+    trainingDefinitionId: cfg.id,
+    treeId: cfg.treeId,
+    domain: cfg.domain,
+    guildId: cfg.facilityId,
+    originFacilityId: cfg.facilityId,
+    nodePos: cfg.nodePos,
+    parentIds: cfg.parentIds || [],
+    icon: cfg.icon || '📘',
+    name: cfg.name,
+    description: cfg.desc,
+    courseKind: cfg.courseKind || 'discipline',
+    category: cfg.courseKind || 'discipline',
+    subjectType: 'hero',
+    subjectId: cfg.subjectId,
+    subjectGrant: { subjectId: cfg.subjectId, credit: 100 },
+    requireUnlock: Boolean(cfg.requireUnlock),
+    classRestriction: cfg.classRestriction || null,
+    prerequisites: cfg.prerequisites || null,
+    qualification: cfg.qualification || null,
+    queueType: 'hero_training',
+    levels: lvls,
+    version: '2.0.0'
+  };
+}
+
+const HERO_TRAINING_COURSES = {
+  // === FIGHTERS GUILD (4 Bruiser capabilities + Resilient Grit + Disciplines + Lore) ===
+  course_cleave: _hdBuildAbilityCourse({
+    id: 'course_cleave', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 0 }, icon: '🪓', name: 'Cleave Technique', abilityId: 'cleave',
+    desc: 'Learn sweeping arcs that strike all adjacent enemies. Broadly accessible to melee heroes at Fighters Guild.',
+    durationSec: 30, goldCost: 40,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'cleave', target: 4, mode: 'practice_hall',
+      label: 'Land 4 Cleave hits on Practice Hall dummies'
+    }
+  }),
+  course_overpower: _hdBuildAbilityCourse({
+    id: 'course_overpower', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 0 }, parentIds: ['course_cleave'], icon: '💥', name: 'Overpower Technique', abilityId: 'overpower',
+    desc: 'Learn crushing knockback blows that stun targets slammed into stone walls.',
+    durationSec: 40, goldCost: 60,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+        { type: 'qualification_completed', courseId: 'course_cleave', label: 'Cleave Technique' }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'overpower', target: 3, mode: 'practice_hall',
+      label: 'Execute 3 Overpower strikes on Practice Hall dummies'
+    }
+  }),
+  course_charge: _hdBuildAbilityCourse({
+    id: 'course_charge', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 1 }, icon: '🏃', name: 'Vanguard Charge', abilityId: 'charge',
+    desc: 'Learn gap-closing shock charges that stun enemies on impact.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'charge', target: 3, mode: 'practice_hall',
+      label: 'Complete 3 Charge impacts in the Practice Hall'
+    }
+  }),
+  course_battle_cry: _hdBuildAbilityCourse({
+    id: 'course_battle_cry', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 1 }, parentIds: ['course_charge'], icon: '📣', name: 'Battle Cry', abilityId: 'battle_cry',
+    desc: 'Learn a fierce warcry boosting ATK and Crit for 3 turns.',
+    durationSec: 35, goldCost: 50,
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    qualification: null // Direct-completion formal course (no forced practice required!)
+  }),
+  course_resilient_grit: _hdBuildAbilityCourse({
+    id: 'course_resilient_grit', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 2, row: 1 }, parentIds: ['course_battle_cry'], icon: '🛡️', name: 'Resilient Grit (Reactive)', abilityId: 'second_wind_reactive',
+    desc: 'Reactive survival instinct: triggers automatically at <=35% HP to heal and raise an absorb shield.',
+    durationSec: 60, goldCost: 95,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+        { type: 'hero_level', operator: '>=', value: 2, label: 'Hero Level 2' }
+      ]
+    },
+    qualification: null // Reactive ability — assigned/direct completion
+  }),
+  course_martial_conditioning: _hdBuildSubjectCourse({
+    id: 'course_martial_conditioning', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 2, row: 0 }, icon: '💪', name: 'Martial Conditioning',
+    courseKind: 'study', subjectId: 'study_martial_conditioning',
+    desc: 'Assigned conditioning regimen granting permanent +1 STR and +1 VIT per rank (strictly capped at Lv 3).',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 45, goldCost: 60, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 120, subjectLevel: 2 },
+      { level: 3, durationSec: 150, goldCost: 220, subjectLevel: 3 }
+    ]
+  }),
+  course_lore_weapon: _hdBuildSubjectCourse({
+    id: 'course_lore_weapon', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 0, row: 2 }, icon: '🗡️', name: 'Weapon Lore Study',
+    courseKind: 'lore', subjectId: 'lore_weapon',
+    desc: 'Study weapon families, balance, and smithing marks to deepen physical weapon identification.',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 },
+      { level: 3, durationSec: 120, goldCost: 150, subjectLevel: 8 }
+    ]
+  }),
+  course_lore_armor: _hdBuildSubjectCourse({
+    id: 'course_lore_armor', treeId: 'tr_tree_fighters', domain: 'fighters', facilityId: 'fighters_guild',
+    nodePos: { col: 1, row: 2 }, icon: '🛡️', name: 'Armor Lore Study',
+    courseKind: 'lore', subjectId: 'lore_armor',
+    desc: 'Study plate articulation, light brigandine, and mystic weaves to identify armor properties.',
+    prerequisites: { type: 'building_level', buildingId: 'fighters_guild', operator: '>=', value: 1, label: 'Fighters Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 },
+      { level: 3, durationSec: 120, goldCost: 150, subjectLevel: 8 }
+    ]
+  }),
+
+  // === MAGES GUILD (4 Mage capabilities + Arcane Spellcraft + Study + Magical Lore) ===
+  course_fireball: _hdBuildAbilityCourse({
+    id: 'course_fireball', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 0 }, icon: '🔥', name: 'Fireball Evocation', abilityId: 'fireball',
+    desc: 'Learn delayed 3x3 explosive evocation with Burn. Selective arcane restriction: Mage or INT >= 12.',
+    durationSec: 45, goldCost: 65,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' },
+            { type: 'hero_attribute', attribute: 'int', operator: '>=', value: 12, label: 'INT 12+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS,
+      abilityId: 'fireball', target: 3, mode: 'practice_hall',
+      label: 'Hit Practice Hall targets 3 times with Fireball'
+    }
+  }),
+  course_frost_nova: _hdBuildAbilityCourse({
+    id: 'course_frost_nova', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 1, row: 0 }, icon: '❄️', name: 'Frost Nova Invocation', abilityId: 'frost_nova',
+    desc: 'Learn radial frost bursts that Slow and Chill nearby foes.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' },
+            { type: 'hero_attribute', attribute: 'int', operator: '>=', value: 11, label: 'INT 11+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'frost_nova', target: 3, mode: 'practice_hall',
+      label: 'Chill 3 targets with Frost Nova in the Practice Hall'
+    }
+  }),
+  course_arcane_ward: _hdBuildAbilityCourse({
+    id: 'course_arcane_ward', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 1 }, icon: '💠', name: 'Arcane Ward Weaving', abilityId: 'arcane_ward',
+    desc: 'Learn protective arcane barriers granting an Absorb Shield and Ward bonus.',
+    durationSec: 35, goldCost: 50,
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'arcane_ward', target: 2, mode: 'practice_hall',
+      label: 'Channel Arcane Ward twice in the Practice Hall'
+    }
+  }),
+  course_blink: _hdBuildAbilityCourse({
+    id: 'course_blink', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 1, row: 1 }, parentIds: ['course_arcane_ward'], icon: '⚡', name: 'Astral Blink', abilityId: 'blink',
+    desc: 'Learn short-range line-of-sight translocation across dungeon floors.',
+    durationSec: 50, goldCost: 75,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+        { type: 'hero_class_in', value: ['mage'], label: 'Mage Class' }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'blink', target: 3, mode: 'practice_hall',
+      label: 'Teleport 3 times using Blink in the Practice Hall'
+    }
+  }),
+  course_arcane_spellcraft: _hdBuildSubjectCourse({
+    id: 'course_arcane_spellcraft', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 2, row: 0 }, icon: '✨', name: 'Arcane Spellcraft Drills',
+    courseKind: 'discipline', subjectId: 'disc_arcane_spellcraft',
+    desc: 'Advance Arcane Spellcraft discipline for stronger arcane MAG, Max MP, and MP efficiency.',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_scholarly_focus: _hdBuildSubjectCourse({
+    id: 'course_scholarly_focus', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 2, row: 1 }, icon: '📖', name: 'Scholarly Focus',
+    courseKind: 'study', subjectId: 'study_scholarly_focus',
+    desc: 'Assigned arcane & contemplative study granting permanent +1 INT and +1 SPI per rank (capped at Lv 3).',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 45, goldCost: 60, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 120, subjectLevel: 2 },
+      { level: 3, durationSec: 150, goldCost: 220, subjectLevel: 3 }
+    ]
+  }),
+  course_lore_magical: _hdBuildSubjectCourse({
+    id: 'course_lore_magical', treeId: 'tr_tree_mages', domain: 'mages', facilityId: 'mages_guild',
+    nodePos: { col: 0, row: 2 }, icon: '🔮', name: 'Magical Lore Study',
+    courseKind: 'lore', subjectId: 'lore_magical',
+    desc: 'Study arcane seals, runic traps, and astral resonance to sharpen Detect Magic disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'mages_guild', operator: '>=', value: 1, label: 'Mages Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === TEMPLE CHAPTERHOUSE (4 Acolyte capabilities + Divine Devotion + Divine Lore) ===
+  course_blessing: _hdBuildAbilityCourse({
+    id: 'course_blessing', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 0 }, icon: '🌟', name: 'Rite of Blessing', abilityId: 'blessing',
+    desc: 'Learn sacred benedictions boosting ATK, MAG, DEF, and Ward.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: null // Direct completion
+  }),
+  course_purification: _hdBuildAbilityCourse({
+    id: 'course_purification', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 1, row: 0 }, icon: '💧', name: 'Rite of Purification', abilityId: 'purification',
+    desc: 'Learn cleansing prayers that purge up to 3 negative afflictions and restore health.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE,
+      abilityId: 'purification', target: 2, mode: 'practice_hall',
+      label: 'Channel Purification twice in the Practice Hall'
+    }
+  }),
+  course_sanctuary: _hdBuildAbilityCourse({
+    id: 'course_sanctuary', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 1 }, icon: '⛪', name: 'Consecrate Sanctuary', abilityId: 'sanctuary',
+    desc: 'Learn consecrated ground wards healing and bolstering Ward/DEF for 3 turns. Requires Acolyte/Paladin or SPI 12+.',
+    durationSec: 50, goldCost: 70,
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'hero_class_in', value: ['acolyte', 'paladin'], label: 'Acolyte/Paladin' },
+            { type: 'hero_attribute', attribute: 'spi', operator: '>=', value: 12, label: 'SPI 12+' }
+          ]
+        }
+      ]
+    },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE,
+      abilityId: 'sanctuary', target: 2, mode: 'practice_hall',
+      label: 'Consecrate 2 Sanctuary zones in the Practice Hall'
+    }
+  }),
+  course_divine_sight: _hdBuildAbilityCourse({
+    id: 'course_divine_sight', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 1, row: 1 }, icon: '👁️', name: 'Divine Sight', abilityId: 'divine_sight',
+    desc: 'Learn spiritual discernment detecting undead, corrupted foes, and cursed shrines.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT,
+      abilityId: 'divine_sight', target: 2, mode: 'practice_hall',
+      label: 'Use Divine Sight twice to discern Practice Hall effigies'
+    }
+  }),
+  course_divine_devotion: _hdBuildSubjectCourse({
+    id: 'course_divine_devotion', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 2, row: 0 }, icon: '☀️', name: 'Divine Devotion Drills',
+    courseKind: 'discipline', subjectId: 'disc_divine_devotion',
+    desc: 'Advance Divine Devotion for stronger divine MAG, prayer healing, and Ward.',
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_lore_divine: _hdBuildSubjectCourse({
+    id: 'course_lore_divine', treeId: 'tr_tree_temple', domain: 'temple', facilityId: 'temple_chapterhouse',
+    nodePos: { col: 0, row: 2 }, icon: '🕊️', name: 'Divine Lore Study',
+    courseKind: 'lore', subjectId: 'lore_divine',
+    desc: 'Study sacred liturgy, undead weakness, and consecrated shrines for deeper Divine Sight disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'temple_chapterhouse', operator: '>=', value: 1, label: 'Temple Chapterhouse' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === RANGERS LODGE (4 Scout capabilities + Archery + Fauna/Flora Lore) ===
+  course_snare: _hdBuildAbilityCourse({
+    id: 'course_snare', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 0 }, icon: '🕸️', name: 'Snare Craft', abilityId: 'snare',
+    desc: 'Learn to set concealed dungeon snares that damage and root pursuing foes.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE,
+      abilityId: 'snare', target: 2, mode: 'practice_hall',
+      label: 'Set 2 Snares in the Practice Hall'
+    }
+  }),
+  course_camouflage: _hdBuildAbilityCourse({
+    id: 'course_camouflage', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 0 }, icon: '🌿', name: 'Wilderness Camouflage', abilityId: 'camouflage',
+    desc: 'Learn concealment reducing enemy dungeon detection radius and evading Overworld ambushes.',
+    durationSec: 40, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'camouflage', target: 2, mode: 'practice_hall',
+      label: 'Activate Camouflage twice in the Practice Hall'
+    }
+  }),
+  course_reconnaissance: _hdBuildAbilityCourse({
+    id: 'course_reconnaissance', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 1 }, icon: '🔭', name: 'Overworld Reconnaissance', abilityId: 'reconnaissance',
+    desc: 'Assigned strategic scouting course unlocking expanded Overworld survey vision.',
+    durationSec: 45, goldCost: 55,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.ASSIGNED_ACTIVITY,
+      abilityId: 'reconnaissance', target: 1, mode: 'assigned_activity',
+      activityKey: 'overworld_march_or_tracking',
+      label: 'Complete 1 Overworld Tracking scan or field march'
+    }
+  }),
+  course_forced_pace: _hdBuildAbilityCourse({
+    id: 'course_forced_pace', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 1 }, icon: '🥾', name: 'Forced Pace', abilityId: 'forced_pace',
+    desc: 'Assigned logistics drill unlocking +25% Overworld march speed for hero parties.',
+    durationSec: 45, goldCost: 60,
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    qualification: null // Direct completion assigned drill
+  }),
+  course_archery_drills: _hdBuildSubjectCourse({
+    id: 'course_archery_drills', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 2, row: 0 }, icon: '🏹', name: 'Archery & Marksmanship',
+    courseKind: 'discipline', subjectId: 'disc_archery',
+    desc: 'Advance Archery discipline for contextual bow ATK and Crit bonuses.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 40, goldCost: 50, subjectLevel: 1 },
+      { level: 2, durationSec: 90, goldCost: 115, subjectLevel: 3 },
+      { level: 3, durationSec: 180, goldCost: 240, subjectLevel: 5 }
+    ]
+  }),
+  course_lore_fauna: _hdBuildSubjectCourse({
+    id: 'course_lore_fauna', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 0, row: 2 }, icon: '🐺', name: 'Fauna Lore Study',
+    courseKind: 'lore', subjectId: 'lore_fauna',
+    desc: 'Study creature tracks and habitats to deepen Tracking disclosures.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+  course_lore_flora: _hdBuildSubjectCourse({
+    id: 'course_lore_flora', treeId: 'tr_tree_rangers', domain: 'rangers', facilityId: 'rangers_lodge',
+    nodePos: { col: 1, row: 2 }, icon: '🌿', name: 'Flora Lore Study',
+    courseKind: 'lore', subjectId: 'lore_flora',
+    desc: 'Study subterranean mosses and medicinal herbs to enrich Forage identifications.',
+    prerequisites: { type: 'building_level', buildingId: 'rangers_lodge', operator: '>=', value: 1, label: 'Rangers Lodge' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+
+  // === ADVENTURERS GUILD (5 Adventurer capabilities + Fieldcraft + Monster/Object/Mineral Lore) ===
+  course_disengage: _hdBuildAbilityCourse({
+    id: 'course_disengage', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 0 }, icon: '💨', name: 'Tactical Disengage', abilityId: 'disengage',
+    desc: 'Universal footwork skill: step away cleanly with +25% Dodge for 2 turns.',
+    durationSec: 30, goldCost: 35,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE,
+      abilityId: 'disengage', target: 2, mode: 'practice_hall',
+      label: 'Perform 2 Disengage maneuvers in the Practice Hall'
+    }
+  }),
+  course_dirty_fighting: _hdBuildAbilityCourse({
+    id: 'course_dirty_fighting', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 0 }, icon: '🥊', name: 'Dirty Fighting', abilityId: 'dirty_fighting',
+    desc: 'Opportunistic strike that Disrupts (-4 ATK) and Stuns a nearby foe.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL,
+      abilityId: 'dirty_fighting', target: 3, mode: 'practice_hall',
+      label: 'Land 3 Dirty Fighting strikes in the Practice Hall'
+    }
+  }),
+  course_appraise: _hdBuildAbilityCourse({
+    id: 'course_appraise', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 2, row: 0 }, icon: '🔍', name: 'Item Appraisal', abilityId: 'appraise',
+    desc: 'Universal Guild skill: examine equipment to unlock appraisal notes and earn Object Lore.',
+    durationSec: 30, goldCost: 35,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: null // Direct completion (usable immediately in dungeon & overworld)
+  }),
+  course_disarm_trap: _hdBuildAbilityCourse({
+    id: 'course_disarm_trap', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 1 }, icon: '🔧', name: 'Trap Disarming', abilityId: 'disarm_trap',
+    desc: 'Universal delving skill: safely neutralize discovered mechanical traps.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM,
+      abilityId: 'disarm_trap', target: 2, mode: 'practice_hall',
+      label: 'Disarm 2 practice traps in the Practice Hall (use Reset Station)'
+    }
+  }),
+  course_lockpicking: _hdBuildAbilityCourse({
+    id: 'course_lockpicking', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 1 }, icon: '🗝️', name: 'Lockpicking', abilityId: 'lockpicking',
+    desc: 'Universal delving skill: open standard mechanical locks without keys.',
+    durationSec: 35, goldCost: 45,
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    qualification: {
+      type: QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK,
+      abilityId: 'lockpicking', target: 2, mode: 'practice_hall',
+      label: 'Pick 2 practice locks in the Practice Hall (use Reset Station)'
+    }
+  }),
+  course_lore_monster: _hdBuildSubjectCourse({
+    id: 'course_lore_monster', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 0, row: 2 }, icon: '👁️', name: 'Monster Lore Study',
+    courseKind: 'lore', subjectId: 'lore_monster',
+    desc: 'Study subterranean bestiaries to unlock Tier 1–3 enemy role, trait, Magic DEF, and tactical weakness reveals.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 3 },
+      { level: 3, durationSec: 120, goldCost: 140, subjectLevel: 6 }
+    ]
+  }),
+  course_lore_object: _hdBuildSubjectCourse({
+    id: 'course_lore_object', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 1, row: 2 }, icon: '🏺', name: 'Object Lore Study',
+    courseKind: 'lore', subjectId: 'lore_object',
+    desc: 'Study ancient locks, relics, and appraisal marks to deepen Object & Item identification.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  }),
+  course_lore_mineral: _hdBuildSubjectCourse({
+    id: 'course_lore_mineral', treeId: 'tr_tree_adventurers', domain: 'adventurers', facilityId: 'guild_hall',
+    nodePos: { col: 2, row: 2 }, icon: '💎', name: 'Mineral Lore Study',
+    courseKind: 'lore', subjectId: 'lore_mineral',
+    desc: 'Study deep-strata ores and uncut Astral Gems to identify vein value and gem resonance.',
+    prerequisites: { type: 'building_level', buildingId: 'guild_hall', operator: '>=', value: 1, label: 'Adventurers Guild' },
+    levels: [
+      { level: 1, durationSec: 30, goldCost: 35, subjectLevel: 1 },
+      { level: 2, durationSec: 60, goldCost: 75, subjectLevel: 4 }
+    ]
+  })
+};
+
+// =============================================================================
+// 3. HERO DEVELOPMENT STATE INITIALIZATION, MIGRATION & CREDIT/LEVEL ENGINE
+// =============================================================================
+function createDefaultHeroDevelopment() {
+  return {
+    subjects: {},
+    qualifications: {},
+    completedCourses: {},
+    activityLock: null,
+    factualDiscoveries: {
+      monsters: {},
+      items: {},
+      minerals: {}
+    },
+    processedFieldEvents: [],
+    _tr02Migrated: true
+  };
+}
+
+function getSubjectThresholdForNextLevel(subjectId, currentLevel) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  const base = (def && typeof def.baseThreshold === 'number' && def.baseThreshold > 0) ? def.baseThreshold : 10;
+  return base * (Math.max(0, Math.floor(currentLevel || 0)) + 1);
+}
+
+function getEffectiveSubjectCap(subjectId, campaignPhase) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!def) return 0;
+  const hardCap = def.maxLevel || 10;
+  if (!campaignPhase || !PHASE_CAP_LIMITS[campaignPhase]) {
+    return hardCap;
+  }
+  const phaseLimits = PHASE_CAP_LIMITS[campaignPhase];
+  const kindCap = phaseLimits[def.kind];
+  if (typeof kindCap === 'number' && kindCap > 0) {
+    return Math.min(hardCap, kindCap);
+  }
+  return hardCap;
+}
+
+function ensureHeroSubjectEntry(hero, subjectId) {
+  if (!hero || !subjectId || !HERO_DEVELOPMENT_SUBJECTS[subjectId]) return null;
+  normalizeHeroDevelopment(hero);
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero.development.subjects[subjectId]) {
+    hero.development.subjects[subjectId] = {
+      level: 0,
+      credit: 0,
+      cap: def.maxLevel,
+      completedMilestones: [],
+      lastUpdatedSimMs: 0
+    };
+  }
+  return hero.development.subjects[subjectId];
+}
+
+function syncHeroKnowledgeMirrorFromDevelopment(hero) {
+  if (!hero || typeof hero !== 'object') return;
+  if (!hero.development || !hero.development.subjects) return;
+  const subj = hero.development.subjects;
+  const out = {};
+  const legacyKeys = Object.keys(LEGACY_KNOWLEDGE_TO_LORE);
+  for (let i = 0; i < legacyKeys.length; i++) {
+    const lk = legacyKeys[i];
+    const loreId = LEGACY_KNOWLEDGE_TO_LORE[lk];
+    const entry = subj[loreId];
+    if (entry) {
+      const thresh = getSubjectThresholdForNextLevel(loreId, entry.level || 0);
+      const frac = thresh > 0 ? Math.min(0.999, (entry.credit || 0) / thresh) : 0;
+      out[lk] = Math.round(((entry.level || 0) + frac) * 1000) / 1000;
+    } else {
+      out[lk] = 0;
+    }
+  }
+  hero.knowledge = out;
+}
+
+function normalizeHeroDevelopment(hero) {
+  if (!hero || typeof hero !== 'object') return null;
+  if (!hero.development || typeof hero.development !== 'object' || Array.isArray(hero.development)) {
+    hero.development = createDefaultHeroDevelopment();
+    hero.development._tr02Migrated = false;
+  }
+  const dev = hero.development;
+  if (!dev.subjects || typeof dev.subjects !== 'object' || Array.isArray(dev.subjects)) dev.subjects = {};
+  if (!dev.qualifications || typeof dev.qualifications !== 'object' || Array.isArray(dev.qualifications)) dev.qualifications = {};
+  if (!dev.completedCourses || typeof dev.completedCourses !== 'object' || Array.isArray(dev.completedCourses)) dev.completedCourses = {};
+  if (dev.activityLock && typeof dev.activityLock !== 'object') dev.activityLock = null;
+  if (!dev.factualDiscoveries || typeof dev.factualDiscoveries !== 'object') {
+    dev.factualDiscoveries = { monsters: {}, items: {}, minerals: {} };
+  }
+  if (!dev.factualDiscoveries.monsters) dev.factualDiscoveries.monsters = {};
+  if (!dev.factualDiscoveries.items) dev.factualDiscoveries.items = {};
+  if (!dev.factualDiscoveries.minerals) dev.factualDiscoveries.minerals = {};
+  if (!Array.isArray(dev.processedFieldEvents)) dev.processedFieldEvents = [];
+
+  // Normalize all existing subject entries
+  const sKeys = Object.keys(dev.subjects);
+  for (let i = 0; i < sKeys.length; i++) {
+    const sid = sKeys[i];
+    const def = HERO_DEVELOPMENT_SUBJECTS[sid];
+    const e = dev.subjects[sid];
+    if (!e || typeof e !== 'object') {
+      delete dev.subjects[sid];
+      continue;
+    }
+    const maxL = def ? def.maxLevel : 20;
+    e.level = (typeof e.level === 'number' && isFinite(e.level)) ? Math.max(0, Math.min(maxL, Math.floor(e.level))) : 0;
+    e.credit = (typeof e.credit === 'number' && isFinite(e.credit) && e.level < maxL) ? Math.max(0, Math.round(e.credit * 10000) / 10000) : 0;
+    e.cap = maxL;
+    if (!Array.isArray(e.completedMilestones)) e.completedMilestones = [];
+    if (typeof e.lastUpdatedSimMs !== 'number') e.lastUpdatedSimMs = 0;
+  }
+
+  // One-time legacy migration from pre-TR-02 hero.knowledge (no double-counting!)
+  if (dev._tr02Migrated !== true && hero.knowledge && typeof hero.knowledge === 'object') {
+    const lKeys = Object.keys(LEGACY_KNOWLEDGE_TO_LORE);
+    for (let i = 0; i < lKeys.length; i++) {
+      const lk = lKeys[i];
+      const loreId = LEGACY_KNOWLEDGE_TO_LORE[lk];
+      const rawVal = Number(hero.knowledge[lk] || 0);
+      if (isFinite(rawVal) && rawVal > 0 && !dev.subjects[loreId]) {
+        const def = HERO_DEVELOPMENT_SUBJECTS[loreId];
+        const whole = Math.min(def.maxLevel, Math.floor(rawVal));
+        const remFrac = whole < def.maxLevel ? (rawVal - whole) : 0;
+        const thresh = getSubjectThresholdForNextLevel(loreId, whole);
+        const msEarned = [];
+        if (Array.isArray(def.milestones)) {
+          for (let m = 0; m < def.milestones.length; m++) {
+            if (def.milestones[m].level <= whole) msEarned.push(def.milestones[m].level);
+          }
+        }
+        dev.subjects[loreId] = {
+          level: whole,
+          credit: Math.round((remFrac * thresh) * 10000) / 10000,
+          cap: def.maxLevel,
+          completedMilestones: msEarned,
+          lastUpdatedSimMs: 0
+        };
+      }
+    }
+  }
+
+  dev._tr02Migrated = true;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+  return dev;
+}
+
+function getHeroSubjectLevel(hero, subjectId) {
+  if (!hero || !hero.development || !hero.development.subjects) return 0;
+  const e = hero.development.subjects[subjectId];
+  return (e && typeof e.level === 'number') ? e.level : 0;
+}
+
+function getHeroSubjectSnapshot(hero, subjectId, campaignPhase) {
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!def) return null;
+  const dev = normalizeHeroDevelopment(hero);
+  const e = (dev && dev.subjects && dev.subjects[subjectId]) ? dev.subjects[subjectId] : { level: 0, credit: 0, completedMilestones: [] };
+  const cap = getEffectiveSubjectCap(subjectId, campaignPhase);
+  const level = Math.min(cap, e.level || 0);
+  const nextThreshold = level >= cap ? 0 : getSubjectThresholdForNextLevel(subjectId, level);
+  let nextMilestone = null;
+  if (Array.isArray(def.milestones)) {
+    for (let i = 0; i < def.milestones.length; i++) {
+      if (def.milestones[i].level > level && def.milestones[i].level <= cap) {
+        nextMilestone = def.milestones[i];
+        break;
+      }
+    }
+  }
+  return {
+    id: def.id,
+    name: def.name,
+    kind: def.kind,
+    icon: def.icon,
+    level: level,
+    credit: level >= cap ? 0 : (e.credit || 0),
+    nextThreshold: nextThreshold,
+    cap: cap,
+    hardCap: def.maxLevel,
+    pctToNext: (level >= cap || nextThreshold <= 0) ? 100 : Math.min(99, Math.floor(((e.credit || 0) / nextThreshold) * 100)),
+    completedMilestones: Array.isArray(e.completedMilestones) ? e.completedMilestones.slice() : [],
+    nextMilestone: nextMilestone
+  };
+}
+
+// Award fractional credit to a specific subject with finite cap & idempotent milestone resolution.
+// Never overflows hidden credit beyond cap.
+function grantHeroSubjectCredit(hero, subjectId, creditDelta, options) {
+  const opts = options || {};
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero || !def) return { ok: false, reason: 'invalid_subject' };
+  const delta = Number(creditDelta);
+  if (!isFinite(delta) || delta <= 0) return { ok: false, reason: 'invalid_credit' };
+
+  const entry = ensureHeroSubjectEntry(hero, subjectId);
+  const effectiveCap = getEffectiveSubjectCap(subjectId, opts.campaignPhase);
+  entry.cap = effectiveCap;
+
+  if (entry.level >= effectiveCap) {
+    entry.credit = 0;
+    syncHeroKnowledgeMirrorFromDevelopment(hero);
+    return { ok: true, capped: true, leveledUp: false, levelsGained: 0, newLevel: entry.level, milestonesUnlocked: [] };
+  }
+
+  const prevLevel = entry.level;
+  entry.credit = Math.round((entry.credit + delta) * 10000) / 10000;
+  let levelsGained = 0;
+  const milestonesUnlocked = [];
+
+  while (entry.level < effectiveCap) {
+    const need = getSubjectThresholdForNextLevel(subjectId, entry.level);
+    if (entry.credit + 1e-9 < need) break;
+    entry.credit = Math.max(0, Math.round((entry.credit - need) * 10000) / 10000);
+    entry.level += 1;
+    levelsGained += 1;
+    if (Array.isArray(def.milestones)) {
+      for (let m = 0; m < def.milestones.length; m++) {
+        const ms = def.milestones[m];
+        if (ms.level === entry.level && entry.completedMilestones.indexOf(ms.level) === -1) {
+          entry.completedMilestones.push(ms.level);
+          milestonesUnlocked.push(ms);
+        }
+      }
+    }
+  }
+
+  if (entry.level >= effectiveCap) {
+    entry.credit = 0; // Strictly no hidden overflow beyond cap!
+  }
+  entry.lastUpdatedSimMs = typeof opts.nowMs === 'number' ? opts.nowMs : entry.lastUpdatedSimMs;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+
+  return {
+    ok: true,
+    subjectId: subjectId,
+    subjectName: def.name,
+    capped: entry.level >= effectiveCap,
+    leveledUp: levelsGained > 0,
+    prevLevel: prevLevel,
+    newLevel: entry.level,
+    levelsGained: levelsGained,
+    credit: entry.credit,
+    milestonesUnlocked: milestonesUnlocked
+  };
+}
+
+function setHeroSubjectLevel(hero, subjectId, targetLevel, options) {
+  const opts = options || {};
+  const def = HERO_DEVELOPMENT_SUBJECTS[subjectId];
+  if (!hero || !def) return { ok: false, reason: 'invalid_subject' };
+  const entry = ensureHeroSubjectEntry(hero, subjectId);
+  const cap = getEffectiveSubjectCap(subjectId, opts.campaignPhase);
+  const clamped = Math.max(0, Math.min(cap, Math.floor(Number(targetLevel) || 0)));
+  entry.level = clamped;
+  entry.credit = 0;
+  entry.cap = cap;
+  entry.completedMilestones = [];
+  if (Array.isArray(def.milestones)) {
+    for (let m = 0; m < def.milestones.length; m++) {
+      if (def.milestones[m].level <= clamped) {
+        entry.completedMilestones.push(def.milestones[m].level);
+      }
+    }
+  }
+  entry.lastUpdatedSimMs = typeof opts.nowMs === 'number' ? opts.nowMs : entry.lastUpdatedSimMs;
+  syncHeroKnowledgeMirrorFromDevelopment(hero);
+  return { ok: true, subjectId: subjectId, level: entry.level, cap: cap };
+}
+
+// =============================================================================
+// 4. CONTEXTUAL & PERMANENT BENEFIT RESOLVER (ZERO DOUBLE-COUNTING)
+// Shared identically by Strategy (refreshHeroDerivedStats) & Dungeon (recomputeHeroDerivedStats).
+// Specialized weapon/armor expertise ONLY applies when matching equipment is actually worn!
+// =============================================================================
+function isHeavyBladeWeapon(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  if (isRangedWeaponItem(weapon)) return false;
+  if (weapon.weaponFamily === 'heavy_blade' || weapon.weaponFamily === 'cleaver' || weapon.weaponFamily === 'greatsword') return true;
+  if (weapon.weightClass === 'heavy' && (weapon.weaponFamily === 'sword' || weapon.weaponFamily === 'cleaver' || weapon.weaponFamily === 'axe')) return true;
+  if (weapon.archetypeId === 'wep_cleaver' || weapon.profile === 'heavy_physical') return true;
+  const nm = String(weapon.name || '').toLowerCase();
+  return nm.indexOf('cleaver') !== -1 || nm.indexOf('greatsword') !== -1 || nm.indexOf('broadsword') !== -1;
+}
+
+function isMeleeWeaponEquipped(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  return !isRangedWeaponItem(weapon);
+}
+
+function isArmorWorn(hero) {
+  const eq = hero && hero.equipment ? hero.equipment : null;
+  return Boolean(eq && (eq.armor || eq.helm || eq.boots));
+}
+
+function computeHeroDevelopmentModifiers(hero, progression) {
+  const out = {
+    str: 0, dex: 0, int: 0, vit: 0, spi: 0,
+    atk: 0, def: 0, crit: 0, dodge: 0,
+    maxHp: 0, maxMp: 0, magicPower: 0,
+    arcaneMagicPower: 0, divineMagicPower: 0,
+    visionBonus: 0, ward: 0, thorns: 0, leech: 0,
+    atkPct: 0, defPct: 0, critPct: 0,
+    // Action-specific contextual modifiers read by abilityEngine / combat / actions
+    arcaneMpDiscount: 0,
+    divineMpDiscount: 0,
+    prayerHealPct: 0,
+    trapDetectBonus: 0,
+    sources: []
+  };
+  if (!hero || typeof hero !== 'object') return out;
+  const dev = normalizeHeroDevelopment(hero);
+  const subjects = dev ? dev.subjects : {};
+  const weapon = hero.equipment ? hero.equipment.weapon : null;
+  const hasMelee = isMeleeWeaponEquipped(weapon);
+  const hasHeavyBlade = isHeavyBladeWeapon(weapon);
+  const hasRanged = isRangedWeaponItem(weapon);
+  const hasArmor = isArmorWorn(hero);
+
+  // 1. Collect milestone effects from canonical hero.development.subjects
+  const sKeys = Object.keys(subjects);
+  for (let i = 0; i < sKeys.length; i++) {
+    const sid = sKeys[i];
+    const def = HERO_DEVELOPMENT_SUBJECTS[sid];
+    const entry = subjects[sid];
+    if (!def || !entry || (entry.level || 0) <= 0) continue;
+    // Lore subjects intentionally grant ZERO arbitrary combat stat boosts!
+    if (def.kind === DEVELOPMENT_SUBJECT_KINDS.LORE) continue;
+
+    // Small gradual per-level contextual improvement (1/2 point per level) + milestone jumps
+    const lvl = entry.level;
+    if (sid === 'disc_melee_arms' && hasMelee) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_heavy_blades' && hasHeavyBlade) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_archery' && hasRanged) {
+      out.atk += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_armor_conditioning' && hasArmor) {
+      out.def += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_arcane_spellcraft') {
+      out.arcaneMagicPower += Math.floor(lvl * 0.5);
+    } else if (sid === 'disc_divine_devotion') {
+      out.divineMagicPower += Math.floor(lvl * 0.5);
+    }
+
+    if (Array.isArray(def.milestones)) {
+      for (let m = 0; m < def.milestones.length; m++) {
+        const ms = def.milestones[m];
+        if (lvl < ms.level || !ms.effect) continue;
+        const ef = ms.effect;
+        if (ef.str) out.str += ef.str;
+        if (ef.dex) out.dex += ef.dex;
+        if (ef.int) out.int += ef.int;
+        if (ef.vit) out.vit += ef.vit;
+        if (ef.spi) out.spi += ef.spi;
+        if (ef.maxHp) out.maxHp += ef.maxHp;
+        if (ef.maxMp) out.maxMp += ef.maxMp;
+        if (ef.dodge) out.dodge += ef.dodge;
+        if (ef.ward) out.ward += ef.ward;
+        if (ef.visionBonus) out.visionBonus += ef.visionBonus;
+        if (ef.trapDetectBonus) out.trapDetectBonus += ef.trapDetectBonus;
+        if (ef.arcaneMpDiscount) out.arcaneMpDiscount += ef.arcaneMpDiscount;
+        if (ef.divineMpDiscount) out.divineMpDiscount += ef.divineMpDiscount;
+        if (ef.prayerHealPct) out.prayerHealPct += ef.prayerHealPct;
+        // Contextual weapon/armor/school checks
+        if (ef.meleeAtk && hasMelee) out.atk += ef.meleeAtk;
+        if (ef.meleeCrit && hasMelee) out.crit += ef.meleeCrit;
+        if (ef.heavyBladeAtk && hasHeavyBlade) out.atk += ef.heavyBladeAtk;
+        if (ef.heavyBladeCrit && hasHeavyBlade) out.crit += ef.heavyBladeCrit;
+        if (ef.rangedAtk && hasRanged) out.atk += ef.rangedAtk;
+        if (ef.rangedCrit && hasRanged) out.crit += ef.rangedCrit;
+        if (ef.armoredDef && hasArmor) out.def += ef.armoredDef;
+        if (ef.arcaneMagic) out.arcaneMagicPower += ef.arcaneMagic;
+        if (ef.divineMagic) out.divineMagicPower += ef.divineMagic;
+        out.sources.push({ subjectId: sid, level: ms.level, label: ms.label });
+      }
+    }
+  }
+
+  // 2. Wire supported personal warrior research modifiers (no display-only dead nodes!)
+  if (progression && progression.researchProgress) {
+    const rKeys = Object.keys(progression.researchProgress);
+    for (let i = 0; i < rKeys.length; i++) {
+      const rp = progression.researchProgress[rKeys[i]];
+      if (!rp || (rp.currentLevel || 0) <= 0) continue;
+      const rid = rp.researchItemId;
+      const rl = rp.currentLevel;
+      if (rid === 'WAR_BLADE_BALANCE_001' && hasMelee) {
+        out.crit += (rl >= 3 ? 13 : (rl === 2 ? 8 : 4));
+      } else if (rid === 'WAR_FLANKING_001') {
+        out.atkPct += rl * 0.05;
+      } else if (rid === 'WAR_MASTER_001') {
+        out.atkPct += 0.08;
+      } else if (rid === 'WAR_WARLORD_APEX_001') {
+        out.atkPct += 0.15;
+      }
+    }
+  }
+
+  return out;
+}
+
+// =============================================================================
+// 5. QUALIFICATION STATE MACHINE HELPERS (Idempotent Permanent Unlock)
+// =============================================================================
+function ensureQualificationRecord(hero, courseDef, simNowMs) {
+  if (!hero || !courseDef) return null;
+  normalizeHeroDevelopment(hero);
+  const cid = courseDef.trainingDefinitionId || courseDef.id;
+  if (!hero.development.qualifications[cid]) {
+    const q = courseDef.qualification || null;
+    hero.development.qualifications[cid] = {
+      courseId: cid,
+      courseName: courseDef.name || cid,
+      guildId: courseDef.guildId || courseDef.originFacilityId || null,
+      courseCompleted: false,
+      qualified: false,
+      objectiveType: q ? q.type : null,
+      objectiveLabel: q ? q.label : null,
+      mode: q ? q.mode : null,
+      abilityId: courseDef.abilityId || courseDef.abilityGrant || (q ? q.abilityId : null),
+      activityKey: q ? (q.activityKey || null) : null,
+      progress: 0,
+      target: q ? Math.max(1, q.target || 1) : 0,
+      rewardGranted: false,
+      completedAtSimMs: null
+    };
+  }
+  const rec = hero.development.qualifications[cid];
+  if (typeof simNowMs === 'number') {
+    rec.courseCompleted = true;
+    if (!rec.courseCompletedAtSimMs) rec.courseCompletedAtSimMs = simNowMs;
+  }
+  return rec;
+}
+
+function recordQualificationProgress(hero, courseId, delta, simNowMs) {
+  if (!hero || !courseId) return { ok: false, reason: 'invalid_params' };
+  normalizeHeroDevelopment(hero);
+  const rec = hero.development.qualifications[courseId];
+  if (!rec || !rec.courseCompleted) return { ok: false, reason: 'course_not_completed' };
+  if (rec.qualified) return { ok: true, alreadyQualified: true, record: rec };
+  const inc = Math.max(0, Math.floor(Number(delta || 0)));
+  if (inc > 0) {
+    rec.progress = Math.min(rec.target || 1, (rec.progress || 0) + inc);
+    if (typeof simNowMs === 'number') rec.lastProgressAtSimMs = simNowMs;
+  }
+  return {
+    ok: true,
+    progress: rec.progress,
+    target: rec.target,
+    readyToQualify: rec.progress >= (rec.target || 1),
+    record: rec
+  };
+}
+
+function completeQualification(hero, courseId, simNowMs) {
+  if (!hero || !courseId) return { ok: false, reason: 'invalid_params' };
+  normalizeHeroDevelopment(hero);
+  const rec = hero.development.qualifications[courseId];
+  if (!rec || !rec.courseCompleted) return { ok: false, reason: 'course_not_completed' };
+  if (rec.qualified) {
+    return { ok: true, newlyQualified: false, record: rec };
+  }
+  if ((rec.progress || 0) < (rec.target || 1)) {
+    return { ok: false, reason: 'objective_incomplete', progress: rec.progress, target: rec.target };
+  }
+  rec.qualified = true;
+  rec.rewardGranted = true;
+  rec.completedAtSimMs = typeof simNowMs === 'number' ? simNowMs : 0;
+  return { ok: true, newlyQualified: true, record: rec };
+}
+
+function getHeroCampaignPhase(world) {
+  if (!world) return 'city_founded';
+  if (world.campaignPhaseOverride && PHASE_CAP_LIMITS[world.campaignPhaseOverride]) {
+    return world.campaignPhaseOverride;
+  }
+  const prog = world.progression;
+  if (prog && prog.configOverrides && prog.configOverrides.campaign_phase_override && PHASE_CAP_LIMITS[prog.configOverrides.campaign_phase_override]) {
+    return prog.configOverrides.campaign_phase_override;
+  }
+  const cityCount = world.cities ? Object.keys(world.cities).length : 0;
+  if (cityCount === 0) return 'settler_pioneer';
+  const maxHeroLvl = Array.isArray(world.heroes)
+    ? world.heroes.reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1)
+    : 1;
+  if (maxHeroLvl >= 8) return 'endgame';
+  if (maxHeroLvl >= 4 || (world.stats && (world.stats.dungeonsEntered || 0) >= 2)) return 'frontier_expansion';
+  return 'city_founded';
+}
+
+function isHeroQualifiedForCourse(hero, courseId) {
+  if (!hero || !hero.development || !hero.development.qualifications) return false;
+  const rec = hero.development.qualifications[courseId];
+  return Boolean(rec && rec.qualified === true);
+}
+
+function getHeroPendingQualifications(hero) {
+  if (!hero || !hero.development || !hero.development.qualifications) return [];
+  const qMap = hero.development.qualifications;
+  const keys = Object.keys(qMap);
+  const list = [];
+  for (let i = 0; i < keys.length; i++) {
+    const rec = qMap[keys[i]];
+    if (rec && rec.courseCompleted && !rec.qualified) {
+      list.push(rec);
+    }
+  }
+  return list;
+}
+
+// =============================================================================
+// 6. FUNCTIONAL LORE IDENTIFICATION & PROGRESSIVE DISCLOSURE
+// Separates broad Lore level from independent factual discoveries!
+// =============================================================================
+function evaluateEquipmentLoreIdentification(hero, item) {
+  if (!item || typeof item !== 'object') return null;
+  const isWeapon = item.slot === 'weapon';
+  const isArmorSlot = item.slot === 'armor' || item.slot === 'helm' || item.slot === 'boots';
+  const loreId = isWeapon ? 'lore_weapon' : (isArmorSlot ? 'lore_armor' : 'lore_object');
+  const subjectLvl = getHeroSubjectLevel(hero, loreId);
+  const objLvl = getHeroSubjectLevel(hero, 'lore_object');
+  const dev = hero && hero.development ? hero.development : null;
+  const factKey = item.uid || item.archetypeId || item.name;
+  const factDisc = Boolean(dev && dev.factualDiscoveries && dev.factualDiscoveries.items && dev.factualDiscoveries.items[factKey]);
+  const appraised = Boolean(item.appraised || factDisc);
+
+  const disclosures = [];
+  if (isWeapon) {
+    if (subjectLvl >= 1 || appraised) {
+      const fam = item.weaponFamily || (isRangedWeaponItem(item) ? 'bow' : 'blade');
+      const hand = item.handedness || 'one_handed';
+      disclosures.push('Family: ' + fam + ' (' + hand.replace('_', '-') + ')');
+    } else {
+      disclosures.push('Weapon Family: Unknown (Weapon Lore Lv 1 or Appraise)');
+    }
+    if (subjectLvl >= 4 || appraised) {
+      disclosures.push('Weight/Profile: ' + (item.weightClass || 'medium') + ' / ' + (item.profile || 'standard'));
+    }
+    if (subjectLvl >= 8 || appraised) {
+      disclosures.push('Craftsmanship: ' + (item.maxSockets || 0) + ' socket(s), Temper +' + (item.temperRank || 0));
+    }
+  } else if (isArmorSlot) {
+    if (subjectLvl >= 1 || appraised) {
+      disclosures.push('Armor Class: ' + (item.armorClass || item.weightClass || 'medium'));
+    } else {
+      disclosures.push('Armor Class: Unknown (Armor Lore Lv 1 or Appraise)');
+    }
+    if (subjectLvl >= 4 || appraised) {
+      disclosures.push('Construction: ' + (item.profile || 'standard') + (item.ward ? (' • Ward +' + item.ward) : ''));
+    }
+    if (subjectLvl >= 8 || appraised) {
+      disclosures.push('Sockets/Temper: ' + (item.maxSockets || 0) + ' socket(s), Temper +' + (item.temperRank || 0));
+    }
+  } else {
+    if (objLvl >= 1 || appraised) {
+      disclosures.push('Est. Value: ' + (item.value || 0) + 'g • Rarity: ' + String(item.rarity || 'common').toUpperCase());
+    } else {
+      disclosures.push('Relic Details: Unidentified (Object Lore Lv 1 or Appraise)');
+    }
+  }
+
+  return {
+    loreSubjectId: loreId,
+    loreLevel: subjectLvl,
+    objectLoreLevel: objLvl,
+    appraised: appraised,
+    appraisalNotes: item.appraisalNotes || null,
+    disclosures: disclosures
+  };
+}
+
+function evaluateEnhancedMonsterLore(hero, monster) {
+  if (!monster || typeof monster !== 'object') return null;
+  const monsterLoreLvl = getHeroSubjectLevel(hero, 'lore_monster');
+  const dev = hero && hero.development ? hero.development : null;
+  const mId = monster.id || monster.archetypeId || null;
+  const factRec = (mId && dev && dev.factualDiscoveries && dev.factualDiscoveries.monsters)
+    ? dev.factualDiscoveries.monsters[mId]
+    : null;
+  const def = getMonsterDefinition(monster);
+  const ab = getMonsterAbilityDefinition(monster);
+  const traits = Array.isArray(monster.traits) ? monster.traits : (def && Array.isArray(def.traits) ? def.traits : []);
+  const family = monster.family || (def && def.family) || null;
+  const magicDef = typeof monster.magicDef === 'number' ? monster.magicDef : (def && typeof def.magicDefBase === 'number' ? def.magicDefBase : 0);
+  const kites = Boolean((def && def.behavior === 'kiteWhenAdjacent') || monster.behavior === 'kiteWhenAdjacent');
+
+  const showRoleFamily = monsterLoreLvl >= 1 || Boolean(factRec && factRec.seen);
+  const showTraitsAndMDef = monsterLoreLvl >= 3 || Boolean(factRec && factRec.traitsRevealed);
+  const showTacticalCounter = monsterLoreLvl >= 6 || Boolean(factRec && factRec.weaknessRevealed);
+
+  const lines = [];
+  if (showRoleFamily && family) lines.push('Family: ' + family.replace(/_/g, ' '));
+  if (showTraitsAndMDef) {
+    if (traits.length > 0) lines.push('Traits: ' + traits.join(', '));
+    if (magicDef > 0) lines.push('Magic DEF: ' + magicDef);
+    if (ab) lines.push('Special: ' + ab.name);
+  }
+  if (showTacticalCounter) {
+    if (traits.indexOf('undead') !== -1 || traits.indexOf('corrupted') !== -1) {
+      lines.push('Weakness: Sacred/Divine attacks deal +35% damage');
+    } else if (kites) {
+      lines.push('Habit: Kites away when cornered in melee');
+    }
+  }
+
+  const tier = showTacticalCounter ? 3 : (showTraitsAndMDef ? 2 : (showRoleFamily ? 1 : 0));
+
+  return {
+    tier: tier,
+    monsterLoreLevel: monsterLoreLvl,
+    showRoleFamily: showRoleFamily,
+    showTraitsAndMDef: showTraitsAndMDef,
+    showTacticalCounter: showTacticalCounter,
+    traits: showTraitsAndMDef ? traits.slice() : [],
+    magicDef: showTraitsAndMDef ? magicDef : null,
+    family: showRoleFamily ? family : null,
+    kiteWhenAdjacent: showTacticalCounter ? kites : false,
+    factualDiscovered: Boolean(factRec),
+    disclosures: lines,
+    summary: lines.join(' • ')
+  };
+}
+
+  // --- Module: src/core/heroStats.js ---
+// Shared Authoritative Hero Derived-Stat Calculator (HR-13)
+// Used by BOTH the Turn-Based Dungeon Engine and Macro Wargame Engine.
+// Preserves fractional internal attribute values during calculation;
+// presentation layers display whole numbers via formatAttributeDisplay (Math.floor).
+
+
+
+
+function roundFrac(val) {
+  return Math.round(val * 10000) / 10000;
+}
+
+function getClassLevelGrowth(classId) {
+  const normId = normalizeHeroClassId(classId);
+  const cls = (normId && CLASSES[normId]) ? CLASSES[normId] : null;
+  const src = (cls && cls.levelGrowth && typeof cls.levelGrowth === 'object') ? cls.levelGrowth : DEFAULT_LEVEL_GROWTH;
+  return {
+    str: typeof src.str === 'number' && isFinite(src.str) ? src.str : DEFAULT_LEVEL_GROWTH.str,
+    dex: typeof src.dex === 'number' && isFinite(src.dex) ? src.dex : DEFAULT_LEVEL_GROWTH.dex,
+    int: typeof src.int === 'number' && isFinite(src.int) ? src.int : DEFAULT_LEVEL_GROWTH.int,
+    vit: typeof src.vit === 'number' && isFinite(src.vit) ? src.vit : DEFAULT_LEVEL_GROWTH.vit,
+    spi: typeof src.spi === 'number' && isFinite(src.spi) ? src.spi : DEFAULT_LEVEL_GROWTH.spi
+  };
+}
+
+function computeAutoLevelGrowthDelta(classId, levelsGained) {
+  const lvls = Math.max(0, Number(levelsGained) || 0);
+  const g = getClassLevelGrowth(classId);
+  return {
+    str: roundFrac(g.str * lvls),
+    dex: roundFrac(g.dex * lvls),
+    int: roundFrac(g.int * lvls),
+    vit: roundFrac(g.vit * lvls),
+    spi: roundFrac(g.spi * lvls)
+  };
+}
+
+function formatAttributeDisplay(value) {
+  const num = Number(value);
+  if (!isFinite(num)) return 0;
+  return Math.floor(num);
+}
+
+function createDefaultBonusStats() {
+  return { str: 0, dex: 0, int: 0, vit: 0, spi: 0 };
+}
+
+function normalizeHeroBonusStats(rawBonus) {
+  const out = createDefaultBonusStats();
+  if (!rawBonus || typeof rawBonus !== 'object' || Array.isArray(rawBonus)) {
+    return out;
+  }
+  for (let i = 0; i < HERO_ATTRIBUTE_KEYS.length; i++) {
+    const k = HERO_ATTRIBUTE_KEYS[i];
+    const v = rawBonus[k];
+    if (typeof v === 'number' && isFinite(v)) {
+      out[k] = v; // Preserve fractional values!
+    }
+  }
+  return out;
+}
+
+// Pure, authoritative derived-stat calculation from canonical class baselines, level,
+// fractional bonusStats, 6-slot equipment + socketed Astral Gems, talents, active statuses,
+// and optional externalModifiers (e.g. future Track F training / civic modifiers).
+// Returns null if hero or classId is invalid (no silent Fighter substitution).
+function computeHeroDerivedStats(hero, externalModifiers) {
+  if (!hero || typeof hero !== 'object') return null;
+  const classId = normalizeHeroClassId(hero.classId);
+  const cls = (classId && CLASSES[classId]) ? CLASSES[classId] : null;
+  if (!cls) return null;
+
+  const level = (typeof hero.level === 'number' && isFinite(hero.level) && hero.level >= 1) ? hero.level : 1;
+  const bonus = normalizeHeroBonusStats(hero.bonusStats);
+  const clsBase = cls.baseStats || { str: 10, dex: 10, int: 10, vit: 10, spi: DEFAULT_HERO_SPI };
+  const ext = (externalModifiers && typeof externalModifiers === 'object') ? externalModifiers : {};
+
+  const growth = getClassLevelGrowth(classId);
+  const autoLvls = level - 1;
+
+  // Fractional internal PERMANENT attribute totals (base + auto-level growth + permanent bonusStats; pre-gear/pre-status)
+  const permStr = roundFrac((typeof clsBase.str === 'number' ? clsBase.str : 10) + (autoLvls * growth.str) + bonus.str);
+  const permDex = roundFrac((typeof clsBase.dex === 'number' ? clsBase.dex : 10) + (autoLvls * growth.dex) + bonus.dex);
+  const permInt = roundFrac((typeof clsBase.int === 'number' ? clsBase.int : 10) + (autoLvls * growth.int) + bonus.int);
+  const permVit = roundFrac((typeof clsBase.vit === 'number' ? clsBase.vit : 10) + (autoLvls * growth.vit) + bonus.vit);
+  const permSpi = roundFrac((typeof clsBase.spi === 'number' ? clsBase.spi : DEFAULT_HERO_SPI) + (autoLvls * growth.spi) + bonus.spi);
+
+  // Contextual Hero Development modifiers (disciplines/study/warrior research — strictly conditional on active weapon/armor/school)
+  const devMods = ext._skipDevMods ? null : computeHeroDevelopmentModifiers(hero, ext.progression || null);
+  const devFlat = devMods || {};
+
+  // Fractional internal EFFECTIVE attribute totals (never floored prior to derived calculations; HR-14.1)
+  let str = roundFrac(permStr + (ext.str || 0) + (devFlat.str || 0));
+  let dex = roundFrac(permDex + (ext.dex || 0) + (devFlat.dex || 0));
+  let intel = roundFrac(permInt + (ext.int || 0) + (devFlat.int || 0));
+  let vit = roundFrac(permVit + (ext.vit || 0) + (devFlat.vit || 0));
+  let spi = roundFrac(permSpi + (ext.spi || 0) + (devFlat.spi || 0));
+
+  let flatAtk = (ext.atk || 0) + (devFlat.atk || 0);
+  let flatDef = (ext.def || 0) + (devFlat.def || 0);
+  let flatCrit = (ext.crit || 0) + (devFlat.crit || 0);
+  let flatDodge = (ext.dodge || 0) + (devFlat.dodge || 0);
+  let flatHp = (ext.maxHp || 0) + (devFlat.maxHp || 0);
+  let flatMp = (ext.maxMp || 0) + (devFlat.maxMp || 0);
+  let flatMagic = (ext.magicPower || 0) + (devFlat.magicPower || 0);
+  let visionBonus = (ext.visionBonus || 0) + (devFlat.visionBonus || 0);
+  let flatThorns = ext.thorns || 0;
+  let flatLeech = ext.leech || 0;
+  let flatWard = (ext.ward || 0) + (devFlat.ward || 0);
+  const atkPct = (ext.atkPct || 0) + (devFlat.atkPct || 0);
+  const defPct = (ext.defPct || 0) + (devFlat.defPct || 0);
+  const critPct = (ext.critPct || 0) + (devFlat.critPct || 0);
+
+  // Passive Class Bonuses
+  if (classId === 'bruiser') flatHp += 10;
+  if (classId === 'thief')   flatCrit += 15;
+  if (classId === 'ranger')  flatDodge += 15;
+  if (classId === 'paladin') flatDef += 10;
+  if (classId === 'acolyte') flatDef += 5;
+
+  // Talent Bonuses
+  const t = (hero.talentsAllocated && typeof hero.talentsAllocated === 'object') ? hero.talentsAllocated : {};
+  if (t.f_a1) flatHp += t.f_a1 * 12;
+  if (t.f_a2) flatAtk += t.f_a2 * 3;
+  if (t.t_b1) flatCrit += t.t_b1 * 5;
+  if (t.t_b3) flatDodge += t.t_b3 * 10;
+  if (t.m_c1) flatMp += t.m_c1 * 15;
+  if (t.r_d1) { flatDodge += t.r_d1 * 4; visionBonus += t.r_d1; }
+  if (t.p_e1) { flatDef += t.p_e1 * 4; flatHp += t.p_e1 * 8; }
+  if (t.p_e2) flatAtk += t.p_e2 * 4;
+
+  // Sum 6-Slot Equipment & Socketed Astral Gems
+  const eq = (hero.equipment && typeof hero.equipment === 'object') ? hero.equipment : {};
+  const equipSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
+  for (let si = 0; si < equipSlots.length; si++) {
+    const it = eq[equipSlots[si]];
+    if (!it) continue;
+    if (it.str) str += it.str;
+    if (it.dex) dex += it.dex;
+    if (it.int) intel += it.int;
+    if (it.vit) vit += it.vit;
+    if (it.spi) spi += it.spi;
+    if (it.atk) flatAtk += it.atk;
+    if (it.def) flatDef += it.def;
+    if (it.crit) flatCrit += it.crit;
+    if (it.dodge) flatDodge += it.dodge;
+    if (it.maxHp) flatHp += it.maxHp;
+    if (it.maxMp) flatMp += it.maxMp;
+    if (it.magicPower) flatMagic += it.magicPower;
+    if (it.visionBonus) visionBonus += it.visionBonus;
+    if (it.thorns) flatThorns += it.thorns;
+    if (it.leech) flatLeech += it.leech;
+    if (it.ward) flatWard += it.ward;
+
+    if (Array.isArray(it.sockets)) {
+      for (let gIdx = 0; gIdx < it.sockets.length; gIdx++) {
+        const gem = GEM_CATALOG[it.sockets[gIdx]];
+        if (!gem || !gem.bonuses) continue;
+        const gb = gem.bonuses;
+        if (gb.str) str += gb.str;
+        if (gb.dex) dex += gb.dex;
+        if (gb.int) intel += gb.int;
+        if (gb.vit) vit += gb.vit;
+        if (gb.spi) spi += gb.spi;
+        if (gb.atk) flatAtk += gb.atk;
+        if (gb.def) flatDef += gb.def;
+        if (gb.crit) flatCrit += gb.crit;
+        if (gb.dodge) flatDodge += gb.dodge;
+        if (gb.maxHp) flatHp += gb.maxHp;
+        if (gb.maxMp) flatMp += gb.maxMp;
+        if (gb.magicPower) flatMagic += gb.magicPower;
+        if (gb.visionBonus) visionBonus += gb.visionBonus;
+      }
+    }
+  }
+
+  // Active Status & Shrine Buffs
+  let heroGuarding = false;
+  if (Array.isArray(hero.statuses)) {
+    for (let i = 0; i < hero.statuses.length; i++) {
+      const st = hero.statuses[i];
+      if (!st) continue;
+      if (st.id === 'shrine_starfire') {
+        flatAtk += 6;
+        flatCrit += 12;
+      } else if (st.id === 'shrine_aegis') {
+        flatDef += 6;
+        visionBonus += 1;
+      } else if (st.id === 'chilled') {
+        flatDodge -= 15;
+      } else if (st.id === 'slow') {
+        flatDodge -= 10;
+      } else if (st.id === 'ward_buff') {
+        flatWard += 4;
+      } else if (st.id === 'sanctuary_ward') {
+        flatWard += 4;
+        flatDef += 3;
+      } else if (st.id === 'battle_cry') {
+        flatAtk += 4;
+        flatCrit += 10;
+      } else if (st.id === 'blessed') {
+        flatAtk += 3;
+        flatMagic += 3;
+        flatDef += 3;
+        flatWard += 3;
+      } else if (st.id === 'disengaged') {
+        flatDodge += 25;
+      } else if (st.id === 'disrupted') {
+        flatAtk -= 4;
+      } else if (st.id === 'guarding') {
+        heroGuarding = true;
+      }
+    }
+  }
+
+  // Provisional SPI contributions (justified for divine/spiritual & arcane classes;
+  // fractional attributes are preserved until final rounding)
+  const spiMpBonus = classId === 'acolyte'
+    ? (spi * 1.5)
+    : classId === 'paladin'
+      ? (spi * 1.0)
+      : classId === 'mage'
+        ? (spi * 0.5)
+        : 0;
+
+  const maxHp = Math.round((cls.hpBase || 100) + (vit * 4) + flatHp);
+  const maxMp = Math.round((cls.mpBase || 40) + (intel * 3) + spiMpBonus + flatMp);
+
+  const primaryOffensive = classId === 'mage'
+    ? (intel * 1.1 + str * 0.3)
+    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
+      ? (dex * 0.9 + str * 0.4)
+      : classId === 'acolyte'
+        ? (str * 0.65 + spi * 0.55)
+        : (str * 0.95 + dex * 0.35);
+
+  const magicBase = (classId === 'acolyte' || classId === 'paladin')
+    ? (spi * 1.35 + intel * 0.65)
+    : (intel * 1.2 + spi * 0.35);
+
+  const atkRaw = primaryOffensive + flatAtk;
+  const atk = Math.round(atkPct > 0 ? (atkRaw * (1 + atkPct)) : atkRaw);
+  const magicPower = Math.round(magicBase + flatMagic);
+  const baseDefRaw = Math.round(vit * 0.45) + flatDef;
+  const baseDef = defPct > 0 ? Math.round(baseDefRaw * (1 + defPct)) : baseDefRaw;
+  const def = heroGuarding ? Math.round(baseDef * 1.6) : baseDef;
+  const crit = Math.min(75, Math.round(5 + (dex * 0.45) + flatCrit + (critPct * 100)));
+  const dodge = Math.max(0, Math.min(60, Math.round(4 + (dex * 0.35) + flatDodge)));
+  const visionRadius = (cls.vision || 5) + visionBonus;
+
+  // Permanent (unequipped / unbuffed) baseline derived values for clear Perm vs. Effective UI & prerequisite checks
+  const permSpiMp = classId === 'acolyte' ? (permSpi * 1.5) : classId === 'paladin' ? (permSpi * 1.0) : classId === 'mage' ? (permSpi * 0.5) : 0;
+  const permOff = classId === 'mage'
+    ? (permInt * 1.1 + permStr * 0.3)
+    : (classId === 'ranger' || classId === 'thief' || classId === 'scout')
+      ? (permDex * 0.9 + permStr * 0.4)
+      : classId === 'acolyte'
+        ? (permStr * 0.65 + permSpi * 0.55)
+        : (permStr * 0.95 + permDex * 0.35);
+  const permMag = (classId === 'acolyte' || classId === 'paladin') ? (permSpi * 1.35 + permInt * 0.65) : (permInt * 1.2 + permSpi * 0.35);
+  const permanentDerived = {
+    maxHp: Math.round((cls.hpBase || 100) + (permVit * 4) + (classId === 'bruiser' ? 10 : 0)),
+    maxMp: Math.round((cls.mpBase || 40) + (permInt * 3) + permSpiMp),
+    atk: Math.round(permOff),
+    magicPower: Math.round(permMag),
+    def: Math.round(permVit * 0.45) + (classId === 'paladin' ? 10 : classId === 'acolyte' ? 5 : 0),
+    crit: Math.min(75, Math.round(5 + (permDex * 0.45) + (classId === 'thief' ? 15 : 0))),
+    dodge: Math.max(0, Math.min(60, Math.round(4 + (permDex * 0.35) + (classId === 'ranger' ? 15 : 0))))
+  };
+
+  return {
+    attributes: {
+      str: str,
+      dex: dex,
+      int: intel,
+      vit: vit,
+      spi: spi
+    },
+    permanentAttributes: {
+      str: permStr,
+      dex: permDex,
+      int: permInt,
+      vit: permVit,
+      spi: permSpi
+    },
+    displayAttributes: {
+      str: formatAttributeDisplay(str),
+      dex: formatAttributeDisplay(dex),
+      int: formatAttributeDisplay(intel),
+      vit: formatAttributeDisplay(vit),
+      spi: formatAttributeDisplay(spi)
+    },
+    displayPermanentAttributes: {
+      str: formatAttributeDisplay(permStr),
+      dex: formatAttributeDisplay(permDex),
+      int: formatAttributeDisplay(permInt),
+      vit: formatAttributeDisplay(permVit),
+      spi: formatAttributeDisplay(permSpi)
+    },
+    permanentDerived: permanentDerived,
+    devModifiers: devMods,
+    maxHp: maxHp,
+    maxMp: maxMp,
+    atk: atk,
+    magicPower: magicPower,
+    def: def,
+    crit: crit,
+    dodge: dodge,
+    visionRadius: visionRadius,
+    thorns: flatThorns,
+    leech: flatLeech,
+    ward: flatWard
+  };
+}
+
   // --- Module: src/core/knowledge.js ---
 // Categorized Hero Knowledge Foundation & Monster Knowledge Reveal (HR-13 / MS-01)
 // Knowledge is a developable capability family, NOT a sixth foundational attribute.
 // INT supports reasoning/checks without substituting for topic expertise.
+
 
 
 const KNOWLEDGE_CATEGORIES = [
@@ -5255,6 +7125,33 @@ function grantHeroKnowledge(hero, categoryKey, delta) {
   if (!hero || typeof hero !== 'object' || !categoryKey) return 0;
   const amount = Number(delta);
   if (!isFinite(amount) || amount <= 0) return 0;
+
+  // Single-source-of-truth routing (TR-02): map the 4 legacy categories into hero.development.subjects
+  // so there are ZERO duplicate mutable counters; hero.knowledge is synchronized as a read mirror.
+  const mappedLoreId = LEGACY_KNOWLEDGE_TO_LORE[categoryKey] || null;
+  if (mappedLoreId) {
+    normalizeHeroDevelopment(hero);
+    const subj = ensureHeroSubjectEntry(hero, mappedLoreId);
+    const def = HERO_DEVELOPMENT_SUBJECTS[mappedLoreId];
+    if (subj && def) {
+      const curThresh = getSubjectThresholdForNextLevel(mappedLoreId, subj.level || 0);
+      const curRank = (subj.level || 0) + (curThresh > 0 ? ((subj.credit || 0) / curThresh) : 0);
+      const maxLvl = def.maxLevel || 20;
+      const nextRank = Math.min(maxLvl, Math.round((curRank + amount) * 1000) / 1000);
+      const nextLvl = Math.floor(nextRank);
+      const nextFrac = Math.max(0, nextRank - nextLvl);
+      subj.level = nextLvl;
+      if (nextLvl >= maxLvl) {
+        subj.credit = 0;
+      } else {
+        const nextThresh = getSubjectThresholdForNextLevel(mappedLoreId, nextLvl);
+        subj.credit = Math.round(nextFrac * nextThresh * 10000) / 10000;
+      }
+      syncHeroKnowledgeMirrorFromDevelopment(hero);
+    }
+    return (hero.knowledge && typeof hero.knowledge[categoryKey] === 'number') ? hero.knowledge[categoryKey] : 0;
+  }
+
   hero.knowledge = normalizeHeroKnowledge(hero.knowledge);
   const prev = typeof hero.knowledge[categoryKey] === 'number' ? hero.knowledge[categoryKey] : 0;
   hero.knowledge[categoryKey] = Math.round((prev + amount) * 1000) / 1000;
@@ -5353,14 +7250,29 @@ function evaluateMonsterKnowledgeReveal(hero, monster) {
   if (traitNote) parts.push(traitNote);
   if (tacticalTip) parts.push(tacticalTip);
 
+  // Enrich with structured Monster Lore fields (traits, magicDef, family, kiteWhenAdjacent)
+  const enhanced = evaluateEnhancedMonsterLore(hero, monster);
+  if (enhanced && enhanced.tier >= 2 && enhanced.disclosures && enhanced.disclosures.length > 0) {
+    const extraBits = [];
+    if (enhanced.traits && enhanced.traits.length > 0) extraBits.push('Traits: ' + enhanced.traits.join(', '));
+    if (typeof enhanced.magicDef === 'number') extraBits.push('MDEF ' + enhanced.magicDef);
+    if (enhanced.kiteWhenAdjacent) extraBits.push('Kites if cornered');
+    if (extraBits.length > 0) parts.push(extraBits.join(' • '));
+  }
+
   return {
-    tier: tier,
+    tier: Math.max(tier, enhanced ? enhanced.tier : 0),
     topicRank: topicRank,
     intSupport: intSupport,
     effectiveScore: effectiveScore,
     threatLabel: tier >= 1 ? threatLabel : null,
     traitNote: traitNote,
     tacticalTip: tacticalTip,
+    family: enhanced ? enhanced.family : null,
+    traits: enhanced ? enhanced.traits : null,
+    magicDef: enhanced ? enhanced.magicDef : null,
+    kiteWhenAdjacent: enhanced ? enhanced.kiteWhenAdjacent : false,
+    factualDiscovered: enhanced ? enhanced.factualDiscovered : false,
     summary: parts.join(' • ')
   };
 }
@@ -5390,7 +7302,8 @@ const ABILITY_ACCESS_SOURCES = Object.freeze([
   'class',
   'learned',
   'item',
-  'temporary'
+  'temporary',
+  'practice_trial'
 ]);
 
 const CLEANSEABLE_STATUS_IDS = Object.freeze([
@@ -6671,17 +8584,36 @@ const ABILITIES = Object.freeze({
 
 const ABILITY_IDS = Object.freeze(Object.keys(ABILITIES));
 
-// Complete 32-entry approved entry-tier default bindings + preserved legacy classes
+// Approved TR-02 Starting Kits (11 starting abilities for new recruits across 5 primary classes)
+// Existing saved heroes preserve their saved abilityGrants.class on load.
 const CLASS_DEFAULT_ABILITIES = Object.freeze({
-  bruiser:    Object.freeze(['power_strike', 'cleave', 'overpower', 'brace', 'charge', 'battle_cry']),
-  mage:       Object.freeze(['arcane_missile', 'fireball', 'frost_nova', 'arcane_ward', 'blink', 'detect_magic']),
-  acolyte:    Object.freeze(['sacred_flame', 'healing_light', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
-  scout:      Object.freeze(['aimed_shot', 'tracking', 'camouflage', 'snare', 'forage', 'reconnaissance', 'forced_pace']),
-  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking']),
+  bruiser:    Object.freeze(['power_strike', 'brace']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic']),
+  acolyte:    Object.freeze(['sacred_flame', 'healing_light']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage']),
+  adventurer: Object.freeze(['second_wind', 'careful_search']),
   // Legacy prototype classes preserved until deliberate roster progression pass
   paladin:    Object.freeze(['holy_smite', 'brace', 'purification']),
   thief:      Object.freeze(['shadowstep_strike']),
   ranger:     Object.freeze(['starfall_volley', 'aimed_shot'])
+});
+
+// Approved 21 Trainable Entry-Tier Class Abilities (learned via Guild Instruction & Practice Qualification)
+const CLASS_TRAINABLE_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
+});
+
+// Full 32-entry entry-tier class catalog (11 starting + 21 trainable)
+const CLASS_FULL_CATALOG_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['power_strike', 'brace', 'cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic', 'fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['healing_light', 'sacred_flame', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage', 'camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
 });
 
 function getAbilityDefinition(abilityId) {
@@ -6796,7 +8728,7 @@ function normalizeActorAbilityState(actor) {
     const existing = actor.quickSlots[ctxKey];
     const alreadyInit = Boolean(actor._quickSlotsInitialized[ctxKey] || actor._quickSlotsCustomized || Array.isArray(existing));
     if (!alreadyInit) {
-      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey });
+      const ctxDefaults = getGrantedAbilityIds(actor, { activation: 'active', context: ctxKey, excludePracticeOnly: true });
       actor.quickSlots[ctxKey] = normalizeQuickSlotArray(null, ctxDefaults, true);
       actor._quickSlotsInitialized[ctxKey] = true;
     } else {
@@ -6817,7 +8749,7 @@ function getHeroQuickSlots(actor, contextId) {
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
     const id = arr[i] || null;
     const def = id ? getAbilityDefinition(id) : null;
-    const granted = Boolean(id && hasAbilityAccess(actor, id));
+    const granted = Boolean(id && hasNonPracticeAbilityAccess(actor, id));
     const ctxOk = Boolean(def && Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1);
     out.push({
       slotIndex: i,
@@ -6839,6 +8771,7 @@ function assignQuickSlot(actor, contextId, slotIndex, abilityId) {
   const def = getAbilityDefinition(abilityId);
   if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
   if (!hasAbilityAccess(actor, abilityId)) return { ok: false, reason: 'not_granted' };
+  if (!hasNonPracticeAbilityAccess(actor, abilityId)) return { ok: false, reason: 'practice_trial_not_assignable' };
   if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
     return { ok: false, reason: 'invalid_context' };
   }
@@ -6907,9 +8840,11 @@ function getGrantedAbilityIds(actor, opts) {
   const list = [];
   const activationFilter = (opts && opts.activation) ? opts.activation : null;
   const contextFilter = (opts && opts.context) ? opts.context : null;
+  const excludePracticeOnly = Boolean(opts && opts.excludePracticeOnly === true);
 
   for (let i = 0; i < ABILITY_ACCESS_SOURCES.length; i++) {
     const src = ABILITY_ACCESS_SOURCES[i];
+    if (excludePracticeOnly && src === 'practice_trial') continue;
     const bucket = actor.abilityGrants[src];
     if (!Array.isArray(bucket)) continue;
     for (let j = 0; j < bucket.length; j++) {
@@ -6937,6 +8872,14 @@ function getGrantedAbilitySources(actor, abilityId) {
     }
   }
   return sources;
+}
+
+function hasNonPracticeAbilityAccess(actor, abilityId) {
+  const sources = getGrantedAbilitySources(actor, abilityId);
+  for (let i = 0; i < sources.length; i++) {
+    if (sources[i] !== 'practice_trial') return true;
+  }
+  return false;
 }
 
 function hasAbilityAccess(actor, abilityId) {
@@ -7052,17 +8995,29 @@ function isAbilitySilenced(actor, abilityDef) {
 }
 
 function getEffectiveAbilityCost(actor, abilityDef) {
-  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0 };
+  if (!abilityDef) return { mp: 0, baseMp: 0, cooldown: 0, chilledPenalty: 0, disciplineDiscount: 0 };
   const baseMp = (abilityDef.costs && typeof abilityDef.costs.mp === 'number') ? abilityDef.costs.mp : 0;
   const cooldown = (abilityDef.costs && typeof abilityDef.costs.cooldown === 'number') ? abilityDef.costs.cooldown : 0;
   const isChilled = Boolean(actor && (actor.statuses || []).some(function(s) { return s && s.id === 'chilled'; }));
   // Chilled adds +2 MP to mana-using abilities (cooldown-only 0-MP martial techniques stay 0 MP)
   const chilledPenalty = (baseMp > 0 && isChilled) ? 2 : 0;
+  // Contextual discipline MP reduction (Arcane Spellcraft / Divine Devotion milestones)
+  let disciplineDiscount = 0;
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (baseMp > 0 && devMods) {
+    if (abilityDef.domain === 'arcane' && devMods.arcaneMpDiscount > 0) {
+      disciplineDiscount = devMods.arcaneMpDiscount;
+    } else if (abilityDef.domain === 'divine' && devMods.divineMpDiscount > 0) {
+      disciplineDiscount = devMods.divineMpDiscount;
+    }
+  }
+  const finalMp = baseMp > 0 ? Math.max(1, baseMp + chilledPenalty - disciplineDiscount) : 0;
   return {
-    mp: baseMp + chilledPenalty,
+    mp: finalMp,
     baseMp: baseMp,
     cooldown: cooldown,
-    chilledPenalty: chilledPenalty
+    chilledPenalty: chilledPenalty,
+    disciplineDiscount: disciplineDiscount
   };
 }
 
@@ -7121,6 +9076,19 @@ function getActorMagicPower(actor) {
   return Math.max(4, Math.round(effInt * 1.1 + effSpi * 0.6));
 }
 
+function getActorDomainMagicPower(actor, domain) {
+  const base = getActorMagicPower(actor);
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (!devMods) return base;
+  if (domain === 'arcane' && devMods.arcaneMagicPower > 0) {
+    return base + devMods.arcaneMagicPower;
+  }
+  if (domain === 'divine' && devMods.divineMagicPower > 0) {
+    return base + devMods.divineMagicPower;
+  }
+  return base;
+}
+
 function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mult = (effectDef && typeof effectDef.mult === 'number') ? effectDef.mult : 1.0;
   const bonusFlat = (effectDef && typeof effectDef.bonusFlat === 'number') ? effectDef.bonusFlat : 0;
@@ -7129,19 +9097,19 @@ function computeAbilityDamage(actor, effectDef, target, extraMult) {
   const mod = (typeof extraMult === 'number' && extraMult > 0) ? extraMult : 1.0;
 
   const atk = (actor && typeof actor.atk === 'number') ? actor.atk : 10;
-  const magicPower = getActorMagicPower(actor);
+  const arcaneMagicPower = getActorDomainMagicPower(actor, 'arcane');
+  const divineMagicPower = getActorDomainMagicPower(actor, 'divine');
 
-  // Explicit single-path scaling with zero attribute double-counting:
-  // magicPower in heroStats.js already incorporates INT-primary/SPI-secondary (arcane)
-  // or SPI-primary/INT-secondary (divine) plus magical equipment bonuses.
+  // Explicit single-path domain-scoped scaling with zero cross-domain leakage:
+  // Arcane Spellcraft boosts ONLY arcane spells; Divine Devotion boosts ONLY divine prayers.
   let raw = 0;
   if (scaling === 'arcane') {
-    raw = Math.round(magicPower * 1.25 * mult + bonusFlat);
+    raw = Math.round(arcaneMagicPower * 1.25 * mult + bonusFlat);
   } else if (scaling === 'divine') {
-    raw = Math.round(magicPower * 1.20 * mult + bonusFlat);
+    raw = Math.round(divineMagicPower * 1.20 * mult + bonusFlat);
   } else if (scaling === 'hybrid_divine') {
     const mRatio = (effectDef && typeof effectDef.magicRatio === 'number') ? effectDef.magicRatio : 0.75;
-    raw = Math.round((atk * 0.85 + magicPower * mRatio) * mult + bonusFlat);
+    raw = Math.round((atk * 0.85 + divineMagicPower * mRatio) * mult + bonusFlat);
   } else {
     raw = Math.round(atk * mult + bonusFlat);
   }
@@ -7164,9 +9132,12 @@ function computeAbilityDamage(actor, effectDef, target, extraMult) {
     }
   }
 
-  // Optional focused crit bonus (e.g. Scout Aimed Shot)
+  // Optional guaranteed crit (e.g. Shadowstep Strike) or focused crit bonus (e.g. Scout Aimed Shot)
   let isCrit = false;
-  if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
+  if (effectDef && effectDef.guaranteedCrit === true) {
+    raw = Math.round(raw * 1.5);
+    isCrit = true;
+  } else if (effectDef && typeof effectDef.bonusCritChance === 'number' && effectDef.bonusCritChance > 0) {
     const critRoll = ((actor && actor.crit) || 5) + effectDef.bonusCritChance;
     if (Math.random() * 100 < critRoll) {
       raw = Math.round(raw * 1.5);
@@ -7211,19 +9182,27 @@ function computeAbilityHealAmount(actor, effectDef) {
   const magicMult = effectDef.magicMult || 0;
   const maxHpPct = effectDef.maxHpPct || 0;
   const vitMult = effectDef.vitMult || 0;
-  const mp = getActorMagicPower(actor);
+  const mp = magicMult > 0 ? getActorDomainMagicPower(actor, (effectDef.domain || 'divine')) : getActorMagicPower(actor);
   const effVit = (actor.computedVit || (actor.baseStats && actor.baseStats.vit) || 10);
   const pctHeal = Math.round((actor.maxHp || 100) * maxHpPct);
-  return Math.max(1, Math.round(base + mp * magicMult + effVit * vitMult + pctHeal));
+  let total = base + mp * magicMult + effVit * vitMult + pctHeal;
+  // Contextual Divine Devotion prayer healing bonus applies only to magic-scaled prayers
+  const devMods = actor && actor._devModifiers ? actor._devModifiers : null;
+  if (magicMult > 0 && devMods && devMods.prayerHealPct > 0) {
+    total = total * (1 + devMods.prayerHealPct);
+  }
+  return Math.max(1, Math.round(total));
 }
 
-function computeAbilityShieldAmount(actor, effectDef) {
+function computeAbilityShieldAmount(actor, effectDef, abilityDomain) {
   if (!actor || !effectDef) return 0;
   const base = effectDef.baseAmount || 10;
   const defMult = effectDef.defMult || 0;
   const magicMult = effectDef.magicMult || 0;
   const cap = effectDef.maxShieldCap || 100;
-  const raw = Math.round(base + (actor.def || 0) * defMult + getActorMagicPower(actor) * magicMult);
+  const dom = abilityDomain || effectDef.domain || null;
+  const mpVal = dom ? getActorDomainMagicPower(actor, dom) : getActorMagicPower(actor);
+  const raw = Math.round(base + (actor.def || 0) * defMult + mpVal * magicMult);
   return Math.max(1, Math.min(cap, raw));
 }
 
@@ -7246,8 +9225,81 @@ function applyDamageWithShield(actor, rawDamage) {
   };
 }
 
+// Shared cooldown duration formatter for sim-time abilities (never shows "0s" while ms > 0)
+function formatCooldownDurationMs(ms) {
+  const remMs = Number(ms || 0);
+  if (!isFinite(remMs) || remMs <= 0) return '0s';
+  const totalSec = Math.max(1, Math.ceil(remMs / 1000));
+  if (totalSec < 60) return totalSec + 's';
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? (mins + 'm ' + secs + 's') : (mins + 'm');
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
+}
+
+// Shared canonical ability readiness evaluator for Dungeon hotlist, Spellbook, Practice Hall & Overworld
+function evaluateAbilityReadiness(actor, abilityIdOrDef, ctx) {
+  const def = typeof abilityIdOrDef === 'string' ? getAbilityDefinition(abilityIdOrDef) : abilityIdOrDef;
+  if (!actor || !def) {
+    return { ready: false, reason: 'unknown_ability', badgeText: 'UNAVAILABLE', detailText: 'Unknown ability', cdTurns: 0, cdMs: 0, costText: '' };
+  }
+  const c = ctx || {};
+  const context = c.context || 'tactical_dungeon';
+  const nowSimTimeMs = typeof c.nowSimTimeMs === 'number' ? c.nowSimTimeMs : 0;
+  const costInfo = getEffectiveAbilityCost(actor, def);
+  const cdTurns = getAbilityCooldownRemaining(actor, def.id);
+  const cdMs = getStrategicAbilityCooldownRemainingMs(actor, def.id, nowSimTimeMs);
+  const costText = context === 'overworld'
+    ? (def.strategicCooldownMs ? (formatCooldownDurationMs(def.strategicCooldownMs) + ' CD') : 'Free')
+    : (costInfo.mp > 0
+      ? (costInfo.mp + ' MP' + (costInfo.chilledPenalty > 0 ? '❄' : '') + (costInfo.cooldown > 0 ? (' · ' + costInfo.cooldown + 't CD') : ''))
+      : (costInfo.cooldown > 0 ? (costInfo.cooldown + 't CD') : 'Free'));
+
+  if (!hasAbilityAccess(actor, def.id)) {
+    return { ready: false, reason: 'not_granted', badgeText: 'NO ACCESS', detailText: 'Ability not granted', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (def.activation !== 'active') {
+    return { ready: false, reason: 'not_active_ability', badgeText: 'REACTIVE', detailText: 'Triggers automatically', cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  const contexts = Array.isArray(def.contexts) ? def.contexts : ['tactical_dungeon'];
+  if (contexts.indexOf(context) === -1) {
+    return { ready: false, reason: 'invalid_context', badgeText: 'WRONG CTX', detailText: 'Not usable in ' + context, cdTurns: cdTurns, cdMs: cdMs, costText: costText };
+  }
+  if (context === 'overworld') {
+    if (cdMs > 0) {
+      const durStr = formatCooldownDurationMs(cdMs);
+      return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + durStr, detailText: 'Cooldown: ' + durStr + ' remaining', cdTurns: 0, cdMs: cdMs, costText: costText };
+    }
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  const val = validateAbilityActivation(actor, def, { context: context });
+  if (val.ok) {
+    return { ready: true, reason: null, badgeText: 'READY', detailText: 'Ready to use', cdTurns: 0, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'on_cooldown') {
+    const tRem = Math.max(1, cdTurns);
+    return { ready: false, reason: 'on_cooldown', badgeText: 'CD ' + tRem + 't', detailText: 'On cooldown (' + tRem + ' turn' + (tRem === 1 ? '' : 's') + ' remaining)', cdTurns: tRem, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'silenced') {
+    return { ready: false, reason: 'silenced', badgeText: 'SILENCED', detailText: 'Cannot cast while Silenced', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'no_mp') {
+    return { ready: false, reason: 'no_mp', badgeText: 'LOW MP', detailText: 'Requires ' + costInfo.mp + ' MP (have ' + Math.floor(actor.mp || 0) + ')', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'requires_ranged_weapon') {
+    return { ready: false, reason: 'requires_ranged_weapon', badgeText: 'NEED BOW', detailText: 'Requires a ranged weapon equipped', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  if (val.reason === 'already_casting') {
+    return { ready: false, reason: 'already_casting', badgeText: 'CHANNELING', detailText: 'Already channeling another spell', cdTurns: cdTurns, cdMs: 0, costText: costText };
+  }
+  return { ready: false, reason: val.reason || 'unavailable', badgeText: 'UNAVAILABLE', detailText: String(val.reason || 'Unavailable').replace(/_/g, ' '), cdTurns: cdTurns, cdMs: 0, costText: costText };
+}
+
   // --- Module: src/engine/state.js ---
 // Game State Schema (Multi-Dungeon Atlas v5/v6), Save Migration, RLE Persistence & Derived Hero Stats
+
 
 
 
@@ -7572,6 +9624,7 @@ function migrateSaveData(raw) {
       statPoints: data.hero.statPoints || 0,
       bonusStats: normalizeHeroBonusStats(data.hero.bonusStats),
       knowledge: normalizeHeroKnowledge(data.hero.knowledge),
+      development: data.hero.development ? JSON.parse(JSON.stringify(data.hero.development)) : null,
       hp: data.hero.hp || cls.hpBase,
       maxHp: data.hero.maxHp || cls.hpBase,
       mp: data.hero.mp || cls.mpBase,
@@ -7621,6 +9674,7 @@ function migrateSaveData(raw) {
       srcVault.potions !== undefined || srcVault.recallScrolls !== undefined
     );
     normalizeHeroConsumablesFromLegacy(migrated.hero, hasExplicitLegacyCons ? migrated.hero.consumables : null);
+    normalizeHeroDevelopment(migrated.hero);
     normalizeActorAbilityState(migrated.hero);
   }
 
@@ -7681,6 +9735,12 @@ function migrateSaveData(raw) {
     ensureCodexState(migrated);
   }
 
+  if (migrated.dungeons && migrated.dungeons.guild_practice_hall) {
+    delete migrated.dungeons.guild_practice_hall;
+  }
+  if (migrated.hero && migrated.hero.abilityGrants && Array.isArray(migrated.hero.abilityGrants.practice_trial)) {
+    migrated.hero.abilityGrants.practice_trial = [];
+  }
   migrated.version = SCHEMA_VERSION;
   return migrated;
 }
@@ -7695,10 +9755,14 @@ function getPickaxeMaxDurability(state = gameState) {
 function recomputeHeroDerivedStats(fullRestore = false, state = gameState) {
   const h = state.hero;
   if (!h) return;
+  normalizeHeroDevelopment(h);
   normalizeActorAbilityState(h);
   const derived = computeHeroDerivedStats(h);
   if (!derived) return;
 
+  h._devModifiers = derived.devModifiers || null;
+  h.permanentAttributes = derived.permanentAttributes || null;
+  h.permanentDerived = derived.permanentDerived || null;
   h.computedStr = derived.attributes.str;
   h.computedDex = derived.attributes.dex;
   h.computedInt = derived.attributes.int;
@@ -7731,6 +9795,7 @@ function serializeStateForStorage(state = gameState) {
   const packedDungeons = {};
   const srcDungeons = state.dungeons || {};
   Object.keys(srcDungeons).forEach(dId => {
+    if (dId === 'guild_practice_hall') return;
     const dng = srcDungeons[dId];
     if (!dng) return;
     const packedFloors = {};
@@ -7763,9 +9828,16 @@ function serializeStateForStorage(state = gameState) {
     inGuild: state.inGuild !== false,
     audioEnabled: state.audioEnabled !== false,
     maxCharteredDungeons: state.maxCharteredDungeons || DEFAULT_MAX_CHARTERED_DUNGEONS,
-    activeDungeonId: state.activeDungeonId,
+    activeDungeonId: (state.activeDungeonId === 'guild_practice_hall') ? (Object.keys(packedDungeons)[0] || 'dng_starfall') : state.activeDungeonId,
     dungeons: packedDungeons,
-    hero: state.hero,
+    hero: (function() {
+      if (!state.hero) return null;
+      const clonedHero = JSON.parse(JSON.stringify(state.hero));
+      if (clonedHero.abilityGrants && Array.isArray(clonedHero.abilityGrants.practice_trial)) {
+        clonedHero.abilityGrants.practice_trial = [];
+      }
+      return clonedHero;
+    })(),
     guildVault: state.guildVault,
     guildResearch: state.guildResearch,
     guildBounties: state.guildBounties,
@@ -7814,6 +9886,7 @@ function loadGame() {
 
 function packDungeonWorldSnapshot(state = gameState) {
   if (!state || typeof state !== 'object') return null;
+  if (state.practiceSession && state.practiceSession.active) return null;
   const serialized = serializeStateForStorage(state);
   const hasActiveSession = Boolean(
     state.wargameSession &&
@@ -8411,6 +10484,11 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     if (arch.vitBase) item.vit = (item.vit || 0) + arch.vitBase;
     if (arch.spiBase) item.spi = (item.spi || 0) + arch.spiBase;
     if (arch.weaponClass) item.weaponClass = arch.weaponClass;
+    if (arch.profile) item.profile = arch.profile;
+    if (arch.weaponFamily) item.weaponFamily = arch.weaponFamily;
+    if (arch.handedness) item.handedness = arch.handedness;
+    if (arch.weightClass) item.weightClass = arch.weightClass;
+    if (arch.armorClass) item.armorClass = arch.armorClass;
     if (arch.isRanged) item.isRanged = true;
     if (typeof arch.range === 'number') item.range = arch.range;
   }
@@ -8666,7 +10744,10 @@ function createMonsterEntityFromArchetype(archId, effDepth, mx, my, isElite, ran
     traits: Array.isArray(arch.traits) ? arch.traits.slice() : [],
     magicalSignature: Boolean(arch.magicalSignature || arch.role === 'caster'),
     spiritualSignature: Boolean(arch.spiritualSignature),
-    xp: Math.max(8, Math.round(xpBase)),
+    isPracticeTarget: Boolean(arch.isPracticeTarget),
+    isInert: Boolean(arch.isInert),
+    immortal: Boolean(arch.immortal),
+    xp: arch.isPracticeTarget ? 0 : Math.max(8, Math.round(xpBase)),
     color: isElite ? '#fbbf24' : arch.color,
     statuses: []
   };
@@ -8964,8 +11045,12 @@ function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     const sy = rm.ry + Math.floor(rand() * rm.rh);
     if (tiles[sy][sx] === TILE_FLOOR && !(sx === upPos.x && sy === upPos.y) && !(sx === downPos.x && sy === downPos.y)) {
       tiles[sy][sx] = TILE_SHRINE;
+      const sType = shrineTypes[Math.floor(rand() * shrineTypes.length)];
+      const isCursedShrine = effDepth >= 2 && (((sx * 31 + sy * 17 + shrinesPlaced) & 3) === 0);
       shrines[`${sx},${sy}`] = {
-        type: shrineTypes[Math.floor(rand() * shrineTypes.length)]
+        type: sType,
+        cursed: isCursedShrine,
+        spiritualSignature: true
       };
       shrinesPlaced += 1;
     }
@@ -8988,7 +11073,10 @@ function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     ) {
       tiles[ty][tx] = TILE_TRAP_HIDDEN;
       const tType = cfg.allowedTraps[Math.floor(rand() * cfg.allowedTraps.length)] || 'spike';
-      traps[`${tx},${ty}`] = { type: tType };
+      const isMagicalTrap = (tType === 'rune' || tType === 'frost' || tType === 'arcane' || tType === 'fire');
+      traps[`${tx},${ty}`] = isMagicalTrap
+        ? { type: tType, magicalSignature: true }
+        : { type: tType };
       trapsPlaced += 1;
     }
   }
@@ -9300,8 +11388,986 @@ function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
   return floorObj;
 }
 
+  // --- Module: src/engine/practiceHall.js ---
+// =============================================================================
+// GUILD PRACTICE HALL ENGINE (TR-02 / Qualification Drills)
+// Deterministic 21x15 indoor guild training hall floor, inert immortal practice
+// targets, reset station mechanics, and qualification progress evaluator.
+// =============================================================================
+
+
+
+
+const PRACTICE_HALL_DUNGEON_ID = 'guild_practice_hall';
+
+const _phWidth = 21;
+const _phHeight = 15;
+const _phHeroSpawnX = 5;
+const _phHeroSpawnY = 7;
+
+function _phResolvePracticeProfile(courseDef) {
+  if (!courseDef || typeof courseDef !== 'object') return 'all';
+  const qual = courseDef.qualification || null;
+  const qType = qual ? qual.type : null;
+  const abId = (qual && qual.abilityId) || courseDef.abilityId || courseDef.abilityGrant || null;
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK || abId === 'lockpicking') return 'lockpicking';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM || abId === 'disarm_trap') return 'disarm';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT || abId === 'divine_sight') return 'detect_divine';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE || abId === 'snare') return 'snare';
+  if (abId === 'cleave' || abId === 'frost_nova') return 'combat_aoe';
+  if (abId === 'overpower') return 'combat_knockback';
+  if (abId === 'fireball') return 'combat_arcane';
+  if (abId === 'charge' || abId === 'dirty_fighting') return 'combat_single';
+  if (qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE || qType === QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE) {
+    return 'support_move';
+  }
+  return 'combat_aoe';
+}
+
+function _phMakeDummy(uid, name, x, y) {
+  return {
+    uid: uid,
+    id: 'training_dummy',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: name,
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: x,
+    y: y,
+    homeX: x,
+    homeY: y,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 1,
+    family: 'constructs',
+    traits: [],
+    magicalSignature: false,
+    spiritualSignature: false,
+    xp: 0,
+    goldDrop: 0,
+    color: '#d97706',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+}
+
+function _phCreatePracticeMonsters(profile) {
+  const p = profile || 'all';
+  if (p === 'lockpicking' || p === 'disarm') {
+    return [];
+  }
+  if (p === 'combat_aoe') {
+    // Tight 3-dummy cluster so AoE techniques (Cleave / Frost Nova) can strike multiple dummies cleanly
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 10, 6),
+      _phMakeDummy('practice_dummy_3', 'Flank Training Dummy', 10, 8)
+    ];
+  }
+  if (p === 'combat_knockback') {
+    return [
+      _phMakeDummy('practice_dummy_3', 'Pillar Training Dummy', 14, 5),
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7)
+    ];
+  }
+  if (p === 'combat_single' || p === 'snare') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 12, 7)
+    ];
+  }
+  if (p === 'support_move') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Sparring Dummy', 10, 7)
+    ];
+  }
+  const undeadEffigy = {
+    uid: 'practice_undead_effigy',
+    id: 'undead_effigy',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: 'Undead Effigy',
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: 12,
+    y: 8,
+    homeX: 12,
+    homeY: 8,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 2,
+    family: 'undead',
+    traits: ['undead'],
+    magicalSignature: false,
+    spiritualSignature: true,
+    xp: 0,
+    goldDrop: 0,
+    color: '#a78bfa',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+  const arcanePylon = {
+    uid: 'practice_arcane_pylon',
+    id: 'arcane_focus_pylon',
+    bountyTag: null,
+    role: 'dummy',
+    abilityId: null,
+    abilityCooldown: 0,
+    kiteCooldown: 0,
+    telegraph: null,
+    name: 'Arcane Focus Pylon',
+    isElite: false,
+    affix: null,
+    isRanged: false,
+    range: 1,
+    onHitStatus: null,
+    x: 11,
+    y: 6,
+    homeX: 11,
+    homeY: 6,
+    hp: 200,
+    maxHp: 200,
+    atk: 0,
+    def: 2,
+    magicDef: 2,
+    family: 'constructs',
+    traits: ['magical'],
+    magicalSignature: true,
+    spiritualSignature: false,
+    xp: 0,
+    goldDrop: 0,
+    color: '#38bdf8',
+    statuses: [],
+    isPracticeTarget: true,
+    isInert: true,
+    immortal: true
+  };
+  if (p === 'combat_arcane') {
+    return [
+      _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+      _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 11, 7),
+      arcanePylon
+    ];
+  }
+  if (p === 'detect_divine') {
+    return [undeadEffigy];
+  }
+  return [
+    _phMakeDummy('practice_dummy_1', 'Training Dummy', 10, 7),
+    _phMakeDummy('practice_dummy_2', 'Sparring Dummy', 11, 6),
+    _phMakeDummy('practice_dummy_3', 'Pillar Training Dummy', 14, 5),
+    undeadEffigy,
+    arcanePylon
+  ];
+}
+
+function _phCreatePracticeObjects(profile) {
+  const p = profile || 'all';
+  const resetStation = {
+    instanceId: 'practice_reset_station',
+    definitionId: 'mech_practice_reset',
+    objectType: 'mechanism',
+    name: 'Practice Reset Station',
+    x: 4,
+    y: 7,
+    isPractice: true,
+    runtimeState: {
+      triggered: false,
+      visibility: 'visible'
+    }
+  };
+  if (p === 'lockpicking' || p === 'all') {
+    return [
+      {
+        instanceId: 'practice_door_1',
+        definitionId: 'door_wooden',
+        objectType: 'door',
+        name: 'Practice Lock Door',
+        x: 6,
+        y: 4,
+        isPractice: true,
+        runtimeState: {
+          security: 'locked',
+          mechanical: 'closed',
+          powered: false,
+          triggered: false,
+          visibility: 'visible',
+          durability: 100
+        },
+        components: {
+          lock: { securityLevel: 1 }
+        }
+      },
+      {
+        instanceId: 'practice_chest_1',
+        definitionId: 'chest_wooden',
+        objectType: 'container',
+        name: 'Practice Lockbox',
+        x: 8,
+        y: 4,
+        isPractice: true,
+        runtimeState: {
+          security: 'locked',
+          mechanical: 'closed',
+          powered: false,
+          triggered: false,
+          visibility: 'visible'
+        },
+        components: {
+          lock: { securityLevel: 1 }
+        }
+      },
+      resetStation
+    ];
+  }
+  return [resetStation];
+}
+
+function _phCreatePracticeAppraiseItem() {
+  return {
+    uid: 'practice_relic_sample',
+    slot: 'accessory',
+    name: 'Guild Practice Curio',
+    rarity: 'uncommon',
+    value: 0,
+    isPractice: true,
+    appraised: false
+  };
+}
+
+function _phCreatePracticeTraps(profile) {
+  const p = profile || 'all';
+  if (p !== 'disarm' && p !== 'all') return {};
+  return {
+    '7,10': { type: 'spike', isPractice: true, dmg: 0 },
+    '8,10': { type: 'rune', magicalSignature: true, isPractice: true, dmg: 0 }
+  };
+}
+
+function _phCreatePracticeShrines(profile) {
+  const p = profile || 'all';
+  if (p !== 'detect_divine' && p !== 'all') return {};
+  return {
+    '9,11': { type: 'cursed', cursed: true, spiritualSignature: true, isPractice: true, used: false }
+  };
+}
+
+function isPracticeSession(state) {
+  return Boolean(state && state.practiceSession && state.practiceSession.active === true);
+}
+
+function createPracticeHallFloor(courseDef, originFacilityId) {
+  const profile = _phResolvePracticeProfile(courseDef);
+  const tiles = [];
+  const explored = [];
+  const visible = [];
+
+  for (let y = 0; y < _phHeight; y++) {
+    const tileRow = [];
+    const expRow = [];
+    const visRow = [];
+    for (let x = 0; x < _phWidth; x++) {
+      const isPerimeter = (x === 0 || x === _phWidth - 1 || y === 0 || y === _phHeight - 1);
+      tileRow.push(isPerimeter ? TILE_WALL : TILE_FLOOR);
+      expRow.push(1);
+      visRow.push(1);
+    }
+    tiles.push(tileRow);
+    explored.push(expRow);
+    visible.push(visRow);
+  }
+
+  // Interior stone pillars for wall-slam drills (e.g., Overpower)
+  if (profile === 'combat_knockback' || profile === 'all') {
+    tiles[5][15] = TILE_WALL;
+    tiles[9][15] = TILE_WALL;
+  }
+
+  // Exit Gate back to originating Guild
+  tiles[7][2] = TILE_STAIRS_UP;
+
+  // Objective-relevant hazards & shrine tiles ONLY
+  if (profile === 'disarm' || profile === 'all') {
+    tiles[10][7] = TILE_TRAP_VISIBLE;
+    tiles[10][8] = TILE_TRAP_HIDDEN;
+  }
+  if (profile === 'detect_divine' || profile === 'all') {
+    tiles[11][9] = TILE_SHRINE;
+  }
+
+  const resolvedOrigin = originFacilityId
+    || (courseDef && (courseDef.guildId || courseDef.originFacilityId))
+    || 'fighters_guild';
+
+  return {
+    depth: 1,
+    width: _phWidth,
+    height: _phHeight,
+    tiles: tiles,
+    explored: explored,
+    visible: visible,
+    upPos: { x: 2, y: 7 },
+    downPos: null,
+    heroSpawn: { x: _phHeroSpawnX, y: _phHeroSpawnY },
+    monsters: _phCreatePracticeMonsters(profile),
+    chests: [],
+    traps: _phCreatePracticeTraps(profile),
+    shrines: _phCreatePracticeShrines(profile),
+    objects: _phCreatePracticeObjects(profile),
+    groundItems: [],
+    playerTraps: [],
+    persistentAreas: [],
+    foragedCoords: {},
+    wardedTiles: {},
+    practiceAppraiseItem: _phCreatePracticeAppraiseItem(),
+    isPracticeHall: true,
+    practiceProfile: profile,
+    originFacilityId: resolvedOrigin
+  };
+}
+
+function resetPracticeHallFloor(floor, hero) {
+  if (!floor || typeof floor !== 'object') {
+    return { ok: false };
+  }
+  const profile = floor.practiceProfile || 'all';
+
+  // Reset practice monsters to full HP, clean statuses, and home positions
+  if (!Array.isArray(floor.monsters) || floor.monsters.length === 0) {
+    floor.monsters = _phCreatePracticeMonsters(profile);
+  } else {
+    for (let i = 0; i < floor.monsters.length; i++) {
+      const m = floor.monsters[i];
+      if (!m) continue;
+      m.hp = m.maxHp;
+      m.statuses = [];
+      m.telegraph = null;
+      m.abilityCooldown = 0;
+      m.kiteCooldown = 0;
+      if (typeof m.homeX === 'number') m.x = m.homeX;
+      if (typeof m.homeY === 'number') m.y = m.homeY;
+    }
+  }
+
+  // Re-arm objective-relevant practice traps & shrine ONLY
+  if (Array.isArray(floor.tiles)) {
+    if (profile === 'disarm' || profile === 'all') {
+      if (floor.tiles[10]) {
+        floor.tiles[10][7] = TILE_TRAP_VISIBLE;
+        floor.tiles[10][8] = TILE_TRAP_HIDDEN;
+      }
+    }
+    if (profile === 'detect_divine' || profile === 'all') {
+      if (floor.tiles[11]) {
+        floor.tiles[11][9] = TILE_SHRINE;
+      }
+    }
+  }
+  floor.traps = _phCreatePracticeTraps(profile);
+  floor.shrines = _phCreatePracticeShrines(profile);
+
+  // Re-lock practice door & lockbox if present for this profile, reset practice station
+  if (!Array.isArray(floor.objects) || floor.objects.length === 0) {
+    floor.objects = _phCreatePracticeObjects(profile);
+  } else {
+    for (let j = 0; j < floor.objects.length; j++) {
+      const obj = floor.objects[j];
+      if (!obj || !obj.runtimeState) continue;
+      if (obj.instanceId === 'practice_door_1') {
+        obj.runtimeState.security = 'locked';
+        obj.runtimeState.mechanical = 'closed';
+        obj.runtimeState.powered = false;
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+        obj.runtimeState.durability = 100;
+      } else if (obj.instanceId === 'practice_chest_1') {
+        obj.runtimeState.security = 'locked';
+        obj.runtimeState.mechanical = 'closed';
+        obj.runtimeState.powered = false;
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+      } else if (obj.instanceId === 'practice_reset_station') {
+        obj.runtimeState.triggered = false;
+        obj.runtimeState.visibility = 'visible';
+      }
+    }
+  }
+
+  // Reset appraise practice curio
+  if (!floor.practiceAppraiseItem || typeof floor.practiceAppraiseItem !== 'object') {
+    floor.practiceAppraiseItem = _phCreatePracticeAppraiseItem();
+  } else {
+    floor.practiceAppraiseItem.appraised = false;
+  }
+
+  // Clear temporary player-placed traps, persistent areas, and wards
+  floor.playerTraps = [];
+  floor.persistentAreas = [];
+  floor.wardedTiles = {};
+
+  // Restore hero vitals, statuses, cooldowns, and spawn coordinates if provided
+  if (hero && typeof hero === 'object') {
+    hero.hp = hero.maxHp;
+    hero.mp = hero.maxMp;
+    hero.statuses = [];
+    hero.pendingCast = null;
+    hero.absorbShield = 0;
+    resetActorAbilityCooldowns(hero);
+    hero.x = _phHeroSpawnX;
+    hero.y = _phHeroSpawnY;
+  }
+
+  return { ok: true };
+}
+
+function createPracticeSessionState(params) {
+  const p = (params && typeof params === 'object') ? params : {};
+  const originFacilityId = p.originFacilityId || 'fighters_guild';
+  return {
+    active: true,
+    heroId: p.heroId || null,
+    courseId: p.courseId || null,
+    courseName: p.courseName || '',
+    abilityId: p.abilityId || null,
+    originFacilityId: originFacilityId,
+    returnFacilityId: p.returnFacilityId || originFacilityId,
+    returnPlotIndex: typeof p.returnPlotIndex === 'number' ? p.returnPlotIndex : null,
+    objectiveType: p.objectiveType || null,
+    objectiveLabel: p.objectiveLabel || '',
+    progress: Number(p.initialProgress || 0),
+    target: Math.max(1, Number(p.target || 1)),
+    qualified: false,
+    resetCount: 0
+  };
+}
+
+function evaluatePracticeActionProgress(practiceSession, event) {
+  const curProgress = (practiceSession && typeof practiceSession.progress === 'number')
+    ? practiceSession.progress
+    : 0;
+  const curTarget = (practiceSession && typeof practiceSession.target === 'number')
+    ? Math.max(1, practiceSession.target)
+    : 1;
+
+  if (!practiceSession || practiceSession.active !== true || practiceSession.qualified === true) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: Boolean(practiceSession && practiceSession.qualified),
+      justCompleted: false
+    };
+  }
+
+  if (!event || !event.ok) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  if (practiceSession.abilityId && event.abilityId !== practiceSession.abilityId) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  let delta = 0;
+  switch (practiceSession.objectiveType) {
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HITS:
+      if ((typeof event.hits === 'number' && event.hits > 0) || event.ok) {
+        delta = Math.max(1, Number(event.hits) || 1);
+      }
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_CASTS:
+      delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_KILLS_OR_RESETS:
+      if (event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_STUN_OR_CONTROL:
+      if (event.stunned || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DEFENSE_OR_MOVE:
+      if (event.moved || event.shielded || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_HEAL_OR_CLEANSE:
+      if (event.healed || event.cleansed || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DETECT:
+      if ((typeof event.detectedCount === 'number' && event.detectedCount > 0) || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_SNARE:
+      if (event.snared || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_DISARM:
+      if (event.disarmed || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_LOCKPICK:
+      if (event.unlocked || event.ok) delta = 1;
+      break;
+    case QUALIFICATION_OBJECTIVE_TYPES.PRACTICE_APPRAISE:
+      if (event.appraised || event.ok) delta = 1;
+      break;
+    default:
+      delta = 0;
+      break;
+  }
+
+  if (delta <= 0) {
+    return {
+      matched: false,
+      delta: 0,
+      progress: curProgress,
+      target: curTarget,
+      qualified: false,
+      justCompleted: false
+    };
+  }
+
+  practiceSession.target = curTarget;
+  practiceSession.progress = Math.min(curTarget, curProgress + delta);
+
+  let justCompleted = false;
+  if (!practiceSession.qualified && practiceSession.progress >= curTarget) {
+    practiceSession.qualified = true;
+    justCompleted = true;
+  }
+
+  return {
+    matched: true,
+    delta: delta,
+    progress: practiceSession.progress,
+    target: practiceSession.target,
+    qualified: practiceSession.qualified,
+    justCompleted: justCompleted
+  };
+}
+
+  // --- Module: src/progression/fieldExperienceService.js ---
+// =============================================================================
+// CANONICAL FIELD EXPERIENCE & ASSIGNED QUALIFICATION SERVICE (TR-02)
+// Pure, deterministic, idempotent processor translating real field activity
+// (dungeon combat, delving, mining, foraging, tracking, appraising, overworld
+// marches/recon) into explicit subject credit and factual discoveries.
+//
+// Core invariants:
+//   - Practice Hall actions NEVER grant live subject credit or factual unlocks.
+//   - Valid attempted actions earn identical base credit on hit/miss or success/fail;
+//     only invalid or trivial targets (difficulty <= 0) earn zero credit.
+//   - Strict subject isolation: zero implicit cross-discipline transfer.
+//   - Idempotent via bounded ring buffer (hero.development.processedFieldEvents).
+// =============================================================================
+
+
+
+
+const FIELD_ACTIVITY_TYPES = Object.freeze({
+  MELEE_ATTACK: 'melee_attack',
+  RANGED_ATTACK: 'ranged_attack',
+  DEFENSE: 'defense',
+  ABILITY_CAST: 'ability_cast',
+  TRAP_DISARM: 'trap_disarm',
+  LOCKPICK: 'lockpick',
+  MINE: 'mine',
+  FORAGE: 'forage',
+  TRACK: 'track',
+  DETECT: 'detect',
+  APPRAISE: 'appraise',
+  MONSTER_ENCOUNTER: 'monster_encounter',
+  MONSTER_KILL: 'monster_kill',
+  OVERWORLD_RECON: 'overworld_recon',
+  OVERWORLD_FORCED_PACE: 'overworld_forced_pace',
+  OVERWORLD_MARCH: 'overworld_march'
+});
+
+const _feMaxProcessedEvents = 128;
+
+function _feRound4(val) {
+  return Math.round(val * 10000) / 10000;
+}
+
+function _feIsHeavyBlade(weapon) {
+  if (!weapon || typeof weapon !== 'object') return false;
+  if (isRangedWeaponItem(weapon)) return false;
+  return weapon.weaponFamily === 'heavy_blade' ||
+    weapon.weaponFamily === 'cleaver' ||
+    weapon.weaponFamily === 'greatsword' ||
+    weapon.weightClass === 'heavy' ||
+    weapon.profile === 'heavy_physical';
+}
+
+function _feIsConditionableArmor(armor) {
+  if (!armor || typeof armor !== 'object') return false;
+  return armor.armorClass === 'heavy' ||
+    armor.armorClass === 'light' ||
+    armor.weightClass === 'heavy';
+}
+
+function _fePushPendingGrant(list, subjectId, baseCredit, diffScale) {
+  if (!subjectId || !HERO_DEVELOPMENT_SUBJECTS[subjectId]) return;
+  const credit = _feRound4(baseCredit * diffScale);
+  if (!isFinite(credit) || credit <= 0) return;
+  list.push({ subjectId: subjectId, credit: credit });
+}
+
+function _feMatchesSingleActivityToken(token, actionType, eventActivityKey, abilityId) {
+  if (!token) return false;
+  if (token === actionType) return true;
+  if (eventActivityKey && token === eventActivityKey) return true;
+  if (abilityId && token === abilityId) return true;
+  if (token === 'tracking' && (actionType === FIELD_ACTIVITY_TYPES.TRACK || eventActivityKey === 'track' || abilityId === 'tracking')) {
+    return true;
+  }
+  if (token === 'track' && (actionType === FIELD_ACTIVITY_TYPES.TRACK || eventActivityKey === 'tracking' || abilityId === 'tracking')) {
+    return true;
+  }
+  if (token === 'overworld_march' && (
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_MARCH ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE
+  )) {
+    return true;
+  }
+  return false;
+}
+
+function _feMatchesAssignedActivity(recActivityKey, event) {
+  if (!recActivityKey || typeof recActivityKey !== 'string' || !event) return false;
+  const actionType = typeof event.actionType === 'string' ? event.actionType : '';
+  const eventActivityKey = typeof event.activityKey === 'string' ? event.activityKey : '';
+  const abilityId = typeof event.abilityId === 'string' ? event.abilityId : '';
+
+  if (_feMatchesSingleActivityToken(recActivityKey, actionType, eventActivityKey, abilityId)) {
+    return true;
+  }
+  if (recActivityKey.indexOf('_or_') !== -1) {
+    const parts = recActivityKey.split('_or_');
+    for (let i = 0; i < parts.length; i++) {
+      if (_feMatchesSingleActivityToken(parts[i], actionType, eventActivityKey, abilityId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computeFieldDifficultyScale(actorLevel, targetDifficulty) {
+  const aLvl = Math.max(1, Number(actorLevel || 1));
+  const tDiff = Number(targetDifficulty);
+  if (!isFinite(tDiff) || tDiff <= 0) return 0;
+  const raw = 0.8 + ((tDiff - aLvl) * 0.15);
+  const clamped = Math.max(0.4, Math.min(2.0, raw));
+  return _feRound4(clamped);
+}
+
+function processHeroFieldActivity(hero, event, options) {
+  const opts = options || {};
+  if (!hero || typeof hero !== 'object' || !event || typeof event !== 'object' || !event.actionType) {
+    return { ok: false, reason: 'invalid_event', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  // HARD PRACTICE HALL GUARD: zero live progression from practice sessions
+  if (event.isPractice === true || opts.isPractice === true) {
+    return { ok: false, reason: 'practice_mode_blocked', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  if (event.invalid === true) {
+    return { ok: false, reason: 'invalid_action', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  const dev = normalizeHeroDevelopment(hero);
+
+  // IDEMPOTENCY GUARD: bounded ring buffer of processed event keys (max 128)
+  const idemKey = (typeof event.idempotencyKey === 'string' && event.idempotencyKey.length > 0)
+    ? event.idempotencyKey
+    : null;
+  if (idemKey && dev.processedFieldEvents.indexOf(idemKey) !== -1) {
+    return { ok: true, duplicate: true, grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  // Difficulty scaling (trivial/invalid target yields 0 credit)
+  const heroLevel = Math.max(1, Number(hero.level || 1));
+  const targetDifficulty = event.targetDifficulty !== undefined ? event.targetDifficulty : heroLevel;
+  const diffScale = event.requiresDifficulty === false
+    ? 1.0
+    : computeFieldDifficultyScale(heroLevel, targetDifficulty);
+
+  if (diffScale <= 0) {
+    return { ok: false, reason: 'trivial_target', grants: [], newMilestones: [], qualificationUpdates: [] };
+  }
+
+  if (idemKey) {
+    dev.processedFieldEvents.push(idemKey);
+    if (dev.processedFieldEvents.length > _feMaxProcessedEvents) {
+      dev.processedFieldEvents = dev.processedFieldEvents.slice(dev.processedFieldEvents.length - _feMaxProcessedEvents);
+    }
+  }
+
+  const simNowMs = typeof opts.simNowMs === 'number'
+    ? opts.simNowMs
+    : (typeof event.simNowMs === 'number' ? event.simNowMs : 0);
+  const campaignPhase = opts.campaignPhase || (opts.world ? getHeroCampaignPhase(opts.world) : null);
+
+  const wep = hero.equipment ? hero.equipment.weapon : null;
+  const arm = hero.equipment ? hero.equipment.armor : null;
+  const pendingGrants = [];
+  const actionType = event.actionType;
+
+  // Explicit subject mapping (shared base credit on hit/miss or success/fail; zero implicit transfer)
+  if (actionType === FIELD_ACTIVITY_TYPES.MELEE_ATTACK) {
+    _fePushPendingGrant(pendingGrants, 'disc_melee_arms', 1.2, diffScale);
+    if (_feIsHeavyBlade(wep)) {
+      _fePushPendingGrant(pendingGrants, 'disc_heavy_blades', 1.0, diffScale);
+    }
+    _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.25, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.RANGED_ATTACK) {
+    if (isRangedWeaponItem(wep) || event.weaponFamily === 'bow') {
+      _fePushPendingGrant(pendingGrants, 'disc_archery', 1.3, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.25, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.DEFENSE) {
+    if (_feIsConditionableArmor(arm)) {
+      _fePushPendingGrant(pendingGrants, 'disc_armor_conditioning', 1.0, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_armor', 0.25, diffScale);
+    }
+    if (event.dodged === true) {
+      _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 0.8, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.ABILITY_CAST) {
+    const ab = event.abilityId ? getAbilityDefinition(event.abilityId) : null;
+    if (ab) {
+      if (ab.domain === 'arcane') {
+        _fePushPendingGrant(pendingGrants, 'disc_arcane_spellcraft', 1.4, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_magical', 0.4, diffScale);
+      } else if (ab.domain === 'divine') {
+        _fePushPendingGrant(pendingGrants, 'disc_divine_devotion', 1.4, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_divine', 0.4, diffScale);
+      } else if (ab.domain === 'martial') {
+        if (ab.requiresRangedWeapon || isRangedWeaponItem(wep)) {
+          _fePushPendingGrant(pendingGrants, 'disc_archery', 1.3, diffScale);
+        } else {
+          _fePushPendingGrant(pendingGrants, 'disc_melee_arms', 1.2, diffScale);
+          if (_feIsHeavyBlade(wep)) {
+            _fePushPendingGrant(pendingGrants, 'disc_heavy_blades', 0.9, diffScale);
+          }
+        }
+      } else if (ab.domain === 'nature') {
+        _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.1, diffScale);
+        _fePushPendingGrant(pendingGrants, 'lore_fauna', 0.3, diffScale);
+      } else if (ab.domain === 'adventuring') {
+        _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.1, diffScale);
+      }
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.TRAP_DISARM || actionType === FIELD_ACTIVITY_TYPES.LOCKPICK) {
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.6, diffScale);
+    _fePushPendingGrant(pendingGrants, 'lore_object', 0.6, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MINE) {
+    _fePushPendingGrant(pendingGrants, 'lore_mineral', 1.4, diffScale);
+    if (event.oreId) {
+      const prevMineral = dev.factualDiscoveries.minerals[event.oreId];
+      const prevMinedCount = (prevMineral && typeof prevMineral.minedCount === 'number') ? prevMineral.minedCount : 0;
+      dev.factualDiscoveries.minerals[event.oreId] = {
+        oreId: event.oreId,
+        discovered: true,
+        minedCount: prevMinedCount + 1,
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.FORAGE) {
+    _fePushPendingGrant(pendingGrants, 'lore_flora', 1.5, diffScale);
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 0.7, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.TRACK) {
+    _fePushPendingGrant(pendingGrants, 'lore_fauna', 1.3, diffScale);
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 0.6, diffScale);
+  } else if (actionType === FIELD_ACTIVITY_TYPES.DETECT) {
+    if (event.modality === 'magical') {
+      _fePushPendingGrant(pendingGrants, 'lore_magical', 1.2, diffScale);
+    } else if (event.modality === 'spiritual') {
+      _fePushPendingGrant(pendingGrants, 'lore_divine', 1.2, diffScale);
+    } else {
+      _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.0, diffScale);
+      _fePushPendingGrant(pendingGrants, 'lore_object', 0.4, diffScale);
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.APPRAISE) {
+    _fePushPendingGrant(pendingGrants, 'lore_object', 1.5, diffScale);
+    if (event.itemSlot === 'weapon') {
+      _fePushPendingGrant(pendingGrants, 'lore_weapon', 0.8, diffScale);
+    } else if (event.itemSlot === 'armor' || event.itemSlot === 'helm' || event.itemSlot === 'boots') {
+      _fePushPendingGrant(pendingGrants, 'lore_armor', 0.8, diffScale);
+    }
+    if (event.itemKey) {
+      dev.factualDiscoveries.items[event.itemKey] = {
+        itemKey: event.itemKey,
+        appraised: true,
+        itemSlot: event.itemSlot || null,
+        appraisedAtSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MONSTER_ENCOUNTER) {
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 0.6, diffScale);
+    if (event.monsterId) {
+      const prevEnc = dev.factualDiscoveries.monsters[event.monsterId] || {};
+      const existingKills = typeof prevEnc.kills === 'number' ? prevEnc.kills : 0;
+      dev.factualDiscoveries.monsters[event.monsterId] = {
+        monsterId: event.monsterId,
+        seen: true,
+        kills: existingKills,
+        traitsRevealed: Boolean(prevEnc.traitsRevealed || existingKills >= 2),
+        weaknessRevealed: Boolean(prevEnc.weaknessRevealed || existingKills >= 4),
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (actionType === FIELD_ACTIVITY_TYPES.MONSTER_KILL) {
+    _fePushPendingGrant(pendingGrants, 'lore_monster', 1.8, diffScale);
+    if (event.monsterId) {
+      const prevKill = dev.factualDiscoveries.monsters[event.monsterId] || {};
+      const nextKills = (typeof prevKill.kills === 'number' ? prevKill.kills : 0) + 1;
+      dev.factualDiscoveries.monsters[event.monsterId] = {
+        monsterId: event.monsterId,
+        seen: true,
+        kills: nextKills,
+        traitsRevealed: Boolean(prevKill.traitsRevealed || nextKills >= 2),
+        weaknessRevealed: Boolean(prevKill.weaknessRevealed || nextKills >= 4),
+        lastSeenSimMs: simNowMs
+      };
+    }
+  } else if (
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE ||
+    actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_MARCH
+  ) {
+    _fePushPendingGrant(pendingGrants, 'disc_fieldcraft', 1.2, diffScale);
+    if (actionType === FIELD_ACTIVITY_TYPES.OVERWORLD_RECON) {
+      _fePushPendingGrant(pendingGrants, 'lore_fauna', 0.5, diffScale);
+    }
+  }
+
+  // Apply all explicit subject grants
+  const grants = [];
+  const newMilestones = [];
+  const grantSource = 'field:' + actionType;
+
+  for (let i = 0; i < pendingGrants.length; i++) {
+    const pg = pendingGrants[i];
+    const res = grantHeroSubjectCredit(hero, pg.subjectId, pg.credit, {
+      campaignPhase: campaignPhase,
+      simNowMs: simNowMs,
+      nowMs: simNowMs,
+      source: grantSource
+    });
+    if (res && res.ok) {
+      const subjectName = res.subjectName || HERO_DEVELOPMENT_SUBJECTS[pg.subjectId].name;
+      grants.push({
+        subjectId: pg.subjectId,
+        subjectName: subjectName,
+        credit: pg.credit,
+        capped: Boolean(res.capped),
+        leveledUp: Boolean(res.leveledUp),
+        prevLevel: typeof res.prevLevel === 'number' ? res.prevLevel : res.newLevel,
+        newLevel: res.newLevel,
+        levelsGained: res.levelsGained || 0,
+        source: grantSource
+      });
+      if (Array.isArray(res.milestonesUnlocked) && res.milestonesUnlocked.length > 0) {
+        for (let m = 0; m < res.milestonesUnlocked.length; m++) {
+          const ms = res.milestonesUnlocked[m];
+          newMilestones.push({
+            subjectId: pg.subjectId,
+            subjectName: subjectName,
+            level: ms.level,
+            label: ms.label,
+            effect: ms.effect || null
+          });
+        }
+      }
+    }
+  }
+
+  // Assigned activity qualification hook
+  const qualificationUpdates = [];
+  const qualMap = dev.qualifications || {};
+  const qualKeys = Object.keys(qualMap);
+  for (let q = 0; q < qualKeys.length; q++) {
+    const rec = qualMap[qualKeys[q]];
+    if (
+      rec &&
+      rec.courseCompleted === true &&
+      !rec.qualified &&
+      rec.objectiveType === QUALIFICATION_OBJECTIVE_TYPES.ASSIGNED_ACTIVITY &&
+      _feMatchesAssignedActivity(rec.activityKey, event)
+    ) {
+      const qRes = recordQualificationProgress(hero, rec.courseId, 1, simNowMs);
+      if (qRes && qRes.ok) {
+        const update = {
+          courseId: rec.courseId,
+          courseName: rec.courseName || rec.courseId,
+          abilityId: rec.abilityId || null,
+          activityKey: rec.activityKey || null,
+          progress: qRes.progress,
+          target: qRes.target,
+          readyToQualify: Boolean(qRes.readyToQualify),
+          qualified: Boolean(rec.qualified)
+        };
+        if (qRes.readyToQualify && opts.autoCompleteQualification === true) {
+          const cRes = completeQualification(hero, rec.courseId, simNowMs);
+          if (cRes && cRes.ok) {
+            update.qualified = Boolean(cRes.record && cRes.record.qualified);
+            update.newlyQualified = Boolean(cRes.newlyQualified);
+          }
+        }
+        qualificationUpdates.push(update);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    duplicate: false,
+    difficultyScale: diffScale,
+    grants: grants,
+    newMilestones: newMilestones,
+    qualificationUpdates: qualificationUpdates
+  };
+}
+
   // --- Module: src/engine/actions.js ---
 // Interactive Mining, Multi-Dungeon Atlas Management, Astral Gems & Lapidary, Guild Bounties, Shrines, Traps & Extraction
+
+
 
 
 
@@ -9329,6 +12395,7 @@ const actionCallbacks = {
   combatAnim: (x, y, type, color) => {},
   heroLunge: (dx, dy) => {},
   onDungeonReturn: null,
+  onExitPracticeHall: null,
   onLevelUp: null
 };
 
@@ -9370,6 +12437,9 @@ function registerActionCallbacks(cbs) {
   }
   if (cbs.onDungeonReturn === null || typeof cbs.onDungeonReturn === 'function') {
     actionCallbacks.onDungeonReturn = cbs.onDungeonReturn;
+  }
+  if (cbs.onExitPracticeHall === null || typeof cbs.onExitPracticeHall === 'function') {
+    actionCallbacks.onExitPracticeHall = cbs.onExitPracticeHall;
   }
   if (cbs.onLevelUp === null || typeof cbs.onLevelUp === 'function') {
     actionCallbacks.onLevelUp = cbs.onLevelUp;
@@ -9810,6 +12880,13 @@ function mineTile(x, y, state = gameState) {
     }
   }
 
+  if (!isPracticeSession(state) && state.hero) {
+    processHeroFieldActivity(state.hero, {
+      actionType: FIELD_ACTIVITY_TYPES.MINE,
+      oreId: ore.id,
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+  }
   emitEngineEvent(ENGINE_EVENTS.ORE_MINED, {
     oreId: ore.id,
     tile,
@@ -9964,7 +13041,7 @@ function detectNearbyTraps(floor, state = gameState) {
   const vision = h.visionRadius || 5;
   const spotScore = (h.computedDex || 10) * 2 + vision * 6;
   const threshold = 26 + (floor.depth || 1) * 3;
-  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger';
+  const isScoutClass = h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout';
   let spottedCount = 0;
 
   const minY = Math.max(0, Math.floor(h.y - vision - 1));
@@ -10054,10 +13131,10 @@ function activateAstralShrine(x, y, state = gameState) {
   }
 
   const codex = ensureCodexState(state);
-  codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
+  if (!isPracticeSession(state)) codex.totalShrinesActivated = (codex.totalShrinesActivated || 0) + 1;
 
   detectNearbyTraps(floor, state);
-  emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
+  if (!isPracticeSession(state)) emitEngineEvent(ENGINE_EVENTS.SHRINE_ACTIVATED, {
     shrineType: sDef.id,
     floorDepth: floor.depth,
     dungeonId: state.activeDungeonId
@@ -10081,9 +13158,18 @@ function resolveTrapInteraction(x, y, state = gameState) {
   h.x = x;
   h.y = y;
 
-  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger');
+  const canDisarm = tile === TILE_TRAP_VISIBLE && (h.classId === 'thief' || h.classId === 'ranger' || h.classId === 'scout');
   if (canDisarm) {
-    const xpGain = 15 + (floor.depth || 1) * 5;
+    const inPracticeD = isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice);
+    const xpGain = inPracticeD ? 0 : (15 + (floor.depth || 1) * 5);
+    if (!inPracticeD && xpGain > 0) {
+      processHeroFieldActivity(h, { actionType: FIELD_ACTIVITY_TYPES.TRAP_DISARM, targetDifficulty: Math.max(1, floor.depth || 1) });
+      emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: true, triggered: false, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
+    }
+    if (inPracticeD) {
+      if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE DISARMED', '#34d399'); actionCallbacks.log('Disarmed practice trap (0 XP).', 'good'); }
+      return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
+    }
     gainExperience(xpGain, state);
     if (state === gameState) {
       playSound('gold');
@@ -10094,7 +13180,12 @@ function resolveTrapInteraction(x, y, state = gameState) {
     return { ok: true, disarmed: true, triggered: false, dmg: 0, trapType: tDef.id, fatal: false };
   }
 
+  if (isPracticeSession(state) || Boolean(tMeta && tMeta.isPractice)) {
+    if (state === gameState) { actionCallbacks.floatingText(x, y, 'PRACTICE TRAP (0 DMG)', tDef.color); actionCallbacks.log('Triggered practice trap (0 damage).', 'info'); }
+    return { ok: true, disarmed: false, triggered: true, dmg: 0, statusId: null, trapType: tDef.id, fatal: false };
+  }
   const rawDmg = tDef.baseDmg + (floor.depth || 1) * tDef.depthScale;
+  emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, { disarmed: false, triggered: true, trapType: tDef.id, x: x, y: y, floorDepth: floor.depth, dungeonId: state.activeDungeonId }, state);
   const dmg = Math.max(3, rawDmg - Math.floor((h.def || 0) * 0.4));
   h.hp -= dmg;
   applyStatusEffect(h, tDef.statusId, tDef.statusDuration);
@@ -10123,6 +13214,12 @@ function resolveTrapInteraction(x, y, state = gameState) {
 // ============================================================================
 
 function useHealingTonic(state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) { ph.hp = ph.maxHp; ph.mp = ph.maxMp; ph.statuses = []; }
+    if (state === gameState && ph) { actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESTORE', '#34d399'); actionCallbacks.log('Practice Hall: Restored HP/MP without spending a Healing Tonic.', 'info'); }
+    return true;
+  }
   if (state.inGuild) {
     if (state === gameState) actionCallbacks.log('Use the Sanctuary Hearth to rest for free while in the Guild.', 'info');
     return false;
@@ -10282,6 +13379,7 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},
@@ -10319,6 +13417,10 @@ function extractToGuild(method = 'Floor 1 Ascending Stairs (<)', state = gameSta
 }
 
 function useRecallScroll(state = gameState) {
+  if (isPracticeSession(state)) {
+    if (state === gameState) actionCallbacks.log('Recall Scrolls are disabled in the Guild Practice Hall (no scroll consumed). Use the Exit Gate (<) or Exit Practice Hall.', 'info');
+    return false;
+  }
   if (state.inGuild) return false;
   const h = state.hero;
   if (getHeroConsumableCount(h, 'recalls') <= 0) {
@@ -10336,6 +13438,19 @@ function useRecallScroll(state = gameState) {
 }
 
 function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
+  if (isPracticeSession(state)) {
+    const ph = state.hero;
+    if (ph) {
+      ph.hp = ph.maxHp;
+      ph.mp = ph.maxMp;
+      ph.statuses = [];
+      if (state === gameState) {
+        actionCallbacks.floatingText(ph.x, ph.y, 'PRACTICE RESET', '#34d399');
+        actionCallbacks.log('Practice Hall safety ward prevented defeat and restored full HP/MP.', 'info');
+      }
+    }
+    return;
+  }
   const h = state.hero;
   const vRank = state.guildResearch.vanguard || 0;
   const isUnifiedInProcess = Boolean(state.wargameSession && state.wargameSession.active && state.wargameSession.inProcess);
@@ -10441,6 +13556,7 @@ function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
       heroMaxXp: h.maxXp || 60,
       heroBonusStats: h.bonusStats ? Object.assign({ str: 0, dex: 0, int: 0, vit: 0, spi: 0 }, h.bonusStats) : { str: 0, dex: 0, int: 0, vit: 0, spi: 0 },
       heroKnowledge: h.knowledge ? Object.assign({}, h.knowledge) : null,
+      heroDevelopment: h.development ? JSON.parse(JSON.stringify(h.development)) : null,
       heroStatPoints: h.statPoints || 0,
       heroTalentPoints: h.talentPoints || 0,
       heroTalentsAllocated: h.talentsAllocated ? Object.assign({}, h.talentsAllocated) : {},
@@ -12195,6 +15311,16 @@ function killMonster(monster, state = gameState) {
   const ui = getActionCallbacks();
   const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
   if (!floor) return;
+  // Practice Hall hard isolation: immortal practice targets reset cleanly with ZERO XP, loot, codex, or bounty awards
+  if (isPracticeSession(state) || monster.isPracticeTarget || monster.immortal) {
+    monster.hp = monster.maxHp || 200;
+    monster.statuses = [];
+    monster._dead = false;
+    if (state === gameState) {
+      ui.floatingText(monster.x, monster.y, 'DUMMY RESET', '#34d399');
+    }
+    return;
+  }
   const wasOnFloor = Array.isArray(floor.monsters) && floor.monsters.indexOf(monster) !== -1;
   if (monster._dead && (wasOnFloor || monster.uid)) return;
   monster._dead = true;
@@ -12323,6 +15449,14 @@ function killMonster(monster, state = gameState) {
     }
   }
 
+  if (h && !isPracticeSession(state)) {
+    const killDiff = Math.max(1, (floor.depth || 1) + (monster.isBoss ? 3 : (monster.isElite ? 1 : 0)));
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MONSTER_KILL,
+      monsterId: monster.id,
+      targetDifficulty: killDiff
+    });
+  }
   if (state === gameState) {
     gainExperience(monster.xp, state);
   }
@@ -12424,12 +15558,98 @@ function attackMonster(monster, state = gameState) {
 
   if (monster.hp <= 0) {
     killMonster(monster, state);
+  } else if (h && !isPracticeSession(state) && !monster.isPracticeTarget) {
+    const flNow = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.MELEE_ATTACK,
+      outcome: 'hit',
+      targetDifficulty: Math.max(1, (flNow && flNow.depth) || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
   }
+}
+
+// Approved Basic Ranged Bow Attack (TR-02 §3: range + LoS, 0 MP, 0 CD, no ammo, consumes turn)
+function rangedBasicAttack(targetMonster, state = gameState) {
+  const ui = getActionCallbacks();
+  const h = state && state.hero ? state.hero : null;
+  if (!h || !targetMonster || targetMonster._dead || targetMonster.hp <= 0) {
+    return { ok: false, reason: 'invalid_target' };
+  }
+  const wep = h.equipment ? h.equipment.weapon : null;
+  if (!isRangedWeaponItem(wep)) {
+    return { ok: false, reason: 'requires_ranged_weapon' };
+  }
+  const floor = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+  if (!floor) return { ok: false, reason: 'no_floor' };
+  const range = (typeof wep.range === 'number' && wep.range > 0) ? wep.range : 5;
+  const dist = Math.hypot(targetMonster.x - h.x, targetMonster.y - h.y);
+  if (dist > range + 0.35) {
+    return { ok: false, reason: 'out_of_range', range: range };
+  }
+  if (!hasLineOfSight(floor, h.x, h.y, targetMonster.x, targetMonster.y)) {
+    return { ok: false, reason: 'no_line_of_sight' };
+  }
+
+  // Break Camouflage on ranged attack
+  if (Array.isArray(h.statuses)) {
+    const camIdx = h.statuses.findIndex(function(s) { return s && s.id === 'camouflaged'; });
+    if (camIdx !== -1) h.statuses.splice(camIdx, 1);
+  }
+
+  const isCrit = Math.random() * 100 < (h.crit || 5);
+  const critMult = isCrit ? 1.65 : 1.0;
+  const weakMult = (h.statuses || []).some(function(s) { return s && s.id === 'weakened'; }) ? 0.80 : 1.0;
+  const isGuarding = (targetMonster.statuses || []).some(function(s) { return s && s.id === 'guarding'; });
+  const effDef = isGuarding ? Math.round((targetMonster.def || 0) * 1.60) : (targetMonster.def || 0);
+  const masteryMult = getCodexMasteryMultiplier(targetMonster.id, state);
+  const dmg = Math.max(2, Math.round((h.atk || 8) * weakMult * critMult * masteryMult) - effDef);
+  targetMonster.hp -= dmg;
+
+  if (state === gameState) {
+    playSound('hit');
+    ui.floatingText(targetMonster.x, targetMonster.y, `${isCrit ? 'CRIT! ' : ''}-${dmg} 🏹`, isCrit ? '#fbbf24' : '#34d399');
+    ui.log(`You loose an arrow at ${targetMonster.name} for ${dmg} damage${isCrit ? ' (CRITICAL!)' : ''}.`, isCrit ? 'gold' : 'info');
+    if (typeof ui.combatAnim === 'function') {
+      ui.combatAnim(targetMonster.x, targetMonster.y, 'projectile', isCrit ? '#fbbf24' : '#34d399');
+    }
+  }
+
+  if (!isPracticeSession(state) && !targetMonster.isPracticeTarget) {
+    const fRes = processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.RANGED_ATTACK,
+      outcome: 'hit',
+      weaponFamily: 'bow',
+      targetDifficulty: Math.max(1, floor.depth || 1)
+    });
+    if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+      recomputeHeroDerivedStats(false, state);
+    }
+  }
+
+  let killed = false;
+  if (targetMonster.hp <= 0) {
+    killed = !targetMonster.immortal && !isPracticeSession(state);
+    killMonster(targetMonster, state);
+  }
+  processTurn(state);
+  return { ok: true, dmg: dmg, isCrit: isCrit, killed: killed, range: range };
 }
 
 function checkHeroFatalDamage(killerName, state = gameState) {
   const ui = getActionCallbacks();
   const h = state.hero;
+  if (isPracticeSession(state)) {
+    h.hp = h.maxHp;
+    h.mp = h.maxMp;
+    h.statuses = [];
+    if (state === gameState) {
+      ui.floatingText(h.x, h.y, 'PRACTICE RESET', '#34d399');
+    }
+    return;
+  }
   if (h.godMode) {
     h.hp = h.maxHp;
     return;
@@ -12460,6 +15680,15 @@ function monsterAttackHero(m, isRanged, state = gameState) {
     return;
   }
   if (Math.random() * 100 < h.dodge) {
+    if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+      const flD = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+      processHeroFieldActivity(h, {
+        actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+        outcome: 'miss',
+        dodged: true,
+        targetDifficulty: Math.max(1, (flD && flD.depth) || 1)
+      });
+    }
     if (state === gameState) {
       ui.floatingText(h.x, h.y, 'DODGE!', '#34d399');
       ui.log(`You dodged ${m.name}'s attack!`, 'good');
@@ -12484,6 +15713,15 @@ function monsterAttackHero(m, isRanged, state = gameState) {
 
   const dmg = Math.max(1, raw - Math.floor(h.def * 0.6));
   const shieldRes = applyDamageWithShield(h, dmg);
+  if (!isPracticeSession(state) && m && !m.isPracticeTarget) {
+    const flH = ensureDungeonFloorHydrated(state.dungeon, state.dungeon.currentFloor);
+    processHeroFieldActivity(h, {
+      actionType: FIELD_ACTIVITY_TYPES.DEFENSE,
+      outcome: 'hit',
+      dodged: false,
+      targetDifficulty: Math.max(1, (flH && flH.depth) || 1)
+    });
+  }
 
   if (state === gameState) {
     playSound('hit');
@@ -12650,7 +15888,7 @@ function resolveTelegraphedAbility(m, floor, state) {
   if (h.classId === 'bruiser') raw = Math.round(raw * 0.85);
   if ((h.ward || 0) > 0) raw = Math.max(1, raw - h.ward);
   const dmg = Math.max(2, raw - Math.floor((h.def || 0) * 0.6));
-  h.hp -= dmg;
+  const teleShieldRes = applyDamageWithShield(h, dmg);
 
   if (ability && ability.statusId) {
     applyStatusEffect(h, ability.statusId, ability.statusDuration || 2);
@@ -12664,8 +15902,16 @@ function resolveTelegraphedAbility(m, floor, state) {
 
   if (state === gameState) {
     playSound('hit');
-    ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
-    ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    if (teleShieldRes.absorbed > 0 && teleShieldRes.hpLoss === 0) {
+      ui.floatingText(h.x, h.y, `ABSORBED (${teleShieldRes.absorbed})`, '#818cf8');
+      ui.log(`🛡️ Your barrier absorbed ${m.name}'s ${tg.name || 'ability'} (${teleShieldRes.absorbed} dmg)!`, 'good');
+    } else if (teleShieldRes.absorbed > 0) {
+      ui.floatingText(h.x, h.y, `-${teleShieldRes.hpLoss} (${teleShieldRes.absorbed} blk)`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits for ${dmg} (${teleShieldRes.absorbed} absorbed, -${teleShieldRes.hpLoss} HP)!`, 'bad');
+    } else {
+      ui.floatingText(h.x, h.y, `-${dmg} ${(tg.name || 'HIT').toUpperCase()}!`, (ability && ability.color) || '#ef4444');
+      ui.log(`💥 ${m.name}'s ${tg.name || 'ability'} hits you for ${dmg} damage!`, 'bad');
+    }
     if (typeof ui.combatAnim === 'function') {
       ui.combatAnim(h.x, h.y, 'spell', (ability && ability.color) || '#ef4444');
     }
@@ -12897,7 +16143,8 @@ function processTurn(state = gameState) {
       if (h.pendingCast.turnsLeft <= 0) {
         const committed = h.pendingCast;
         h.pendingCast = null;
-        resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        const delayedSummary = resolveCommittedAbilityEffects(pDef, committed, floor, state);
+        _cbtRecordAbilityOutcome(pDef, delayedSummary, floor, state);
       }
     }
   }
@@ -12961,6 +16208,11 @@ function processTurn(state = gameState) {
         }
         continue;
       }
+    }
+
+    // Inert Practice Hall targets never pursue, attack, or telegraph
+    if (m.isInert || m.isPracticeTarget) {
+      continue;
     }
 
     // Active Telegraph Resolution runs before distance culling so stale telegraphs never persist
@@ -13057,7 +16309,9 @@ function processTurn(state = gameState) {
   }
 
   if (state === gameState) {
-    saveGame();
+    if (!isPracticeSession(state)) {
+      saveGame();
+    }
     ui.updateUI();
   }
 }
@@ -13989,12 +17243,20 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (!floor.foragedCoords || typeof floor.foragedCoords !== 'object') floor.foragedCoords = {};
       const fKey = `${Math.floor(h.x / 4)},${Math.floor(h.y / 4)}`;
       floor.foragedCoords[fKey] = true;
-      addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
-      addHeroConsumable(h, 'potions', 1, { isSecured: false });
-      summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
-      if (state === gameState) {
-        ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
-        ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+      if (isPracticeSession(state)) {
+        summary.foraged = { item: 'Practice Drill (No Loot)', potionsGained: 0 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, 'PRACTICE FORAGE', '#4ade80');
+          ui.log('Practice Forage drill completed (zero items/tonics granted in Practice Hall).', 'info');
+        }
+      } else {
+        addExpeditionTradeItem('wild_herbs', 'Foraged Cavern Herbs', 14, 1, 'Herbs', state);
+        addHeroConsumable(h, 'potions', 1, { isSecured: false });
+        summary.foraged = { item: 'Foraged Cavern Herbs', potionsGained: 1 };
+        if (state === gameState) {
+          ui.floatingText(h.x, h.y, '+1 TONIC & HERBS', '#4ade80');
+          ui.log('Forage uncovered medicinal herbs (+1 Healing Tonic, +1 Cavern Herbs)!', 'good');
+        }
       }
     } else if (eff.type === 'appraise_item') {
       const targetItem = commitCtx.appraiseTarget || null;
@@ -14034,10 +17296,22 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       }
       if (disarmed) {
         summary.disarmedTrap = { x: tx, y: ty };
-        gainExperience(12, state);
+        const inPracDisarm = isPracticeSession(state);
+        if (!inPracDisarm) {
+          gainExperience(12, state);
+          emitEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, {
+            disarmed: true,
+            triggered: false,
+            trapType: (floor.traps && floor.traps[`${tx},${ty}`] && floor.traps[`${tx},${ty}`].type) || 'spike',
+            x: tx,
+            y: ty,
+            floorDepth: floor.depth,
+            dungeonId: state.activeDungeonId
+          }, state);
+        }
         if (state === gameState) {
-          ui.floatingText(tx, ty, 'DISARMED (+12 XP)', '#34d399');
-          ui.log(`Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
+          ui.floatingText(tx, ty, inPracDisarm ? 'PRACTICE DISARMED' : 'DISARMED (+12 XP)', '#34d399');
+          ui.log(inPracDisarm ? `Disarmed practice trap at (${tx}, ${ty}).` : `Safely disarmed trap at (${tx}, ${ty}) (+12 XP).`, 'good');
         }
       }
     } else if (eff.type === 'lockpick') {
@@ -14045,10 +17319,13 @@ function resolveCommittedAbilityEffects(abilityDef, commitCtx, floor, state) {
       if (obj && obj.runtimeState) {
         obj.runtimeState.security = 'unlocked';
         summary.unlockedObject = obj;
-        gainExperience(10, state);
+        const inPracLock = isPracticeSession(state) || Boolean(obj.isPractice);
+        if (!inPracLock) {
+          gainExperience(10, state);
+        }
         if (state === gameState) {
-          ui.floatingText(obj.x, obj.y, 'UNLOCKED (+10 XP)', '#fbbf24');
-          ui.log(`Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
+          ui.floatingText(obj.x, obj.y, inPracLock ? 'PRACTICE UNLOCKED' : 'UNLOCKED (+10 XP)', '#fbbf24');
+          ui.log(inPracLock ? `Picked practice lock on ${obj.name}.` : `Picked the lock on ${obj.name} without consuming a key (+10 XP)!`, 'good');
         }
       }
     } else if (eff.type === 'persistent_area') {
@@ -14143,6 +17420,90 @@ function triggerReactiveAbilities(actor, eventName, state = gameState) {
   return triggered;
 }
 
+function _cbtRecordAbilityOutcome(def, summary, floor, state) {
+  if (!def || !state || !state.hero) return null;
+  const ui = getActionCallbacks();
+  const h = state.hero;
+
+  if (isPracticeSession(state)) {
+    const pRes = evaluatePracticeActionProgress(state.practiceSession, {
+      abilityId: def.id,
+      ok: true,
+      hits: (summary && summary.hits) || 0,
+      detectedCount: ((summary && summary.revealedCount) || 0) + ((summary && summary.detectedItems) ? summary.detectedItems.length : 0),
+      disarmed: Boolean(summary && summary.disarmedTrap),
+      unlocked: Boolean(summary && summary.unlockedObject),
+      appraised: Boolean(summary && summary.appraisedItem),
+      moved: Boolean(summary && summary.movedTo),
+      healed: Boolean(summary && summary.healAmt > 0),
+      shielded: Boolean(summary && summary.shieldAmt > 0),
+      cleansed: Boolean(summary && summary.cleansedCount > 0),
+      snared: Boolean(summary && summary.placedSnare)
+    });
+    if (pRes && pRes.matched && h.development && h.development.qualifications && state.practiceSession && state.practiceSession.courseId) {
+      const qRec = h.development.qualifications[state.practiceSession.courseId];
+      if (qRec) {
+        qRec.progress = Math.max(qRec.progress || 0, pRes.progress || 0);
+        if (pRes.justCompleted) {
+          qRec.qualified = true;
+          const learnedAbId = state.practiceSession.abilityId || state.practiceSession.trialAbilityId || def.id;
+          if (learnedAbId) {
+            grantAbilityAccess(h, learnedAbId, 'learned');
+            revokeAbilityAccess(h, learnedAbId, 'practice_trial');
+          }
+        }
+      }
+    }
+    if (pRes && pRes.matched && state === gameState) {
+      if (pRes.justCompleted) {
+        playSound('lvl');
+        ui.floatingText(h.x, h.y, 'QUALIFIED!', '#34d399');
+        ui.log(`✅ Qualification complete (${pRes.progress}/${pRes.target})! Permanently learned ${def.name} — now available in Abilities & Quick Slots.`, 'gold');
+      } else {
+        ui.log(`Practice progress: ${pRes.progress}/${pRes.target} (${state.practiceSession.objectiveLabel || def.name}).`, 'info');
+      }
+    }
+    return pRes;
+  }
+
+  // Real dungeon: record deterministic Field Experience & Lore credit
+  const depth = Math.max(1, (floor && floor.depth) || 1);
+  let fieldType = FIELD_ACTIVITY_TYPES.ABILITY_CAST;
+  const fieldEv = {
+    actionType: fieldType,
+    abilityId: def.id,
+    targetDifficulty: depth,
+    outcome: 'hit'
+  };
+  if (def.id === 'appraise' && summary && summary.appraisedItem) {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.APPRAISE;
+    fieldEv.itemSlot = summary.appraisedItem.slot;
+    fieldEv.itemKey = summary.appraisedItem.uid || summary.appraisedItem.archetypeId || summary.appraisedItem.name;
+  } else if (def.id === 'disarm_trap') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRAP_DISARM;
+  } else if (def.id === 'lockpicking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.LOCKPICK;
+  } else if (def.id === 'forage') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.FORAGE;
+  } else if (def.id === 'tracking') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.TRACK;
+  } else if (def.id === 'detect_magic') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'magical';
+  } else if (def.id === 'divine_sight') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'spiritual';
+  } else if (def.id === 'careful_search') {
+    fieldEv.actionType = FIELD_ACTIVITY_TYPES.DETECT;
+    fieldEv.modality = 'physical';
+  }
+  const fRes = processHeroFieldActivity(h, fieldEv);
+  if (fRes && fRes.newMilestones && fRes.newMilestones.length > 0) {
+    recomputeHeroDerivedStats(false, state);
+  }
+  return fRes;
+}
+
 function executeAbility(abilityId, targetOpts = null, state = gameState) {
   const ui = getActionCallbacks();
   cancelAutoWalk();
@@ -14224,6 +17585,9 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
   } else if (def.id === 'appraise') {
     const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
     const candidates = [];
+    if (isPracticeSession(state) && floor.practiceAppraiseItem && !floor.practiceAppraiseItem.appraised) {
+      candidates.push(floor.practiceAppraiseItem);
+    }
     if (Array.isArray(h.expeditionGear)) {
       for (let i = 0; i < h.expeditionGear.length; i++) candidates.push(h.expeditionGear[i]);
     }
@@ -14317,6 +17681,8 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
     lockpickTarget: lockpickTarget
   }, floor, state);
 
+  const practiceOrFieldRes = _cbtRecordAbilityOutcome(def, summary, floor, state);
+
   if (state === gameState) {
     processTurn(state);
   }
@@ -14341,7 +17707,8 @@ function executeAbility(abilityId, targetOpts = null, state = gameState) {
     unlockedObject: summary.unlockedObject || null,
     destTile: info.destTile,
     movedTo: summary.movedTo,
-    knockbackCollided: summary.knockbackCollided
+    knockbackCollided: summary.knockbackCollided,
+    practiceProgress: isPracticeSession(state) ? practiceOrFieldRes : null
   };
 }
 
@@ -14522,6 +17889,23 @@ function handlePlayerAction(dx, dy, state = gameState) {
     ? floor.objects.find(function(o) { return o.x === nx && o.y === ny && isClosedContainer(o); })
     : null;
   if (containerAtTarget) {
+    if (isPracticeSession(state) || containerAtTarget.isPractice) {
+      if (containerAtTarget.runtimeState && containerAtTarget.runtimeState.security === 'locked') {
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'LOCKED PRACTICE BOX', '#94a3b8');
+          ui.log('Practice Lockbox is locked — use Lockpicking to practice opening it.', 'info');
+        }
+      } else {
+        if (!containerAtTarget.runtimeState) containerAtTarget.runtimeState = {};
+        containerAtTarget.runtimeState.mechanical = 'open';
+        if (state === gameState) {
+          ui.floatingText(nx, ny, 'EMPTY PRACTICE BOX', '#34d399');
+          ui.log('Opened Practice Lockbox (zero loot granted in Practice Hall).', 'info');
+        }
+      }
+      processTurn(state);
+      return;
+    }
     const cRes = openContainerObject(containerAtTarget, floor, state);
     if (cRes.opened && state === gameState) {
       playSound('chest');
@@ -14562,6 +17946,17 @@ function handlePlayerAction(dx, dy, state = gameState) {
     if (floor.objects && floor.objects.length > 0) {
       const mechAtTile = floor.objects.find(function(o) { return o.x === nx && o.y === ny && isMechanism(o); });
       if (mechAtTile) {
+        if (mechAtTile.definitionId === 'mech_practice_reset' && isPracticeSession(state)) {
+          resetPracticeHallFloor(floor, state.hero);
+          state.practiceSession.resetCount = (state.practiceSession.resetCount || 0) + 1;
+          if (state === gameState) {
+            playSound('lvl');
+            ui.floatingText(state.hero.x, state.hero.y, 'PRACTICE RESET!', '#34d399');
+            ui.log('Practice Reset Station restored dummies, traps, doors, cooldowns, HP, and MP.', 'good');
+            ui.updateUI();
+          }
+          return true;
+        }
         const mRes = toggleLinkedMechanisms(mechAtTile, floor);
         if (state === gameState && mRes.toggled > 0) {
           playSound('chest');
@@ -14629,6 +18024,12 @@ function useStairsAtPlayer(state = gameState) {
 
   // 2. Stairs Traversal
   if (tile === TILE_STAIRS_UP) {
+    if (isPracticeSession(state)) {
+      if (typeof ui.onExitPracticeHall === 'function') {
+        ui.onExitPracticeHall();
+      }
+      return true;
+    }
     if (state.dungeon.currentFloor === 1) {
       clearFloorTelegraphs(floor);
       extractToGuild('Floor 1 Ascending Stairs (<)', state);
@@ -18430,10 +21831,10 @@ function formatTargetingLabel(tgt) {
   return rng;
 }
 
-function formatUnavailableReason(reason, cdRem, cdSec) {
+function formatUnavailableReason(reason, cdRem, cdMs) {
   if (!reason) return 'Ready';
   if (reason === 'no_mp') return 'Insufficient MP';
-  if (reason === 'on_cooldown') return cdSec > 0 ? ('Cooldown (' + cdSec + 's)') : ('Cooldown (' + cdRem + 't)');
+  if (reason === 'on_cooldown') return cdMs > 0 ? ('Cooldown (' + formatCooldownDurationMs(cdMs) + ')') : ('Cooldown (' + Math.max(1, cdRem) + 't)');
   if (reason === 'silenced') return 'Silenced';
   if (reason === 'requires_ranged_weapon') return 'Requires Ranged Weapon';
   if (reason === 'already_casting') return 'Channeling Another Cast';
@@ -18475,14 +21876,18 @@ function buildHeroSpellbookEntries(hero, opts) {
     }
   }
 
-  const allIds = getGrantedAbilityIds(hero);
+  const includePracticeTrial = Boolean(opts && opts.includePracticeTrial === true);
+  const allIds = getGrantedAbilityIds(hero, { excludePracticeOnly: !includePracticeTrial });
   const entries = [];
   for (let i = 0; i < allIds.length; i++) {
     const id = allIds[i];
     const def = getAbilityDefinition(id);
     if (!def) continue;
 
-    const sources = getGrantedAbilitySources(hero, id);
+    const rawSources = getGrantedAbilitySources(hero, id);
+    const sources = includePracticeTrial
+      ? rawSources
+      : rawSources.filter(function(s) { return s !== 'practice_trial'; });
     const contexts = Array.isArray(def.contexts) ? def.contexts.slice() : ['tactical_dungeon'];
     const inCurrentContext = contexts.indexOf(currentContext) !== -1;
     const costInfo = getEffectiveAbilityCost(hero, def);
@@ -18527,13 +21932,15 @@ function buildHeroSpellbookEntries(hero, opts) {
       cooldownRemainingTurns: cdTurn,
       strategicCooldownSec: def.strategicCooldownMs ? Math.ceil(def.strategicCooldownMs / 1000) : 0,
       cooldownRemainingSec: cdSec,
+      cooldownRemainingMs: cdMs,
+      cooldownRemainingLabel: cdMs > 0 ? formatCooldownDurationMs(cdMs) : (cdTurn > 0 ? (cdTurn + 't') : ''),
       targetingLabel: formatTargetingLabel(def.targeting),
       requiresRangedWeapon: Boolean(def.requiresRangedWeapon),
       estimateText: buildAuthoritativeEffectEstimate(hero, def),
       desc: def.desc || '',
       usableNow: usableNow,
       unavailableReason: reason,
-      statusLabel: formatUnavailableReason(reason, cdTurn, cdSec),
+      statusLabel: formatUnavailableReason(reason, cdTurn, cdMs),
       assignedSlotIndex: slotMap[id] !== undefined ? slotMap[id] : -1
     });
   }
@@ -18546,6 +21953,79 @@ function buildHeroSpellbookEntries(hero, opts) {
     return String(a.id || '').localeCompare(String(b.id || ''));
   });
   return entries;
+}
+
+function renderAbilityEntryCardHtml(e, options) {
+  const opts = options || {};
+  const currentContext = opts.context || 'tactical_dungeon';
+  const actionPrefix = opts.actionPrefix || 'window.WargameApp';
+  const allowCast = Boolean(opts.allowCast);
+  const allowAssign = opts.allowAssign !== false;
+  const showSources = opts.showSources !== false;
+
+  const costText = e.effectiveMp > 0
+    ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
+    : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
+  const ctxTags = e.contexts.map(function(c) {
+    return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
+  }).join(' ');
+  const srcTags = showSources
+    ? e.sources.map(function(s) {
+        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
+      }).join(' ')
+    : '';
+  const assignBtns = (allowAssign && e.activation === 'active' && e.inCurrentContext)
+    ? [0, 1, 2, 3].map(function(si) {
+      const isHere = e.assignedSlotIndex === si;
+      return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+        (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+        (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+    }).join('')
+    : '';
+  const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
+    ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
+      (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
+    : '';
+
+  return (
+    '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
+      '<div class="flex flex-wrap items-center justify-between gap-1">' +
+        '<div class="flex items-center gap-1.5">' +
+          '<span class="text-sm">' + e.icon + '</span>' +
+          '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
+          '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
+          srcTags +
+        '</div>' +
+        '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
+          '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
+          '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
+      '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
+          (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
+          (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
+          ctxTags +
+        '</div>' +
+        ((assignBtns || castBtn) ? ('<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>') : '') +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// Reuses the exact shared ability detail card renderer for single-ability contexts (e.g. Practice Hall Trial)
+function renderSingleAbilityDetailCardHtml(hero, abilityId, opts) {
+  if (!hero || !abilityId) return '';
+  const entries = buildHeroSpellbookEntries(hero, Object.assign({}, opts || {}, { includePracticeTrial: true }));
+  const entry = entries.find(function(e) { return e && e.id === abilityId; }) || null;
+  if (!entry) return '';
+  return renderAbilityEntryCardHtml(entry, Object.assign({
+    allowCast: false,
+    allowAssign: false,
+    showSources: false
+  }, opts || {}));
 }
 
 function renderHeroSpellbookHtml(hero, opts) {
@@ -18617,62 +22097,21 @@ function renderHeroSpellbookHtml(hero, opts) {
 
   // 3. Full Known Entries List
   const rowsHtml = filtered.length === 0
-    ? '<div class="text-[11px] text-[#64748b] py-2">No known spells, prayers, or skills match the selected filter.</div>'
+    ? '<div class="text-[11px] text-[#64748b] py-2">No known abilities match the selected filter.</div>'
     : filtered.map(function(e) {
-      const costText = e.effectiveMp > 0
-        ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
-        : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
-      const ctxTags = e.contexts.map(function(c) {
-        return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
-      }).join(' ');
-      const srcTags = e.sources.map(function(s) {
-        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
-      }).join(' ');
-      const assignBtns = (e.activation === 'active' && e.inCurrentContext)
-        ? [0, 1, 2, 3].map(function(si) {
-          const isHere = e.assignedSlotIndex === si;
-          return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
-            (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
-            (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
-        }).join('')
-        : '';
-      const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
-        ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
-          (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
-        : '';
-
-      return (
-        '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
-          '<div class="flex flex-wrap items-center justify-between gap-1">' +
-            '<div class="flex items-center gap-1.5">' +
-              '<span class="text-sm">' + e.icon + '</span>' +
-              '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
-              '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
-              srcTags +
-            '</div>' +
-            '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
-              '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
-              '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
-          '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
-            '<div class="flex flex-wrap items-center gap-1.5">' +
-              '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
-              (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
-              (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
-              ctxTags +
-            '</div>' +
-            '<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>' +
-          '</div>' +
-        '</div>'
-      );
+      return renderAbilityEntryCardHtml(e, {
+        context: currentContext,
+        actionPrefix: actionPrefix,
+        allowCast: allowCast,
+        allowAssign: true,
+        showSources: true
+      });
     }).join('');
 
   return (
     '<div class="space-y-2.5">' +
       '<div class="space-y-1">' +
-        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick-Access Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
+        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
         '<div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">' + slotCards + '</div>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-1 pt-1 border-t border-[#283347]/70">' + ctxBtns + ' <span class="text-[#334155]">|</span> ' + kindBtns + '</div>' +
@@ -19258,7 +22697,9 @@ function renderCodexTab() {
   setTxt('uiCodexGemsUnearthed', codex.totalGemsUnearthed || 0);
   setTxt('uiCodexExtractions', codex.totalExtractions || 0);
 
-  const allMonsters = Object.values(MONSTER_ARCHETYPES).concat(Object.values(BOSS_ARCHETYPES));
+  const allMonsters = Object.values(MONSTER_ARCHETYPES)
+    .filter(m => !m.isPracticeTarget)
+    .concat(Object.values(BOSS_ARCHETYPES).map(b => Object.assign({ isBoss: true }, b)));
   let masteredCount = 0;
 
   for (let i = 0; i < allMonsters.length; i++) {
@@ -19309,7 +22750,7 @@ function renderCodexTab() {
           <div class="bg-[#111722] p-2.5 rounded border border-[#fbbf24]/40 flex items-center justify-between">
             <div>
               <div class="text-xs font-bold" style="color:${rar.color}">★ ${r.name}</div>
-              <div class="text-[10px] text-[#8b949e] uppercase">${r.slot} • Fl ${r.floorDepth || 1}</div>
+              <div class="text-[10px] text-[#8b949e] uppercase">${r.slot} • Fl ${r.floorDepth || r.floor || 1}</div>
             </div>
             <span class="text-[10px] font-mono-num text-[#fbbf24] px-1.5 py-0.5 rounded bg-[#080b11]">Relic</span>
           </div>
@@ -19754,6 +23195,7 @@ function renderChronicleLog() {
 
   // --- Module: src/ui/modals.js ---
 // In-Game Modals, Expedition Atlas & Custom Charter Builder, Full-Floor Survey Map, Item Inspect & Save Sync
+
 
 
 
@@ -20286,6 +23728,13 @@ function openItemInspectModal(refId, isEquippedSlot = false, fromExpedition = fa
 
   const affEl = document.getElementById('inspectAffixesBody');
   const affHtml = [];
+  if (item.appraisalNotes) {
+    affHtml.push(`<div class="text-[11px] px-2 py-1 rounded bg-[#0c1a16] border border-[#34d399]/40 text-[#34d399]">🔍 Appraised: ${item.appraisalNotes}</div>`);
+  }
+  const loreIdent = evaluateEquipmentLoreIdentification(h, item);
+  if (loreIdent && Array.isArray(loreIdent.disclosures) && loreIdent.disclosures.length > 0) {
+    affHtml.push(`<div class="text-[10px] px-2 py-1 rounded bg-[#0a1220] border border-[#283347] text-[#94a3b8]"><strong class="text-[#60a5fa]">Lore:</strong> ${loreIdent.disclosures.join(' • ')}</div>`);
+  }
   if (item.affixes && item.affixes.length > 0) {
     item.affixes.forEach(a => {
       affHtml.push(`<div class="text-[#fbbf24]">★ +${a.val} ${a.stat.toUpperCase()} (${a.label})</div>`);
@@ -22922,6 +26371,7 @@ function createMapViewport(options) {
 
 
 
+
 function evaluateSelfTests() {
   const results = [];
 
@@ -24952,7 +28402,11 @@ function evaluateSelfTests() {
   fl36.tiles[13][10] = TILE_TRAP_HIDDEN; // Hidden trap at distance 3 (outside passive detection) for detect_magic test
   fl36.persistentAreas = [];
 
-  // A. Multi-source independent access grants (removing item grant never revokes class grant)
+  // A. Multi-source independent access grants (removing item grant never revokes learned grant)
+  // Note (TR-02): Trainable class abilities are learned via Guild Training rather than starting kits
+  grantAbilityAccess(sb36.hero, 'fireball', 'learned');
+  grantAbilityAccess(sb36.hero, 'arcane_ward', 'learned');
+  grantAbilityAccess(sb36.hero, 'blink', 'learned');
   grantAbilityAccess(sb36.hero, 'fireball', 'item');
   const revItem36 = revokeAbilityAccess(sb36.hero, 'fireball', 'item');
   const multiSourceOk36 = Boolean(revItem36.ok && revItem36.stillGranted && hasAbilityAccess(sb36.hero, 'fireball'));
@@ -25050,6 +28504,7 @@ function evaluateSelfTests() {
   sb36.hero.mp = 60;
   fl36c.monsters = [];
   fl36c.persistentAreas = [];
+  grantAbilityAccess(sb36.hero, 'sanctuary', 'learned');
   const sancRes36 = executeAbility('sanctuary', { targetX: 10, targetY: 10 }, sb36);
   const hpBeforeSancTick = sb36.hero.hp;
   processTurn(sb36);
@@ -25073,6 +28528,7 @@ function evaluateSelfTests() {
   resetActorAbilityCooldowns(sb36.hero);
   fl36f.monsters = [wardenGuarded];
   const psGuarded = executeAbility('power_strike', { targetX: 13, targetY: 10 }, sb36);
+  grantAbilityAccess(sb36.hero, 'overpower', 'learned');
   const opRes36 = executeAbility('overpower', { targetX: 13, targetY: 10 }, sb36);
   const guardingAndKnockbackOk36 = Boolean(
     psUnguarded.ok && psGuarded.ok && psGuarded.dmg < psUnguarded.dmg &&
@@ -25141,8 +28597,11 @@ function evaluateSelfTests() {
     return fl;
   };
 
-  // A. Bruiser (fighter): 6 cooldown-based martial skills (Power Strike, Cleave, Overpower, Brace mitigation, Charge, Battle Cry)
+  // A. Bruiser (fighter): 6 cooldown-based martial skills (Power Strike, Brace starting + Cleave, Overpower, Charge, Battle Cry trainable)
   selectAdventurerClass('fighter', sb37);
+  grantAbilityAccess(sb37.hero, 'charge', 'learned');
+  grantAbilityAccess(sb37.hero, 'battle_cry', 'learned');
+  grantAbilityAccess(sb37.hero, 'cleave', 'learned');
   sb37.inGuild = false;
   const fl37b = makeClearFloor37(sb37);
   sb37.hero.x = 8;
@@ -25186,6 +28645,9 @@ function evaluateSelfTests() {
 
   // C. Acolyte (cleric): Sacred Flame (+35% vs Undead/Corrupted), Blessing, Sanctuary entry/exit, Divine Sight
   selectAdventurerClass('cleric', sb37);
+  grantAbilityAccess(sb37.hero, 'blessing', 'learned');
+  grantAbilityAccess(sb37.hero, 'divine_sight', 'learned');
+  grantAbilityAccess(sb37.hero, 'sanctuary', 'learned');
   sb37.inGuild = false;
   const fl37a = makeClearFloor37(sb37);
   sb37.hero.x = 10;
@@ -25213,6 +28675,8 @@ function evaluateSelfTests() {
 
   // D. Scout: Aimed Shot (ranged weapon gate), Tracking clues, Camouflage aggro reduction, Snare lifecycle, Forage anti-exploit
   selectAdventurerClass('scout', sb37);
+  grantAbilityAccess(sb37.hero, 'camouflage', 'learned');
+  grantAbilityAccess(sb37.hero, 'snare', 'learned');
   sb37.inGuild = false;
   const fl37s = makeClearFloor37(sb37);
   sb37.hero.x = 8;
@@ -25248,6 +28712,11 @@ function evaluateSelfTests() {
 
   // E. Adventurer: Second Wind, Careful Search, Disengage, Dirty Fighting, Appraise, Disarm Trap, Lockpicking (ordinary vs protected seal)
   selectAdventurerClass('adventurer', sb37);
+  grantAbilityAccess(sb37.hero, 'disarm_trap', 'learned');
+  grantAbilityAccess(sb37.hero, 'lockpicking', 'learned');
+  grantAbilityAccess(sb37.hero, 'dirty_fighting', 'learned');
+  grantAbilityAccess(sb37.hero, 'disengage', 'learned');
+  grantAbilityAccess(sb37.hero, 'appraise', 'learned');
   sb37.inGuild = false;
   const fl37v = makeClearFloor37(sb37);
   sb37.hero.x = 10;
@@ -25368,6 +28837,10 @@ function evaluateSelfTests() {
   );
 
   // 3. Configurable Quick-Access Slots match getHeroQuickAccessBar 1:1
+  grantAbilityAccess(sb38.hero, 'cleave', 'learned');
+  grantAbilityAccess(sb38.hero, 'overpower', 'learned');
+  grantAbilityAccess(sb38.hero, 'charge', 'learned');
+  grantAbilityAccess(sb38.hero, 'battle_cry', 'learned');
   const qAssign38 = assignQuickSlot(sb38.hero, 'tactical_dungeon', 3, 'battle_cry');
   const qSwapDup38 = assignQuickSlot(sb38.hero, 'tactical_dungeon', 0, 'battle_cry');
   const qClear38 = clearQuickSlot(sb38.hero, 'tactical_dungeon', 1);
@@ -25448,6 +28921,7 @@ function evaluateSelfTests() {
   );
 
   // 2. Clear ALL 4 slots -> stays empty across normalization, save migration, and direct spellbook cast
+  grantAbilityAccess(sb39.hero, 'arcane_ward', 'learned');
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 0);
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 1);
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 2);
@@ -25839,6 +29313,140 @@ function evaluateSelfTests() {
     detail: t43Pass
       ? 'Standalone initial grant, zero entry refills, gold-debited purchase, unsecured-first spending, mixed-stack drop/pickup, defeat split & zero-double-count migration verified'
       : 'Failed checks: ' + failed43.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 44: TR-02 Small Tactical Mechanics & Bugfixes
+  //          (Ranged Basic Bow Attack, Telegraphed Shield Absorb, Shadowstep Guaranteed Crit,
+  //           Scout Trap Detection + TRAP_RESOLVED Event, Multi-Pickup Stackable Tile,
+  //           Codex Boss/Floor Fix & Practice Dummy Exclusion, Appraisal + Lore Disclosures)
+  // =========================================================================
+  const sb44 = createDefaultGameState();
+  selectAdventurerClass('scout', sb44);
+  sb44.inGuild = false;
+  const fl44 = generateFloor(1, { id: 'tr02_t44', name: 'T44 Arena', width: 25, height: 19, maxDepth: 2 }, 4401);
+  // Carve an open 11x7 test chamber at (6..16, 6..12)
+  for (let y44 = 6; y44 <= 12; y44++) {
+    for (let x44 = 6; x44 <= 16; x44++) {
+      if (fl44.tiles[y44]) fl44.tiles[y44][x44] = TILE_FLOOR;
+      if (fl44.explored && fl44.explored[y44]) fl44.explored[y44][x44] = true;
+      if (fl44.visible && fl44.visible[y44]) fl44.visible[y44][x44] = true;
+    }
+  }
+  fl44.monsters = [];
+  fl44.objects = [];
+  sb44.dungeon.floors[1] = fl44;
+  sb44.dungeon.currentFloor = 1;
+  sb44.hero.x = 7;
+  sb44.hero.y = 9;
+  sb44.hero.hp = sb44.hero.maxHp;
+  sb44.hero.mp = sb44.hero.maxMp;
+
+  // 1. Basic ranged bow attack: requires ranged weapon, respects range & LoS, 0 MP, 0 CD, no ammo, consumes turn
+  const target44 = createMonsterEntityFromArchetype('vault_crawler', 1, 11, 9, false, Math.random, 1);
+  target44.hp = 100; target44.maxHp = 100; target44.atk = 1;
+  fl44.monsters.push(target44);
+  const mpBeforeBow44 = sb44.hero.mp;
+  const turnBeforeBow44 = sb44.turn;
+  const bowShotOkRes44 = rangedBasicAttack(target44, sb44);
+  const bowShotDamaged44 = Boolean(bowShotOkRes44 && bowShotOkRes44.ok && target44.hp < 100 && sb44.hero.mp === mpBeforeBow44 && sb44.turn > turnBeforeBow44);
+  // Blocked by wall LoS
+  fl44.tiles[9][9] = TILE_WALL;
+  const bowBlockedWall44 = rangedBasicAttack(target44, sb44);
+  fl44.tiles[9][9] = TILE_FLOOR;
+  // Blocked without ranged weapon
+  const savedBow44 = sb44.hero.equipment.weapon;
+  sb44.hero.equipment.weapon = normalizeEquipmentItem({ uid: 'dagger_t44', name: 'Iron Dagger', slot: 'weapon', weaponFamily: 'dagger', atk: 6, rarity: 'common' });
+  const bowBlockedMelee44 = rangedBasicAttack(target44, sb44);
+  sb44.hero.equipment.weapon = savedBow44;
+  const rangedBasicOk44 = Boolean(bowShotDamaged44 && bowBlockedWall44 && !bowBlockedWall44.ok && bowBlockedMelee44 && !bowBlockedMelee44.ok);
+
+  // 2. Telegraphed monster ability respects absorbShield
+  const teleMon44 = createMonsterEntityFromArchetype('stone_golem', 1, 8, 9, false, Math.random, 2);
+  teleMon44.hp = 120; teleMon44.maxHp = 120; teleMon44.atk = 20;
+  teleMon44.telegraph = { name: 'Quake Slam', abilityId: 'quake_slam', turnsLeft: 1, tiles: [{ x: sb44.hero.x, y: sb44.hero.y }] };
+  fl44.monsters = [teleMon44];
+  sb44.hero.hp = sb44.hero.maxHp;
+  sb44.hero.absorbShield = 500;
+  processTurn(sb44);
+  const teleShieldOk44 = Boolean(sb44.hero.hp === sb44.hero.maxHp && sb44.hero.absorbShield < 500);
+  sb44.hero.absorbShield = 0;
+
+  // 3. shadowstep_strike guaranteedCrit
+  grantAbilityAccess(sb44.hero, 'shadowstep_strike', 'learned');
+  const ssMon44 = createMonsterEntityFromArchetype('vault_crawler', 1, 10, 9, false, Math.random, 3);
+  ssMon44.hp = 200; ssMon44.maxHp = 200; ssMon44.def = 0;
+  fl44.monsters = [ssMon44];
+  sb44.hero.x = 7; sb44.hero.y = 9; sb44.hero.mp = sb44.hero.maxMp;
+  const savedCrit44 = sb44.hero.crit;
+  sb44.hero.crit = 0; // Even at 0% base crit, shadowstep_strike MUST crit!
+  const ssRes44 = executeAbility('shadowstep_strike', null, sb44);
+  sb44.hero.crit = savedCrit44;
+  const ssDmg44 = 200 - ssMon44.hp;
+  const shadowstepCritOk44 = Boolean(ssRes44 && ssRes44.ok && ssDmg44 >= Math.round((sb44.hero.atk || 8) * 1.4));
+
+  // 4. Scout passive trap detection & disarming + ENGINE_EVENTS.TRAP_RESOLVED
+  fl44.monsters = [];
+  sb44.hero.x = 7; sb44.hero.y = 9;
+  fl44.tiles[9][8] = TILE_TRAP_HIDDEN;
+  let trapEventFired44 = false;
+  const unsubTrap44 = onEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, function(payload) {
+    if (payload && payload.x === 8 && payload.y === 9) trapEventFired44 = true;
+  });
+  detectNearbyTraps(fl44, sb44);
+  const scoutDetectedTrap44 = fl44.tiles[9][8] === TILE_TRAP_VISIBLE;
+  resolveTrapInteraction(8, 9, sb44);
+  if (typeof unsubTrap44 === 'function') unsubTrap44();
+  const scoutTrapOk44 = Boolean(scoutDetectedTrap44 && fl44.tiles[9][8] === TILE_TRAP_DISARMED && trapEventFired44);
+
+  // 5. Multi-pickup per tile (pickup_world_item stackable: true)
+  const pickupDef44 = getObjectDefinition('pickup_world_item');
+  const pItemA44 = createWorldItemPickupInstance(createItemInstance({ id: 'ore_a_44', name: 'Iron Chunk A', itemType: 'ore', qty: 1 }), 12, 9);
+  const pItemB44 = createWorldItemPickupInstance(createItemInstance({ id: 'ore_b_44', name: 'Iron Chunk B', itemType: 'ore', qty: 1 }), 12, 9);
+  const addP1_44 = addWorldObject(fl44, pItemA44);
+  const addP2_44 = addWorldObject(fl44, pItemB44);
+  const stackedCount44 = getObjectsAt(fl44, 12, 9).length;
+  const multiPickupOk44 = Boolean(pickupDef44 && pickupDef44.stackable === true && Boolean(addP1_44) && Boolean(addP2_44) && stackedCount44 === 2);
+
+  // 6. Codex boss/floor accuracy + practice dummy exclusion
+  const dummy44 = createMonsterEntityFromArchetype('training_dummy', 1, 13, 9, false, Math.random, 4);
+  const boss44 = createBossEntityFromArchetype('boss_vespera', 20, 14, 9, 'mon_t44_boss');
+  fl44.monsters = [dummy44, boss44];
+  killMonster(dummy44, sb44);
+  killMonster(boss44, sb44);
+  const codex44 = ensureCodexState(sb44);
+  const codexFixOk44 = Boolean(
+    !codex44.monsterKills['training_dummy'] &&
+    codex44.monsterKills['boss_vespera'] >= 1 &&
+    codex44.totalBossesSlain >= 1
+  );
+
+  // 7. Equipment Lore identification disclosures + appraisalNotes
+  setHeroSubjectLevel(sb44.hero, 'lore_weapon', 4, { campaignPhase: 'endgame' });
+  const loreSword44 = normalizeEquipmentItem({
+    uid: 'lore_sw_44', name: 'Runed Claymore', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed',
+    weightClass: 'heavy', rarity: 'rare', atk: 16, affixes: ['Vampiric'], appraisalNotes: 'Verified heavy starforged blade'
+  });
+  const loreEval44 = evaluateEquipmentLoreIdentification(sb44.hero, loreSword44);
+  const loreInspectOk44 = Boolean(loreEval44 && loreEval44.loreSubjectId === 'lore_weapon' && loreEval44.loreLevel >= 4 && Array.isArray(loreEval44.disclosures) && loreEval44.disclosures.length > 0 && loreSword44.appraisalNotes.indexOf('starforged') !== -1);
+
+  const t44Checks = {
+    rangedBasicOk: rangedBasicOk44,
+    teleShieldOk: teleShieldOk44,
+    shadowstepCritOk: shadowstepCritOk44,
+    scoutTrapOk: scoutTrapOk44,
+    multiPickupOk: multiPickupOk44,
+    codexFixOk: codexFixOk44,
+    loreInspectOk: loreInspectOk44
+  };
+  const failed44 = Object.keys(t44Checks).filter(function(k) { return !t44Checks[k]; });
+  const t44Pass = failed44.length === 0;
+  results.push({
+    name: '44. TR-02: Ranged Basic Bow, Telegraphed Shield, Shadowstep Crit, Scout Traps, Multi-Pickup, Codex & Lore Disclosures',
+    pass: t44Pass,
+    detail: t44Pass
+      ? 'Basic bow attack, telegraph absorbShield, shadowstep guaranteedCrit, Scout traps + TRAP_RESOLVED, stackable pickups, Codex boss/dummy rules & Lore disclosures verified'
+      : 'Failed checks: ' + failed44.join(', ')
   });
 
   return results;

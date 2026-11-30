@@ -1055,23 +1055,35 @@ export function getBlacksmithTemperPreview(item) {
   };
 }
 
-// Conservative authoritative city-presence check for hero-owned workshop actions.
-// Returns true if hero is stationed at city (garrisoned with no overworld unit, OR party unit is alive,
-// not in_dungeon, and standing at (city.x, city.y)). Away or delving heroes return false.
+// Conservative authoritative city-presence check for hero-owned city/guild/workshop actions (TR-02).
+// Rejects heroes whose party/unit is in_dungeon, marching, or standing away from (city.x, city.y).
+// Also checks world.parties[].memberIds and unassigned hero.stationedCityId.
 export function isHeroPresentAtCity(world, city, hero) {
   if (!world || !city || !hero) return false;
   const ow = world.overworld;
   const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
+  const parties = Array.isArray(world.parties) ? world.parties : [];
+
+  // Check if hero belongs to any party referencing an Overworld unit
+  const memberParty = parties.find(function(p) {
+    return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
+  }) || null;
+
   const partyUnit = units.find(function(u) {
     if (!u || !u.alive) return false;
+    if (memberParty && (u.partyId === memberParty.id || (memberParty.unitId && u.id === memberParty.unitId))) return true;
     if (u.leaderHeroId === hero.id) return true;
     return Array.isArray(u.heroIds) && u.heroIds.indexOf(hero.id) !== -1;
   }) || null;
 
   if (!partyUnit) {
-    return true; // Garrisoned / unassigned hero stationed at city
+    // Garrisoned / unassigned hero: respect explicit stationedCityId if set
+    if (hero.stationedCityId && hero.stationedCityId !== city.id) {
+      return false;
+    }
+    return true;
   }
-  if (partyUnit.status === 'in_dungeon') {
+  if (partyUnit.status === 'in_dungeon' || partyUnit.status === 'marching') {
     return false;
   }
   return partyUnit.x === city.x && partyUnit.y === city.y;

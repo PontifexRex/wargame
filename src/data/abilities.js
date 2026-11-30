@@ -22,7 +22,8 @@ export const ABILITY_ACCESS_SOURCES = Object.freeze([
   'class',
   'learned',
   'item',
-  'temporary'
+  'temporary',
+  'practice_trial'
 ]);
 
 export const CLEANSEABLE_STATUS_IDS = Object.freeze([
@@ -1303,17 +1304,36 @@ export const ABILITIES = Object.freeze({
 
 export const ABILITY_IDS = Object.freeze(Object.keys(ABILITIES));
 
-// Complete 32-entry approved entry-tier default bindings + preserved legacy classes
+// Approved TR-02 Starting Kits (11 starting abilities for new recruits across 5 primary classes)
+// Existing saved heroes preserve their saved abilityGrants.class on load.
 export const CLASS_DEFAULT_ABILITIES = Object.freeze({
-  bruiser:    Object.freeze(['power_strike', 'cleave', 'overpower', 'brace', 'charge', 'battle_cry']),
-  mage:       Object.freeze(['arcane_missile', 'fireball', 'frost_nova', 'arcane_ward', 'blink', 'detect_magic']),
-  acolyte:    Object.freeze(['sacred_flame', 'healing_light', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
-  scout:      Object.freeze(['aimed_shot', 'tracking', 'camouflage', 'snare', 'forage', 'reconnaissance', 'forced_pace']),
-  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking']),
+  bruiser:    Object.freeze(['power_strike', 'brace']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic']),
+  acolyte:    Object.freeze(['sacred_flame', 'healing_light']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage']),
+  adventurer: Object.freeze(['second_wind', 'careful_search']),
   // Legacy prototype classes preserved until deliberate roster progression pass
   paladin:    Object.freeze(['holy_smite', 'brace', 'purification']),
   thief:      Object.freeze(['shadowstep_strike']),
   ranger:     Object.freeze(['starfall_volley', 'aimed_shot'])
+});
+
+// Approved 21 Trainable Entry-Tier Class Abilities (learned via Guild Instruction & Practice Qualification)
+export const CLASS_TRAINABLE_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
+});
+
+// Full 32-entry entry-tier class catalog (11 starting + 21 trainable)
+export const CLASS_FULL_CATALOG_ABILITIES = Object.freeze({
+  bruiser:    Object.freeze(['power_strike', 'brace', 'cleave', 'overpower', 'charge', 'battle_cry']),
+  mage:       Object.freeze(['arcane_missile', 'detect_magic', 'fireball', 'frost_nova', 'arcane_ward', 'blink']),
+  acolyte:    Object.freeze(['healing_light', 'sacred_flame', 'blessing', 'purification', 'sanctuary', 'divine_sight']),
+  scout:      Object.freeze(['aimed_shot', 'tracking', 'forage', 'camouflage', 'snare', 'reconnaissance', 'forced_pace']),
+  adventurer: Object.freeze(['second_wind', 'careful_search', 'disengage', 'dirty_fighting', 'appraise', 'disarm_trap', 'lockpicking'])
 });
 
 export function getAbilityDefinition(abilityId) {

@@ -11,6 +11,7 @@ import {
   getEffectiveAbilityCost,
   getAbilityCooldownRemaining,
   getStrategicAbilityCooldownRemainingMs,
+  formatCooldownDurationMs,
   validateAbilityActivation,
   computeAbilityDamage,
   computeAbilityHealAmount,
@@ -49,10 +50,10 @@ function formatTargetingLabel(tgt) {
   return rng;
 }
 
-function formatUnavailableReason(reason, cdRem, cdSec) {
+function formatUnavailableReason(reason, cdRem, cdMs) {
   if (!reason) return 'Ready';
   if (reason === 'no_mp') return 'Insufficient MP';
-  if (reason === 'on_cooldown') return cdSec > 0 ? ('Cooldown (' + cdSec + 's)') : ('Cooldown (' + cdRem + 't)');
+  if (reason === 'on_cooldown') return cdMs > 0 ? ('Cooldown (' + formatCooldownDurationMs(cdMs) + ')') : ('Cooldown (' + Math.max(1, cdRem) + 't)');
   if (reason === 'silenced') return 'Silenced';
   if (reason === 'requires_ranged_weapon') return 'Requires Ranged Weapon';
   if (reason === 'already_casting') return 'Channeling Another Cast';
@@ -94,14 +95,18 @@ export function buildHeroSpellbookEntries(hero, opts) {
     }
   }
 
-  const allIds = getGrantedAbilityIds(hero);
+  const includePracticeTrial = Boolean(opts && opts.includePracticeTrial === true);
+  const allIds = getGrantedAbilityIds(hero, { excludePracticeOnly: !includePracticeTrial });
   const entries = [];
   for (let i = 0; i < allIds.length; i++) {
     const id = allIds[i];
     const def = getAbilityDefinition(id);
     if (!def) continue;
 
-    const sources = getGrantedAbilitySources(hero, id);
+    const rawSources = getGrantedAbilitySources(hero, id);
+    const sources = includePracticeTrial
+      ? rawSources
+      : rawSources.filter(function(s) { return s !== 'practice_trial'; });
     const contexts = Array.isArray(def.contexts) ? def.contexts.slice() : ['tactical_dungeon'];
     const inCurrentContext = contexts.indexOf(currentContext) !== -1;
     const costInfo = getEffectiveAbilityCost(hero, def);
@@ -146,13 +151,15 @@ export function buildHeroSpellbookEntries(hero, opts) {
       cooldownRemainingTurns: cdTurn,
       strategicCooldownSec: def.strategicCooldownMs ? Math.ceil(def.strategicCooldownMs / 1000) : 0,
       cooldownRemainingSec: cdSec,
+      cooldownRemainingMs: cdMs,
+      cooldownRemainingLabel: cdMs > 0 ? formatCooldownDurationMs(cdMs) : (cdTurn > 0 ? (cdTurn + 't') : ''),
       targetingLabel: formatTargetingLabel(def.targeting),
       requiresRangedWeapon: Boolean(def.requiresRangedWeapon),
       estimateText: buildAuthoritativeEffectEstimate(hero, def),
       desc: def.desc || '',
       usableNow: usableNow,
       unavailableReason: reason,
-      statusLabel: formatUnavailableReason(reason, cdTurn, cdSec),
+      statusLabel: formatUnavailableReason(reason, cdTurn, cdMs),
       assignedSlotIndex: slotMap[id] !== undefined ? slotMap[id] : -1
     });
   }
@@ -165,6 +172,79 @@ export function buildHeroSpellbookEntries(hero, opts) {
     return String(a.id || '').localeCompare(String(b.id || ''));
   });
   return entries;
+}
+
+function renderAbilityEntryCardHtml(e, options) {
+  const opts = options || {};
+  const currentContext = opts.context || 'tactical_dungeon';
+  const actionPrefix = opts.actionPrefix || 'window.WargameApp';
+  const allowCast = Boolean(opts.allowCast);
+  const allowAssign = opts.allowAssign !== false;
+  const showSources = opts.showSources !== false;
+
+  const costText = e.effectiveMp > 0
+    ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
+    : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
+  const ctxTags = e.contexts.map(function(c) {
+    return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
+  }).join(' ');
+  const srcTags = showSources
+    ? e.sources.map(function(s) {
+        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
+      }).join(' ')
+    : '';
+  const assignBtns = (allowAssign && e.activation === 'active' && e.inCurrentContext)
+    ? [0, 1, 2, 3].map(function(si) {
+      const isHere = e.assignedSlotIndex === si;
+      return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+        (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+        (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+    }).join('')
+    : '';
+  const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
+    ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
+      (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
+    : '';
+
+  return (
+    '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
+      '<div class="flex flex-wrap items-center justify-between gap-1">' +
+        '<div class="flex items-center gap-1.5">' +
+          '<span class="text-sm">' + e.icon + '</span>' +
+          '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
+          '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
+          srcTags +
+        '</div>' +
+        '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
+          '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
+          '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
+      '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
+          (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
+          (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
+          ctxTags +
+        '</div>' +
+        ((assignBtns || castBtn) ? ('<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>') : '') +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// Reuses the exact shared ability detail card renderer for single-ability contexts (e.g. Practice Hall Trial)
+export function renderSingleAbilityDetailCardHtml(hero, abilityId, opts) {
+  if (!hero || !abilityId) return '';
+  const entries = buildHeroSpellbookEntries(hero, Object.assign({}, opts || {}, { includePracticeTrial: true }));
+  const entry = entries.find(function(e) { return e && e.id === abilityId; }) || null;
+  if (!entry) return '';
+  return renderAbilityEntryCardHtml(entry, Object.assign({
+    allowCast: false,
+    allowAssign: false,
+    showSources: false
+  }, opts || {}));
 }
 
 export function renderHeroSpellbookHtml(hero, opts) {
@@ -236,62 +316,21 @@ export function renderHeroSpellbookHtml(hero, opts) {
 
   // 3. Full Known Entries List
   const rowsHtml = filtered.length === 0
-    ? '<div class="text-[11px] text-[#64748b] py-2">No known spells, prayers, or skills match the selected filter.</div>'
+    ? '<div class="text-[11px] text-[#64748b] py-2">No known abilities match the selected filter.</div>'
     : filtered.map(function(e) {
-      const costText = e.effectiveMp > 0
-        ? (e.effectiveMp + ' MP' + (e.chilledPenalty > 0 ? ' (Chilled +2)' : ''))
-        : (e.cooldownTurns > 0 ? (e.cooldownTurns + 't CD') : (e.strategicCooldownSec > 0 ? (e.strategicCooldownSec + 's CD') : 'Free'));
-      const ctxTags = e.contexts.map(function(c) {
-        return '<span class="px-1 py-0.5 rounded bg-[#0f172a] border border-[#334155] text-[9px] text-[#94a3b8]">' + (c === 'overworld' ? 'Overworld' : 'Tactical') + '</span>';
-      }).join(' ');
-      const srcTags = e.sources.map(function(s) {
-        return '<span class="px-1 py-0.5 rounded bg-[#1e293b] text-[9px] text-[#cbd5e1] uppercase">' + sbEscapeHtml(s) + '</span>';
-      }).join(' ');
-      const assignBtns = (e.activation === 'active' && e.inCurrentContext)
-        ? [0, 1, 2, 3].map(function(si) {
-          const isHere = e.assignedSlotIndex === si;
-          return '<button type="button" onclick="' + actionPrefix + '.handleAssignQuickSlot(\'' + currentContext + '\',' + si + ',\'' + e.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
-            (isHere ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
-            (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
-        }).join('')
-        : '';
-      const castBtn = (allowCast && e.activation === 'active' && e.inCurrentContext)
-        ? '<button type="button" onclick="' + actionPrefix + '.handleSpellbookCast(\'' + e.id + '\',\'' + currentContext + '\')" ' + (!e.usableNow ? 'disabled' : '') + ' class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ' +
-          (e.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>'
-        : '';
-
-      return (
-        '<div class="p-2 rounded bg-[#080b11] border ' + (e.usableNow ? 'border-[#283347]' : 'border-[#1e293b] opacity-85') + ' space-y-1">' +
-          '<div class="flex flex-wrap items-center justify-between gap-1">' +
-            '<div class="flex items-center gap-1.5">' +
-              '<span class="text-sm">' + e.icon + '</span>' +
-              '<strong class="text-xs text-[#e6edf3]">' + sbEscapeHtml(e.name) + '</strong>' +
-              '<span class="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-[#1a2232] text-[#60a5fa]">' + sbEscapeHtml(e.kindLabel) + '</span>' +
-              srcTags +
-            '</div>' +
-            '<div class="flex items-center gap-1.5 text-[10px] font-mono">' +
-              '<span class="text-[#fbbf24]">' + sbEscapeHtml(costText) + '</span>' +
-              '<span class="' + (e.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + sbEscapeHtml(e.statusLabel) + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="text-[11px] text-[#94a3b8]">' + sbEscapeHtml(e.desc) + '</div>' +
-          '<div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[#cbd5e1]">' +
-            '<div class="flex flex-wrap items-center gap-1.5">' +
-              '<span>' + sbEscapeHtml(e.targetingLabel) + '</span>' +
-              (e.estimateText ? ('<span class="text-[#34d399]">• ' + sbEscapeHtml(e.estimateText) + '</span>') : '') +
-              (e.requiresRangedWeapon ? '<span class="text-[#fb923c]">• Needs Ranged Weapon</span>' : '') +
-              ctxTags +
-            '</div>' +
-            '<div class="flex items-center gap-1">' + assignBtns + castBtn + '</div>' +
-          '</div>' +
-        '</div>'
-      );
+      return renderAbilityEntryCardHtml(e, {
+        context: currentContext,
+        actionPrefix: actionPrefix,
+        allowCast: allowCast,
+        allowAssign: true,
+        showSources: true
+      });
     }).join('');
 
   return (
     '<div class="space-y-2.5">' +
       '<div class="space-y-1">' +
-        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick-Access Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
+        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24]">Quick Slots (' + (currentContext === 'overworld' ? 'Overworld' : 'Tactical') + ')</div>' +
         '<div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">' + slotCards + '</div>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-1 pt-1 border-t border-[#283347]/70">' + ctxBtns + ' <span class="text-[#334155]">|</span> ' + kindBtns + '</div>' +

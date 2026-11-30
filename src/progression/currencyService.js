@@ -174,6 +174,24 @@ export function formatCurrencyAmount(scaledInt, currencyDef) {
   return val.toFixed(Math.min(p, 5));
 }
 
+// Human-readable fractional RP formatter: never misleadingly displays "0.0" for non-zero fractional balances
+export function formatRpDisplay(val) {
+  const num = Number(val || 0);
+  if (!isFinite(num) || Math.abs(num) < 1e-9) return '0';
+  const abs = Math.abs(num);
+  let str;
+  if (abs >= 100) {
+    str = num.toFixed(1);
+  } else if (abs >= 1) {
+    str = num.toFixed(2);
+  } else if (abs >= 0.01) {
+    str = num.toFixed(3);
+  } else {
+    str = num.toFixed(5);
+  }
+  return str.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+}
+
 export function makeAccountKey(ownerType, ownerId, currencyId) {
   return String(ownerType) + ':' + String(ownerId) + ':' + String(currencyId);
 }
@@ -353,7 +371,19 @@ export function validateAtomicPayment(ledger, costs, ctx) {
     const amt = Number(cost.amount || 0);
     if (amt <= 0) continue;
 
-    if (kind === 'currency') {
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile') {
+      const stockpileGold = context.stockpile ? Number(context.stockpile.gold || 0) : 0;
+      if (stockpileGold < amt) {
+        shortfalls.push({
+          kind: 'stockpile',
+          resourceId: 'gold',
+          currencyId: 'gold',
+          required: amt,
+          available: stockpileGold,
+          reason: 'insufficient_gold'
+        });
+      }
+    } else if (kind === 'currency') {
       const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
       const oId = cost.ownerId || context.ownerId || 'player_1';
       const def = getCurrencyDefinition(ledger, cost.currencyId);
@@ -414,7 +444,9 @@ export function executeAtomicPayment(ledger, costs, ctx) {
     const amt = Number(cost.amount || 0);
     if (amt <= 0) continue;
 
-    if (kind === 'currency') {
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile' && context.stockpile) {
+      context.stockpile.gold = Math.max(0, Number(context.stockpile.gold || 0) - amt);
+    } else if (kind === 'currency') {
       const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
       const oId = cost.ownerId || context.ownerId || 'player_1';
       const res = recordCurrencyTransaction(ledger, {

@@ -56,6 +56,7 @@ import {
   createBossEntityFromArchetype
 } from '../engine/procedural.js';
 import { evaluateMonsterKnowledgeReveal } from '../core/knowledge.js';
+import { setHeroSubjectLevel, evaluateEquipmentLoreIdentification } from '../progression/heroDevelopment.js';
 import { selectAdventurerClass } from '../ui/modals.js';
 import { createDungeonEntryEnvelope, clearBridgeHandoff } from '../engine/wargameBridge.js';
 import { drawPaperDollMannequin, drawHeroSprite, setSkillHover, getSkillHover, renderDoorTile } from '../ui/renderer.js';
@@ -138,6 +139,7 @@ import {
 import {
   executeClassSkill,
   executeAbility,
+  rangedBasicAttack,
   getSkillTargetingInfo,
   getAbilityTargetingInfo,
   getHeroAbilityBarState,
@@ -2204,7 +2206,11 @@ export function evaluateSelfTests() {
   fl36.tiles[13][10] = TILE_TRAP_HIDDEN; // Hidden trap at distance 3 (outside passive detection) for detect_magic test
   fl36.persistentAreas = [];
 
-  // A. Multi-source independent access grants (removing item grant never revokes class grant)
+  // A. Multi-source independent access grants (removing item grant never revokes learned grant)
+  // Note (TR-02): Trainable class abilities are learned via Guild Training rather than starting kits
+  grantAbilityAccess(sb36.hero, 'fireball', 'learned');
+  grantAbilityAccess(sb36.hero, 'arcane_ward', 'learned');
+  grantAbilityAccess(sb36.hero, 'blink', 'learned');
   grantAbilityAccess(sb36.hero, 'fireball', 'item');
   const revItem36 = revokeAbilityAccess(sb36.hero, 'fireball', 'item');
   const multiSourceOk36 = Boolean(revItem36.ok && revItem36.stillGranted && hasAbilityAccess(sb36.hero, 'fireball'));
@@ -2302,6 +2308,7 @@ export function evaluateSelfTests() {
   sb36.hero.mp = 60;
   fl36c.monsters = [];
   fl36c.persistentAreas = [];
+  grantAbilityAccess(sb36.hero, 'sanctuary', 'learned');
   const sancRes36 = executeAbility('sanctuary', { targetX: 10, targetY: 10 }, sb36);
   const hpBeforeSancTick = sb36.hero.hp;
   processTurn(sb36);
@@ -2325,6 +2332,7 @@ export function evaluateSelfTests() {
   resetActorAbilityCooldowns(sb36.hero);
   fl36f.monsters = [wardenGuarded];
   const psGuarded = executeAbility('power_strike', { targetX: 13, targetY: 10 }, sb36);
+  grantAbilityAccess(sb36.hero, 'overpower', 'learned');
   const opRes36 = executeAbility('overpower', { targetX: 13, targetY: 10 }, sb36);
   const guardingAndKnockbackOk36 = Boolean(
     psUnguarded.ok && psGuarded.ok && psGuarded.dmg < psUnguarded.dmg &&
@@ -2393,8 +2401,11 @@ export function evaluateSelfTests() {
     return fl;
   };
 
-  // A. Bruiser (fighter): 6 cooldown-based martial skills (Power Strike, Cleave, Overpower, Brace mitigation, Charge, Battle Cry)
+  // A. Bruiser (fighter): 6 cooldown-based martial skills (Power Strike, Brace starting + Cleave, Overpower, Charge, Battle Cry trainable)
   selectAdventurerClass('fighter', sb37);
+  grantAbilityAccess(sb37.hero, 'charge', 'learned');
+  grantAbilityAccess(sb37.hero, 'battle_cry', 'learned');
+  grantAbilityAccess(sb37.hero, 'cleave', 'learned');
   sb37.inGuild = false;
   const fl37b = makeClearFloor37(sb37);
   sb37.hero.x = 8;
@@ -2438,6 +2449,9 @@ export function evaluateSelfTests() {
 
   // C. Acolyte (cleric): Sacred Flame (+35% vs Undead/Corrupted), Blessing, Sanctuary entry/exit, Divine Sight
   selectAdventurerClass('cleric', sb37);
+  grantAbilityAccess(sb37.hero, 'blessing', 'learned');
+  grantAbilityAccess(sb37.hero, 'divine_sight', 'learned');
+  grantAbilityAccess(sb37.hero, 'sanctuary', 'learned');
   sb37.inGuild = false;
   const fl37a = makeClearFloor37(sb37);
   sb37.hero.x = 10;
@@ -2465,6 +2479,8 @@ export function evaluateSelfTests() {
 
   // D. Scout: Aimed Shot (ranged weapon gate), Tracking clues, Camouflage aggro reduction, Snare lifecycle, Forage anti-exploit
   selectAdventurerClass('scout', sb37);
+  grantAbilityAccess(sb37.hero, 'camouflage', 'learned');
+  grantAbilityAccess(sb37.hero, 'snare', 'learned');
   sb37.inGuild = false;
   const fl37s = makeClearFloor37(sb37);
   sb37.hero.x = 8;
@@ -2500,6 +2516,11 @@ export function evaluateSelfTests() {
 
   // E. Adventurer: Second Wind, Careful Search, Disengage, Dirty Fighting, Appraise, Disarm Trap, Lockpicking (ordinary vs protected seal)
   selectAdventurerClass('adventurer', sb37);
+  grantAbilityAccess(sb37.hero, 'disarm_trap', 'learned');
+  grantAbilityAccess(sb37.hero, 'lockpicking', 'learned');
+  grantAbilityAccess(sb37.hero, 'dirty_fighting', 'learned');
+  grantAbilityAccess(sb37.hero, 'disengage', 'learned');
+  grantAbilityAccess(sb37.hero, 'appraise', 'learned');
   sb37.inGuild = false;
   const fl37v = makeClearFloor37(sb37);
   sb37.hero.x = 10;
@@ -2620,6 +2641,10 @@ export function evaluateSelfTests() {
   );
 
   // 3. Configurable Quick-Access Slots match getHeroQuickAccessBar 1:1
+  grantAbilityAccess(sb38.hero, 'cleave', 'learned');
+  grantAbilityAccess(sb38.hero, 'overpower', 'learned');
+  grantAbilityAccess(sb38.hero, 'charge', 'learned');
+  grantAbilityAccess(sb38.hero, 'battle_cry', 'learned');
   const qAssign38 = assignQuickSlot(sb38.hero, 'tactical_dungeon', 3, 'battle_cry');
   const qSwapDup38 = assignQuickSlot(sb38.hero, 'tactical_dungeon', 0, 'battle_cry');
   const qClear38 = clearQuickSlot(sb38.hero, 'tactical_dungeon', 1);
@@ -2700,6 +2725,7 @@ export function evaluateSelfTests() {
   );
 
   // 2. Clear ALL 4 slots -> stays empty across normalization, save migration, and direct spellbook cast
+  grantAbilityAccess(sb39.hero, 'arcane_ward', 'learned');
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 0);
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 1);
   clearQuickSlot(sb39.hero, 'tactical_dungeon', 2);
@@ -3091,6 +3117,140 @@ export function evaluateSelfTests() {
     detail: t43Pass
       ? 'Standalone initial grant, zero entry refills, gold-debited purchase, unsecured-first spending, mixed-stack drop/pickup, defeat split & zero-double-count migration verified'
       : 'Failed checks: ' + failed43.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 44: TR-02 Small Tactical Mechanics & Bugfixes
+  //          (Ranged Basic Bow Attack, Telegraphed Shield Absorb, Shadowstep Guaranteed Crit,
+  //           Scout Trap Detection + TRAP_RESOLVED Event, Multi-Pickup Stackable Tile,
+  //           Codex Boss/Floor Fix & Practice Dummy Exclusion, Appraisal + Lore Disclosures)
+  // =========================================================================
+  const sb44 = createDefaultGameState();
+  selectAdventurerClass('scout', sb44);
+  sb44.inGuild = false;
+  const fl44 = generateFloor(1, { id: 'tr02_t44', name: 'T44 Arena', width: 25, height: 19, maxDepth: 2 }, 4401);
+  // Carve an open 11x7 test chamber at (6..16, 6..12)
+  for (let y44 = 6; y44 <= 12; y44++) {
+    for (let x44 = 6; x44 <= 16; x44++) {
+      if (fl44.tiles[y44]) fl44.tiles[y44][x44] = TILE_FLOOR;
+      if (fl44.explored && fl44.explored[y44]) fl44.explored[y44][x44] = true;
+      if (fl44.visible && fl44.visible[y44]) fl44.visible[y44][x44] = true;
+    }
+  }
+  fl44.monsters = [];
+  fl44.objects = [];
+  sb44.dungeon.floors[1] = fl44;
+  sb44.dungeon.currentFloor = 1;
+  sb44.hero.x = 7;
+  sb44.hero.y = 9;
+  sb44.hero.hp = sb44.hero.maxHp;
+  sb44.hero.mp = sb44.hero.maxMp;
+
+  // 1. Basic ranged bow attack: requires ranged weapon, respects range & LoS, 0 MP, 0 CD, no ammo, consumes turn
+  const target44 = createMonsterEntityFromArchetype('vault_crawler', 1, 11, 9, false, Math.random, 1);
+  target44.hp = 100; target44.maxHp = 100; target44.atk = 1;
+  fl44.monsters.push(target44);
+  const mpBeforeBow44 = sb44.hero.mp;
+  const turnBeforeBow44 = sb44.turn;
+  const bowShotOkRes44 = rangedBasicAttack(target44, sb44);
+  const bowShotDamaged44 = Boolean(bowShotOkRes44 && bowShotOkRes44.ok && target44.hp < 100 && sb44.hero.mp === mpBeforeBow44 && sb44.turn > turnBeforeBow44);
+  // Blocked by wall LoS
+  fl44.tiles[9][9] = TILE_WALL;
+  const bowBlockedWall44 = rangedBasicAttack(target44, sb44);
+  fl44.tiles[9][9] = TILE_FLOOR;
+  // Blocked without ranged weapon
+  const savedBow44 = sb44.hero.equipment.weapon;
+  sb44.hero.equipment.weapon = normalizeEquipmentItem({ uid: 'dagger_t44', name: 'Iron Dagger', slot: 'weapon', weaponFamily: 'dagger', atk: 6, rarity: 'common' });
+  const bowBlockedMelee44 = rangedBasicAttack(target44, sb44);
+  sb44.hero.equipment.weapon = savedBow44;
+  const rangedBasicOk44 = Boolean(bowShotDamaged44 && bowBlockedWall44 && !bowBlockedWall44.ok && bowBlockedMelee44 && !bowBlockedMelee44.ok);
+
+  // 2. Telegraphed monster ability respects absorbShield
+  const teleMon44 = createMonsterEntityFromArchetype('stone_golem', 1, 8, 9, false, Math.random, 2);
+  teleMon44.hp = 120; teleMon44.maxHp = 120; teleMon44.atk = 20;
+  teleMon44.telegraph = { name: 'Quake Slam', abilityId: 'quake_slam', turnsLeft: 1, tiles: [{ x: sb44.hero.x, y: sb44.hero.y }] };
+  fl44.monsters = [teleMon44];
+  sb44.hero.hp = sb44.hero.maxHp;
+  sb44.hero.absorbShield = 500;
+  processTurn(sb44);
+  const teleShieldOk44 = Boolean(sb44.hero.hp === sb44.hero.maxHp && sb44.hero.absorbShield < 500);
+  sb44.hero.absorbShield = 0;
+
+  // 3. shadowstep_strike guaranteedCrit
+  grantAbilityAccess(sb44.hero, 'shadowstep_strike', 'learned');
+  const ssMon44 = createMonsterEntityFromArchetype('vault_crawler', 1, 10, 9, false, Math.random, 3);
+  ssMon44.hp = 200; ssMon44.maxHp = 200; ssMon44.def = 0;
+  fl44.monsters = [ssMon44];
+  sb44.hero.x = 7; sb44.hero.y = 9; sb44.hero.mp = sb44.hero.maxMp;
+  const savedCrit44 = sb44.hero.crit;
+  sb44.hero.crit = 0; // Even at 0% base crit, shadowstep_strike MUST crit!
+  const ssRes44 = executeAbility('shadowstep_strike', null, sb44);
+  sb44.hero.crit = savedCrit44;
+  const ssDmg44 = 200 - ssMon44.hp;
+  const shadowstepCritOk44 = Boolean(ssRes44 && ssRes44.ok && ssDmg44 >= Math.round((sb44.hero.atk || 8) * 1.4));
+
+  // 4. Scout passive trap detection & disarming + ENGINE_EVENTS.TRAP_RESOLVED
+  fl44.monsters = [];
+  sb44.hero.x = 7; sb44.hero.y = 9;
+  fl44.tiles[9][8] = TILE_TRAP_HIDDEN;
+  let trapEventFired44 = false;
+  const unsubTrap44 = onEngineEvent(ENGINE_EVENTS.TRAP_RESOLVED, function(payload) {
+    if (payload && payload.x === 8 && payload.y === 9) trapEventFired44 = true;
+  });
+  detectNearbyTraps(fl44, sb44);
+  const scoutDetectedTrap44 = fl44.tiles[9][8] === TILE_TRAP_VISIBLE;
+  resolveTrapInteraction(8, 9, sb44);
+  if (typeof unsubTrap44 === 'function') unsubTrap44();
+  const scoutTrapOk44 = Boolean(scoutDetectedTrap44 && fl44.tiles[9][8] === TILE_TRAP_DISARMED && trapEventFired44);
+
+  // 5. Multi-pickup per tile (pickup_world_item stackable: true)
+  const pickupDef44 = getObjectDefinition('pickup_world_item');
+  const pItemA44 = createWorldItemPickupInstance(createItemInstance({ id: 'ore_a_44', name: 'Iron Chunk A', itemType: 'ore', qty: 1 }), 12, 9);
+  const pItemB44 = createWorldItemPickupInstance(createItemInstance({ id: 'ore_b_44', name: 'Iron Chunk B', itemType: 'ore', qty: 1 }), 12, 9);
+  const addP1_44 = addWorldObject(fl44, pItemA44);
+  const addP2_44 = addWorldObject(fl44, pItemB44);
+  const stackedCount44 = getObjectsAt(fl44, 12, 9).length;
+  const multiPickupOk44 = Boolean(pickupDef44 && pickupDef44.stackable === true && Boolean(addP1_44) && Boolean(addP2_44) && stackedCount44 === 2);
+
+  // 6. Codex boss/floor accuracy + practice dummy exclusion
+  const dummy44 = createMonsterEntityFromArchetype('training_dummy', 1, 13, 9, false, Math.random, 4);
+  const boss44 = createBossEntityFromArchetype('boss_vespera', 20, 14, 9, 'mon_t44_boss');
+  fl44.monsters = [dummy44, boss44];
+  killMonster(dummy44, sb44);
+  killMonster(boss44, sb44);
+  const codex44 = ensureCodexState(sb44);
+  const codexFixOk44 = Boolean(
+    !codex44.monsterKills['training_dummy'] &&
+    codex44.monsterKills['boss_vespera'] >= 1 &&
+    codex44.totalBossesSlain >= 1
+  );
+
+  // 7. Equipment Lore identification disclosures + appraisalNotes
+  setHeroSubjectLevel(sb44.hero, 'lore_weapon', 4, { campaignPhase: 'endgame' });
+  const loreSword44 = normalizeEquipmentItem({
+    uid: 'lore_sw_44', name: 'Runed Claymore', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'two_handed',
+    weightClass: 'heavy', rarity: 'rare', atk: 16, affixes: ['Vampiric'], appraisalNotes: 'Verified heavy starforged blade'
+  });
+  const loreEval44 = evaluateEquipmentLoreIdentification(sb44.hero, loreSword44);
+  const loreInspectOk44 = Boolean(loreEval44 && loreEval44.loreSubjectId === 'lore_weapon' && loreEval44.loreLevel >= 4 && Array.isArray(loreEval44.disclosures) && loreEval44.disclosures.length > 0 && loreSword44.appraisalNotes.indexOf('starforged') !== -1);
+
+  const t44Checks = {
+    rangedBasicOk: rangedBasicOk44,
+    teleShieldOk: teleShieldOk44,
+    shadowstepCritOk: shadowstepCritOk44,
+    scoutTrapOk: scoutTrapOk44,
+    multiPickupOk: multiPickupOk44,
+    codexFixOk: codexFixOk44,
+    loreInspectOk: loreInspectOk44
+  };
+  const failed44 = Object.keys(t44Checks).filter(function(k) { return !t44Checks[k]; });
+  const t44Pass = failed44.length === 0;
+  results.push({
+    name: '44. TR-02: Ranged Basic Bow, Telegraphed Shield, Shadowstep Crit, Scout Traps, Multi-Pickup, Codex & Lore Disclosures',
+    pass: t44Pass,
+    detail: t44Pass
+      ? 'Basic bow attack, telegraph absorbShield, shadowstep guaranteedCrit, Scout traps + TRAP_RESOLVED, stackable pickups, Codex boss/dummy rules & Lore disclosures verified'
+      : 'Failed checks: ' + failed44.join(', ')
   });
 
   return results;

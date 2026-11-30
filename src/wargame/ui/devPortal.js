@@ -49,8 +49,8 @@ export function renderDevPortalModal(simHost, forceRender) {
   const pid = getCanonicalPlayerId(state);
   const city = getPrimaryCity(state);
 
-  // 1. Progression Currencies Editor
-  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS);
+  // 1. Progression Currencies Editor (gold is managed in City Stockpile below — single gold treasury!)
+  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS).filter(function(cid) { return cid !== 'gold'; });
   const currRows = currIds.map(function(cid) {
     const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
     const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
@@ -167,9 +167,19 @@ export function renderDevPortalModal(simHost, forceRender) {
         </div>
         <div class="flex flex-wrap gap-1.5">
           <button onclick="window.WargameApp.handleDevTimeJump(600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +10m Offline</button>
-          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Offline</button>
+          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Sim Clock</button>
           <button onclick="window.WargameApp.handleDevCompleteQueues()" class="px-2.5 py-1.5 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">✓ Finish Active Queues</button>
+          <button onclick="window.WargameApp.handleOpenDevTrainingTab()" class="px-2.5 py-1.5 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 text-[#e9d5ff] border border-[#a855f7]/50 text-[10px] font-mono font-bold cursor-pointer">🎯 Training Dev Console</button>
           <button onclick="window.WargameApp.handleDevResetConfigs()" class="px-2.5 py-1.5 rounded bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-500/40 text-[10px] font-mono font-bold cursor-pointer">↺ Reset Configs</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
+          <span class="text-[#94a3b8] uppercase">Campaign Phase Cap:</span>
+          ${['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(ph) {
+            const curPh = (world.campaignPhaseOverride || '');
+            const activeCls = curPh === ph ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]';
+            return `<button onclick="window.WargameApp.handleDevSetCampaignPhase('${ph}')" class="px-2 py-0.5 rounded ${activeCls} cursor-pointer">${ph}</button>`;
+          }).join('')}
+          <button onclick="window.WargameApp.handleDevSetCampaignPhase('')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] border border-[#283347] cursor-pointer">Auto</button>
         </div>
       </div>
 
@@ -219,6 +229,17 @@ export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
   }
   if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
 
+  // City stockpile gold is sole gameplay treasury (TR-02 — zero dual gold ledger writes)
+  if (currencyId === 'gold') {
+    const city = getPrimaryCity(simHost.state);
+    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
+    simHost.state._dirty = true;
+    simHost.save();
+    simHost.state._devPortalNeedsRender = true;
+    renderDevPortalModal(simHost, true);
+    return { ok: true, currencyId: 'gold', balance: city && city.stockpile ? city.stockpile.gold : Math.floor(targetVal) };
+  }
+
   const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
   const delta = Math.round((targetVal - current) * 100000) / 100000;
   if (Math.abs(delta) > 0) {
@@ -232,11 +253,6 @@ export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
       nowMs: Date.now()
     });
   }
-  // Keep City Gold stockpile in sync when editing gold
-  if (currencyId === 'gold') {
-    const city = getPrimaryCity(simHost.state);
-    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
-  }
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
@@ -246,6 +262,9 @@ export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
 
 export function handleDevAddCurrencyAction(simHost, currencyId, delta) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  if (currencyId === 'gold') {
+    return handleDevAddStockpileAction(simHost, 'gold', delta);
+  }
   const prog = ensureProgressionState(simHost.state.world);
   const pid = getCanonicalPlayerId(simHost.state);
   const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
@@ -255,10 +274,6 @@ export function handleDevAddCurrencyAction(simHost, currencyId, delta) {
 export function handleDevAddStockpileAction(simHost, resourceId, delta) {
   const city = getPrimaryCity(simHost.state);
   if (!city || !city.stockpile) return { ok: false };
-  if (resourceId === 'gold') {
-    const nextGold = Math.max(0, Number(city.stockpile.gold || 0) + Number(delta || 0));
-    return handleDevSetCurrencyAction(simHost, 'gold', nextGold);
-  }
   city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
   simHost.state._dirty = true;
   simHost.save();
@@ -297,38 +312,67 @@ export function handleDevResetConfigsAction(simHost) {
 export function handleDevTimeJumpAction(simHost, seconds) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   const prog = ensureProgressionState(simHost.state.world);
+  const clock = simHost.state.world.clock;
   const deltaMs = Math.max(1000, Math.round(Number(seconds || 600) * 1000));
   const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
   const baseRate = getConfigValue(prog, 'passive_rp_general_per_sec');
 
-  // Rewind lastAccrualAtMs by deltaMs so processPassiveAccrual awards exact elapsed time
+  // Authoritative sim clock advancement via simHost.stepClock (never mutates simTimeMs directly!)
+  const wasPaused = Boolean(clock && clock.paused);
+  if (wasPaused && clock) clock.paused = false;
+  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+  const realStep = Math.max(1, Math.ceil(deltaMs / mult));
+  simHost.stepClock(realStep);
+  if (wasPaused && clock) clock.paused = true;
+
   prog.lastAccrualAtMs = (prog.lastAccrualAtMs || 0);
-  const simNow = (simHost.state.world.clock ? simHost.state.world.clock.simTimeMs : 0) + deltaMs;
-  if (simHost.state.world.clock) simHost.state.world.clock.simTimeMs = simNow;
   processPassiveAccrual(prog, getCanonicalPlayerId(simHost.state), prog.lastAccrualAtMs + deltaMs, { baseRatePerSec: baseRate });
   prog.lastWallClockAtMs = newWallMs;
-  advanceResearchProgress(prog, simNow);
-  advanceTrainingProgress(prog, simNow);
 
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, jumpedSec: seconds };
+  return { ok: true, jumpedSec: seconds, simTimeMs: clock ? clock.simTimeMs : 0 };
 }
 
 export function handleDevCompleteQueuesAction(simHost) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   const prog = ensureProgressionState(simHost.state.world);
-  const simNow = (simHost.state.world.clock ? simHost.state.world.clock.simTimeMs : 0) + 100000000;
-  if (simHost.state.world.clock) simHost.state.world.clock.simTimeMs = simNow;
-  advanceResearchProgress(prog, simNow);
-  advanceTrainingProgress(prog, simNow);
+  const clock = simHost.state.world.clock;
+  let maxRemMs = 0;
+  const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
+  for (let i = 0; i < rAct.length; i++) {
+    maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
+  }
+  const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
+  for (let i = 0; i < tAct.length; i++) {
+    maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
+  }
+  const stepTargetMs = Math.max(1000, maxRemMs + 1000);
+  const wasPaused = Boolean(clock && clock.paused);
+  if (wasPaused && clock) clock.paused = false;
+  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+  simHost.stepClock(Math.max(1, Math.ceil(stepTargetMs / mult)));
+  if (wasPaused && clock) clock.paused = true;
+
   simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true };
+  return { ok: true, advancedMs: stepTargetMs };
+}
+
+export function handleDevSetCampaignPhaseAction(simHost, phaseId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
+  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : null;
+  simHost.state.world.campaignPhaseOverride = clean;
+  simHost.state._dirty = true;
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, campaignPhaseOverride: clean };
 }
 
 export function handleDevSpawnCombatSiteAction(simHost, explicitOptions) {

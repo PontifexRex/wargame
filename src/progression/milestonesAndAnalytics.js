@@ -106,11 +106,18 @@ export function isTreeCompleted(progression, treeId, ownerId, options) {
   const tree = trees[treeId];
   if (!tree || !Array.isArray(tree.itemIds) || tree.itemIds.length === 0) return false;
 
+  const catalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.catalog || {});
+  const activeItemIds = tree.itemIds.filter(function(id) {
+    const def = catalog[id];
+    return !def || def.deprecated !== true;
+  });
+  if (activeItemIds.length === 0) return false;
+
   const ownerType = opts.ownerType || tree.ownershipType || OWNER_TYPES.PLAYER;
   const lookup = buildOwnerProgressLookup(progression, ownerType, ownerId || 'player_1');
 
-  for (let i = 0; i < tree.itemIds.length; i++) {
-    const inst = lookup[tree.itemIds[i]];
+  for (let i = 0; i < activeItemIds.length; i++) {
+    const inst = lookup[activeItemIds[i]];
     if (!inst || (inst.currentLevel || 0) < 1) return false;
   }
   return true;
@@ -156,8 +163,12 @@ export function evaluateTreeMilestones(progression, ownerId, options) {
     const milestones = Array.isArray(tree.milestones) ? tree.milestones : [];
     if (milestones.length === 0) continue;
 
+    const catalog = Object.assign({}, PROTOTYPE_RESEARCH_ITEMS, opts.catalog || {});
     let completedItemsInTree = 0;
-    const itemIds = Array.isArray(tree.itemIds) ? tree.itemIds : [];
+    const itemIds = (Array.isArray(tree.itemIds) ? tree.itemIds : []).filter(function(id) {
+      const def = catalog[id];
+      return !def || def.deprecated !== true;
+    });
     for (let j = 0; j < itemIds.length; j++) {
       const inst = lookup[itemIds[j]];
       if (inst && (inst.currentLevel || 0) >= 1) completedItemsInTree++;
@@ -166,7 +177,8 @@ export function evaluateTreeMilestones(progression, ownerId, options) {
     for (let m = 0; m < milestones.length; m++) {
       const ms = milestones[m];
       if (progression.completedMilestones[ms.milestoneId]) continue;
-      if (completedItemsInTree < (ms.requiredCompletions || 1)) continue;
+      const reqCount = Math.min(ms.requiredCompletions || 1, Math.max(1, itemIds.length));
+      if (completedItemsInTree < reqCount) continue;
 
       const rewardSummary = {
         gold: ms.rewardGold || 0,
@@ -174,17 +186,21 @@ export function evaluateTreeMilestones(progression, ownerId, options) {
       };
 
       if (ms.rewardGold && ms.rewardGold > 0) {
-        recordCurrencyTransaction(progression.currencyLedger, {
-          ownerId: pid,
-          ownerType: OWNER_TYPES.PLAYER,
-          currencyId: 'gold',
-          amount: ms.rewardGold,
-          transactionType: TRANSACTION_TYPES.AWARD,
-          source: 'milestone:' + ms.milestoneId,
-          referenceId: tree.treeId,
-          idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
-          nowMs: nowMs
-        });
+        if (opts.goldTreasury === 'stockpile' && opts.stockpile) {
+          opts.stockpile.gold = Number(opts.stockpile.gold || 0) + Math.floor(ms.rewardGold);
+        } else {
+          recordCurrencyTransaction(progression.currencyLedger, {
+            ownerId: pid,
+            ownerType: OWNER_TYPES.PLAYER,
+            currencyId: 'gold',
+            amount: ms.rewardGold,
+            transactionType: TRANSACTION_TYPES.AWARD,
+            source: 'milestone:' + ms.milestoneId,
+            referenceId: tree.treeId,
+            idempotencyKey: 'ms_gold:' + pid + ':' + ms.milestoneId,
+            nowMs: nowMs
+          });
+        }
       }
 
       if (ms.rewardTitle) {

@@ -84,6 +84,17 @@ import { getActiveRenderAdapter } from '../../ui/shared/renderAdapter.js';
 import { renderCityIsoCanvas } from './cityIsoCanvas.js';
 import { RARITY } from '../../constants.js';
 import { getItemTypeIcon, getHeroConsumableCount, isConsumablePackItem } from '../../data/items.js';
+import { formatCooldownDurationMs } from '../../core/abilityEngine.js';
+import { computeHeroDerivedStats } from '../../core/heroStats.js';
+import {
+  HERO_DEVELOPMENT_SUBJECTS,
+  getHeroPendingQualifications,
+  getEffectiveSubjectCap,
+  getHeroCampaignPhase,
+  evaluateEquipmentLoreIdentification
+} from '../../progression/heroDevelopment.js';
+import { getAllTrainingDefinitions } from '../../progression/researchCatalog.js';
+import { getConfigValue } from '../../progression/configRegistry.js';
 
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
@@ -429,11 +440,69 @@ export function renderWargameCharacterSheetModal(simHost) {
   if (statsEl) {
     const sbCtxFilter = state._spellbookContextFilter || 'all';
     const sbKindFilter = state._spellbookKindFilter || 'all';
+    const devDerived = computeHeroDerivedStats(rawHero);
+    const permD = (devDerived && devDerived.permanentDerived) ? devDerived.permanentDerived : devDerived;
+    const devObj = rawHero.development || null;
+    const subjectsMap = (devObj && devObj.subjects) ? devObj.subjects : {};
+    const campaignPhase = getHeroCampaignPhase(world);
+    const pendingQuals = getHeroPendingQualifications(rawHero);
+    const allCourses = getAllTrainingDefinitions();
+
+    const subjIds = Object.keys(HERO_DEVELOPMENT_SUBJECTS);
+    const discPills = [];
+    const lorePills = [];
+    for (let si = 0; si < subjIds.length; si++) {
+      const sId = subjIds[si];
+      const sDef = HERO_DEVELOPMENT_SUBJECTS[sId];
+      const rec = subjectsMap[sId] || { level: 0, credit: 0 };
+      const cap = getEffectiveSubjectCap(sId, campaignPhase);
+      const lv = Math.floor(rec.level || 0);
+      const isLore = sDef.kind === 'lore' || sDef.category === 'lore';
+      const pill = '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border ' + (lv > 0 ? (isLore ? 'border-[#c084fc]/50 text-[#e9d5ff]' : 'border-[#34d399]/50 text-[#a7f3d0]') : 'border-[#1e293b] text-[#64748b]') + ' text-[10px] font-mono" title="' + (sDef.desc || sDef.description || sDef.name) + '">' + (sDef.icon || '') + ' ' + sDef.name + ' <strong>Lv ' + lv + '/' + cap + '</strong></span>';
+      if (isLore) lorePills.push(pill);
+      else discPills.push(pill);
+    }
+
+    const pendingQualBanner = pendingQuals.length > 0
+      ? '<div class="p-2 rounded bg-amber-950/35 border border-[#fbbf24]/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">' +
+          '<span class="text-[#fde68a]">⚔️ Pending Qualification: <strong>' + pendingQuals.map(function(q) {
+            const cDef = allCourses[q.courseId];
+            return (cDef ? cDef.name : q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')';
+          }).join(', ') + '</strong></span>' +
+          '<button type="button" onclick="window.WargameApp.handleEnterTrainingPractice(\'' + rawHero.id + '\', \'' + pendingQuals[0].courseId + '\')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold uppercase cursor-pointer">Enter Practice Hall</button>' +
+        '</div>'
+      : '';
+
+    const devSummaryHtml =
+      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#34d399]">🎯 Proficiency, Lore &amp; Mastery</span>' +
+          '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>' +
+        '</div>' +
+        (permD && devDerived ? (
+          '<div class="flex flex-wrap gap-2 text-[10px] font-mono text-[#94a3b8]">' +
+            '<span>Perm/Eff ATK <strong class="text-[#e6edf3]">' + permD.atk + '/' + devDerived.atk + '</strong></span>' +
+            '<span>DEF <strong class="text-[#e6edf3]">' + permD.def + '/' + devDerived.def + '</strong></span>' +
+            '<span>MAG <strong class="text-[#e6edf3]">' + permD.magicPower + '/' + devDerived.magicPower + '</strong></span>' +
+            '<span>CRIT <strong class="text-[#e6edf3]">' + permD.crit + '%/' + devDerived.crit + '%</strong></span>' +
+          '</div>'
+        ) : '') +
+        pendingQualBanner +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Disciplines &amp; Study (Phase: ' + campaignPhase + ')</div>' +
+          '<div class="flex flex-wrap gap-1">' + discPills.join('') + '</div>' +
+        '</div>' +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Lore Subjects (9 Broad Domains)</div>' +
+          '<div class="flex flex-wrap gap-1">' + lorePills.join('') + '</div>' +
+        '</div>' +
+      '</div>';
+
     const sbHtml =
       '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
         '<div class="flex items-center justify-between">' +
-          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Spells, Prayers &amp; Skills</span>' +
-          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Full Catalog</span>' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Abilities</span>' +
+          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Known Abilities</span>' +
         '</div>' +
         renderHeroSpellbookHtml(rawHero, {
           context: state._spellbookActiveContext || 'tactical_dungeon',
@@ -444,7 +513,7 @@ export function renderWargameCharacterSheetModal(simHost) {
           actionPrefix: 'window.WargameApp'
         }) +
       '</div>';
-    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + sbHtml);
+    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + devSummaryHtml + sbHtml);
   }
 
   const cosEl = document.getElementById('wgSheetCosmeticsStrip');
@@ -498,6 +567,15 @@ export function renderWargameCharacterSheetModal(simHost) {
         const rInfo = RARITY[it.rarity] || RARITY.common;
         const icon = getItemTypeIcon(it.slot);
         const statTxt = wgFormatItemStatSummary(it);
+        const loreInfo = evaluateEquipmentLoreIdentification(rawHero, it);
+        const loreNotes = [];
+        if (it.appraisalNotes) loreNotes.push('Appraised: ' + it.appraisalNotes);
+        if (loreInfo && Array.isArray(loreInfo.disclosures) && loreInfo.disclosures.length > 0) {
+          loreNotes.push(loreInfo.disclosures.join(' • '));
+        }
+        const loreLine = loreNotes.length > 0
+          ? '<div class="text-[10px] font-mono text-[#c084fc] truncate">' + loreNotes.join(' | ') + '</div>'
+          : '';
         const unsecTag = it.isSecured === false
           ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
           : '';
@@ -506,6 +584,7 @@ export function renderWargameCharacterSheetModal(simHost) {
             <div class="min-w-0">
               <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
               <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
+              ${loreLine}
             </div>
             <div class="flex items-center gap-1">
               <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
@@ -779,7 +858,8 @@ export function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, act
   }
   if (fac.training) {
     const u = isFacilityButtonUnlocked(fac.training, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub()" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+    const domainKey = (fac.training.domain && fac.training.domain !== 'thieves') ? fac.training.domain : 'all';
+    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub({ domain: '${domainKey}', sourceFacilityId: '${bId}' })" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
   }
   if (fac.research) {
     const u = isFacilityButtonUnlocked(fac.research, lvl);
@@ -1850,13 +1930,14 @@ export function renderLeftCommandSidebar(simHost) {
                 const reason = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : 'Unavailable');
                 return '<button type="button" disabled title="' + reason + '" class="px-2 py-1 rounded text-[10px] font-mono border border-[#283347] bg-[#0f141e] text-[#64748b] opacity-60 cursor-not-allowed">[' + sl.hotkey + '] ' + (ab ? (ab.icon + ' ' + ab.name) : sl.abilityId) + ' (' + reason + ')</button>';
               }
-              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + (ab.ready ? '' : (' (' + ab.cooldownRemainingSec + 's)'));
+              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
+              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
               return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
             }).join('');
             const sbBtn = heroForOw
-              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 Spellbook [Q]</button>'
+              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
               : '';
-            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Field Skills [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
+            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
           })()}
           ${nearbyDng ? `
             <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
@@ -2073,6 +2154,57 @@ export function renderLeftCommandSidebar(simHost) {
           </div>
         `);
       }
+    }
+
+    // 2C. Combined Hero Development Training Queue (Active 1 + Pending up to 5)
+    const progState = world.progression;
+    const tqProg = progState && progState.trainingQueue;
+    if (tqProg && ((tqProg.activeItems && tqProg.activeItems.length > 0) || (tqProg.pendingItems && tqProg.pendingItems.length > 0))) {
+      const allTrainingDefs = getAllTrainingDefinitions();
+      const pendingMax = getConfigValue(progState, 'training_pending_capacity') || 5;
+      const devItems = [];
+      const activeList = tqProg.activeItems || [];
+      for (let ti = 0; ti < activeList.length; ti++) {
+        const a = activeList[ti];
+        const cDef = allTrainingDefs[a.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === a.subjectId; });
+        const dur = Math.max(1, a.effectiveDurationMs || 1);
+        const rem = Math.max(0, dur - (a.elapsedMs || 0));
+        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / dur) * 100));
+        devItems.push(`
+          <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/50 space-y-1">
+            <div class="flex justify-between items-center text-[11px] font-mono">
+              <span class="text-[#34d399] font-bold truncate">🎯 ${cDef ? cDef.name : a.trainingDefinitionId} (${hRef ? hRef.name : a.subjectId})</span>
+              <span class="text-[#fbbf24] shrink-0">${formatSimDuration(rem)}</span>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+              <div class="h-full bg-[#34d399]" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `);
+      }
+      const pendList = tqProg.pendingItems || [];
+      for (let pi = 0; pi < pendList.length; pi++) {
+        const p = pendList[pi];
+        const cDef = allTrainingDefs[p.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === p.subjectId; });
+        const blocked = p.status === 'blocked';
+        devItems.push(`
+          <div class="p-1.5 rounded bg-[#080b11] border ${blocked ? 'border-[#f59e0b]/60' : 'border-[#283347]'} flex justify-between items-center text-[10px] font-mono">
+            <span class="${blocked ? 'text-[#fbbf24]' : 'text-[#8b949e]'} truncate">${blocked ? '⚠ BLOCKED: ' : '⏳ '}${cDef ? cDef.name : p.trainingDefinitionId} (${hRef ? hRef.name : p.subjectId})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#34d399] hover:underline shrink-0 ml-1 cursor-pointer">Manage</button>
+          </div>
+        `);
+      }
+      sectionsHtml.push(`
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase text-[#34d399] font-bold">
+            <span>🎯 Hero Development (${activeList.length}/${tqProg.capacity || 1} • Q ${pendList.length}/${pendingMax})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#38bdf8] hover:underline cursor-pointer">Open</button>
+          </div>
+          ${devItems.join('')}
+        </div>
+      `);
     }
 
     // 3. Unit Marches
@@ -2884,6 +3016,30 @@ export function formatEventSummary(ev) {
   }
   if (ev.topic === STREAM_TOPICS.TASK_CLAIMED) {
     return '— Claimed: ' + p.title + ' (' + p.rewardLabel + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_STARTED) {
+    return '— ' + (p.heroName || p.heroId) + ' enrolled in ' + (p.courseName || p.trainingDefinitionId) + (p.queuedAs === 'pending' ? ' (Queued)' : ' (Active)');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_COMPLETED) {
+    return '— ' + (p.heroName || p.heroId) + ' completed instruction: ' + (p.courseName || p.trainingDefinitionId) + (p.requiresQualification ? ' (Qualification ready!)' : '!');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_CANCELLED) {
+    return '— Cancelled training ' + (p.courseName || p.trainingDefinitionId) + ' for ' + (p.heroName || p.heroId);
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_MILESTONE) {
+    return '— ' + (p.heroName || p.heroId) + ' reached ' + (p.subjectName || p.subjectId) + ' Lv ' + (p.newLevel || 1) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.ABILITY_LEARNED) {
+    return '— ' + (p.heroName || p.heroId) + ' learned ' + (p.abilityName || p.abilityId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED) {
+    return '— ' + (p.heroName || p.heroId) + ' qualified in Practice Hall for ' + (p.courseName || p.courseId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED) {
+    return '— ' + (p.heroName || p.unitName || 'Hero') + ' used ' + (p.abilityName || p.abilityId) + ' on Overworld';
+  }
+  if (ev.topic === STREAM_TOPICS.HERO_FIELD_PROGRESS) {
+    return '— ' + (p.heroName || p.heroId) + ' gained +' + (p.credit || 0) + ' ' + (p.subjectId || 'field') + ' progress';
   }
   if (ev.topic === STREAM_TOPICS.COMMAND_REJECTED) {
     return '— [Blocked] ' + p.reason;

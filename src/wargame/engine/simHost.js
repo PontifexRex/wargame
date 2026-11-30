@@ -11,7 +11,7 @@ import {
   hasSavedWargameCampaign,
   peekSavedCampaignSummary
 } from './state.js';
-import { dispatchWargameCommand, advanceSimulationClock } from './commandBus.js';
+import { dispatchWargameCommand, advanceSimulationClock, applyOfflineSimulationCatchUp } from './commandBus.js';
 import { evaluateTaskDAG } from './taskEngine.js';
 import { createDefaultGameState, hydrateDungeonWorldSnapshot } from '../../engine/state.js';
 
@@ -123,6 +123,9 @@ export function createWargameSimHost(initialState = null) {
         Object.keys(attachedDungeonState).forEach(function(k) { delete attachedDungeonState[k]; });
         Object.assign(attachedDungeonState, stagedDungeon);
       }
+
+      // Chronological, monotonic, bounded offline catch-up on authoritative sim clock (TR-02 §2.2)
+      applyOfflineSimulationCatchUp(state, scheduler, eventStream, Date.now());
 
       evaluateTaskDAG(state, eventStream);
       return true;

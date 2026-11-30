@@ -370,18 +370,23 @@ export function resolveMarchStepJob(job, state, scheduler, eventStream) {
   revealOverworldVision(ow, unit.x, unit.y, unit.visionRadius || 4, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
   checkAndDiscoverDungeonsInVision(ow, job.dueSimTimeMs, eventStream);
 
-  // Check for Wandering Hostile interception for Hero Parties
+  // Check for Wandering Hostile interception for Hero Parties (respects Overworld Camouflage!)
   if (unit.unitType === 'hero_party' && Array.isArray(ow.hostiles)) {
     const encountered = ow.hostiles.find(function(h) {
       return h.alive && h.x === unit.x && h.y === unit.y;
     });
     if (encountered) {
-      const skirmishRes = resolveOverworldSkirmish(unit, encountered, state, scheduler, job.dueSimTimeMs, eventStream);
-      if (!skirmishRes.victory) {
-        state._dirty = true;
-        saveWargameState(state, scheduler);
-        evaluateTaskDAG(state, eventStream);
-        return;
+      const isCamouflaged = typeof unit.camouflagedUntilSimTimeMs === 'number' && unit.camouflagedUntilSimTimeMs > (job.dueSimTimeMs || 0);
+      if (isCamouflaged) {
+        state._lastStrategicFeedback = unit.shortName + ' slipped past ' + encountered.name + ' under Camouflage!';
+      } else {
+        const skirmishRes = resolveOverworldSkirmish(unit, encountered, state, scheduler, job.dueSimTimeMs, eventStream);
+        if (!skirmishRes.victory) {
+          state._dirty = true;
+          saveWargameState(state, scheduler);
+          evaluateTaskDAG(state, eventStream);
+          return;
+        }
       }
     }
   }

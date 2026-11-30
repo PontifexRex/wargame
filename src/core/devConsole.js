@@ -19,8 +19,37 @@ import { computeHeroDerivedStats, formatAttributeDisplay, normalizeHeroBonusStat
 import { normalizeHeroKnowledge } from './knowledge.js';
 import { COMMAND_TYPES } from '../wargame/constants.js';
 import { getPrimaryCity, getSelectedOverworldUnit, refreshHeroDerivedStats } from '../wargame/engine/state.js';
+import { isHeroPresentAtCity } from '../wargame/data/buildings.js';
 import { isOverworldTilePassable } from '../wargame/engine/pathfinding.js';
 import { ensureDungeonFloorHydrated, nextItemUid, recomputeHeroDerivedStats } from '../engine/state.js';
+import { isPracticeSession } from '../engine/practiceHall.js';
+import {
+  HERO_DEVELOPMENT_SUBJECTS,
+  normalizeHeroDevelopment,
+  grantHeroSubjectCredit,
+  setHeroSubjectLevel,
+  ensureQualificationRecord,
+  completeQualification,
+  getHeroCampaignPhase,
+  getHeroPendingQualifications,
+  getEffectiveSubjectCap,
+  getSubjectThresholdForNextLevel
+} from '../progression/heroDevelopment.js';
+import { getAllTrainingDefinitions } from '../progression/researchCatalog.js';
+import { ensureProgressionState } from '../progression/progressionState.js';
+import { getConfigValue } from '../progression/configRegistry.js';
+import {
+  OWNER_TYPES,
+  TRANSACTION_TYPES,
+  DEFAULT_CURRENCY_DEFINITIONS,
+  getCurrencyBalance,
+  recordCurrencyTransaction,
+  toScaledInt,
+  formatRpDisplay
+} from '../progression/currencyService.js';
+import { getCanonicalPlayerId } from './canonicalIdentity.js';
+import { collectActiveEffects, resolveNumericStat, EFFECT_TYPES } from '../progression/benefitService.js';
+import { getCityAcademyBenefitEffects } from '../wargame/data/buildings.js';
 import { gainExperience, equipItem, applyStatusEffect } from '../engine/actions.js';
 import { getSkillTargetingInfo } from '../engine/combat.js';
 import { spawnEntity, setHeroLevel, fullHeal, gotoFloor, revealMap, toggleGodMode } from '../engine/dev.js';
@@ -32,6 +61,8 @@ export const DEV_CONSOLE_TABS = [
   { id: 'overview', label: 'Overview', icon: '📊' },
   { id: 'heroes', label: 'Heroes', icon: '🛡️' },
   { id: 'progression', label: 'Progression', icon: '✨' },
+  { id: 'research', label: 'Research', icon: '📘' },
+  { id: 'training', label: 'Training', icon: '🎯' },
   { id: 'combat', label: 'Combat / Monsters', icon: '⚔️' },
   { id: 'dungeon', label: 'Dungeon', icon: '🏰' },
   { id: 'items', label: 'Items', icon: '🎒' },
@@ -135,6 +166,10 @@ export function createDevConsoleController(options) {
 
   function getDungeonState() {
     return opts.dungeonState || null;
+  }
+
+  function getAppContext() {
+    return opts.appContext || null;
   }
 
   function pushOutput(text, tone) {
@@ -539,6 +574,401 @@ export function createDevConsoleController(options) {
     }, 'Grant Item');
   }
 
+  // =========================================================================
+  // TR-02 HERO DEVELOPMENT, TRAINING, PRACTICE HALL & CLOCK DIRECT CONTROLS
+  // =========================================================================
+  function resolveWorldHeroForTraining(heroIdArg) {
+    const simHost = getSimHost();
+    if (!simHost || !simHost.state || !simHost.state.world) return null;
+    const h = resolveStrategyHero(simHost, heroIdArg || null);
+    if (h) h.development = normalizeHeroDevelopment(h);
+    return h;
+  }
+
+  function setHeroPresence(heroIdArg, inCity) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const city = simHost && simHost.state ? getPrimaryCity(simHost.state) : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!w || !city || !hero) {
+      return recordFeedback({ ok: false, text: 'Need an active world, founded city, and hero.' }, 'Presence');
+    }
+    const ow = w.overworld;
+    const parties = Array.isArray(w.parties) ? w.parties : [];
+    const party = parties.find(function(p) {
+      return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
+    }) || null;
+    const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
+    const unit = party
+      ? units.find(function(u) {
+          return u && u.alive && (u.partyId === party.id || (party.unitId && u.id === party.unitId) || (party.overworldUnitId && u.id === party.overworldUnitId) || u.leaderHeroId === hero.id);
+        })
+      : units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; });
+
+    if (inCity) {
+      if (unit) {
+        unit.x = city.x;
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      hero.stationedCityId = city.id;
+    } else {
+      let targetX = Math.min((ow ? ow.width - 1 : city.x + 2), city.x + 2);
+      let targetY = city.y;
+      if (ow) {
+        let found = false;
+        const offsets = [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 1], [-2, 1], [1, 2], [-1, 2]];
+        for (let i = 0; i < offsets.length; i++) {
+          const nx = city.x + offsets[i][0];
+          const ny = city.y + offsets[i][1];
+          if (nx >= 0 && nx < ow.width && ny >= 0 && ny < ow.height && isOverworldTilePassable(ow, nx, ny)) {
+            targetX = nx;
+            targetY = ny;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          targetX = Math.max(0, Math.min(ow.width - 1, city.x + 1));
+        }
+      }
+      if (unit) {
+        unit.x = targetX;
+        unit.y = targetY;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      hero.stationedCityId = null;
+    }
+    notifyMutated();
+    const presentNow = isHeroPresentAtCity(w, city, hero);
+    return recordFeedback({
+      ok: true,
+      heroId: hero.id,
+      inCity: presentNow,
+      text: hero.name + (presentNow ? (' moved into ' + city.name + ' (' + city.x + ',' + city.y + ').') : (' moved away from ' + city.name + '.'))
+    }, 'Presence');
+  }
+
+  function setHeroSubject(heroIdArg, subjectId, level) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero) return recordFeedback({ ok: false, text: 'No active hero available.' }, 'Subject');
+    if (!HERO_DEVELOPMENT_SUBJECTS[subjectId]) {
+      return recordFeedback({ ok: false, text: 'Unknown subject "' + subjectId + '".' }, 'Subject');
+    }
+    const targetLv = Number(level);
+    if (!isFinite(targetLv) || targetLv < 0) {
+      return recordFeedback({ ok: false, text: 'Subject level must be a non-negative number.' }, 'Subject');
+    }
+    const phase = getHeroCampaignPhase(w);
+    const res = setHeroSubjectLevel(hero, subjectId, targetLv, { campaignPhase: phase });
+    if (!res || !res.ok) {
+      return recordFeedback({ ok: false, text: 'Failed to set subject: ' + ((res && res.reason) || 'error') }, 'Subject');
+    }
+    refreshHeroDerivedStats(hero);
+    if (getContext() === 'dungeon') {
+      const dng = getDungeonState();
+      if (dng && dng.hero && dng.hero.id === hero.id) {
+        dng.hero.development = JSON.parse(JSON.stringify(hero.development));
+        recomputeHeroDerivedStats(false, dng);
+      }
+    }
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      subjectId: subjectId,
+      level: res.level,
+      cap: res.cap,
+      text: hero.name + ' ' + HERO_DEVELOPMENT_SUBJECTS[subjectId].name + ' -> Lv ' + res.level + '/' + res.cap + '.'
+    }, 'Set Subject');
+  }
+
+  function addHeroSubjectCredit(heroIdArg, subjectId, creditAmount) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero) return recordFeedback({ ok: false, text: 'No active hero available.' }, 'Subject Credit');
+    if (!HERO_DEVELOPMENT_SUBJECTS[subjectId]) {
+      return recordFeedback({ ok: false, text: 'Unknown subject "' + subjectId + '".' }, 'Subject Credit');
+    }
+    const amt = Number(creditAmount);
+    if (!isFinite(amt) || amt <= 0) {
+      return recordFeedback({ ok: false, text: 'Credit amount must be positive.' }, 'Subject Credit');
+    }
+    const phase = getHeroCampaignPhase(w);
+    const res = grantHeroSubjectCredit(hero, subjectId, amt, { campaignPhase: phase, source: 'dev_console' });
+    if (!res || !res.ok) {
+      return recordFeedback({ ok: false, text: 'Failed to grant credit: ' + ((res && res.reason) || 'error') }, 'Subject Credit');
+    }
+    refreshHeroDerivedStats(hero);
+    notifyMutated();
+    const nextLv = typeof res.newLevel === 'number' ? res.newLevel : (res.level || 0);
+    return recordFeedback({
+      ok: true,
+      subjectId: subjectId,
+      level: nextLv,
+      credit: res.credit || 0,
+      leveledUp: Boolean(res.leveledUp),
+      text: '+' + amt + ' credit to ' + HERO_DEVELOPMENT_SUBJECTS[subjectId].name + ' -> Lv ' + nextLv + ' (' + Math.round(res.credit || 0) + '/' + getSubjectThresholdForNextLevel(subjectId, nextLv) + ').'
+    }, 'Add Subject Credit');
+  }
+
+  function devStartTraining(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!simHost || !hero || !courseId) {
+      return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Start Training');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.START_HERO_TRAINING,
+      payload: { heroId: hero.id, trainingDefinitionId: courseId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      data: res && res.data,
+      text: (res && res.ok)
+        ? ('Started ' + courseId + ' for ' + hero.name + ' (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+        : ((res && (res.reason || res.error)) || 'Could not start training.')
+    }, 'Start Training');
+  }
+
+  function devCancelTraining(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!simHost || !hero || !courseId) {
+      return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Cancel Training');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+      payload: { heroId: hero.id, trainingDefinitionId: courseId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Cancelled active course ' + courseId + ' (0% refund).')
+        : ((res && (res.reason || res.error)) || 'Could not cancel training.')
+    }, 'Cancel Training');
+  }
+
+  function devRemovePendingTraining(queueEntryId) {
+    const simHost = getSimHost();
+    if (!simHost || !queueEntryId) {
+      return recordFeedback({ ok: false, text: 'Provide queueEntryId to remove.' }, 'Remove Queued');
+    }
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
+      payload: { queueEntryId: queueEntryId }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Removed queued training entry ' + queueEntryId + '.')
+        : ((res && (res.reason || res.error)) || 'Could not remove queued training.')
+    }, 'Remove Queued');
+  }
+
+  function devReorderTraining(fromIdx, toIdx) {
+    const simHost = getSimHost();
+    if (!simHost) return recordFeedback({ ok: false, text: 'No simHost available.' }, 'Reorder Training');
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
+      payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
+    });
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      text: (res && res.ok)
+        ? ('Reordered training queue ' + fromIdx + ' -> ' + toIdx + '.')
+        : ((res && (res.reason || res.error)) || 'Could not reorder training queue.')
+    }, 'Reorder Training');
+  }
+
+  function devAdvanceSimClock(seconds) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Step Clock');
+    const sec = Number(seconds);
+    if (!isFinite(sec) || sec <= 0) {
+      return recordFeedback({ ok: false, text: 'Seconds must be a positive number.' }, 'Step Clock');
+    }
+    const targetSimMs = Math.round(sec * 1000);
+    const clock = w.clock;
+    const wasPaused = Boolean(clock && clock.paused);
+    if (wasPaused && clock) clock.paused = false;
+    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+    simHost.stepClock(Math.max(1, Math.ceil(targetSimMs / mult)));
+    if (wasPaused && clock) clock.paused = true;
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      advancedSec: sec,
+      simTimeSec: Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000),
+      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000) + 's).'
+    }, 'Step Clock');
+  }
+
+  function devCompleteActiveTraining() {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Complete Training');
+    const prog = ensureProgressionState(w);
+    const active = (prog.trainingQueue && Array.isArray(prog.trainingQueue.activeItems)) ? prog.trainingQueue.activeItems : [];
+    if (active.length === 0) {
+      return recordFeedback({ ok: false, text: 'No active training course to complete.' }, 'Complete Training');
+    }
+    let maxRemMs = 0;
+    for (let i = 0; i < active.length; i++) {
+      maxRemMs = Math.max(maxRemMs, Math.max(0, (active[i].effectiveDurationMs || 0) - (active[i].elapsedMs || 0)));
+    }
+    return devAdvanceSimClock(Math.ceil((maxRemMs + 1000) / 1000));
+  }
+
+  function devSetCampaignPhase(phase) {
+    const simHost = getSimHost();
+    const w = simHost && simHost.state ? simHost.state.world : null;
+    if (!w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Campaign Phase');
+    const valid = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
+    const p = String(phase || '').trim().toLowerCase();
+    if (p === 'auto' || p === 'clear' || p === '') {
+      w.campaignPhaseOverride = null;
+      notifyMutated();
+      return recordFeedback({ ok: true, phase: getHeroCampaignPhase(w), text: 'Campaign phase reset to auto (' + getHeroCampaignPhase(w) + ').' }, 'Campaign Phase');
+    }
+    if (valid.indexOf(p) === -1) {
+      return recordFeedback({ ok: false, text: 'Invalid phase "' + phase + '". Valid: ' + valid.join(', ') + ', auto' }, 'Campaign Phase');
+    }
+    w.campaignPhaseOverride = p;
+    notifyMutated();
+    return recordFeedback({ ok: true, phase: p, text: 'Campaign phase override set to "' + p + '".' }, 'Campaign Phase');
+  }
+
+  function devCompleteQualification(heroIdArg, courseId) {
+    const simHost = getSimHost();
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero || !courseId) return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Complete Qual');
+    const allDefs = getAllTrainingDefinitions();
+    const def = allDefs[courseId];
+    if (!def) return recordFeedback({ ok: false, text: 'Unknown course "' + courseId + '".' }, 'Complete Qual');
+    ensureQualificationRecord(hero, def);
+    if (hero.development && hero.development.qualifications && hero.development.qualifications[courseId]) {
+      const qRec = hero.development.qualifications[courseId];
+      qRec.courseCompleted = true;
+      qRec.progress = Math.max(qRec.progress || 0, qRec.target || 1);
+    }
+    const res = completeQualification(hero, courseId, (simHost && simHost.state && simHost.state.world && simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0);
+    const abId = def.abilityGrant || def.abilityId || null;
+    if (res && res.ok && abId) {
+      grantAbilityAccess(hero, abId, 'learned');
+      revokeAbilityAccess(hero, abId, 'practice_trial');
+    }
+    refreshHeroDerivedStats(hero);
+    notifyMutated();
+    return recordFeedback({
+      ok: Boolean(res && res.ok),
+      courseId: courseId,
+      abilityId: abId,
+      text: (res && res.ok)
+        ? ('Completed qualification for ' + def.name + (abId ? (' & permanently learned ' + abId) : '') + '.')
+        : ('Qualification failed: ' + ((res && res.reason) || 'error'))
+    }, 'Complete Qual');
+  }
+
+  function devEnterPracticeHall(heroIdArg, courseId) {
+    const hero = resolveWorldHeroForTraining(heroIdArg);
+    if (!hero || !courseId) return recordFeedback({ ok: false, text: 'Need active hero and courseId to enter Practice Hall.' }, 'Practice Hall');
+    const appCtx = getAppContext();
+    if (typeof opts.onEnterPracticeHall === 'function') {
+      const r = opts.onEnterPracticeHall(hero.id, courseId);
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? ('Entered Practice Hall for ' + courseId + '.') : ((r && (r.reason || r.error)) || 'Could not enter Practice Hall.') }, 'Practice Hall');
+    }
+    if (appCtx && typeof appCtx.enterPracticeHall === 'function') {
+      const r = appCtx.enterPracticeHall({ heroId: hero.id, courseId: courseId, returnFacilityId: 'guild_hall' });
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? ('Entered Practice Hall for ' + courseId + '.') : ((r && (r.reason || r.error)) || 'Could not enter Practice Hall.') }, 'Practice Hall');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Hall');
+  }
+
+  function devResetPracticeHall() {
+    const appCtx = getAppContext();
+    if (typeof opts.onResetPracticeHall === 'function') {
+      const r = opts.onResetPracticeHall();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Practice Hall reset.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Reset');
+    }
+    if (appCtx && typeof appCtx.resetPracticeHall === 'function') {
+      const r = appCtx.resetPracticeHall();
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Practice Hall reset.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Reset');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Reset');
+  }
+
+  function devGrantResearchPoints(currencyId, amount) {
+    const simHost = getSimHost();
+    if (!simHost || !simHost.state || !simHost.state.world) {
+      return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Grant RP');
+    }
+    const cid = String(currencyId || '').trim();
+    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
+    if (!def || def.enabled === false || (def.category !== 'personal_research' && def.category !== 'guild_research' && def.category !== 'alliance_research')) {
+      return recordFeedback({ ok: false, text: 'Unknown RP pool "' + cid + '". Valid: rp_general, rp_adventurer, rp_warrior, rp_guild_adventurer, rp_guild_war, rp_guild_artisan, rp_alliance.' }, 'Grant RP');
+    }
+    const amt = Number(amount);
+    if (!isFinite(amt) || amt <= 0 || amt > 1000000) {
+      return recordFeedback({ ok: false, text: 'Grant amount must be a finite number > 0 and <= 1000000.' }, 'Grant RP');
+    }
+    const prog = ensureProgressionState(simHost.state.world);
+    const pid = getCanonicalPlayerId(simHost.state);
+    const scaledAmt = toScaledInt(amt, def.decimalPrecision);
+    if (scaledAmt <= 0) {
+      return recordFeedback({ ok: false, text: 'Grant amount is below minimum currency precision.' }, 'Grant RP');
+    }
+    const nowSimMs = (simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0;
+    const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      currencyId: cid,
+      amountScaled: scaledAmt,
+      transactionType: TRANSACTION_TYPES.AWARD,
+      source: 'dev_console_grant',
+      referenceId: 'dev_rp_' + cid + '_' + nowSimMs,
+      nowMs: nowSimMs
+    });
+    if (!txRes || !txRes.ok) {
+      return recordFeedback({ ok: false, text: 'RP grant failed: ' + ((txRes && txRes.reason) || 'rejected') }, 'Grant RP');
+    }
+    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid);
+    if (typeof simHost.save === 'function') simHost.save();
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      currencyId: cid,
+      granted: amt,
+      balance: bal.available,
+      text: 'Granted +' + formatRpDisplay(amt) + ' ' + def.name + ' (' + cid + '). New balance: ' + formatRpDisplay(bal.available) + '.'
+    }, 'Grant RP');
+  }
+
+  function devExitPracticeHall() {
+    const appCtx = getAppContext();
+    if (typeof opts.onExitPracticeHall === 'function') {
+      const r = opts.onExitPracticeHall();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Exited Practice Hall to Guild.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Exit');
+    }
+    if (appCtx && typeof appCtx.exitPracticeHall === 'function') {
+      const r = appCtx.exitPracticeHall();
+      notifyMutated();
+      return recordFeedback({ ok: Boolean(r && r.ok), text: (r && r.ok) ? 'Exited Practice Hall to Guild.' : ((r && r.reason) || 'Not in Practice Hall.') }, 'Practice Exit');
+    }
+    return recordFeedback({ ok: false, text: 'Practice Hall controller unavailable.' }, 'Practice Exit');
+  }
+
   const commands = {
     help: {
       category: 'Console Utilities',
@@ -576,6 +1006,40 @@ export function createDevConsoleController(options) {
       run: function() {
         outputLog.length = 0;
         return { ok: true, text: 'Console cleared.', silentEcho: true };
+      }
+    },
+    rp: {
+      category: 'Heroes & Progression',
+      usage: 'rp <list|grant> [poolId] [amount]',
+      params: [
+        { name: 'action', required: true, desc: 'list (show all RP pools & balances) or grant (add RP to a pool).' },
+        { name: 'poolId', required: false, desc: 'RP pool ID (e.g. rp_general, rp_adventurer, rp_warrior).' },
+        { name: 'amount', required: false, desc: 'Finite positive amount to grant (debug-only; does not alter rates).' }
+      ],
+      examples: ['rp list', 'rp grant rp_general 10', 'rp grant rp_warrior 5.5'],
+      aliases: ['researchpoints'],
+      contexts: ['any'],
+      desc: 'Inspect authoritative Research Point pools or grant RP for testing.',
+      run: function(args) {
+        const simHost = getSimHost();
+        if (!simHost || !simHost.state || !simHost.state.world) {
+          return { ok: false, text: 'No active campaign world.' };
+        }
+        const sub = String(args[0] || 'list').toLowerCase();
+        if (sub === 'list' || sub === 'status') {
+          const snap = getInspectorSnapshot();
+          const pools = (snap.research && Array.isArray(snap.research.rpPools)) ? snap.research.rpPools : [];
+          const lines = ['Authoritative Research Point Pools (SimTime ' + (snap.world ? snap.world.simTimeSec : 0) + 's):'];
+          for (let i = 0; i < pools.length; i++) {
+            const p = pools[i];
+            lines.push('  ' + p.currencyId + ' (' + p.name + '): ' + p.formatted + '  [' + p.rateLabel + ']');
+          }
+          return { ok: true, text: lines.join('\n') };
+        }
+        if (sub === 'grant' || sub === 'add') {
+          return devGrantResearchPoints(args[1], args[2]);
+        }
+        return { ok: false, text: 'Usage: rp list | rp grant <poolId> <amount>' };
       }
     },
     state: {
@@ -862,7 +1326,7 @@ export function createDevConsoleController(options) {
         }
         const res = simHost.dispatch({
           type: COMMAND_TYPES.DISMISS_HERO,
-          payload: { heroId: heroId }
+          payload: { heroId: heroId, confirmCancelTraining: true }
         });
         if (!res || !res.ok) return { ok: false, text: 'Retire failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
         if (selectedHeroId === heroId) selectedHeroId = null;
@@ -1170,6 +1634,113 @@ export function createDevConsoleController(options) {
           return { ok: false, text: 'Usage: resource <gold|wood|stone|food|water|ore|ingots> <delta>' };
         }
         return adjustCityResource(args[0], Number(args[1]), null);
+      }
+    },
+    training: {
+      category: 'Heroes & Progression',
+      usage: 'training <status|start|cancel|remove|reorder|complete|subject|credit|presence> [args...]',
+      params: [
+        { name: 'subcommand', required: true, desc: 'status, start <courseId> [heroId], cancel <courseId> [heroId], remove <entryId>, reorder <from> <to>, complete, subject <id> <lv> [heroId], credit <id> <amt> [heroId], presence <in|away> [heroId]' }
+      ],
+      examples: ['training status', 'training start course_cleave', 'training complete', 'training subject lore_monster 3', 'training presence in'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Inspect and drive Hero Development training queue, subjects, Lore, and city presence.',
+      run: function(args) {
+        const sub = String(args[0] || 'status').toLowerCase();
+        if (sub === 'status') {
+          const snap = getInspectorSnapshot();
+          const tr = snap.training;
+          if (!tr) return { ok: false, text: 'Training state unavailable.' };
+          const lines = [
+            'Campaign Phase: ' + tr.campaignPhase + ' • Active: ' + tr.queue.activeItems.length + '/' + tr.queue.capacity + ' • Pending: ' + tr.queue.pendingItems.length + '/' + tr.queue.pendingCapacity,
+            'Selected Hero: ' + (tr.selectedHeroId || 'none') + ' • AtCity: ' + tr.heroPresentAtCity + ' • ActivityLock: ' + (tr.activityLock ? tr.activityLock.courseId : 'none'),
+            'Pending Qualifications: ' + (tr.pendingQualifications.length > 0 ? tr.pendingQualifications.map(function(q) { return q.courseId + '(' + q.progress + '/' + q.target + ')'; }).join(', ') : 'none')
+          ];
+          return { ok: true, text: lines.join('\n') };
+        }
+        if (sub === 'start') {
+          if (!args[1]) return { ok: false, text: 'Usage: training start <courseId> [heroId]' };
+          return devStartTraining(args[2] || null, args[1]);
+        }
+        if (sub === 'cancel') {
+          if (!args[1]) return { ok: false, text: 'Usage: training cancel <courseId> [heroId]' };
+          return devCancelTraining(args[2] || null, args[1]);
+        }
+        if (sub === 'remove') {
+          if (!args[1]) return { ok: false, text: 'Usage: training remove <queueEntryId>' };
+          return devRemovePendingTraining(args[1]);
+        }
+        if (sub === 'reorder') {
+          if (args[1] === undefined || args[2] === undefined) return { ok: false, text: 'Usage: training reorder <fromIdx> <toIdx>' };
+          return devReorderTraining(Number(args[1]), Number(args[2]));
+        }
+        if (sub === 'complete') {
+          return devCompleteActiveTraining();
+        }
+        if (sub === 'subject') {
+          if (!args[1] || args[2] === undefined) return { ok: false, text: 'Usage: training subject <subjectId> <level> [heroId]' };
+          return setHeroSubject(args[3] || null, args[1], Number(args[2]));
+        }
+        if (sub === 'credit') {
+          if (!args[1] || args[2] === undefined) return { ok: false, text: 'Usage: training credit <subjectId> <amount> [heroId]' };
+          return addHeroSubjectCredit(args[3] || null, args[1], Number(args[2]));
+        }
+        if (sub === 'presence') {
+          const mode = String(args[1] || '').toLowerCase();
+          if (mode !== 'in' && mode !== 'away') return { ok: false, text: 'Usage: training presence <in|away> [heroId]' };
+          return setHeroPresence(args[2] || null, mode === 'in');
+        }
+        return { ok: false, text: 'Unknown training subcommand "' + sub + '".' };
+      }
+    },
+    practice: {
+      category: 'Heroes & Progression',
+      usage: 'practice <enter <courseId> [heroId] | reset | exit | complete <courseId> [heroId]>',
+      params: [{ name: 'subcommand', required: true, desc: 'enter, reset, exit, or complete' }],
+      examples: ['practice enter course_cleave', 'practice reset', 'practice exit', 'practice complete course_cleave'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Enter, reset, exit, or force-complete Guild Practice Hall qualification trials.',
+      run: function(args) {
+        const sub = String(args[0] || '').toLowerCase();
+        if (sub === 'enter') {
+          if (!args[1]) return { ok: false, text: 'Usage: practice enter <courseId> [heroId]' };
+          return devEnterPracticeHall(args[2] || null, args[1]);
+        }
+        if (sub === 'reset') return devResetPracticeHall();
+        if (sub === 'exit') return devExitPracticeHall();
+        if (sub === 'complete') {
+          if (!args[1]) return { ok: false, text: 'Usage: practice complete <courseId> [heroId]' };
+          return devCompleteQualification(args[2] || null, args[1]);
+        }
+        return { ok: false, text: 'Usage: practice <enter <courseId> [heroId] | reset | exit | complete <courseId> [heroId]>' };
+      }
+    },
+    stepclock: {
+      category: 'Heroes & Progression',
+      usage: 'stepclock <seconds>',
+      params: [{ name: 'seconds', required: true, desc: 'Authoritative simulation seconds to advance.' }],
+      examples: ['stepclock 60', 'stepclock 300'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Advance the authoritative simulation clock by N seconds (processes training, research, builds, and marches).',
+      run: function(args) {
+        if (args[0] === undefined) return { ok: false, text: 'Usage: stepclock <seconds>' };
+        return devAdvanceSimClock(Number(args[0]));
+      }
+    },
+    phase: {
+      category: 'Heroes & Progression',
+      usage: 'phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>',
+      params: [{ name: 'phaseId', required: true, desc: 'Campaign phase override for subject cap testing.' }],
+      examples: ['phase frontier_expansion', 'phase endgame', 'phase auto'],
+      aliases: [],
+      contexts: ['any'],
+      desc: 'Set or clear the campaign phase override for Hero Development subject caps.',
+      run: function(args) {
+        if (!args[0]) return { ok: false, text: 'Usage: phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>' };
+        return devSetCampaignPhase(args[0]);
       }
     }
   };
@@ -1479,6 +2050,128 @@ export function createDevConsoleController(options) {
             return { id: s.id, name: s.name || s.id, duration: s.duration || 1, isBuff: Boolean(s.isBuff) };
           }) : []
         };
+      })(),
+      research: (function() {
+        const prog = w ? (w.progression || ensureProgressionState(w)) : null;
+        const pid = simHost ? getCanonicalPlayerId(simHost.state) : 'player_1';
+        const acadEffects = getCityAcademyBenefitEffects(city);
+        const activeEffs = prog ? collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects }) : { modifiers: [] };
+        const genAdditive = prog ? resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue : 0;
+        const baseGenRate = prog ? (getConfigValue(prog, 'passive_rp_general_per_sec') || 0.00001) : 0.00001;
+        const effGenRate = Math.round((baseGenRate * (1 + genAdditive)) * 10000000) / 10000000;
+        const advMoveRate = prog ? (getConfigValue(prog, 'activity_rp_dungeon_move') || 0.001) : 0.001;
+        const warKillRate = prog ? (getConfigValue(prog, 'activity_rp_monster_defeat') || 0.005) : 0.005;
+        const rpDefs = Object.values(DEFAULT_CURRENCY_DEFINITIONS).filter(function(c) {
+          return c.enabled !== false && (c.category === 'personal_research' || c.category === 'guild_research' || c.category === 'alliance_research');
+        });
+        const rpPools = rpDefs.map(function(cDef) {
+          const bal = prog ? getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cDef.currencyId) : { available: 0 };
+          let rateLabel = 'Guild/Alliance activity (not yet passively accruing)';
+          let functional = false;
+          if (cDef.currencyId === 'rp_general') {
+            rateLabel = '+' + effGenRate.toFixed(5) + '/sec (sim clock)';
+            functional = true;
+          } else if (cDef.currencyId === 'rp_adventurer') {
+            rateLabel = '+' + advMoveRate.toFixed(4) + '/move + delving';
+            functional = true;
+          } else if (cDef.currencyId === 'rp_warrior') {
+            rateLabel = '+' + warKillRate.toFixed(4) + '/kill + warrior actions';
+            functional = true;
+          }
+          return {
+            currencyId: cDef.currencyId,
+            name: cDef.name,
+            icon: cDef.icon || '📘',
+            category: cDef.category,
+            available: bal.available,
+            formatted: formatRpDisplay(bal.available),
+            rateLabel: rateLabel,
+            functional: functional
+          };
+        });
+        const rq = (prog && prog.researchQueue) ? prog.researchQueue : { capacity: 1, activeItems: [], pendingItems: [] };
+        return {
+          rpPools: rpPools,
+          effectiveGenRate: effGenRate,
+          activeCount: rq.activeItems.length,
+          pendingCount: rq.pendingItems.length,
+          capacity: rq.capacity || 1
+        };
+      })(),
+      training: (function() {
+        const stratHero = resolveStrategyHero(simHost, null);
+        const prog = w ? (w.progression || ensureProgressionState(w)) : null;
+        const tq = (prog && prog.trainingQueue) ? prog.trainingQueue : { capacity: 1, activeItems: [], pendingItems: [] };
+        const pendingCap = prog ? (getConfigValue(prog, 'training_pending_capacity') || 5) : 5;
+        const campPhase = getHeroCampaignPhase(w);
+        const allCourses = getAllTrainingDefinitions();
+        const courseCatalog = Object.values(allCourses)
+          .filter(function(c) { return c && c.deprecated !== true && c.hiddenInUi !== true; })
+          .map(function(c) {
+            return {
+              id: c.trainingDefinitionId,
+              name: c.name,
+              domain: c.domain || 'general',
+              kind: c.courseKind || c.category || 'discipline',
+              abilityId: c.abilityGrant || c.abilityId || null
+            };
+          });
+        const dev = stratHero ? normalizeHeroDevelopment(stratHero) : null;
+        const subjects = Object.keys(HERO_DEVELOPMENT_SUBJECTS).map(function(sId) {
+          const def = HERO_DEVELOPMENT_SUBJECTS[sId];
+          const rec = (dev && dev.subjects && dev.subjects[sId]) ? dev.subjects[sId] : { level: 0, credit: 0 };
+          return {
+            id: sId,
+            name: def.name,
+            icon: def.icon || '',
+            category: def.kind || def.category || 'discipline',
+            level: Math.floor(rec.level || 0),
+            cap: getEffectiveSubjectCap(sId, campPhase),
+            progress: Math.round((rec.credit || 0) * 10) / 10,
+            threshold: getSubjectThresholdForNextLevel(sId, Math.floor(rec.level || 0))
+          };
+        });
+        const pendingQualifications = stratHero ? getHeroPendingQualifications(stratHero) : [];
+        const inPractice = Boolean(dng && isPracticeSession(dng));
+        return {
+          selectedHeroId: stratHero ? stratHero.id : null,
+          selectedHeroName: stratHero ? stratHero.name : null,
+          heroPresentAtCity: Boolean(w && stratHero && city && isHeroPresentAtCity(w, city, stratHero)),
+          activityLock: (dev && dev.activityLock) ? Object.assign({}, dev.activityLock) : null,
+          campaignPhase: campPhase,
+          campaignPhaseOverride: (w && w.campaignPhaseOverride) || null,
+          queue: {
+            capacity: tq.capacity || 1,
+            pendingCapacity: pendingCap,
+            activeItems: (tq.activeItems || []).map(function(a) {
+              const cDef = allCourses[a.trainingDefinitionId];
+              return {
+                queueEntryId: a.queueEntryId,
+                heroId: a.subjectId,
+                courseId: a.trainingDefinitionId,
+                courseName: cDef ? cDef.name : a.trainingDefinitionId,
+                elapsedMs: a.elapsedMs || 0,
+                effectiveDurationMs: a.effectiveDurationMs || 1
+              };
+            }),
+            pendingItems: (tq.pendingItems || []).map(function(p) {
+              const cDef = allCourses[p.trainingDefinitionId];
+              return {
+                queueEntryId: p.queueEntryId,
+                heroId: p.subjectId,
+                courseId: p.trainingDefinitionId,
+                courseName: cDef ? cDef.name : p.trainingDefinitionId,
+                status: p.status || 'queued',
+                blockedReason: p.blockedReason || null
+              };
+            })
+          },
+          subjects: subjects,
+          pendingQualifications: pendingQualifications,
+          courseCatalog: courseCatalog,
+          inPracticeHall: inPractice,
+          practiceSession: (inPractice && dng && dng.practiceSession) ? Object.assign({}, dng.practiceSession) : null
+        };
       })()
     };
   }
@@ -1596,6 +2289,21 @@ export function createDevConsoleController(options) {
     setupCityForgeWorkflow: setupCityForgeWorkflow,
     adjustCityResource: adjustCityResource,
     grantShopItem: grantShopItem,
+    setHeroPresence: setHeroPresence,
+    setHeroSubject: setHeroSubject,
+    addHeroSubjectCredit: addHeroSubjectCredit,
+    devStartTraining: devStartTraining,
+    devCancelTraining: devCancelTraining,
+    devRemovePendingTraining: devRemovePendingTraining,
+    devReorderTraining: devReorderTraining,
+    devAdvanceSimClock: devAdvanceSimClock,
+    devCompleteActiveTraining: devCompleteActiveTraining,
+    devSetCampaignPhase: devSetCampaignPhase,
+    devCompleteQualification: devCompleteQualification,
+    devGrantResearchPoints: devGrantResearchPoints,
+    devEnterPracticeHall: devEnterPracticeHall,
+    devResetPracticeHall: devResetPracticeHall,
+    devExitPracticeHall: devExitPracticeHall,
     getOutput: function() { return outputLog.slice(); },
     getHistory: function() { return commandHistory.slice(); },
     getHistoryPrev: getHistoryPrev,

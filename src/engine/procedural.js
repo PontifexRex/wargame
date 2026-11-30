@@ -99,6 +99,11 @@ export function generateProceduralEquipment(depth = 1, forcedRarity = null, forc
     if (arch.vitBase) item.vit = (item.vit || 0) + arch.vitBase;
     if (arch.spiBase) item.spi = (item.spi || 0) + arch.spiBase;
     if (arch.weaponClass) item.weaponClass = arch.weaponClass;
+    if (arch.profile) item.profile = arch.profile;
+    if (arch.weaponFamily) item.weaponFamily = arch.weaponFamily;
+    if (arch.handedness) item.handedness = arch.handedness;
+    if (arch.weightClass) item.weightClass = arch.weightClass;
+    if (arch.armorClass) item.armorClass = arch.armorClass;
     if (arch.isRanged) item.isRanged = true;
     if (typeof arch.range === 'number') item.range = arch.range;
   }
@@ -354,7 +359,10 @@ export function createMonsterEntityFromArchetype(archId, effDepth, mx, my, isEli
     traits: Array.isArray(arch.traits) ? arch.traits.slice() : [],
     magicalSignature: Boolean(arch.magicalSignature || arch.role === 'caster'),
     spiritualSignature: Boolean(arch.spiritualSignature),
-    xp: Math.max(8, Math.round(xpBase)),
+    isPracticeTarget: Boolean(arch.isPracticeTarget),
+    isInert: Boolean(arch.isInert),
+    immortal: Boolean(arch.immortal),
+    xp: arch.isPracticeTarget ? 0 : Math.max(8, Math.round(xpBase)),
     color: isElite ? '#fbbf24' : arch.color,
     statuses: []
   };
@@ -652,8 +660,12 @@ export function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     const sy = rm.ry + Math.floor(rand() * rm.rh);
     if (tiles[sy][sx] === TILE_FLOOR && !(sx === upPos.x && sy === upPos.y) && !(sx === downPos.x && sy === downPos.y)) {
       tiles[sy][sx] = TILE_SHRINE;
+      const sType = shrineTypes[Math.floor(rand() * shrineTypes.length)];
+      const isCursedShrine = effDepth >= 2 && (((sx * 31 + sy * 17 + shrinesPlaced) & 3) === 0);
       shrines[`${sx},${sy}`] = {
-        type: shrineTypes[Math.floor(rand() * shrineTypes.length)]
+        type: sType,
+        cursed: isCursedShrine,
+        spiritualSignature: true
       };
       shrinesPlaced += 1;
     }
@@ -676,7 +688,10 @@ export function generateFloor(depth, dungeonConfig = null, dungeonSeed = null) {
     ) {
       tiles[ty][tx] = TILE_TRAP_HIDDEN;
       const tType = cfg.allowedTraps[Math.floor(rand() * cfg.allowedTraps.length)] || 'spike';
-      traps[`${tx},${ty}`] = { type: tType };
+      const isMagicalTrap = (tType === 'rune' || tType === 'frost' || tType === 'arcane' || tType === 'fire');
+      traps[`${tx},${ty}`] = isMagicalTrap
+        ? { type: tType, magicalSignature: true }
+        : { type: tType };
       trapsPlaced += 1;
     }
   }
