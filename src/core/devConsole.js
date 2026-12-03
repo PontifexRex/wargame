@@ -53,6 +53,9 @@ import { getCityAcademyBenefitEffects } from '../wargame/data/buildings.js';
 import { gainExperience, equipItem, applyStatusEffect } from '../engine/actions.js';
 import { getSkillTargetingInfo } from '../engine/combat.js';
 import { spawnEntity, setHeroLevel, fullHeal, gotoFloor, revealMap, toggleGodMode } from '../engine/dev.js';
+import { PRIVILEGED_COMMAND_TYPES } from './commandContract.js';
+import { createAppCommandRouter } from './appCommandRouter.js';
+import { listScenarioPresets } from './scenarioService.js';
 
 const MAX_CONSOLE_OUTPUT_LINES = 80;
 const MAX_CONSOLE_HISTORY = 40;
@@ -170,6 +173,20 @@ export function createDevConsoleController(options) {
 
   function getAppContext() {
     return opts.appContext || null;
+  }
+
+  let _fallbackRouter = null;
+  function getCommandRouter() {
+    if (opts.commandRouter) return opts.commandRouter;
+    if (!_fallbackRouter) {
+      _fallbackRouter = createAppCommandRouter({
+        simHost: getSimHost(),
+        appContext: getAppContext(),
+        dungeonState: getDungeonState(),
+        allowPrivilegedCommands: true
+      });
+    }
+    return _fallbackRouter;
   }
 
   function pushOutput(text, tone) {
@@ -470,39 +487,19 @@ export function createDevConsoleController(options) {
   }
 
   function setupCityForgeWorkflow() {
-    const simHost = getSimHost();
-    const city = simHost && simHost.state ? getPrimaryCity(simHost.state) : null;
-    if (!city) {
-      return recordFeedback({ ok: false, text: 'Found a city first before setting up Blacksmith & Star-Forge.' }, 'Setup Forge');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.SETUP_FORGE_WORKFLOW,
+      payload: {}
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Found a city first before setting up Blacksmith & Star-Forge.' }, 'Setup Forge');
     }
-    if (!city.buildings) city.buildings = {};
-    if (!city.stockpile) city.stockpile = {};
-    const needed = ['quarry', 'smeltery', 'blacksmith', 'lapidary'];
-    const placed = [];
-    for (let i = 0; i < needed.length; i++) {
-      const bId = needed[i];
-      if ((city.buildings[bId] || 0) >= 1) continue;
-      city.buildings[bId] = 1;
-      if (Array.isArray(city.plots)) {
-        const hasPlot = city.plots.some(function(p) { return p && p.buildingId === bId; });
-        if (!hasPlot) {
-          const emptyPlot = city.plots.find(function(p) { return p && !p.buildingId && !p.underConstruction; });
-          if (emptyPlot) {
-            emptyPlot.buildingId = bId;
-            emptyPlot.level = 1;
-            emptyPlot.underConstruction = false;
-          }
-        }
-      }
-      placed.push(bId);
-    }
-    city.stockpile.ingots = Math.max(city.stockpile.ingots || 0, 20);
-    city.stockpile.gold = Math.max(city.stockpile.gold || 0, 200);
+    const d = out.data || {};
     notifyMutated();
     return recordFeedback({
       ok: true,
-      placed: placed,
-      text: 'Blacksmith & Star-Forge ready in ' + city.name + ' (Ingots: ' + city.stockpile.ingots + ', Gold: ' + city.stockpile.gold + '). Open City view and click the Blacksmith plot to forge!'
+      placed: d.placed || [],
+      text: 'Blacksmith & Star-Forge ready in ' + (d.cityName || 'City') + ' (Ingots: ' + (d.ingots || 0) + ', Gold: ' + (d.gold || 0) + '). Open City view and click the Blacksmith plot to forge!'
     }, 'Setup Forge');
   }
 
@@ -512,24 +509,27 @@ export function createDevConsoleController(options) {
     if (!city || !city.stockpile) {
       return recordFeedback({ ok: false, text: 'No founded city available yet.' }, 'Resource');
     }
-    const validKeys = ['gold', 'wood', 'stone', 'food', 'water', 'ore', 'ingots'];
     const key = String(resourceKey || '').toLowerCase();
-    if (validKeys.indexOf(key) === -1) {
-      return recordFeedback({ ok: false, text: 'Unknown resource "' + resourceKey + '". Valid: ' + validKeys.join(', ') }, 'Resource');
-    }
     const prev = Number(city.stockpile[key] || 0);
-    const rawNext = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
-      ? Number(explicitValue)
-      : (prev + Number(delta || 0));
-    if (!isFinite(rawNext)) return recordFeedback({ ok: false, text: 'Invalid resource value.' }, 'Resource');
-    const nextVal = Math.max(0, Math.min(9999999, Math.round(rawNext)));
-    city.stockpile[key] = nextVal;
+    const effectiveDelta = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
+      ? (Number(explicitValue) - prev)
+      : Number(delta || 0);
+    if (!isFinite(effectiveDelta)) return recordFeedback({ ok: false, text: 'Invalid resource value.' }, 'Resource');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+      scope: { cityId: city.id },
+      payload: { resourceId: key, delta: effectiveDelta }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Resource adjustment rejected.' }, 'Resource');
+    }
+    const d = out.data || {};
     notifyMutated();
     return recordFeedback({
       ok: true,
       resource: key,
-      value: nextVal,
-      text: city.name + ' ' + key.toUpperCase() + ': ' + prev + ' -> ' + nextVal + '.'
+      value: d.value,
+      text: city.name + ' ' + key.toUpperCase() + ': ' + d.previous + ' -> ' + d.value + '.'
     }, 'Resource');
   }
 
@@ -545,32 +545,26 @@ export function createDevConsoleController(options) {
       const cmdArgs = isSecuredFlag ? [id] : [id, 'unsecured'];
       return recordFeedback(commands.grant.run(cmdArgs), 'Grant Item');
     }
-    // Strategy context: grant gear directly into selected hero's bag so testing works in Overworld/City too
     const hero = resolveStrategyHero(getSimHost(), null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active strategy hero to receive item.' }, 'Grant Item');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM,
+      scope: { heroId: hero.id },
+      payload: { shopItemId: id, isSecured: isSecuredFlag }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Could not grant item.' }, 'Grant Item');
+    }
+    const d = out.data || {};
+    notifyMutated();
     if (tpl.type === 'consumable') {
-      const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
-      const addRes = addHeroConsumable(hero, cKind, 1, { isSecured: isSecuredFlag });
-      if (!addRes || !addRes.ok) {
-        return recordFeedback({ ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' }, 'Grant Item');
-      }
-      notifyMutated();
       return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '"' + (isSecuredFlag ? '' : ' (Unsecured)') + ' to ' + hero.name + '.' }, 'Grant Item');
     }
-    const item = normalizeEquipmentItem(Object.assign({}, tpl, {
-      uid: nextItemUid('dev_grant'),
-      affixes: [],
-      sockets: [],
-      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
-      isSecured: isSecuredFlag
-    }));
-    if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
-    hero.bagGear.push(item);
-    notifyMutated();
+    const item = d.item || tpl;
     return recordFeedback({
       ok: true,
       item: item,
-      text: 'Granted "' + item.name + '" [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
+      text: 'Granted "' + item.name + '" [' + (item.uid || id) + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
     }, 'Grant Item');
   }
 
@@ -790,26 +784,21 @@ export function createDevConsoleController(options) {
   }
 
   function devAdvanceSimClock(seconds) {
-    const simHost = getSimHost();
-    const w = simHost && simHost.state ? simHost.state.world : null;
-    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Step Clock');
     const sec = Number(seconds);
-    if (!isFinite(sec) || sec <= 0) {
-      return recordFeedback({ ok: false, text: 'Seconds must be a positive number.' }, 'Step Clock');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.STEP_CLOCK,
+      payload: { seconds: sec }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Seconds must be a positive number.' }, 'Step Clock');
     }
-    const targetSimMs = Math.round(sec * 1000);
-    const clock = w.clock;
-    const wasPaused = Boolean(clock && clock.paused);
-    if (wasPaused && clock) clock.paused = false;
-    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-    simHost.stepClock(Math.max(1, Math.ceil(targetSimMs / mult)));
-    if (wasPaused && clock) clock.paused = true;
+    const simSec = Math.round(((out.data && out.data.simTimeMs) || 0) / 1000);
     notifyMutated();
     return recordFeedback({
       ok: true,
       advancedSec: sec,
-      simTimeSec: Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000),
-      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000) + 's).'
+      simTimeSec: simSec,
+      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + simSec + 's).'
     }, 'Step Clock');
   }
 
@@ -833,19 +822,20 @@ export function createDevConsoleController(options) {
     const simHost = getSimHost();
     const w = simHost && simHost.state ? simHost.state.world : null;
     if (!w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Campaign Phase');
-    const valid = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
-    const p = String(phase || '').trim().toLowerCase();
-    if (p === 'auto' || p === 'clear' || p === '') {
-      w.campaignPhaseOverride = null;
-      notifyMutated();
+    const raw = String(phase || '').trim().toLowerCase();
+    const normalizedPhase = (raw === 'clear' || raw === '') ? 'auto' : raw;
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.SET_PHASE,
+      payload: { phase: normalizedPhase }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || ('Invalid phase "' + phase + '".') }, 'Campaign Phase');
+    }
+    notifyMutated();
+    if (normalizedPhase === 'auto') {
       return recordFeedback({ ok: true, phase: getHeroCampaignPhase(w), text: 'Campaign phase reset to auto (' + getHeroCampaignPhase(w) + ').' }, 'Campaign Phase');
     }
-    if (valid.indexOf(p) === -1) {
-      return recordFeedback({ ok: false, text: 'Invalid phase "' + phase + '". Valid: ' + valid.join(', ') + ', auto' }, 'Campaign Phase');
-    }
-    w.campaignPhaseOverride = p;
-    notifyMutated();
-    return recordFeedback({ ok: true, phase: p, text: 'Campaign phase override set to "' + p + '".' }, 'Campaign Phase');
+    return recordFeedback({ ok: true, phase: normalizedPhase, text: 'Campaign phase override set to "' + normalizedPhase + '".' }, 'Campaign Phase');
   }
 
   function devCompleteQualification(heroIdArg, courseId) {
@@ -911,48 +901,46 @@ export function createDevConsoleController(options) {
 
   function devGrantResearchPoints(currencyId, amount) {
     const simHost = getSimHost();
-    if (!simHost || !simHost.state || !simHost.state.world) {
-      return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Grant RP');
-    }
-    const cid = String(currencyId || '').trim();
-    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
-    if (!def || def.enabled === false || (def.category !== 'personal_research' && def.category !== 'guild_research' && def.category !== 'alliance_research')) {
-      return recordFeedback({ ok: false, text: 'Unknown RP pool "' + cid + '". Valid: rp_general, rp_adventurer, rp_warrior, rp_guild_adventurer, rp_guild_war, rp_guild_artisan, rp_alliance.' }, 'Grant RP');
-    }
-    const amt = Number(amount);
-    if (!isFinite(amt) || amt <= 0 || amt > 1000000) {
-      return recordFeedback({ ok: false, text: 'Grant amount must be a finite number > 0 and <= 1000000.' }, 'Grant RP');
-    }
-    const prog = ensureProgressionState(simHost.state.world);
-    const pid = getCanonicalPlayerId(simHost.state);
-    const scaledAmt = toScaledInt(amt, def.decimalPrecision);
-    if (scaledAmt <= 0) {
-      return recordFeedback({ ok: false, text: 'Grant amount is below minimum currency precision.' }, 'Grant RP');
-    }
-    const nowSimMs = (simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0;
-    const txRes = recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: cid,
-      amountScaled: scaledAmt,
-      transactionType: TRANSACTION_TYPES.AWARD,
-      source: 'dev_console_grant',
-      referenceId: 'dev_rp_' + cid + '_' + nowSimMs,
-      nowMs: nowSimMs
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.GRANT_RP,
+      payload: { currencyId: String(currencyId || '').trim(), amount: Number(amount) }
     });
-    if (!txRes || !txRes.ok) {
-      return recordFeedback({ ok: false, text: 'RP grant failed: ' + ((txRes && txRes.reason) || 'rejected') }, 'Grant RP');
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'RP grant failed.' }, 'Grant RP');
     }
-    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid);
-    if (typeof simHost.save === 'function') simHost.save();
+    const d = out.data || {};
+    if (simHost && typeof simHost.save === 'function') simHost.save();
     notifyMutated();
     return recordFeedback({
       ok: true,
-      currencyId: cid,
-      granted: amt,
-      balance: bal.available,
-      text: 'Granted +' + formatRpDisplay(amt) + ' ' + def.name + ' (' + cid + '). New balance: ' + formatRpDisplay(bal.available) + '.'
+      currencyId: d.currencyId,
+      granted: d.amount,
+      balance: d.balance,
+      text: 'Granted +' + d.formattedAmount + ' ' + d.currencyName + ' (' + d.currencyId + '). New balance: ' + d.formattedBalance + '.'
     }, 'Grant RP');
+  }
+
+  function devRunScenario(presetId, params) {
+    const simHost = getSimHost();
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+      payload: { presetId: String(presetId || '').trim(), params: params || {} }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({
+        ok: false,
+        code: out ? out.code : 'EXECUTION_REJECTED',
+        text: (out && out.reason) || 'Scenario setup failed.'
+      }, 'Scenario');
+    }
+    const d = out.data || {};
+    if (simHost && typeof simHost.save === 'function') simHost.save();
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      data: d,
+      text: d.summary || ('Scenario "' + presetId + '" applied.')
+    }, 'Scenario');
   }
 
   function devExitPracticeHall() {
@@ -1209,76 +1197,20 @@ export function createDevConsoleController(options) {
         const rawCls = args[0] ? args[0].toLowerCase() : '';
         if (!rawCls) return { ok: false, text: 'Usage: recruit <classId> ["Hero Name"]' };
         const classId = normalizeHeroClassId(rawCls);
-        const res = simHost.dispatch({
-          type: COMMAND_TYPES.RECRUIT_HERO,
+        const out = getCommandRouter().dispatchAsDevOperator({
+          type: PRIVILEGED_COMMAND_TYPES.RECRUIT_HERO,
           payload: { classId: classId, heroName: args[1] || null }
         });
-        if ((!res || !res.ok) && CLASSES[classId] && ['bruiser', 'mage', 'acolyte', 'scout', 'adventurer'].indexOf(classId) !== -1 && simHost.state && simHost.state.world) {
-          // Safe Dev Console instant recruitment shortcut for entry-tier playtesting without altering city buildings
-          const w = simHost.state.world;
-          const city = getPrimaryCity(simHost.state);
-          const heroId = 'hero_' + classId + '_' + Date.now() + '_' + ((w.heroes && w.heroes.length) || 0);
-          const sCls = CLASSES[classId];
-          const startEq = {};
-          const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
-          for (let i = 0; i < eqKeys.length; i++) {
-            const k = eqKeys[i];
-            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[k])), { isSecured: true })) : null;
+        if (out && out.ok && out.data) {
+          if (out.data.instantDevRecruit) {
+            selectedHeroId = out.data.heroId;
+            notifyMutated();
+            return { ok: true, text: 'Recruited ' + (out.data.className || classId) + ' "' + out.data.heroName + '" via Dev Console shortcut.' };
           }
-          const newHero = {
-            id: heroId,
-            ownerPlayerId: (w.player && w.player.id) || 'player_1',
-            classId: classId,
-            name: args[1] || sCls.name,
-            level: 1,
-            xp: 0,
-            maxXp: 60,
-            statPoints: 0,
-            talentPoints: 0,
-            talentsAllocated: {},
-            bonusStats: normalizeHeroBonusStats(null),
-            knowledge: normalizeHeroKnowledge(null),
-            equipment: startEq,
-            bagGear: [],
-            canEnterDungeon: true,
-            statuses: []
-          };
-          normalizeActorAbilityState(newHero);
-          refreshHeroDerivedStats(newHero);
-          if (!Array.isArray(w.heroes)) w.heroes = [];
-          w.heroes.push(newHero);
-          if (w.overworld && Array.isArray(w.overworld.units)) {
-            const sx = city ? city.x : Math.floor((w.overworld.width || 40) / 2);
-            const sy = city ? city.y : Math.floor((w.overworld.height || 30) / 2);
-            const unitId = 'unit_' + classId + '_' + Date.now() + '_' + w.overworld.units.length;
-            w.overworld.units.push({
-              id: unitId,
-              unitType: 'hero_party',
-              leaderHeroId: heroId,
-              heroId: heroId,
-              heroClassId: classId,
-              name: newHero.name + ' (' + sCls.name + ')',
-              shortName: newHero.name,
-              x: sx,
-              y: sy,
-              hp: newHero.stats ? newHero.stats.maxHp : (sCls.hpBase || 100),
-              maxHp: newHero.stats ? newHero.stats.maxHp : (sCls.hpBase || 100),
-              vision: sCls.vision || 5,
-              visionRadius: sCls.vision || 5,
-              alive: true,
-              canEnterDungeon: true,
-              status: 'idle'
-            });
-            w.overworld.selectedUnitId = unitId;
-          }
-          selectedHeroId = heroId;
           notifyMutated();
-          return { ok: true, text: 'Recruited ' + sCls.name + ' "' + newHero.name + '" via Dev Console shortcut.' };
+          return { ok: true, text: 'Queued recruitment for ' + classId + (args[1] ? (' "' + args[1] + '"') : '') + '.' };
         }
-        if (!res || !res.ok) return { ok: false, text: 'Recruit failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
-        notifyMutated();
-        const q = res.data && res.data.queueItem ? res.data.queueItem : null;
-        return { ok: true, text: 'Queued recruitment for ' + (q ? (q.heroName + ' (' + q.className + ')') : classId) + '.' };
+        return { ok: false, text: 'Recruit failed: ' + ((out && out.reason) || 'rejected') };
       }
     },
     select: {
@@ -1741,6 +1673,34 @@ export function createDevConsoleController(options) {
       run: function(args) {
         if (!args[0]) return { ok: false, text: 'Usage: phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>' };
         return devSetCampaignPhase(args[0]);
+      }
+    },
+    scenario: {
+      category: 'Console Utilities',
+      usage: 'scenario <list|run> [presetId]',
+      params: [
+        { name: 'action', required: true, desc: 'list (show available controlled scenario presets) or run (apply preset idempotently).' },
+        { name: 'presetId', required: false, desc: 'Preset ID (setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
+      ],
+      examples: ['scenario list', 'scenario run setup_training_guild', 'scenario run prepare_dungeon_entry', 'scenario run setup_research_ready'],
+      aliases: ['scenarios'],
+      contexts: ['strategy'],
+      desc: 'Inspect or execute repeat-safe controlled scenario presets through the privileged command boundary.',
+      run: function(args) {
+        const sub = args[0] ? String(args[0]).toLowerCase() : '';
+        if (sub === 'list' || !sub) {
+          const presets = listScenarioPresets();
+          const lines = ['Controlled Scenario Presets:'];
+          for (let i = 0; i < presets.length; i++) {
+            lines.push('  • ' + presets[i].id + ' — ' + presets[i].description);
+          }
+          return { ok: true, presets: presets, text: lines.join('\n') };
+        }
+        if (sub === 'run') {
+          if (!args[1]) return { ok: false, text: 'Usage: scenario run <presetId>' };
+          return devRunScenario(args[1], {});
+        }
+        return { ok: false, text: 'Usage: scenario list | scenario run <presetId>' };
       }
     }
   };
@@ -2301,6 +2261,7 @@ export function createDevConsoleController(options) {
     devSetCampaignPhase: devSetCampaignPhase,
     devCompleteQualification: devCompleteQualification,
     devGrantResearchPoints: devGrantResearchPoints,
+    devRunScenario: devRunScenario,
     devEnterPracticeHall: devEnterPracticeHall,
     devResetPracticeHall: devResetPracticeHall,
     devExitPracticeHall: devExitPracticeHall,

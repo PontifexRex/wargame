@@ -30350,4820 +30350,388 @@ function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx) {
   return res;
 }
 
-  // --- Module: src/wargame/ui/devPortal.js ---
-// =============================================================================
-// WARGAME DEVELOPER PORTAL (Live Currency Editor & Auto-Surfaced Key Configs)
-// Automatically renders every entry registered in src/progression/configRegistry.js
-// plus live currency/stockpile editors and offline time-jump testing tools.
-// =============================================================================
+  // --- Module: src/core/commandContract.js ---
+// Common Application Command Contract (AT-F02.1)
+// Separates untrusted client requests from trusted host-derived execution context.
+// Shared across Strategic, Tactical Dungeon/Practice Hall, and Privileged Dev/Scenario domains.
+// Local architecture seam (not actual server security until AT-F04 backend authority).
 
 
 
-
-
-
-
-
-
-
-
-function renderDevPortalModal(simHost, forceRender) {
-  const modal = document.getElementById('wgDevPortalModal');
-  if (!modal) return;
-  const state = simHost ? simHost.state : null;
-  if (!state || !state.world || !state._devPortalOpen) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  modal.classList.remove('hidden');
-  // Prevent background 400ms UI sync from wiping out live user input values!
-  if (!forceRender && !state._devPortalNeedsRender) {
-    return;
-  }
-  state._devPortalNeedsRender = false;
-  const bodyEl = document.getElementById('wgDevPortalBody');
-  if (!bodyEl) return;
-
-  const world = state.world;
-  const prog = ensureProgressionState(world);
-  const pid = getCanonicalPlayerId(state);
-  const city = getPrimaryCity(state);
-
-  // 1. Progression Currencies Editor (gold is managed in City Stockpile below — single gold treasury!)
-  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS).filter(function(cid) { return cid !== 'gold'; });
-  const currRows = currIds.map(function(cid) {
-    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
-    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
-    return `
-      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-        <div class="min-w-0">
-          <div class="font-bold text-[#e6edf3]">${def.icon || '💎'} ${def.name}</div>
-          <div class="text-[10px] text-[#64748b]">${cid} • Current: <span class="text-[#fbbf24]">${Number(bal).toFixed(5)}</span></div>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <input id="wgDevCurrInput_${cid}" type="number" step="any" value="${bal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs font-mono" />
-          <button onclick="window.WargameApp.handleDevSetCurrency('${cid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Set</button>
-          <button onclick="window.WargameApp.handleDevAddCurrency('${cid}', ${cid === 'gold' ? 500 : 10})" class="px-2 py-1 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold text-[10px] cursor-pointer">+${cid === 'gold' ? 500 : 10}</button>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  // 2. City Stockpiles Editor
-  const stockKeys = ['wood', 'stone', 'food', 'water', 'ore', 'ingots', 'gold'];
-  const stockHtml = city ? stockKeys.map(function(sk) {
-    const val = (city.stockpile && city.stockpile[sk]) || 0;
-    return `
-      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
-        <span class="uppercase text-[#94a3b8] font-bold">${sk}: <strong class="text-[#e6edf3]">${val}</strong></span>
-        <div class="flex items-center gap-1">
-          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 100)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">+100</button>
-          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 1000)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">+1000</button>
-        </div>
-      </div>
-    `;
-  }).join('') : '<div class="text-xs text-[#64748b] italic">Found a city to edit city stockpiles.</div>';
-
-  // 3. Auto-Surfaced Key Configurations grouped by category
-  const byCat = {};
-  for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
-    const cfg = DEV_CONFIG_REGISTRY[i];
-    if (!byCat[cfg.category]) byCat[cfg.category] = [];
-    byCat[cfg.category].push(cfg);
-  }
-
-  const configSections = Object.keys(byCat).map(function(cat) {
-    const rows = byCat[cat].map(function(cfg) {
-      const curVal = getConfigValue(prog, cfg.key);
-      return `
-        <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="min-w-0 flex-1">
-            <div class="font-bold text-[#e6edf3]">${cfg.label}</div>
-            <div class="text-[10px] text-[#64748b]">${cfg.desc} <span class="font-mono text-[#94a3b8]">(default: ${cfg.defaultValue})</span></div>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <input id="wgDevCfgInput_${cfg.key}" type="number" step="${cfg.step}" min="${cfg.min}" max="${cfg.max}" value="${curVal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#38bdf8] text-xs font-mono" />
-            <button onclick="window.WargameApp.handleDevSetConfig('${cfg.key}')" class="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] font-bold text-[10px] font-mono uppercase cursor-pointer">Apply</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-    return `
-      <div class="space-y-1.5">
-        <div class="text-[10px] font-mono uppercase tracking-wider text-[#38bdf8] font-bold">${cat}</div>
-        ${rows}
-      </div>
-    `;
-  }).join('');
-
-  // 3b. DC-01: Developer Combat Site Spawner
-  const archIds = Object.keys(MILITARY_TARGET_ARCHETYPES || {});
-  const archOptsHtml = archIds.map(function(aid) {
-    const a = MILITARY_TARGET_ARCHETYPES[aid];
-    return '<option value="' + aid + '">' + (a.icon || '⚔️') + ' ' + a.name + '</option>';
-  }).join('');
-  const devSpawnFeedback = state._devCombatSiteFeedback || '';
-  const defSpawnX = city ? Math.max(1, city.x - 2) : (world.overworld ? Math.max(1, world.overworld.spawnX - 2) : 26);
-  const defSpawnY = city ? Math.max(1, city.y + 1) : (world.overworld ? Math.max(1, world.overworld.spawnY + 1) : 21);
-
-  bodyEl.innerHTML = `
-    <div class="space-y-4">
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#ef4444]/50 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div class="text-xs font-bold text-[#f87171] uppercase">⚔️ Spawn Military Combat Site (DC-01)</div>
-            <div class="text-[10px] text-[#94a3b8]">Spawn a valid military target for repeated combat testing without resetting progress.</div>
-          </div>
-          <button data-action="dev-spawn-combat-site" onclick="window.WargameApp.handleDevSpawnCombatSite()" class="px-3 py-1.5 rounded bg-[#ef4444] hover:bg-[#dc2626] text-[#080b11] text-[10px] font-mono font-bold uppercase cursor-pointer">⚔️ Spawn Combat Site</button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
-          <label class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Combat Site Type</span>
-            <select id="wgDevCombatSiteType" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">${archOptsHtml}</select>
-          </label>
-          <label class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Threat Power</span>
-            <select id="wgDevCombatSitePower" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">
-              <option value="60">60 — Weak (1-Round Test)</option>
-              <option value="100" selected>100 — Standard (Default)</option>
-              <option value="180">180 — Strong (Multi-Round)</option>
-            </select>
-          </label>
-          <div class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Location (blank = Near City)</span>
-            <div class="flex items-center gap-1">
-              <input id="wgDevCombatSiteX" type="number" placeholder="X (${defSpawnX})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
-              <input id="wgDevCombatSiteY" type="number" placeholder="Y (${defSpawnY})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
-            </div>
-          </div>
-        </div>
-        ${devSpawnFeedback ? `<div class="text-[11px] font-mono px-2 py-1 rounded bg-[#111722] border border-[#283347] text-[#fbbf24]">${devSpawnFeedback}</div>` : ''}
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/40 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div class="text-xs font-bold text-[#fbbf24] uppercase">⚡ Live Simulation &amp; Offline Testing Tools</div>
-          <div class="text-[10px] text-[#94a3b8]">Simulate offline time passage for General RP accrual &amp; active queue completion.</div>
-        </div>
-        <div class="flex flex-wrap gap-1.5">
-          <button onclick="window.WargameApp.handleDevTimeJump(600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +10m Offline</button>
-          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Sim Clock</button>
-          <button onclick="window.WargameApp.handleDevCompleteQueues()" class="px-2.5 py-1.5 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">✓ Finish Active Queues</button>
-          <button onclick="window.WargameApp.handleOpenDevTrainingTab()" class="px-2.5 py-1.5 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 text-[#e9d5ff] border border-[#a855f7]/50 text-[10px] font-mono font-bold cursor-pointer">🎯 Training Dev Console</button>
-          <button onclick="window.WargameApp.handleDevResetConfigs()" class="px-2.5 py-1.5 rounded bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-500/40 text-[10px] font-mono font-bold cursor-pointer">↺ Reset Configs</button>
-        </div>
-        <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
-          <span class="text-[#94a3b8] uppercase">Campaign Phase Cap:</span>
-          ${['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(ph) {
-            const curPh = (world.campaignPhaseOverride || '');
-            const activeCls = curPh === ph ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]';
-            return `<button onclick="window.WargameApp.handleDevSetCampaignPhase('${ph}')" class="px-2 py-0.5 rounded ${activeCls} cursor-pointer">${ph}</button>`;
-          }).join('')}
-          <button onclick="window.WargameApp.handleDevSetCampaignPhase('')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] border border-[#283347] cursor-pointer">Auto</button>
-        </div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
-        <div class="text-xs font-bold text-[#fbbf24] uppercase">💰 Progression Currencies (Ledger)</div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${currRows}</div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
-        <div class="text-xs font-bold text-[#34d399] uppercase">📦 Primary City Stockpiles</div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${stockHtml}</div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#38bdf8]/40 space-y-3">
-        <div class="flex items-center justify-between">
-          <div class="text-xs font-bold text-[#38bdf8] uppercase">⚙️ Registered Key Configurations (Auto-Surfaced)</div>
-          <span class="text-[10px] font-mono text-[#64748b]">${DEV_CONFIG_REGISTRY.length} live settings</span>
-        </div>
-        ${configSections}
-      </div>
-    </div>
-  `;
-}
-
-function handleOpenDevPortal(simHost) {
-  if (!simHost || !simHost.state || !simHost.state.world) return;
-  simHost.state._devPortalOpen = true;
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-}
-
-function handleCloseDevPortal(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._devPortalOpen = false;
-  simHost.state._devPortalNeedsRender = false;
-  renderDevPortalModal(simHost);
-}
-
-function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const pid = getCanonicalPlayerId(simHost.state);
-  let targetVal = explicitValue;
-  if (typeof targetVal !== 'number' && typeof document !== 'undefined') {
-    const inp = document.getElementById('wgDevCurrInput_' + currencyId);
-    targetVal = inp ? parseFloat(inp.value) : NaN;
-  }
-  if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
-
-  // City stockpile gold is sole gameplay treasury (TR-02 — zero dual gold ledger writes)
-  if (currencyId === 'gold') {
-    const city = getPrimaryCity(simHost.state);
-    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
-    simHost.state._dirty = true;
-    simHost.save();
-    simHost.state._devPortalNeedsRender = true;
-    renderDevPortalModal(simHost, true);
-    return { ok: true, currencyId: 'gold', balance: city && city.stockpile ? city.stockpile.gold : Math.floor(targetVal) };
-  }
-
-  const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
-  const delta = Math.round((targetVal - current) * 100000) / 100000;
-  if (Math.abs(delta) > 0) {
-    recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: currencyId,
-      amount: delta,
-      transactionType: TRANSACTION_TYPES.ADJUSTMENT,
-      source: 'dev_portal_set',
-      nowMs: Date.now()
-    });
-  }
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, currencyId: currencyId, balance: targetVal };
-}
-
-function handleDevAddCurrencyAction(simHost, currencyId, delta) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  if (currencyId === 'gold') {
-    return handleDevAddStockpileAction(simHost, 'gold', delta);
-  }
-  const prog = ensureProgressionState(simHost.state.world);
-  const pid = getCanonicalPlayerId(simHost.state);
-  const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
-  return handleDevSetCurrencyAction(simHost, currencyId, Math.max(0, current + Number(delta || 0)));
-}
-
-function handleDevAddStockpileAction(simHost, resourceId, delta) {
-  const city = getPrimaryCity(simHost.state);
-  if (!city || !city.stockpile) return { ok: false };
-  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, resourceId: resourceId, value: city.stockpile[resourceId] };
-}
-
-function handleDevSetConfigAction(simHost, key, explicitValue) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  let val = explicitValue;
-  if (typeof val !== 'number' && typeof document !== 'undefined') {
-    const inp = document.getElementById('wgDevCfgInput_' + key);
-    val = inp ? parseFloat(inp.value) : NaN;
-  }
-  const res = setConfigValue(prog, key, val);
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return res;
-}
-
-function handleDevResetConfigsAction(simHost) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  resetAllConfigValues(prog);
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true };
-}
-
-function handleDevTimeJumpAction(simHost, seconds) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const clock = simHost.state.world.clock;
-  const deltaMs = Math.max(1000, Math.round(Number(seconds || 600) * 1000));
-  const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
-  const baseRate = getConfigValue(prog, 'passive_rp_general_per_sec');
-
-  // Authoritative sim clock advancement via simHost.stepClock (never mutates simTimeMs directly!)
-  const wasPaused = Boolean(clock && clock.paused);
-  if (wasPaused && clock) clock.paused = false;
-  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-  const realStep = Math.max(1, Math.ceil(deltaMs / mult));
-  simHost.stepClock(realStep);
-  if (wasPaused && clock) clock.paused = true;
-
-  prog.lastAccrualAtMs = (prog.lastAccrualAtMs || 0);
-  processPassiveAccrual(prog, getCanonicalPlayerId(simHost.state), prog.lastAccrualAtMs + deltaMs, { baseRatePerSec: baseRate });
-  prog.lastWallClockAtMs = newWallMs;
-
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, jumpedSec: seconds, simTimeMs: clock ? clock.simTimeMs : 0 };
-}
-
-function handleDevCompleteQueuesAction(simHost) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const clock = simHost.state.world.clock;
-  let maxRemMs = 0;
-  const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
-  for (let i = 0; i < rAct.length; i++) {
-    maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
-  }
-  const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
-  for (let i = 0; i < tAct.length; i++) {
-    maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
-  }
-  const stepTargetMs = Math.max(1000, maxRemMs + 1000);
-  const wasPaused = Boolean(clock && clock.paused);
-  if (wasPaused && clock) clock.paused = false;
-  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-  simHost.stepClock(Math.max(1, Math.ceil(stepTargetMs / mult)));
-  if (wasPaused && clock) clock.paused = true;
-
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, advancedMs: stepTargetMs };
-}
-
-function handleDevSetCampaignPhaseAction(simHost, phaseId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
-  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : null;
-  simHost.state.world.campaignPhaseOverride = clean;
-  simHost.state._dirty = true;
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, campaignPhaseOverride: clean };
-}
-
-function handleDevSpawnCombatSiteAction(simHost, explicitOptions) {
-  if (!simHost || !simHost.state || !simHost.state.world) {
-    return { ok: false, reason: 'No active campaign world' };
-  }
-  const opts = Object.assign({}, explicitOptions || {});
-  if (typeof document !== 'undefined') {
-    const portalBody = document.getElementById('wgDevPortalBody');
-    if (portalBody && typeof portalBody.querySelector === 'function') {
-      if (!opts.archetypeId) {
-        const typeEl = portalBody.querySelector('#wgDevCombatSiteType');
-        if (typeEl && typeEl.value) opts.archetypeId = typeEl.value;
-      }
-      if (typeof opts.enemyPower !== 'number') {
-        const pwrEl = portalBody.querySelector('#wgDevCombatSitePower');
-        if (pwrEl && pwrEl.value) opts.enemyPower = parseInt(pwrEl.value, 10);
-      }
-      if (typeof opts.x !== 'number' && typeof opts.y !== 'number') {
-        const xEl = portalBody.querySelector('#wgDevCombatSiteX');
-        const yEl = portalBody.querySelector('#wgDevCombatSiteY');
-        if (xEl && yEl && xEl.value !== '' && yEl.value !== '') {
-          const px = parseInt(xEl.value, 10);
-          const py = parseInt(yEl.value, 10);
-          if (isFinite(px) && isFinite(py)) {
-            opts.x = px;
-            opts.y = py;
-          }
-        }
-      }
-    }
-  }
-
-  const res = spawnMilitaryCombatSite(simHost.state.world, opts);
-  if (res.ok && res.target) {
-    const t = res.target;
-    simHost.state._devCombatSiteFeedback = '✓ Spawned ' + t.name + ' (Power ' + t.enemyPower + ') at (' + t.x + ', ' + t.y + ')' +
-      (t.discovered ? ' [Discovered]' : ' [Unexplored — scout to discover]') +
-      (res.usedFallbackLocation ? ' (used nearest valid hex)' : '');
-    simHost.state._dirty = true;
-    simHost.save();
-  } else {
-    simHost.state._devCombatSiteFeedback = '✕ Spawn failed: ' + ((res && res.reason) || 'Invalid location');
-  }
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return res;
-}
-
-  // --- Module: src/ui/shared/characterSheet.js ---
-// Shared Cross-Engine Character Sheet, Anatomical Paper-Doll & Prestige Cosmetic Showcase
-// Used natively by BOTH the Turn-Based Dungeon Engine (index.html) and Macro Wargame (wargame.html).
-
-
-
-
-
-
-const SHARED_PAPER_DOLL_SLOTS = [
-  // Row 1: Head & Neck
-  { id: 'accessory', label: 'Trinket',  left: '10px',  top: '10px',  width: '84px', height: '64px', active: true },
-  { id: 'helm',      label: 'Helm',     left: '128px', top: '10px',  width: '84px', height: '64px', active: true },
-  { id: 'amulet',    label: 'Amulet',   right: '10px', top: '10px',  width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
-
-  // Row 2: Torso & Weapons
-  { id: 'weapon',    label: 'Weapon',   left: '10px',  top: '86px',  width: '84px', height: '70px', active: true },
-  { id: 'armor',     label: 'Armor',    left: '128px', top: '86px',  width: '84px', height: '70px', active: true },
-  { id: 'pickaxe',   label: 'Off-Hand', right: '10px', top: '86px',  width: '84px', height: '70px', active: true },
-
-  // Row 3: Hands, Waist, Rings (Reserved for Track A Inc 8.7)
-  { id: 'gloves',    label: 'Gloves',   left: '10px',  top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
-  { id: 'belt',      label: 'Belt',     left: '128px', top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 3 Expansion' },
-  { id: 'ring',      label: 'Ring',     right: '10px', top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
-
-  // Row 4: Feet
-  { id: 'boots',     label: 'Boots',    left: '128px', top: '254px', width: '84px', height: '64px', active: true }
-];
-
-// Tier 1 Prestige Cosmetic Showcase Slots (Stage E.1 Art Direction — Fair Non-P2W Cosmetic System)
-const COSMETIC_SLOTS = [
-  { id: 'cloak',        label: 'Mantle / Cloak',  icon: '🧣' },
-  { id: 'aura',         label: 'Astral Aura',     icon: '✨' },
-  { id: 'banner_crest', label: 'Heraldic Crest',  icon: '🛡️' },
-  { id: 'weapon_glow',  label: 'Weapon Enchant',  icon: '⚔️' }
-];
-
-function drawSharedSafeEllipse(ctx, cx, cy, rx, ry) {
-  if (typeof ctx.ellipse === 'function') {
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-  } else {
-    ctx.arc(cx, cy, Math.max(rx, ry), 0, Math.PI * 2);
-  }
-}
-
-function normalizeSharedHeroProfile(hero) {
-  const h = hero || {};
-  const classId = h.classId || 'bruiser';
-  const cls = CLASSES[classId] || CLASSES.fighter;
-  const st = h.stats || {};
-  const derived = computeHeroDerivedStats(h);
-
-  const str = formatAttributeDisplay(h.computedStr !== undefined ? h.computedStr : (derived ? derived.attributes.str : (st.str || (cls.baseStats && cls.baseStats.str) || 10)));
-  const dex = formatAttributeDisplay(h.computedDex !== undefined ? h.computedDex : (derived ? derived.attributes.dex : (st.dex || (cls.baseStats && cls.baseStats.dex) || 10)));
-  const intel = formatAttributeDisplay(h.computedInt !== undefined ? h.computedInt : (derived ? derived.attributes.int : (st.int || (cls.baseStats && cls.baseStats.int) || 10)));
-  const vit = formatAttributeDisplay(h.computedVit !== undefined ? h.computedVit : (derived ? derived.attributes.vit : (st.vit || (cls.baseStats && cls.baseStats.vit) || 10)));
-  const spi = formatAttributeDisplay(h.computedSpi !== undefined ? h.computedSpi : (derived ? derived.attributes.spi : (st.spi || (cls.baseStats && cls.baseStats.spi) || 10)));
-
-  const eq = h.equipment || {};
-  const hasCurrentVitals = typeof h.hp === 'number' && isFinite(h.hp);
-  const baseMaxHp = derived ? derived.maxHp : (h.maxHp !== undefined ? h.maxHp : (st.maxHp || st.hp || 140));
-  const baseMaxMp = derived ? derived.maxMp : (h.maxMp !== undefined ? h.maxMp : (st.maxMp || st.mp || 60));
-  const atk = derived ? derived.atk : (h.atk !== undefined ? h.atk : (st.atk || 22));
-  const magicPower = derived ? derived.magicPower : (h.magicPower !== undefined ? h.magicPower : (st.magicPower || 12));
-  const def = derived ? derived.def : (h.def !== undefined ? h.def : (st.def || 10));
-  const crit = derived ? derived.crit : (h.crit !== undefined ? h.crit : Math.min(60, 8 + Math.floor(dex * 0.6)));
-  const dodge = derived ? derived.dodge : (h.dodge !== undefined ? h.dodge : Math.min(45, 5 + Math.floor(dex * 0.5)));
-
-  return {
-    id: h.id || 'hero_active',
-    name: h.name || cls.name,
-    classId: classId,
-    className: h.className || cls.name,
-    title: h.title || cls.title || 'Guild Vanguard',
-    color: h.color || cls.color || '#fbbf24',
-    level: h.level || 1,
-    xp: h.xp || 0,
-    hasCurrentVitals: hasCurrentVitals,
-    hp: hasCurrentVitals ? h.hp : null,
-    maxHp: baseMaxHp,
-    mp: (typeof h.mp === 'number' && isFinite(h.mp)) ? h.mp : null,
-    maxMp: baseMaxMp,
-    stats: {
-      str: str,
-      dex: dex,
-      int: intel,
-      vit: vit,
-      spi: spi,
-      atk: atk,
-      magicPower: magicPower,
-      def: def,
-      crit: crit,
-      dodge: dodge
-    },
-    equipment: eq,
-    cosmetics: h.cosmetics || { cloak: null, aura: null, banner_crest: null, weapon_glow: null },
-    bagGear: Array.isArray(h.bagGear) ? h.bagGear : []
-  };
-}
-
-function renderSharedPaperDollMannequin(canvas, hero) {
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-
-  const classId = hero ? hero.classId : 'bruiser';
-  const cls = CLASSES[classId] || CLASSES.fighter;
-  const cosmeticAura = hero && hero.cosmetics && hero.cosmetics.aura ? hero.cosmetics.aura.color : null;
-  const themeColor = cosmeticAura || cls.color || '#fbbf24';
-
-  ctx.save();
-
-  const cx = Math.floor(w / 2);
-  const cy = Math.floor(h / 2);
-
-  // Radial celestial aura behind chest
-  if (typeof ctx.createRadialGradient === 'function') {
-    const grad = ctx.createRadialGradient(cx, cy - 20, 10, cx, cy - 20, 120);
-    if (grad && typeof grad.addColorStop === 'function') {
-      grad.addColorStop(0, themeColor + '22');
-      grad.addColorStop(0.6, themeColor + '08');
-      grad.addColorStop(1, 'transparent');
-      ctx.fillStyle = grad;
-    }
-  } else {
-    ctx.fillStyle = themeColor + '15';
-  }
-  ctx.beginPath();
-  ctx.arc(cx, cy - 20, 120, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Stage E.5 Golden Slice: Tier 1 Prestige Realism Portrait Medallion (when production art exists)
-  const portraitId = getHeroPortraitAssetId(classId);
-  const portraitImg = getCachedImage(portraitId, function() {
-    renderSharedPaperDollMannequin(canvas, hero);
-  });
-  if (portraitImg && typeof ctx.drawImage === 'function') {
-    const rad = Math.min(Math.floor(w * 0.34), Math.floor(h * 0.34));
-    const py = Math.floor(h * 0.46);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, py, rad, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-    ctx.drawImage(portraitImg, cx - rad, py - rad, rad * 2, rad * 2);
-    ctx.restore();
-
-    // Brushed Celestial Gold outer medallion bezel
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(cx, py, rad + 1, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = themeColor + '66';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(cx, py, rad + 5, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.restore();
-    return;
-  }
-
-  // Pedestal / Dais ellipse at feet
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  drawSharedSafeEllipse(ctx, cx, h - 35, 75, 18);
-  ctx.fill();
-  ctx.strokeStyle = themeColor + '44';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Runic floor circle rings
-  ctx.strokeStyle = '#283347';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  drawSharedSafeEllipse(ctx, cx, h - 35, 60, 14);
-  ctx.stroke();
-
-  // Body shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-  ctx.beginPath();
-  drawSharedSafeEllipse(ctx, cx, h - 34, 45, 10);
-  ctx.fill();
-
-  // Class-specific silhouette cape & back ornaments
-  if (classId === 'bruiser') {
-    ctx.fillStyle = 'rgba(185, 28, 28, 0.45)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, 100);
-    ctx.lineTo(cx - 65, 235);
-    ctx.lineTo(cx + 65, 235);
-    ctx.lineTo(cx + 36, 100);
-    ctx.closePath();
-    ctx.fill();
-  } else if (classId === 'thief') {
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, 100);
-    ctx.lineTo(cx - 72, 235);
-    ctx.lineTo(cx - 15, 235);
-    ctx.lineTo(cx - 20, 100);
-    ctx.closePath();
-    ctx.fill();
-  } else if (classId === 'paladin') {
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, 100);
-    ctx.lineTo(cx - 65, 235);
-    ctx.lineTo(cx + 65, 235);
-    ctx.lineTo(cx + 36, 100);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(cx - 65, 230, 130, 5);
-  } else if (classId === 'ranger') {
-    ctx.fillStyle = 'rgba(22, 101, 52, 0.45)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, 100);
-    ctx.lineTo(cx - 60, 225);
-    ctx.lineTo(cx + 40, 225);
-    ctx.lineTo(cx + 30, 100);
-    ctx.closePath();
-    ctx.fill();
-  } else if (classId === 'mage') {
-    ctx.fillStyle = 'rgba(30, 58, 138, 0.45)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, 105);
-    ctx.lineTo(cx - 56, 265);
-    ctx.lineTo(cx + 56, 265);
-    ctx.lineTo(cx + 36, 105);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Legs & Boots
-  ctx.fillStyle = '#1e293b';
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 2;
-  ctx.fillRect(cx - 24, 185, 18, 90);
-  ctx.strokeRect(cx - 24, 185, 18, 90);
-  ctx.fillRect(cx + 6, 185, 18, 90);
-  ctx.strokeRect(cx + 6, 185, 18, 90);
-
-  // Arms
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(cx - 52, 108, 16, 75);
-  ctx.strokeRect(cx - 52, 108, 16, 75);
-  ctx.fillRect(cx + 36, 108, 16, 75);
-  ctx.strokeRect(cx + 36, 108, 16, 75);
-
-  // Torso / Cuirass
-  ctx.fillStyle = '#253247';
-  ctx.beginPath();
-  ctx.moveTo(cx - 38, 100);
-  ctx.lineTo(cx + 38, 100);
-  ctx.lineTo(cx + 28, 186);
-  ctx.lineTo(cx - 28, 186);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = themeColor + '66';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Class chest emblem
-  if (classId === 'paladin') {
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(cx - 3, 114, 6, 36);
-    ctx.fillRect(cx - 14, 126, 28, 6);
-  } else if (classId === 'mage') {
-    ctx.fillStyle = '#38bdf8';
-    ctx.beginPath();
-    ctx.arc(cx, 132, 9, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Head / Helm
-  ctx.fillStyle = '#1e293b';
-  ctx.beginPath();
-  ctx.arc(cx, 72, 22, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = themeColor;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Class head crest / visor
-  if (classId === 'bruiser') {
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(cx - 12, 70, 24, 4);
-  } else if (classId === 'mage') {
-    ctx.fillStyle = '#1e3a8a';
-    ctx.beginPath();
-    ctx.moveTo(cx, 26);
-    ctx.lineTo(cx + 26, 62);
-    ctx.lineTo(cx - 26, 62);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#fbbf24';
-    ctx.stroke();
-  } else if (classId === 'paladin') {
-    ctx.strokeStyle = '#fde047';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, 38, 16, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (classId === 'thief') {
-    ctx.fillStyle = '#34d399';
-    ctx.fillRect(cx - 10, 68, 6, 3);
-    ctx.fillRect(cx + 4, 68, 6, 3);
-  } else if (classId === 'ranger') {
-    ctx.fillStyle = '#4ade80';
-    ctx.fillRect(cx - 10, 68, 6, 3);
-    ctx.fillRect(cx + 4, 68, 6, 3);
-  }
-
-  ctx.restore();
-}
-
-function buildSharedPaperDollGridHtml(hero, options = {}) {
-  const eq = (hero && hero.equipment) ? hero.equipment : {};
-  const mode = options.mode || 'wargame';
-  const heroId = (hero && hero.id) || '';
-
-  return SHARED_PAPER_DOLL_SLOTS.map(function(cfg) {
-    const posStyle = 'top:' + cfg.top + ';width:' + cfg.width + ';height:' + cfg.height + ';' +
-      (cfg.left ? ('left:' + cfg.left + ';') : ('right:' + cfg.right + ';'));
-
-    if (!cfg.active) {
-      const icon = getItemTypeIcon(cfg.id);
-      return `
-        <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#05080e]/80 backdrop-blur-sm border border-[#1e293b]/60 flex flex-col justify-between items-center text-center opacity-60 cursor-not-allowed select-none"
-             style="${posStyle}"
-             title="${cfg.label} Slot (${cfg.tier}) — Reserved for Track A Inc 8.7">
-          <div class="w-full flex items-center justify-between text-[9px] text-[#475569]">
-            <span class="uppercase tracking-wider font-semibold">${cfg.label}</span>
-            <span>🔒</span>
-          </div>
-          <div class="text-base opacity-30">${icon}</div>
-          <div class="text-[8px] font-mono text-[#475569]">Locked</div>
-        </div>
-      `;
-    }
-
-    const it = eq[cfg.id] || null;
-    const typeIcon = getItemTypeIcon(cfg.id);
-
-    if (!it) {
-      return `
-        <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#080b11]/75 backdrop-blur-sm border border-dashed border-[#283347]/80 flex flex-col justify-between items-center text-center select-none"
-             style="${posStyle}">
-          <div class="w-full flex items-center justify-between text-[9px] text-[#64748b]">
-            <span class="uppercase tracking-wider font-semibold">${cfg.label}</span>
-          </div>
-          <div class="text-base opacity-25">${typeIcon}</div>
-          <div class="text-[8px] font-mono text-[#475569]">Empty</div>
-        </div>
-      `;
-    }
-
-    const rInfo = RARITY[it.rarity] || RARITY.common;
-    const isUnsec = it.isSecured === false;
-    const statTag = it.atk ? ('+' + it.atk + ' ATK') : (it.def ? ('+' + it.def + ' DEF') : (it.maxDurability ? ('Tier ' + (it.tier || 1)) : 'Equipped'));
-    const canUnequip = cfg.id !== 'pickaxe';
-    const unequipAction = mode === 'wargame'
-      ? `window.WargameApp.handleUnequipHeroItem('${heroId}', '${cfg.id}')`
-      : `window.Aethelgard.handleInventoryUnequip('${cfg.id}')`;
-
-    return `
-      <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#0e1524]/90 backdrop-blur-sm border flex flex-col justify-between text-left select-none shadow-md"
-           style="${posStyle}border-color:${isUnsec ? '#f59e0b' : (rInfo.color + '88')};"
-           title="${it.name} (${rInfo.label})${isUnsec ? ' — Unsecured loot' : ''}">
-        <div class="w-full flex items-center justify-between text-[9px]">
-          <span class="uppercase tracking-wider font-semibold text-[#8b949e]">${cfg.label}</span>
-          ${canUnequip ? `<button onclick="${unequipAction}" class="text-[#f87171] hover:text-white font-bold text-[10px] leading-none cursor-pointer" title="Unequip">✕</button>` : ''}
-        </div>
-        <div class="text-[10px] font-bold truncate" style="color:${rInfo.color}">${typeIcon} ${it.name}</div>
-        <div class="text-[9px] font-mono ${isUnsec ? 'text-[#fbbf24]' : 'text-[#34d399]'} truncate">${isUnsec ? '⚠ Unsecured' : statTag}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-function buildSharedHeroStatsHtml(profile) {
-  const s = profile.stats;
-  const hpCell = profile.hasCurrentVitals
-    ? { label: 'HP', val: profile.hp + '/' + profile.maxHp, color: '#34d399' }
-    : { label: 'MAX HP', val: profile.maxHp, color: '#34d399' };
-  const mpCell = (profile.hasCurrentVitals && typeof profile.mp === 'number')
-    ? { label: 'MP', val: profile.mp + '/' + profile.maxMp, color: '#60a5fa' }
-    : { label: 'MAX MP', val: profile.maxMp, color: '#60a5fa' };
-  const cells = [
-    hpCell,
-    mpCell,
-    { label: 'ATK', val: s.atk, color: '#fb923c' },
-    { label: 'MAG', val: s.magicPower || 0, color: '#c084fc' },
-    { label: 'DEF', val: s.def, color: '#38bdf8' },
-    { label: 'CRIT', val: s.crit + '%', color: '#facc15' },
-    { label: 'DODGE', val: s.dodge + '%', color: '#a78bfa' },
-    { label: 'SPI', val: s.spi || 0, color: '#fef08a' },
-    { label: 'STR', val: s.str, color: '#f87171' },
-    { label: 'DEX', val: s.dex, color: '#34d399' },
-    { label: 'INT', val: s.int, color: '#60a5fa' },
-    { label: 'VIT', val: s.vit, color: '#fbbf24' }
-  ];
-  return cells.map(function(c) {
-    return `
-      <div class="p-1.5 rounded bg-[#080b11] border border-[#283347] text-center">
-        <div class="text-[9px] font-mono text-[#8b949e] uppercase">${c.label}</div>
-        <div class="text-xs font-mono font-bold" style="color:${c.color}">${c.val}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-function buildSharedCosmeticsPreviewHtml(profile) {
-  const cos = profile.cosmetics || {};
-  return COSMETIC_SLOTS.map(function(slot) {
-    const equipped = cos[slot.id];
-    return `
-      <div class="p-2 rounded bg-[#080b11] border border-[#fbbf24]/30 flex items-center justify-between text-[10px] font-mono">
-        <span class="text-[#8b949e]">${slot.icon} ${slot.label}</span>
-        <span class="${equipped ? 'text-[#fbbf24] font-bold' : 'text-[#475569]'}">${equipped ? equipped.name : 'Default'}</span>
-      </div>
-    `;
-  }).join('');
-}
-
-  // --- Module: src/ui/shared/renderAdapter.js ---
-// =============================================================================
-// DECOUPLED RENDER ADAPTER (Stage E.5 — Golden Slice / ADR-0013)
-// Isolates rendering backend selection (PixiJS v8 WebGPU/WebGL2 vs. Canvas 2D fallback)
-// from core simulation modules while resolving assets strictly through AssetRegistry.
-// =============================================================================
-
-
-const RENDER_BACKENDS = {
-  PIXI_WEBGPU: 'pixi_webgpu',
-  PIXI_WEBGL2: 'pixi_webgl2',
-  CANVAS_2D: 'canvas2d'
+const COMMAND_DOMAINS = {
+  STRATEGY: 'strategy',
+  DUNGEON: 'dungeon',
+  PRIVILEGED: 'privileged'
 };
 
-function detectRenderCapabilities() {
-  const hasWindow = typeof window !== 'undefined';
-  const hasDocument = typeof document !== 'undefined';
-  const hasPixi = Boolean(hasWindow && window.PIXI && typeof window.PIXI.Application === 'function');
-  let hasWebGL2 = false;
-  let hasWebGPU = false;
+const ACTOR_ROLES = {
+  PLAYER: 'player',
+  DEV_OPERATOR: 'dev_operator'
+};
 
-  if (hasWindow && typeof navigator !== 'undefined' && navigator.gpu) {
-    hasWebGPU = true;
-  }
-  if (hasDocument) {
-    try {
-      const testCanvas = document.createElement('canvas');
-      if (testCanvas && typeof testCanvas.getContext === 'function') {
-        hasWebGL2 = Boolean(testCanvas.getContext('webgl2'));
-      }
-    } catch (_err) {
-      hasWebGL2 = false;
-    }
-  }
+const COMMAND_ERROR_CODES = {
+  OK: 'OK',
+  MALFORMED_REQUEST: 'MALFORMED_REQUEST',
+  UNKNOWN_COMMAND_TYPE: 'UNKNOWN_COMMAND_TYPE',
+  DOMAIN_TYPE_MISMATCH: 'DOMAIN_TYPE_MISMATCH',
+  FORGED_AUTHORITY_IN_REQUEST: 'FORGED_AUTHORITY_IN_REQUEST',
+  MISSING_TRUSTED_CONTEXT: 'MISSING_TRUSTED_CONTEXT',
+  PRIVILEGE_DENIED: 'PRIVILEGE_DENIED',
+  INVALID_CONTEXT: 'INVALID_CONTEXT',
+  INVALID_SCOPE: 'INVALID_SCOPE',
+  INVALID_PAYLOAD: 'INVALID_PAYLOAD',
+  OWNERSHIP_MISMATCH: 'OWNERSHIP_MISMATCH',
+  PRECONDITION_FAILED: 'PRECONDITION_FAILED',
+  HANDLER_UNAVAILABLE: 'HANDLER_UNAVAILABLE',
+  EXECUTION_REJECTED: 'EXECUTION_REJECTED'
+};
 
+const DUNGEON_COMMAND_TYPES = {
+  MOVE: 'DNG_MOVE',
+  WAIT: 'DNG_WAIT',
+  USE_STAIRS: 'DNG_USE_STAIRS',
+  SPEND_STAT: 'DNG_SPEND_STAT',
+  EQUIP_ITEM: 'DNG_EQUIP_ITEM',
+  UNEQUIP_ITEM: 'DNG_UNEQUIP_ITEM',
+  AUTO_EQUIP: 'DNG_AUTO_EQUIP',
+  DROP_ITEM: 'DNG_DROP_ITEM',
+  USE_PRACTICE_TRIAL_ABILITY: 'DNG_USE_PRACTICE_TRIAL_ABILITY',
+  USE_QUICK_SLOT: 'DNG_USE_QUICK_SLOT',
+  USE_ABILITY: 'DNG_USE_ABILITY',
+  USE_TONIC: 'DNG_USE_TONIC',
+  USE_RECALL: 'DNG_USE_RECALL',
+  SURFACE_EXIT: 'DNG_SURFACE_EXIT'
+};
+
+const PRIVILEGED_COMMAND_TYPES = {
+  ADJUST_RESOURCE: 'PRIV_ADJUST_RESOURCE',
+  SET_CURRENCY: 'PRIV_SET_CURRENCY',
+  ADD_CURRENCY: 'PRIV_ADD_CURRENCY',
+  GRANT_RP: 'PRIV_GRANT_RP',
+  SETUP_BUILDING: 'PRIV_SETUP_BUILDING',
+  SETUP_FORGE_WORKFLOW: 'PRIV_SETUP_FORGE_WORKFLOW',
+  RECRUIT_HERO: 'PRIV_RECRUIT_HERO',
+  POSITION_PARTY_AT_POI: 'PRIV_POSITION_PARTY_AT_POI',
+  CLEAR_BLOCKING_GUARDS: 'PRIV_CLEAR_BLOCKING_GUARDS',
+  SPAWN_COMBAT_SITE: 'PRIV_SPAWN_COMBAT_SITE',
+  STEP_CLOCK: 'PRIV_STEP_CLOCK',
+  TIME_JUMP: 'PRIV_TIME_JUMP',
+  COMPLETE_QUEUES: 'PRIV_COMPLETE_QUEUES',
+  GRANT_ITEM: 'PRIV_GRANT_ITEM',
+  SET_CONFIG_OVERRIDE: 'PRIV_SET_CONFIG_OVERRIDE',
+  RESET_CONFIG_OVERRIDES: 'PRIV_RESET_CONFIG_OVERRIDES',
+  SET_PHASE: 'PRIV_SET_PHASE',
+  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO'
+};
+
+const _ccStrategyTypeSet = new Set(Object.keys(COMMAND_TYPES).map(function(k) { return COMMAND_TYPES[k]; }));
+const _ccDungeonTypeSet = new Set(Object.keys(DUNGEON_COMMAND_TYPES).map(function(k) { return DUNGEON_COMMAND_TYPES[k]; }));
+const _ccPrivilegedTypeSet = new Set(Object.keys(PRIVILEGED_COMMAND_TYPES).map(function(k) { return PRIVILEGED_COMMAND_TYPES[k]; }));
+
+const _ccForbiddenRequestAuthorityKeys = [
+  'actor',
+  'role',
+  'actorRole',
+  'trustedContext',
+  'allowPrivilegedCommands',
+  'permissions',
+  'capabilities',
+  'isDevOperator',
+  'isAdmin'
+];
+
+let _ccNextCommandSeq = 1;
+
+function _ccIsPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function generateCommandId(prefix) {
+  const p = prefix || 'cmd';
+  const seq = _ccNextCommandSeq;
+  _ccNextCommandSeq += 1;
+  return p + '_' + seq;
+}
+
+function resolveCommandDomain(commandType) {
+  if (typeof commandType !== 'string' || !commandType) return null;
+  if (_ccStrategyTypeSet.has(commandType)) return COMMAND_DOMAINS.STRATEGY;
+  if (_ccDungeonTypeSet.has(commandType)) return COMMAND_DOMAINS.DUNGEON;
+  if (_ccPrivilegedTypeSet.has(commandType)) return COMMAND_DOMAINS.PRIVILEGED;
+  return null;
+}
+
+function createCommandOutcome(opts) {
+  const o = opts || {};
   return {
-    hasWindow: hasWindow,
-    hasDocument: hasDocument,
-    hasPixi: hasPixi,
-    hasWebGL2: hasWebGL2,
-    hasWebGPU: hasWebGPU
+    ok: Boolean(o.ok),
+    code: o.code || (o.ok ? COMMAND_ERROR_CODES.OK : COMMAND_ERROR_CODES.EXECUTION_REJECTED),
+    reason: o.reason || (o.ok ? null : 'Command rejected'),
+    data: o.data !== undefined ? o.data : null,
+    commandId: o.commandId || null,
+    domain: o.domain || null,
+    events: Array.isArray(o.events) ? o.events : []
   };
 }
 
-function createRenderAdapter(options) {
+/**
+ * Constructs a host-owned trusted execution context.
+ * Explicit local-only single-player fallback is permitted ONLY when remoteHost !== true.
+ * Never silently falls back to a default actor on a remote host.
+ */
+function createTrustedExecutionContext(options) {
   const opts = options || {};
-  const preferred = opts.mode || 'auto';
-  const caps = detectRenderCapabilities();
+  const isRemote = Boolean(opts.remoteHost);
+  const rawRole = opts.role || ACTOR_ROLES.PLAYER;
+  const validRole = (rawRole === ACTOR_ROLES.PLAYER || rawRole === ACTOR_ROLES.DEV_OPERATOR) ? rawRole : null;
 
-  let activeBackend = RENDER_BACKENDS.CANVAS_2D;
-  if (preferred !== 'canvas2d' && caps.hasPixi) {
-    activeBackend = caps.hasWebGPU ? RENDER_BACKENDS.PIXI_WEBGPU : RENDER_BACKENDS.PIXI_WEBGL2;
+  let playerId = typeof opts.playerId === 'string' && opts.playerId.trim() ? opts.playerId.trim() : null;
+  let usedLocalFallback = false;
+
+  if (!playerId && !isRemote && opts.allowLocalSinglePlayerFallback !== false) {
+    playerId = CANONICAL_PLAYER_ID;
+    usedLocalFallback = true;
   }
 
   return {
-    backend: activeBackend,
-    capabilities: caps,
-    resolveSprite: function(assetId) {
-      return resolveAsset(assetId);
+    actor: {
+      playerId: playerId,
+      role: validRole
     },
-    getCachedImage: function(assetId, onLoad) {
-      return getCachedImage(assetId, onLoad);
-    },
-    getStats: function() {
-      return Object.assign({ backend: activeBackend }, getAssetRegistryStats());
-    }
+    campaignId: typeof opts.campaignId === 'string' && opts.campaignId.trim() ? opts.campaignId.trim() : null,
+    allowPrivilegedCommands: Boolean(opts.allowPrivilegedCommands),
+    remoteHost: isRemote,
+    localSinglePlayerFallback: usedLocalFallback
   };
 }
 
-let sharedAdapter = null;
-
-function getActiveRenderAdapter() {
-  if (!sharedAdapter) {
-    sharedAdapter = createRenderAdapter({ mode: 'auto' });
-  }
-  return sharedAdapter;
-}
-
-  // --- Module: src/wargame/ui/cityIsoCanvas.js ---
-// =============================================================================
-// 2:1 ISOMETRIC BASTION CITY CANVAS RENDERER (ADR-0014 Step 2 — Art Bible §2.2)
-// Handcrafted 2:1 isometric architectural models for every town structure
-// (carved ashlar stone, half-timbering, terracotta/slate roofs, windmills,
-// chimneys, crenellated keeps, stained-glass spires, crop rows & stone wells),
-// with automatic Tier 2 AssetRegistry sprite override support.
-// =============================================================================
-
-
-
-
-
-
-let cityIsoAdapter = null;
-let cityViewport = null;
-let hoveredPlotCoord = null;
-let attachedCanvas = null;
-
-function ensureCityIsoViewport(canvas) {
-  if (!cityIsoAdapter) {
-    cityIsoAdapter = createIsoGridAdapter({ tileWidth: 82, tileHeight: 41 });
-  }
-  const w = canvas ? canvas.width : 660;
-  const h = canvas ? canvas.height : 400;
-  if (!cityViewport) {
-    cityViewport = createMapViewport({
-      gridAdapter: cityIsoAdapter,
-      viewportWidth: w,
-      viewportHeight: h,
-      minZoom: 0.65,
-      maxZoom: 2.2,
-      zoom: 0.96,
-      bounds: { minX: -460, maxX: 460, minY: -90, maxY: 460 }
-    });
-    cityViewport.centerOnTile({ x: 3.5, y: 3.5 });
-  } else if (canvas && (cityViewport.camera.width !== w || cityViewport.camera.height !== h)) {
-    cityViewport.resize(w, h);
-  }
-  return cityViewport;
-}
-
-function attachCityIsoControls(canvas, callbacks) {
-  if (!canvas || attachedCanvas === canvas) return;
-  attachedCanvas = canvas;
-  const vp = ensureCityIsoViewport(canvas);
-  const cb = callbacks || {};
-
-  vp.attachPointerControls(canvas, {
-    onHoverTile: function(coord) {
-      if (coord && coord.x >= 0 && coord.x < 8 && coord.y >= 0 && coord.y < 8) {
-        hoveredPlotCoord = coord;
-      } else {
-        hoveredPlotCoord = null;
-      }
-      if (typeof cb.onRepaint === 'function') cb.onRepaint();
-    },
-    onTapTile: function(coord) {
-      if (!coord || coord.x < 0 || coord.x < 0 || coord.x >= 8 || coord.y < 0 || coord.y >= 8) return;
-      const plotIndex = coord.y * 8 + coord.x;
-      if (typeof cb.onSelectPlot === 'function') cb.onSelectPlot(plotIndex);
-    },
-    onCameraChange: function() {
-      if (typeof cb.onRepaint === 'function') cb.onRepaint();
-    }
-  });
-}
-
-function drawPoly(ctx, pts, fill, stroke, lineWidth) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0].sx, pts[0].sy);
-  for (let i = 1; i < pts.length; i++) {
-    ctx.lineTo(pts[i].sx, pts[i].sy);
-  }
-  ctx.closePath();
-  if (fill) {
-    ctx.fillStyle = fill;
-    ctx.fill();
-  }
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = lineWidth || 1;
-    ctx.stroke();
-  }
-}
-
-// Helper: draw an isometric 3D rectangular prism anchored at screen center (cx, cy)
-function drawIsoBox(ctx, cx, cy, rx, ry, h, colors) {
-  const bTop = { sx: cx, sy: cy - ry };
-  const bRight = { sx: cx + rx, sy: cy };
-  const bBot = { sx: cx, sy: cy + ry };
-  const bLeft = { sx: cx - rx, sy: cy };
-
-  const tTop = { sx: cx, sy: cy - ry - h };
-  const tRight = { sx: cx + rx, sy: cy - h };
-  const tBot = { sx: cx, sy: cy + ry - h };
-  const tLeft = { sx: cx - rx, sy: cy - h };
-
-  // Left sunlit wall
-  drawPoly(ctx, [bLeft, bBot, tBot, tLeft], colors.left, 'rgba(15,23,42,0.45)', 0.9);
-  // Right shaded wall
-  drawPoly(ctx, [bBot, bRight, tRight, tBot], colors.right, 'rgba(15,23,42,0.5)', 0.9);
-  // Flat top (if provided)
-  if (colors.top) {
-    drawPoly(ctx, [tTop, tRight, tBot, tLeft], colors.top, 'rgba(15,23,42,0.35)', 0.8);
-  }
-  return { bTop: bTop, bRight: bRight, bBot: bBot, bLeft: bLeft, tTop: tTop, tRight: tRight, tBot: tBot, tLeft: tLeft };
-}
-
-// Helper: draw a pitched 4-facet roof on top of an IsoBox
-function drawPitchedRoof(ctx, box, cx, cy, wallH, peakH, roofLight, roofDark) {
-  const apex = { sx: cx, sy: cy - wallH - peakH };
-  // Back facets
-  drawPoly(ctx, [box.tTop, box.tLeft, apex], roofLight, 'rgba(15,23,42,0.35)', 0.8);
-  drawPoly(ctx, [box.tTop, box.tRight, apex], roofDark, 'rgba(15,23,42,0.35)', 0.8);
-  // Front facets
-  drawPoly(ctx, [box.tLeft, box.tBot, apex], roofLight, 'rgba(255,244,214,0.22)', 0.9);
-  drawPoly(ctx, [box.tBot, box.tRight, apex], roofDark, 'rgba(15,23,42,0.45)', 0.9);
-  return apex;
-}
-
-// Helper: draw warm glowing lit window on left or right wall
-function drawIsoWindow(ctx, x, y, w, h, glowColor) {
-  ctx.fillStyle = glowColor || '#fde68a';
-  ctx.fillRect(x - w * 0.5, y - h * 0.5, w, h);
-  ctx.strokeStyle = '#3b2414';
-  ctx.lineWidth = 0.8;
-  ctx.strokeRect(x - w * 0.5, y - h * 0.5, w, h);
-}
-
-// Helper: draw fluttering heraldic banner
-function drawBanner(ctx, x, y, z, color) {
-  ctx.strokeStyle = '#d97706';
-  ctx.lineWidth = Math.max(1, 1.4 * z);
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, y - 13 * z);
-  ctx.stroke();
-
-  ctx.fillStyle = color || '#dc2626';
-  ctx.beginPath();
-  ctx.moveTo(x, y - 13 * z);
-  ctx.lineTo(x + 9 * z, y - 10 * z);
-  ctx.lineTo(x, y - 7 * z);
-  ctx.closePath();
-  ctx.fill();
-}
-
-// Helper: draw construction timber scaffolding
-function drawConstructionScaffolding(ctx, cx, cy, z) {
-  drawIsoBox(ctx, cx, cy, 24 * z, 12 * z, 11 * z, { left: '#9a6b3e', right: '#704925', top: '#b88b5a' });
-  ctx.strokeStyle = '#d4a373';
-  ctx.lineWidth = Math.max(1, 1.3 * z);
-  ctx.beginPath();
-  ctx.moveTo(cx - 22 * z, cy + 2 * z);
-  ctx.lineTo(cx - 22 * z, cy - 22 * z);
-  ctx.moveTo(cx + 22 * z, cy + 2 * z);
-  ctx.lineTo(cx + 22 * z, cy - 22 * z);
-  ctx.moveTo(cx - 22 * z, cy - 16 * z);
-  ctx.lineTo(cx + 22 * z, cy - 16 * z);
-  ctx.moveTo(cx - 22 * z, cy - 2 * z);
-  ctx.lineTo(cx + 22 * z, cy - 16 * z);
-  ctx.stroke();
-}
-
-// Bespoke Architectural Renderer for every Town Building
-function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
-  const lvl = plot.level || 1;
-  const z = vp.camera.zoom;
-  const c = vp.tileToScreen(coord);
-  const cx = c.sx;
-  const cy = c.sy;
-  const id = bDef.id;
-
-  // 0. Check AssetRegistry for future Tier 2 production isometric sprite override
-  const spriteId = 'city_bldg_' + id + '_lv' + lvl + '_idle';
-  const prodImg = getCachedImage(spriteId, onRepaint);
-  if (prodImg && typeof ctx.drawImage === 'function') {
-    const sw = 84 * z;
-    const sh = 84 * z;
-    ctx.drawImage(prodImg, cx - sw * 0.5, cy - sh * 0.72, sw, sh);
-    return;
-  }
-
-  // Soft 135-degree sunlit contact shadow
-  ctx.fillStyle = 'rgba(10, 16, 24, 0.34)';
-  ctx.beginPath();
-  ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (plot.underConstruction) {
-    drawConstructionScaffolding(ctx, cx, cy, z);
-    return;
-  }
-
-  // 1. GARDEN: Sunlit plowed earth crop furrows + fence + thatched toolshed
-  if (id === 'garden') {
-    const rx = 28 * z;
-    const ry = 14 * z;
-    // Rich dark soil bed
-    drawPoly(ctx, [
-      { sx: cx, sy: cy - ry * 0.85 },
-      { sx: cx + rx * 0.85, sy: cy },
-      { sx: cx, sy: cy + ry * 0.85 },
-      { sx: cx - rx * 0.85, sy: cy }
-    ], '#5c4028', '#3d2817', 1);
-
-    // Lush green & golden crop rows
-    for (let r = -2; r <= 2; r++) {
-      const offX = r * 4.5 * z;
-      const offY = r * 2.2 * z;
-      ctx.strokeStyle = (r % 2 === 0) ? '#4ade80' : '#eab308';
-      ctx.lineWidth = Math.max(1.5, 2.4 * z);
-      ctx.beginPath();
-      ctx.moveTo(cx - 11 * z + offX, cy - 5 * z + offY);
-      ctx.lineTo(cx + 11 * z + offX, cy + 5 * z + offY);
-      ctx.stroke();
-    }
-    // Small thatched toolshed at back-top corner
-    const shed = drawIsoBox(ctx, cx - 10 * z, cy - 5 * z, 9 * z, 4.5 * z, 7 * z, { left: '#a47148', right: '#704925' });
-    drawPitchedRoof(ctx, shed, cx - 10 * z, cy - 5 * z, 7 * z, 5 * z, '#d4a359', '#9c7133');
-    return;
-  }
-
-  // 2. WELL: Carved stone circular wellhead + azure water + timber canopy
-  if (id === 'well') {
-    ctx.fillStyle = '#94a3b8';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 2 * z, 13 * z, 7 * z, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillRect(cx - 13 * z, cy - 6 * z, 26 * z, 8 * z);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy - 6 * z, 13 * z, 6.5 * z, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#475569';
-    ctx.stroke();
-    // Shimmering water inside
-    ctx.fillStyle = '#38bdf8';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy - 6 * z, 9 * z, 4.2 * z, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Timber posts & peaked shingle canopy
-    ctx.strokeStyle = '#7c5233';
-    ctx.lineWidth = Math.max(1.5, 2.2 * z);
-    ctx.beginPath();
-    ctx.moveTo(cx - 10 * z, cy - 6 * z);
-    ctx.lineTo(cx - 10 * z, cy - 22 * z);
-    ctx.moveTo(cx + 10 * z, cy - 6 * z);
-    ctx.lineTo(cx + 10 * z, cy - 22 * z);
-    ctx.stroke();
-    drawPoly(ctx, [
-      { sx: cx, sy: cy - 30 * z },
-      { sx: cx + 15 * z, sy: cy - 20 * z },
-      { sx: cx, sy: cy - 17 * z },
-      { sx: cx - 15 * z, sy: cy - 20 * z }
-    ], '#b85a3a', '#6b2c19', 1);
-    return;
-  }
-
-  // 3. WINDMILL: Tapered stone/timber tower + 4 large wooden lattice sails
-  if (id === 'windmill') {
-    const base = drawIsoBox(ctx, cx, cy + 2 * z, 14 * z, 7 * z, (24 + lvl * 3) * z, { left: '#cfc7bc', right: '#9b9388' });
-    const h = (24 + lvl * 3) * z;
-    drawPitchedRoof(ctx, base, cx, cy + 2 * z, h, 10 * z, '#64748b', '#334155');
-    // 4 Windmill lattice sails
-    const hubX = cx + 6 * z;
-    const hubY = cy - h + 4 * z;
-    const angles = [0.45, 2.02, 3.59, 5.16];
-    for (let a = 0; a < angles.length; a++) {
-      const ang = angles[a];
-      const ex = hubX + Math.cos(ang) * 20 * z;
-      const ey = hubY + Math.sin(ang) * 20 * z;
-      ctx.strokeStyle = '#f1e5d1';
-      ctx.lineWidth = Math.max(2, 3.2 * z);
-      ctx.beginPath();
-      ctx.moveTo(hubX, hubY);
-      ctx.lineTo(ex, ey);
-      ctx.stroke();
-      ctx.strokeStyle = '#7c5233';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#fbbf24';
-    ctx.beginPath();
-    ctx.arc(hubX, hubY, 2.5 * z, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // 4. SILO: Cylindrical reinforced stone grain tower with conical terracotta roof
-  if (id === 'silo') {
-    const h = (22 + lvl * 3) * z;
-    ctx.fillStyle = '#a8a29e';
-    ctx.fillRect(cx - 12 * z, cy - h, 24 * z, h + 2 * z);
-    ctx.fillStyle = '#78716c';
-    ctx.fillRect(cx, cy - h, 12 * z, h + 2 * z);
-    ctx.fillStyle = '#78716c';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 2 * z, 12 * z, 6 * z, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Conical roof
-    drawPoly(ctx, [
-      { sx: cx, sy: cy - h - 12 * z },
-      { sx: cx + 14 * z, sy: cy - h + 1 * z },
-      { sx: cx, sy: cy - h + 5 * z },
-      { sx: cx - 14 * z, sy: cy - h + 1 * z }
-    ], '#b85a3a', '#7c2d12', 1);
-    return;
-  }
-
-  // 5. LUMBER CAMP: Timber shed + stacked cut pine logs
-  if (id === 'lumber_camp') {
-    const shed = drawIsoBox(ctx, cx - 5 * z, cy - 2 * z, 16 * z, 8 * z, 11 * z, { left: '#a47148', right: '#6b4423' });
-    drawPitchedRoof(ctx, shed, cx - 5 * z, cy - 2 * z, 11 * z, 7 * z, '#854d0e', '#573309');
-    // Stacked logs in front yard
-    for (let l = 0; l < 3; l++) {
-      ctx.fillStyle = '#d97706';
-      ctx.beginPath();
-      ctx.ellipse(cx + (8 + l * 4) * z, cy + (4 - l * 1.5) * z, 5 * z, 2.5 * z, -0.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#5c3415';
-      ctx.stroke();
-    }
-    return;
-  }
-
-  // 6. QUARRY / MINE: Stepped terraced stone excavation + timber hoist + ore glints
-  if (id === 'quarry' || id === 'mine') {
-    drawIsoBox(ctx, cx, cy + 3 * z, 24 * z, 12 * z, 5 * z, { left: '#64748b', right: '#475569', top: '#94a3b8' });
-    drawIsoBox(ctx, cx - 4 * z, cy - 1 * z, 14 * z, 7 * z, 7 * z, { left: '#94a3b8', right: '#64748b', top: '#cbd5e1' });
-    // Timber A-frame mine hoist
-    ctx.strokeStyle = '#7c5233';
-    ctx.lineWidth = Math.max(1.5, 2 * z);
-    ctx.beginPath();
-    ctx.moveTo(cx + 4 * z, cy + 2 * z);
-    ctx.lineTo(cx + 10 * z, cy - 18 * z);
-    ctx.lineTo(cx + 16 * z, cy + 1 * z);
-    ctx.stroke();
-    if (id === 'mine') {
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(cx - 8 * z, cy - 4 * z, 2.5 * z, 0, Math.PI * 2);
-      ctx.arc(cx + 2 * z, cy + 4 * z, 2 * z, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    return;
-  }
-
-  // 7. HUT: Cozy half-timbered frontier cottage + terracotta roof + glowing window + chimney
-  if (id === 'hut') {
-    const h = (11 + lvl * 2) * z;
-    const box = drawIsoBox(ctx, cx, cy + 2 * z, 19 * z, 9.5 * z, h, { left: '#e5dccb', right: '#b8ae9c' });
-    // Timber corner beams
-    ctx.strokeStyle = '#6b4423';
-    ctx.lineWidth = Math.max(1, 1.6 * z);
-    ctx.beginPath();
-    ctx.moveTo(box.bBot.sx, box.bBot.sy);
-    ctx.lineTo(box.tBot.sx, box.tBot.sy);
-    ctx.stroke();
-    drawIsoWindow(ctx, cx - 9 * z, cy - h * 0.45 + 3 * z, 5 * z, 5 * z, '#fde68a');
-    drawPitchedRoof(ctx, box, cx, cy + 2 * z, h, 10 * z, '#c2593a', '#8c3820');
-    // Chimney
-    drawIsoBox(ctx, cx + 6 * z, cy - h - 2 * z, 3.5 * z, 2 * z, 8 * z, { left: '#78716c', right: '#57534e', top: '#a8a29e' });
-    return;
-  }
-
-  // 8. SMELTERY / BLACKSMITH: Ashlar foundry + smoking chimney + glowing furnace
-  if (id === 'smeltery' || id === 'blacksmith') {
-    const h = (14 + lvl * 2.5) * z;
-    const box = drawIsoBox(ctx, cx, cy + 2 * z, 23 * z, 11.5 * z, h, { left: '#57534e', right: '#3b3734' });
-    drawPitchedRoof(ctx, box, cx, cy + 2 * z, h, 9 * z, '#334155', '#1e293b');
-    // Tall blast chimney
-    drawIsoBox(ctx, cx - 10 * z, cy - h + 1 * z, 5 * z, 2.5 * z, 15 * z, { left: '#78716c', right: '#44403c', top: '#292524' });
-    // Glowing furnace arch
-    drawIsoWindow(ctx, cx + 9 * z, cy - 3 * z, 7 * z, 8 * z, '#f97316');
-    // Smoke puff
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
-    ctx.beginPath();
-    ctx.arc(cx - 10 * z, cy - h - 18 * z, 4 * z, 0, Math.PI * 2);
-    ctx.arc(cx - 6 * z, cy - h - 23 * z, 5.5 * z, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // 9. GARRISON: Crenellated Ashlar Fortress Keep + Iron Portcullis + War Banner
-  if (id === 'garrison' || id === 'barracks') {
-    const h = (18 + lvl * 3) * z;
-    drawIsoBox(ctx, cx, cy + 2 * z, 25 * z, 12.5 * z, h, { left: '#94a3b8', right: '#64748b', top: '#cbd5e1' });
-    // Corner crenellated watch-turrets
-    drawIsoBox(ctx, cx - 15 * z, cy - h + 4 * z, 6 * z, 3 * z, 7 * z, { left: '#cbd5e1', right: '#64748b', top: '#e2e8f0' });
-    drawIsoBox(ctx, cx + 15 * z, cy - h + 4 * z, 6 * z, 3 * z, 7 * z, { left: '#cbd5e1', right: '#64748b', top: '#e2e8f0' });
-    // Portcullis gate
-    drawIsoWindow(ctx, cx - 10 * z, cy - 3 * z, 7 * z, 9 * z, '#1e293b');
-    drawBanner(ctx, cx, cy - h - 2 * z, z, '#ef4444');
-    return;
-  }
-
-  // 10. TEMPLE CHAPTERHOUSE: Pale limestone sanctuary + tall golden spire + stained glass
-  if (id === 'temple_chapterhouse') {
-    const h = (16 + lvl * 3) * z;
-    const nave = drawIsoBox(ctx, cx, cy + 2 * z, 23 * z, 11.5 * z, h, { left: '#f1f5f9', right: '#cbd5e1' });
-    const apex = drawPitchedRoof(ctx, nave, cx, cy + 2 * z, h, 14 * z, '#e2e8f0', '#94a3b8');
-    // Golden spire
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = Math.max(1.5, 2.2 * z);
-    ctx.beginPath();
-    ctx.moveTo(apex.sx, apex.sy);
-    ctx.lineTo(apex.sx, apex.sy - 14 * z);
-    ctx.stroke();
-    ctx.fillStyle = '#fef08a';
-    ctx.beginPath();
-    ctx.arc(apex.sx, apex.sy - 14 * z, 3 * z, 0, Math.PI * 2);
-    ctx.fill();
-    // Radiant stained-glass window
-    drawIsoWindow(ctx, cx - 10 * z, cy - h * 0.45 + 2 * z, 6 * z, 8 * z, '#fef08a');
-    return;
-  }
-
-  // 11. MEETING HALL / TOWN HALL: Grand Tiered Stone Citadel + Central Clock Turret + Gold Banner
-  if (id === 'meeting_hall') {
-    const h = (20 + lvl * 3.5) * z;
-    const main = drawIsoBox(ctx, cx, cy + 2 * z, 27 * z, 13.5 * z, h, { left: '#d6cfc2', right: '#9b9388' });
-    const apex = drawPitchedRoof(ctx, main, cx, cy + 2 * z, h, 12 * z, '#475569', '#1e293b');
-    // Central gold-capped tower
-    const tower = drawIsoBox(ctx, cx, apex.sy + 4 * z, 9 * z, 4.5 * z, 10 * z, { left: '#e2d9c8', right: '#a89f91' });
-    const tApex = drawPitchedRoof(ctx, tower, cx, apex.sy + 4 * z, 10 * z, 8 * z, '#d97706', '#92400e');
-    drawBanner(ctx, tApex.sx, tApex.sy, z, '#fbbf24');
-    // Arched entrance & warm windows
-    drawIsoWindow(ctx, cx - 12 * z, cy - 3 * z, 7 * z, 9 * z, '#78350f');
-    drawIsoWindow(ctx, cx + 11 * z, cy - h * 0.5, 5 * z, 5 * z, '#fde68a');
-    return;
-  }
-
-  // 12. ALL GUILDS, APOTHECARY, LAPIDARY & WAREHOUSE: Grand Two-Story Timber & Stone Hall + Domain Accent
-  const h = (15 + lvl * 2.5) * z;
-  const roofMap = {
-    guild_hall:     ['#3b82f6', '#1d4ed8', '#fbbf24'],
-    fighters_guild: ['#dc2626', '#991b1b', '#f87171'],
-    thieves_guild:  ['#4c1d95', '#2e1065', '#c084fc'],
-    mages_guild:    ['#4338ca', '#1e1b4b', '#38bdf8'],
-    rangers_lodge:  ['#15803d', '#14532d', '#4ade80'],
-    apothecary:     ['#0f766e', '#115e59', '#34d399'],
-    lapidary:       ['#6d28d9', '#4c1d95', '#e879f9'],
-    warehouse:      ['#64748b', '#334155', '#fbbf24']
-  };
-  const pal = roofMap[id] || ['#b85a3a', '#7c2d12', '#fbbf24'];
-  const hall = drawIsoBox(ctx, cx, cy + 2 * z, 24 * z, 12 * z, h, { left: '#d6cfc2', right: '#9b9388' });
-  const hallApex = drawPitchedRoof(ctx, hall, cx, cy + 2 * z, h, 11 * z, pal[0], pal[1]);
-
-  // Warm glowing windows & timber doorway
-  drawIsoWindow(ctx, cx - 11 * z, cy - h * 0.5 + 2 * z, 5.5 * z, 5.5 * z, '#fde68a');
-  drawIsoWindow(ctx, cx + 11 * z, cy - h * 0.5 + 2 * z, 5.5 * z, 5.5 * z, id === 'mages_guild' ? '#38bdf8' : '#fde68a');
-  drawBanner(ctx, hallApex.sx, hallApex.sy, z, pal[2]);
-}
-
-function renderCityIsoCanvas(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
-  const canvas = document.getElementById('wgCityIsoCanvas');
-  if (!canvas || typeof canvas.getContext !== 'function') return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const city = getPrimaryCity(simHost.state);
-  if (!city || !Array.isArray(city.plots)) return;
-
-  const vp = ensureCityIsoViewport(canvas);
-  const w = canvas.width;
-  const h = canvas.height;
-  const z = vp.camera.zoom;
-
-  // 1. Sunlit Golden-Hour Meadow Backdrop (Art Bible §2.1 & §2.2)
-  if (typeof ctx.createRadialGradient === 'function') {
-    const bgGrad = ctx.createRadialGradient(w * 0.35, h * 0.25, 40, w * 0.5, h * 0.5, w * 0.78);
-    bgGrad.addColorStop(0, '#5a8f5c');
-    bgGrad.addColorStop(0.65, '#355c3c');
-    bgGrad.addColorStop(1, '#182b20');
-    ctx.fillStyle = bgGrad;
-  } else {
-    ctx.fillStyle = '#355c3c';
-  }
-  ctx.fillRect(0, 0, w, h);
-
-  const selectedIdx = typeof simHost.state.selectedPlotIndex === 'number' ? simHost.state.selectedPlotIndex : 27;
-  const moveSourceIdx = typeof simHost.state.moveSourcePlotIndex === 'number' ? simHost.state.moveSourcePlotIndex : null;
-
-  // 2. Back-to-Front Painter's Order across all 64 (8x8) Spatial Plots
-  const drawOrder = cityIsoAdapter.getDrawOrder(8, 8);
-  const repaintFn = function() { renderCityIsoCanvas(simHost); };
-
-  for (let i = 0; i < drawOrder.length; i++) {
-    const cell = drawOrder[i];
-    const plot = city.plots[cell.plotIndex];
-    if (!plot) continue;
-
-    const polyWorld = cityIsoAdapter.getTilePolygon(cell);
-    const pts = polyWorld.map(function(p) { return vp.worldToScreen(p.wx, p.wy); });
-
-    const isSelected = plot.plotIndex === selectedIdx;
-    const isMoveSource = plot.plotIndex === moveSourceIdx;
-    const isHovered = Boolean(hoveredPlotCoord && hoveredPlotCoord.x === cell.x && hoveredPlotCoord.y === cell.y);
-    const bDef = plot.buildingId ? CITY_BUILDINGS_CATALOG[plot.buildingId] : null;
-
-    // Ground tile: carved cobblestone plaza if built, sunlit meadow turf if empty
-    let tileFill = bDef ? '#8c857b' : (((cell.x + cell.y) % 2 === 0) ? '#5e8c59' : '#53804f');
-    if (plot.underConstruction) tileFill = '#7c6a53';
-    if (isHovered && !isSelected) tileFill = bDef ? '#a59e93' : '#74a86e';
-
-    let strokeColor = bDef ? 'rgba(40, 36, 32, 0.45)' : 'rgba(20, 40, 24, 0.28)';
-    let strokeW = 1;
-    if (isSelected) {
-      strokeColor = '#fbbf24';
-      strokeW = 2.5;
-    } else if (isMoveSource) {
-      strokeColor = '#38bdf8';
-      strokeW = 2.5;
-    } else if (isHovered) {
-      strokeColor = '#fef08a';
-      strokeW = 1.6;
-    }
-
-    drawPoly(ctx, pts, tileFill, strokeColor, strokeW);
-
-    if (isSelected) {
-      drawPoly(ctx, pts, 'rgba(251, 191, 36, 0.22)', '#fbbf24', 2.5);
-    }
-
-    // Bespoke Architectural Isometric Building
-    if (bDef) {
-      drawArchitecturalBuilding(ctx, vp, cell, bDef, plot, repaintFn);
-
-      // Subtle Level Pill on hover/select only (keeps cityscape clean & architectural!)
-      if (isSelected || isHovered) {
-        const center = vp.tileToScreen(cell);
-        const label = bDef.name + ' Lv ' + (plot.level || 1);
-        ctx.font = 'bold ' + Math.max(9, Math.round(10 * z)) + 'px monospace';
-        const tw = Math.max(64, label.length * 6.2) * z;
-        ctx.fillStyle = 'rgba(8, 11, 17, 0.88)';
-        ctx.fillRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
-        ctx.fillStyle = '#fbbf24';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, center.sx, center.sy + 16 * z);
-      }
-    }
-  }
-}
-
-  // --- Module: src/wargame/ui/wargameUiSync.js ---
-// Wargame DOM Synchronizer — Start Screen, Pioneer Overworld HUD, Real-Time City Builder, Guild Recruitment & Event Feed
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-function setHtmlIfChanged(el, newHtml) {
-  if (!el) return;
-  if (!el.dataset) el.dataset = {};
-  if (el.dataset.renderedHtml !== newHtml) {
-    el.innerHTML = newHtml;
-    el.dataset.renderedHtml = newHtml;
-  }
-}
-
-function formatSimDuration(ms) {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  if (mins > 0) {
-    return mins + 'm ' + (secs < 10 ? '0' + secs : secs) + 's';
-  }
-  return secs + 's';
-}
-
-function formatWorldClock(simTimeMs) {
-  const totalSec = Math.floor(Math.max(0, simTimeMs) / 1000);
-  const day = Math.floor(totalSec / 60) + 1;
-  const secInDay = totalSec % 60;
-  return 'Day ' + day + ' • ' + (secInDay < 10 ? '0' + secInDay : secInDay) + 's';
-}
-
-function updateHeaderFastTick(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
-  const world = simHost.state.world;
-  const clock = world.clock || { simTimeMs: 0, paused: false };
-
-  const clockTextEl = document.getElementById('wgHeaderClockText');
-  if (clockTextEl) {
-    clockTextEl.textContent = formatWorldClock(clock.simTimeMs) + (clock.paused ? ' [PAUSED]' : '');
-  }
-
-  const stock = getEffectiveStockpile(simHost.state);
-  const city = getPrimaryCity(simHost.state);
-  const resWoodEl  = document.getElementById('wgStockWood');
-  const resStoneEl = document.getElementById('wgStockStone');
-  const resFoodEl  = document.getElementById('wgStockFood');
-  const resGoldEl  = document.getElementById('wgStockGold');
-  const resWaterEl = document.getElementById('wgStockWater');
-  const resOreEl   = document.getElementById('wgStockOre');
-  const popEl      = document.getElementById('wgStockPop');
-
-  if (resWoodEl  && resWoodEl.textContent  != String(stock.wood  || 0)) resWoodEl.textContent  = stock.wood  || 0;
-  if (resStoneEl && resStoneEl.textContent != String(stock.stone || 0)) resStoneEl.textContent = stock.stone || 0;
-  if (resFoodEl  && resFoodEl.textContent  != String(stock.food  || 0)) resFoodEl.textContent  = stock.food  || 0;
-  if (resGoldEl  && resGoldEl.textContent  != String(stock.gold  || 0)) resGoldEl.textContent  = stock.gold  || 0;
-  if (resWaterEl && resWaterEl.textContent != String(stock.water || 0)) resWaterEl.textContent = stock.water || 0;
-  if (resOreEl   && resOreEl.textContent   != String(stock.ore   || 0)) resOreEl.textContent   = stock.ore   || 0;
-
-  if (popEl && city) {
-    const pop = computeCityPopulation(city, world);
-    const popStr = pop.starving ? (pop.current + '/' + pop.max + ' ⚠️') : (pop.current + '/' + pop.max);
-    if (popEl.textContent != popStr) popEl.textContent = popStr;
-  }
-}
-
-function syncWargameUI(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
-  const state = simHost.state;
-
-  const titleOverlay = document.getElementById('wgTitleScreenOverlay');
-  const workspaceEl  = document.getElementById('wgCampaignWorkspace');
-
-  // 1. Handle Start / Title Screen vs Active Campaign Workspace
-  if (state.campaignPhase === CAMPAIGN_PHASES.TITLE || !state.world) {
-    if (titleOverlay) titleOverlay.classList.remove('hidden');
-    if (workspaceEl)  workspaceEl.classList.add('hidden');
-    renderTitleScreenSummary(simHost);
-    return;
-  }
-
-  if (titleOverlay) titleOverlay.classList.add('hidden');
-  if (workspaceEl)  workspaceEl.classList.remove('hidden');
-
-  const world = state.world;
-  const clock = world.clock || { simTimeMs: 0, speedMultiplier: 1, paused: false };
-  const primaryCity = getPrimaryCity(state);
-  const stock = getEffectiveStockpile(state);
-
-  // 2. Top Header Bar: Campaign Phase Badge, Clock, Speed Controls & Resource Stockpiles
-  const houseEl = document.getElementById('wgHeaderHouseName');
-  if (houseEl) houseEl.textContent = (world.player && world.player.houseName) || 'House Vanguard';
-
-  const worldNameEl = document.getElementById('wgHeaderWorldName');
-  if (worldNameEl) worldNameEl.textContent = world.name + ' (' + world.seedCode + ')';
-
-  const phaseBadgeEl = document.getElementById('wgHeaderPhaseBadge');
-  if (phaseBadgeEl) {
-    if (state.campaignPhase === CAMPAIGN_PHASES.SETTLER_PIONEER) {
-      phaseBadgeEl.textContent = 'Phase I: Pioneer Expedition';
-      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] border border-[#fbbf24]/40 font-bold';
-    } else if (state.campaignPhase === CAMPAIGN_PHASES.CITY_ESTABLISHED) {
-      phaseBadgeEl.textContent = 'Phase II: City Founding & Industry';
-      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] border border-[#34d399]/40 font-bold';
-    } else {
-      phaseBadgeEl.textContent = 'Phase III: Guild & Vanguard Parties';
-      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#60a5fa]/20 text-[#60a5fa] border border-[#60a5fa]/40 font-bold';
-    }
-  }
-
-  const clockTextEl = document.getElementById('wgHeaderClockText');
-  if (clockTextEl) {
-    clockTextEl.textContent = formatWorldClock(clock.simTimeMs) + (clock.paused ? ' [PAUSED]' : '');
-  }
-
-  // Speed multiplier button highlights
-  const speeds = [1, 2, 5];
-  for (let i = 0; i < speeds.length; i++) {
-    const sp = speeds[i];
-    const btn = document.getElementById('wgBtnSpeed_' + sp + 'x');
-    if (btn) {
-      const isAct = !clock.paused && clock.speedMultiplier === sp;
-      btn.className = isAct
-        ? 'px-2 py-1 rounded text-xs font-mono font-bold bg-[#fbbf24] text-[#080b11]'
-        : 'px-2 py-1 rounded text-xs font-mono font-semibold bg-[#1a2232] text-[#8b949e] hover:text-[#e6edf3]';
-    }
-  }
-  const btnPause = document.getElementById('wgBtnPauseClock');
-  if (btnPause) {
-    btnPause.className = clock.paused
-      ? 'px-2 py-1 rounded text-xs font-mono font-bold bg-[#f87171] text-[#080b11]'
-      : 'px-2 py-1 rounded text-xs font-mono font-semibold bg-[#1a2232] text-[#8b949e] hover:text-[#e6edf3]';
-  }
-
-  // Stockpile counters
-  const resWoodEl  = document.getElementById('wgStockWood');
-  const resStoneEl = document.getElementById('wgStockStone');
-  const resFoodEl  = document.getElementById('wgStockFood');
-  const resGoldEl  = document.getElementById('wgStockGold');
-  if (resWoodEl)  resWoodEl.textContent  = stock.wood  || 0;
-  if (resStoneEl) resStoneEl.textContent = stock.stone || 0;
-  if (resFoodEl)  resFoodEl.textContent  = stock.food  || 0;
-  if (resGoldEl)  resGoldEl.textContent  = stock.gold  || 0;
-
-  // 3. View Navigation Buttons (With Phase Gating!)
-  const hasCity = Boolean(primaryCity);
-  const hasGuildHall = Boolean(primaryCity && primaryCity.buildings && primaryCity.buildings.guild_hall >= 1);
-
-  const btnViewOw    = document.getElementById('wgBtnViewOverworld');
-  const btnViewCity  = document.getElementById('wgBtnViewCity');
-  const btnViewGuild = document.getElementById('wgBtnViewGuild');
-
-  if (btnViewOw) {
-    btnViewOw.className = state.activeView === WARGAME_VIEWS.OVERWORLD
-      ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#fbbf24] text-[#080b11] shadow'
-      : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]';
-  }
-  if (btnViewCity) {
-    btnViewCity.disabled = !hasCity;
-    btnViewCity.textContent = hasCity ? ('🏰 ' + primaryCity.name) : '🔒 City (Found First)';
-    btnViewCity.className = !hasCity
-      ? 'px-3 py-1.5 text-xs font-semibold rounded bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed'
-      : (state.activeView === WARGAME_VIEWS.CITY
-          ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#fbbf24] text-[#080b11] shadow'
-          : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]');
-  }
-  if (btnViewGuild) {
-    btnViewGuild.disabled = !hasGuildHall;
-    btnViewGuild.textContent = hasGuildHall ? '⚔️ Adventurers Guild' : '🔒 Guild Hall (Build First)';
-    btnViewGuild.className = !hasGuildHall
-      ? 'px-3 py-1.5 text-xs font-semibold rounded bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed'
-      : (state.activeView === WARGAME_VIEWS.GUILD
-          ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#60a5fa] text-[#080b11] shadow'
-          : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]');
-  }
-
-  // Toggle center viewport panels
-  const panelOw    = document.getElementById('wgPanelOverworld');
-  const panelCity  = document.getElementById('wgPanelCity');
-  const panelGuild = document.getElementById('wgPanelGuild');
-
-  if (panelOw)    panelOw.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.OVERWORLD);
-  if (panelCity)  panelCity.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.CITY);
-  if (panelGuild) panelGuild.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.GUILD);
-
-  // 4. Sync Left Sidebar: Expedition Units, Active Queues & Heroes Roster
-  renderLeftCommandSidebar(simHost);
-
-  // 5. Sync Center Active Viewport
-  if (state.activeView === WARGAME_VIEWS.CITY) {
-    renderCityBuilderPanel(simHost);
-  } else if (state.activeView === WARGAME_VIEWS.GUILD) {
-    renderGuildRecruitmentPanel(simHost);
-  } else {
-    renderOverworldHudBar(simHost);
-  }
-
-  // 6. Sync Right Sidebar: Reactive Task DAG & Live Streaming Event Feed
-  renderRightTasksAndStreamSidebar(simHost);
-
-  // 7. Sync Shared Character Sheet Modal, Enterable Facility Modal, Screen Info Popup & Mobile Drawers
-  renderWargameCharacterSheetModal(simHost);
-  renderWargameFacilityModal(simHost);
-  renderProgressionModals(simHost);
-  renderDevPortalModal(simHost);
-  renderDeployArmyModal(simHost);
-  renderBattleFeedbackOverlays(simHost);
-  renderScreenInfoModal(simHost);
-  renderQuickMapDocks(simHost);
-  syncMobileDrawers(simHost);
-}
-
-function getScreenInfoContent(activeView, state) {
-  if (activeView === WARGAME_VIEWS.CITY) {
+/**
+ * Validates and normalizes an untrusted request against a host-derived trusted context.
+ * Request fields NEVER establish actor identity, role, or privileged capability.
+ */
+function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
+  if (!_ccIsPlainObject(untrustedRequest) || typeof untrustedRequest.type !== 'string' || !untrustedRequest.type.trim()) {
     return {
-      title: '🏛️ Settlement & City Builder',
-      subtitle: '8×8 Spatial Grid • All Buildings Unified',
-      summary: 'Construct and upgrade your Bastion City across 64 spatial plots. Every built structure—from Farms and Wells to Guilds and Forges—can be entered for statistics, upgrades, and specialized services.',
-      tips: [
-        'Click any empty plot to construct unlocked facilities; upgrade your Meeting Hall to raise the city level cap.',
-        'Click any active building and press Enter to open its full-bleed interior screen.',
-        'Place Windmills adjacent to Food/Wood/Stone/Water producers for a +20% production synergy bonus.'
-      ]
-    };
-  }
-  if (activeView === WARGAME_VIEWS.GUILD) {
-    return {
-      title: '⚔️ Adventurers Guild Hall',
-      subtitle: 'Adventurer Class • Quests, Training, Research & Shop',
-      summary: 'The Adventurers Guild recruits versatile Adventurer delvers and coordinates subterranean Starfall expeditions. Specialist classes (Fighter, Thief, Mage, Ranger, Cleric, Paladin) are recruited at their own Class Guilds and Temple Chapterhouse.',
-      tips: [
-        'Switch between Recruit, Quests, Training, Research, and Shop tabs along the bottom of the hall.',
-        'Exiting any Guild always returns you directly to your Bastion City.'
-      ]
-    };
-  }
-  return {
-    title: '🗺️ Overworld Strategic Map',
-    subtitle: 'Real-Time Marching • Dungeons & Frontier Exploration',
-    summary: 'Command your Pioneer Settlers and Hero Vanguard Parties across the uncharted frontier in real time. Discover subterranean vaults, clear wandering hostiles, and return extracted loot to your city.',
-    tips: [
-      'Click any passable tile to march your selected unit, or use WASD to step tile-by-tile.',
-      'March a Hero Party onto a discovered Dungeon POI and press Enter Vault to launch the tactical delve.',
-      'Using an Astral Recall Scroll inside a dungeon surfaces your party at the dungeon entrance so you can choose which city to march back to.'
-    ]
-  };
-}
-
-function renderScreenInfoModal(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
-  const modal = document.getElementById('wgScreenInfoModal');
-  if (!modal) return;
-  if (!simHost.state._showScreenInfo) {
-    modal.classList.add('hidden');
-    return;
-  }
-  modal.classList.remove('hidden');
-  const info = getScreenInfoContent(simHost.state.activeView || WARGAME_VIEWS.OVERWORLD, simHost.state);
-  const titleEl = document.getElementById('wgScreenInfoTitle');
-  const subEl = document.getElementById('wgScreenInfoSubtitle');
-  const bodyEl = document.getElementById('wgScreenInfoBody');
-  if (titleEl) titleEl.textContent = info.title;
-  if (subEl) subEl.textContent = info.subtitle;
-  if (bodyEl) {
-    const tipsHtml = (info.tips || []).map(function(t) {
-      return `<li class="flex items-start gap-2"><span class="text-[#fbbf24]">•</span><span>${t}</span></li>`;
-    }).join('');
-    setHtmlIfChanged(bodyEl, `
-      <p class="text-xs text-[#e6edf3]/90 leading-relaxed">${info.summary}</p>
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-1.5">
-        <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">Key Actions &amp; Tips</div>
-        <ul class="space-y-1.5 text-[11px] text-[#cbd5e1]">${tipsHtml}</ul>
-      </div>
-    `);
-  }
-}
-
-function syncMobileDrawers(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
-  const isMobilePreview = Boolean(simHost.state._mobilePreview);
-  if (document.body && document.body.classList) {
-    document.body.classList.toggle('wg-mobile-preview', isMobilePreview);
-  }
-  const previewBtn = document.getElementById('wgBtnMobilePreview');
-  if (previewBtn && previewBtn.classList) {
-    previewBtn.classList.toggle('bg-[#fbbf24]', isMobilePreview);
-    previewBtn.classList.toggle('text-[#080b11]', isMobilePreview);
-    previewBtn.classList.toggle('bg-[#1a2232]', !isMobilePreview);
-    previewBtn.classList.toggle('text-[#38bdf8]', !isMobilePreview);
-  }
-
-  const drawer = simHost.state._mobileDrawer || null;
-  const leftEl = document.getElementById('wgLeftSidebar');
-  const rightEl = document.getElementById('wgRightSidebar');
-  if (leftEl) {
-    leftEl.classList.toggle('hidden', drawer !== 'left');
-    leftEl.classList.toggle('flex', drawer === 'left');
-  }
-  if (rightEl) {
-    rightEl.classList.toggle('hidden', drawer !== 'right');
-    rightEl.classList.toggle('flex', drawer === 'right');
-  }
-}
-
-function renderWargameCharacterSheetModal(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
-  const state = simHost.state;
-  const world = simHost.state.world;
-  const modal = document.getElementById('wgCharacterSheetModal');
-  if (!modal) return;
-
-  const openHeroId = simHost.state._openHeroSheetId || null;
-  if (!openHeroId) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  const heroes = simHost.state.world.heroes || [];
-  const rawHero = heroes.find(function(h) { return h.id === openHeroId; }) || heroes[0];
-  if (!rawHero) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  modal.classList.remove('hidden');
-  const profile = normalizeSharedHeroProfile(rawHero);
-
-  const nameEl = document.getElementById('wgSheetHeroName');
-  const titleEl = document.getElementById('wgSheetHeroTitle');
-  if (nameEl) nameEl.textContent = profile.name + ' — ' + profile.className;
-  if (titleEl) {
-    titleEl.textContent = profile.hasCurrentVitals
-      ? ('Level ' + profile.level + ' ' + profile.title + ' • HP ' + profile.hp + '/' + profile.maxHp + ' • MP ' + profile.mp + '/' + profile.maxMp)
-      : ('Level ' + profile.level + ' ' + profile.title + ' • Max HP ' + profile.maxHp + ' • Max MP ' + profile.maxMp);
-  }
-
-  const canvas = document.getElementById('wgSheetPaperDollCanvas');
-  if (canvas) {
-    renderSharedPaperDollMannequin(canvas, rawHero);
-  }
-
-  const gridEl = document.getElementById('wgSheetPaperDollGrid');
-  if (gridEl) {
-    setHtmlIfChanged(gridEl, buildSharedPaperDollGridHtml(rawHero, { mode: 'wargame' }));
-  }
-
-  const statsEl = document.getElementById('wgSheetStatsGrid');
-  if (statsEl) {
-    const sbCtxFilter = state._spellbookContextFilter || 'all';
-    const sbKindFilter = state._spellbookKindFilter || 'all';
-    const devDerived = computeHeroDerivedStats(rawHero);
-    const permD = (devDerived && devDerived.permanentDerived) ? devDerived.permanentDerived : devDerived;
-    const devObj = rawHero.development || null;
-    const subjectsMap = (devObj && devObj.subjects) ? devObj.subjects : {};
-    const campaignPhase = getHeroCampaignPhase(world);
-    const pendingQuals = getHeroPendingQualifications(rawHero);
-    const allCourses = getAllTrainingDefinitions();
-
-    const subjIds = Object.keys(HERO_DEVELOPMENT_SUBJECTS);
-    const discPills = [];
-    const lorePills = [];
-    for (let si = 0; si < subjIds.length; si++) {
-      const sId = subjIds[si];
-      const sDef = HERO_DEVELOPMENT_SUBJECTS[sId];
-      const rec = subjectsMap[sId] || { level: 0, credit: 0 };
-      const cap = getEffectiveSubjectCap(sId, campaignPhase);
-      const lv = Math.floor(rec.level || 0);
-      const isLore = sDef.kind === 'lore' || sDef.category === 'lore';
-      const pill = '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border ' + (lv > 0 ? (isLore ? 'border-[#c084fc]/50 text-[#e9d5ff]' : 'border-[#34d399]/50 text-[#a7f3d0]') : 'border-[#1e293b] text-[#64748b]') + ' text-[10px] font-mono" title="' + (sDef.desc || sDef.description || sDef.name) + '">' + (sDef.icon || '') + ' ' + sDef.name + ' <strong>Lv ' + lv + '/' + cap + '</strong></span>';
-      if (isLore) lorePills.push(pill);
-      else discPills.push(pill);
-    }
-
-    const pendingQualBanner = pendingQuals.length > 0
-      ? '<div class="p-2 rounded bg-amber-950/35 border border-[#fbbf24]/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">' +
-          '<span class="text-[#fde68a]">⚔️ Pending Qualification: <strong>' + pendingQuals.map(function(q) {
-            const cDef = allCourses[q.courseId];
-            return (cDef ? cDef.name : q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')';
-          }).join(', ') + '</strong></span>' +
-          '<button type="button" onclick="window.WargameApp.handleEnterTrainingPractice(\'' + rawHero.id + '\', \'' + pendingQuals[0].courseId + '\')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold uppercase cursor-pointer">Enter Practice Hall</button>' +
-        '</div>'
-      : '';
-
-    const devSummaryHtml =
-      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
-        '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#34d399]">🎯 Proficiency, Lore &amp; Mastery</span>' +
-          '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>' +
-        '</div>' +
-        (permD && devDerived ? (
-          '<div class="flex flex-wrap gap-2 text-[10px] font-mono text-[#94a3b8]">' +
-            '<span>Perm/Eff ATK <strong class="text-[#e6edf3]">' + permD.atk + '/' + devDerived.atk + '</strong></span>' +
-            '<span>DEF <strong class="text-[#e6edf3]">' + permD.def + '/' + devDerived.def + '</strong></span>' +
-            '<span>MAG <strong class="text-[#e6edf3]">' + permD.magicPower + '/' + devDerived.magicPower + '</strong></span>' +
-            '<span>CRIT <strong class="text-[#e6edf3]">' + permD.crit + '%/' + devDerived.crit + '%</strong></span>' +
-          '</div>'
-        ) : '') +
-        pendingQualBanner +
-        '<div class="space-y-1">' +
-          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Disciplines &amp; Study (Phase: ' + campaignPhase + ')</div>' +
-          '<div class="flex flex-wrap gap-1">' + discPills.join('') + '</div>' +
-        '</div>' +
-        '<div class="space-y-1">' +
-          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Lore Subjects (9 Broad Domains)</div>' +
-          '<div class="flex flex-wrap gap-1">' + lorePills.join('') + '</div>' +
-        '</div>' +
-      '</div>';
-
-    const sbHtml =
-      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
-        '<div class="flex items-center justify-between">' +
-          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Abilities</span>' +
-          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Known Abilities</span>' +
-        '</div>' +
-        renderHeroSpellbookHtml(rawHero, {
-          context: state._spellbookActiveContext || 'tactical_dungeon',
-          contextFilter: sbCtxFilter,
-          kindFilter: sbKindFilter,
-          nowSimTimeMs: (world.clock && world.clock.simTimeMs) || 0,
-          allowCast: false,
-          actionPrefix: 'window.WargameApp'
-        }) +
-      '</div>';
-    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + devSummaryHtml + sbHtml);
-  }
-
-  const cosEl = document.getElementById('wgSheetCosmeticsStrip');
-  if (cosEl) {
-    setHtmlIfChanged(cosEl, buildSharedCosmeticsPreviewHtml(profile));
-  }
-
-  const wgFormatItemStatSummary = function(it) {
-    if (!it) return 'Equipment';
-    const maxHpVal = typeof it.maxHp === 'number' ? it.maxHp : (it.hp || 0);
-    const maxMpVal = typeof it.maxMp === 'number' ? it.maxMp : (it.mp || 0);
-    const usedS = Array.isArray(it.sockets) ? it.sockets.length : 0;
-    const maxS = typeof it.maxSockets === 'number' ? it.maxSockets : 0;
-    const parts = [
-      it.atk ? ('+' + it.atk + ' ATK') : '',
-      it.magicPower ? ('+' + it.magicPower + ' MAG') : '',
-      it.def ? ('+' + it.def + ' DEF') : '',
-      maxHpVal ? ('+' + maxHpVal + ' HP') : '',
-      maxMpVal ? ('+' + maxMpVal + ' MP') : '',
-      it.crit ? ('+' + it.crit + '% CRIT') : '',
-      it.dodge ? ('+' + it.dodge + '% DODGE') : '',
-      it.ward ? ('+' + it.ward + ' WARD') : '',
-      it.spi ? ('+' + it.spi + ' SPI') : '',
-      it.int ? ('+' + it.int + ' INT') : '',
-      it.str ? ('+' + it.str + ' STR') : '',
-      it.dex ? ('+' + it.dex + ' DEX') : '',
-      it.vit ? ('+' + it.vit + ' VIT') : '',
-      maxS > 0 ? ('[' + usedS + '/' + maxS + ' Gem' + (usedS > 0 ? (': ' + it.sockets.join(',')) : '') + ']') : ''
-    ].filter(Boolean);
-    return parts.join(' • ') || 'Equipment';
-  };
-
-  const bagEl = document.getElementById('wgSheetBagList');
-  if (bagEl) {
-    const bag = profile.bagGear || [];
-    const carriedPack = Array.isArray(rawHero.carriedPack) ? rawHero.carriedPack : [];
-    const carriedPackHtml = carriedPack.length > 0
-      ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
-          carriedPack.map(function(ci) {
-            const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
-            const cIcon = isConsumablePackItem(ci) ? getItemTypeIcon(ci) : '🔑';
-            const cUnsec = ci.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
-            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + cIcon + ' ' + (ci.name || ci.id) + ' ×' + q + cUnsec + '</span>';
-          }).join('') +
-        '</div>'
-      : '';
-    if (bag.length === 0) {
-      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>` + carriedPackHtml);
-    } else {
-      const bagHtml = bag.map(function(it) {
-        const rInfo = RARITY[it.rarity] || RARITY.common;
-        const icon = getItemTypeIcon(it.slot);
-        const statTxt = wgFormatItemStatSummary(it);
-        const loreInfo = evaluateEquipmentLoreIdentification(rawHero, it);
-        const loreNotes = [];
-        if (it.appraisalNotes) loreNotes.push('Appraised: ' + it.appraisalNotes);
-        if (loreInfo && Array.isArray(loreInfo.disclosures) && loreInfo.disclosures.length > 0) {
-          loreNotes.push(loreInfo.disclosures.join(' • '));
-        }
-        const loreLine = loreNotes.length > 0
-          ? '<div class="text-[10px] font-mono text-[#c084fc] truncate">' + loreNotes.join(' | ') + '</div>'
-          : '';
-        const unsecTag = it.isSecured === false
-          ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
-          : '';
-        return `
-          <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
-            <div class="min-w-0">
-              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
-              <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
-              ${loreLine}
-            </div>
-            <div class="flex items-center gap-1">
-              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
-              <button onclick="window.WargameApp.handleEquipHeroItem('${rawHero.id}', '${it.uid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Equip</button>
-            </div>
-          </div>
-        `;
-      }).join('');
-      setHtmlIfChanged(bagEl, bagHtml + carriedPackHtml);
-    }
-  }
-
-  // City Vault Storage Container (200-slot shared city inventory)
-  const storageSection = document.getElementById('wgSheetCityStorageSection');
-  const storageCountEl = document.getElementById('wgSheetStorageCount');
-  const storageListEl = document.getElementById('wgSheetCityStorageList');
-  const city = getPrimaryCity(simHost.state);
-  if (storageSection && storageListEl) {
-    if (!city) {
-      storageSection.classList.add('hidden');
-    } else {
-      storageSection.classList.remove('hidden');
-      const prov = city.provisions || { potions: 0, recalls: 0 };
-      const heroPotions = getHeroConsumableCount(rawHero, 'potions');
-      const heroRecalls = getHeroConsumableCount(rawHero, 'recalls');
-      const heroAtCity = isHeroPresentAtCity(world, city, rawHero);
-      const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
-      const provFbHtml = provFb
-        ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
-        : '';
-      const provisionTransferHtml = `
-        <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/35 space-y-1.5 mb-2">
-          <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">
-            <span class="text-[#34d399] font-bold">🧪 City Provisions Resupply</span>
-            <span class="${heroAtCity ? 'text-[#6ee7b7]' : 'text-[#fbbf24]'}">${heroAtCity ? ('At ' + city.name) : ('Away — Return to ' + city.name + ' to resupply')}</span>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
-            <span class="text-[#cbd5e1]">🧪 Tonics — City: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroPotions}</strong></span>
-            <div class="flex items-center gap-1">
-              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1</button>
-              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 2, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+2</button>
-              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
-            <span class="text-[#cbd5e1]">📜 Recalls — City: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroRecalls}</strong></span>
-            <div class="flex items-center gap-1">
-              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1</button>
-              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
-            </div>
-          </div>
-          ${provFbHtml}
-        </div>
-      `;
-      const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
-      const cap = computeCityStorageSlotCapacity(city);
-      if (storageCountEl) storageCountEl.textContent = items.length + ' / ' + cap + ' slots';
-      if (items.length === 0) {
-        setHtmlIfChanged(storageListEl, provisionTransferHtml + `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
-      } else {
-        const stHtml = items.map(function(it) {
-          const rInfo = RARITY[it.rarity] || RARITY.common;
-          const icon = getItemTypeIcon(it.slot || 'weapon');
-          return `
-            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
-              <div class="min-w-0">
-                <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}</div>
-                <div class="text-[10px] font-mono text-[#8b949e]">${(it.slot || 'item').toUpperCase()} • ${rInfo.label} • ${wgFormatItemStatSummary(it)}</div>
-              </div>
-              <button onclick="window.WargameApp.handleWithdrawFromCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-[10px] uppercase cursor-pointer">Take</button>
-            </div>
-          `;
-        }).join('');
-        setHtmlIfChanged(storageListEl, provisionTransferHtml + stHtml);
-      }
-    }
-  }
-
-  // Safe Retire Hero Zone (Requires explicit warning confirmation on Character Sheet)
-  const retireEl = document.getElementById('wgSheetRetireZone');
-  if (retireEl) {
-    const confirmRetire = Boolean(simHost.state && simHost.state._confirmRetireHero);
-    const retireHtml = confirmRetire
-      ? `
-        <div class="p-2.5 rounded-lg bg-[#450a0a]/85 border border-[#f87171]/60 space-y-2 text-xs">
-          <div class="text-[#fecaca] font-semibold">⚠️ Permanently retire <strong>${rawHero.name}</strong>? This cannot be undone. Equipped gear will be moved safely to City Vault Storage.</div>
-          <div class="flex items-center justify-end gap-2">
-            <button onclick="window.WargameApp.handleToggleRetireHeroConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] text-[10px] font-mono cursor-pointer">Cancel</button>
-            <button onclick="window.WargameApp.handleDismissHero('${rawHero.id}')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] text-[10px] font-mono font-bold uppercase cursor-pointer">Confirm Retire</button>
-          </div>
-        </div>
-      `
-      : `
-        <div class="flex justify-end">
-          <button onclick="window.WargameApp.handleToggleRetireHeroConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171]/80 hover:text-[#f87171] border border-[#f87171]/30 text-[10px] font-mono cursor-pointer">Retire Hero...</button>
-        </div>
-      `;
-    setHtmlIfChanged(retireEl, retireHtml);
-  }
-}
-
-function buildNetResourceOverlayText(bDef, lvl) {
-  if (!bDef) return '';
-  const net = {};
-  if (bDef.productionPerTick) {
-    Object.entries(bDef.productionPerTick).forEach(function(e) {
-      net[e[0]] = (net[e[0]] || 0) + (e[1] * lvl);
-    });
-  }
-  if (bDef.consumptionPerTick) {
-    Object.entries(bDef.consumptionPerTick).forEach(function(e) {
-      net[e[0]] = (net[e[0]] || 0) - (e[1] * lvl);
-    });
-  }
-  const parts = [];
-  Object.entries(net).forEach(function(e) {
-    if (e[1] !== 0) {
-      const sign = e[1] > 0 ? '+' : '';
-      const label = e[0].charAt(0).toUpperCase() + e[0].slice(1);
-      parts.push(sign + e[1] + ' ' + label + '/tick');
-    }
-  });
-  if (bDef.providesPopulation) parts.push('+' + (bDef.providesPopulation * lvl) + ' Max Pop');
-  if (bDef.storageBonus) {
-    Object.entries(bDef.storageBonus).forEach(function(e) {
-      parts.push('+' + (e[1] * lvl) + ' ' + e[0] + ' Cap');
-    });
-  }
-  if (bDef.adjacencyBonus) parts.push('+20% Adjacent Yield');
-  return parts.length > 0 ? ('Net: ' + parts.join(' • ')) : '';
-}
-
-function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, activePlot) {
-  const fac = (bDef && bDef.facilities) || {};
-  const hasGuildServices = Boolean(
-    (fac.recruitment && Array.isArray(fac.recruitment.classes)) ||
-    fac.questBoard || fac.training || fac.research || fac.shop
-  );
-  if (!hasGuildServices) return '';
-
-  const subPage = simHost && simHost.state ? (simHost.state._facilityTab || null) : null;
-  const domain = (fac.questBoard && fac.questBoard.domain)
-    || (fac.training && fac.training.domain)
-    || (fac.research && fac.research.domain)
-    || 'adventurers';
-  const catalog = GUILD_SERVICE_CATALOGS[domain] || GUILD_SERVICE_CATALOGS.adventurers;
-
-  // Compute Upgrade button state
-  const nextLvl = lvl + 1;
-  const isMaxLvl = nextLvl > (bDef.maxLevel || 5);
-  const upgCost = !isMaxLvl ? computeBuildingUpgradeCost(bId, nextLvl) : null;
-  const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
-  const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
-  const isMH = (bId === 'meeting_hall');
-  const cappedByMH = !isMH && nextLvl > mhLvl;
-  const canAffordUpg = Boolean(
-    !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
-    (city.stockpile.wood  || 0) >= (upgCost.wood  || 0) &&
-    (city.stockpile.stone || 0) >= (upgCost.stone || 0) &&
-    (city.stockpile.gold  || 0) >= (upgCost.gold  || 0) &&
-    (city.stockpile.water || 0) >= (upgCost.water || 0) &&
-    (city.stockpile.ore   || 0) >= (upgCost.ore   || 0)
-  );
-  const upgTitle = isMaxLvl
-    ? 'Maximum Level Reached'
-    : (cappedByMH
-      ? ('Requires Meeting Hall Lv ' + nextLvl)
-      : ('Upgrade Lv ' + nextLvl + ': ' + upgCost.wood + 'W, ' + upgCost.stone + 'S' + (upgCost.gold ? (', ' + upgCost.gold + 'G') : '') + ' (' + formatSimDuration(upgDur) + ')'));
-
-  // Dedicated Sub-Pages: Recruit / Quest Board / Shop (opened from the clean action row)
-  if (subPage === 'recruit' && fac.recruitment && Array.isArray(fac.recruitment.classes)) {
-    const classCards = fac.recruitment.classes.map(function(entry) {
-      const cDef = getRecruitableHeroEntry(entry.classId);
-      if (!cDef) return '';
-      const unlocked = lvl >= (entry.minLevel || 1);
-      const canAfford = unlocked && (city.stockpile.gold || 0) >= cDef.costGold && (city.stockpile.food || 0) >= cDef.costFood;
-      const portraitSrc = getProductionImageSrc(getHeroPortraitAssetId(cDef.classId));
-      const portraitHtml = portraitSrc
-        ? `<img src="${portraitSrc}" alt="${cDef.name}" class="w-16 h-16 rounded-lg object-cover border border-[#fbbf24]/50 shadow shrink-0 bg-[#080b11]" />`
-        : `<div class="w-16 h-16 rounded-lg bg-[#080b11] border border-[#283347] flex items-center justify-center text-2xl shrink-0">${cDef.icon}</div>`;
-      const bs = cDef.baseStats || { hp: 80, mp: 20, atk: 10, def: 5 };
-      return `
-        <div class="p-3 rounded-lg bg-[#111722]/92 border border-[#283347] flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="flex items-center gap-3 min-w-0 flex-1">
-            ${portraitHtml}
-            <div class="min-w-0 space-y-1">
-              <div class="font-bold text-sm truncate" style="color:${cDef.color}">${cDef.icon} ${cDef.name} <span class="text-[10px] font-mono text-[#fbbf24]">• ${cDef.title}</span></div>
-              <div class="text-[11px] text-[#94a3b8]">${cDef.specialty || ''}</div>
-              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#cbd5e1]">
-                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">HP <strong>${bs.hp}</strong></span>
-                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">MP <strong>${bs.mp}</strong></span>
-                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">ATK <strong>${bs.atk}</strong></span>
-                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">DEF <strong>${bs.def}</strong></span>
-              </div>
-              <div class="text-[10px] font-mono text-[#fbbf24]">${unlocked ? ('Recruit Cost: ' + cDef.costGold + 'g • ' + cDef.costFood + ' Food') : ('Unlocks at ' + bDef.name + ' Lv ' + entry.minLevel)}</div>
-            </div>
-          </div>
-          <button onclick="window.WargameApp.handleRecruitHero('${cDef.classId}')" ${!canAfford ? 'disabled' : ''} class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase whitespace-nowrap ${canAfford ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-            ${unlocked ? '⚔️ Recruit (60s)' : ('Lv ' + entry.minLevel)}
-          </button>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <span class="font-display text-sm font-bold text-[#fbbf24]">⚔️ Recruit Heroes — ${bDef.name}</span>
-          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
-        </div>
-        <div class="space-y-2">${classCards}</div>
-      </div>
-    `;
-  }
-
-  if (subPage === 'quests' && fac.questBoard) {
-    const qList = (catalog.quests || []).map(function(q) {
-      return `
-        <div class="p-2.5 rounded-lg bg-[#111722]/90 border border-[#283347] flex items-center justify-between gap-2 text-xs">
-          <div>
-            <div class="font-bold text-[#fbbf24]">📜 ${q.name}</div>
-            <div class="text-[10px] text-[#94a3b8]">${q.desc}</div>
-          </div>
-          <span class="px-2 py-1 rounded bg-[#080b11] border border-[#34d399]/40 text-[10px] font-mono text-[#34d399] whitespace-nowrap">${q.reward}</span>
-        </div>
-      `;
-    }).join('');
-    return `
-      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <span class="font-display text-sm font-bold text-[#fbbf24]">📜 Quest Board — ${bDef.name}</span>
-          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
-        </div>
-        <div class="space-y-1.5">${qList}</div>
-      </div>
-    `;
-  }
-
-  if (subPage === 'shop' && fac.shop) {
-    const sList = (catalog.shop || []).map(function(sh) {
-      return `
-        <div class="p-2.5 rounded-lg bg-[#111722]/90 border border-[#283347] flex items-center justify-between gap-2 text-xs">
-          <div>
-            <div class="font-bold text-[#34d399]">🛒 ${sh.name}</div>
-            <div class="text-[10px] text-[#94a3b8]">${sh.desc}</div>
-          </div>
-          <span class="px-2 py-1 rounded bg-[#080b11] border border-[#fbbf24]/40 text-[10px] font-mono text-[#fbbf24] whitespace-nowrap">${sh.cost}</span>
-        </div>
-      `;
-    }).join('');
-    return `
-      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <span class="font-display text-sm font-bold text-[#34d399]">🛒 Quartermaster Shop — ${bDef.name}</span>
-          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
-        </div>
-        <div class="space-y-1.5">${sList}</div>
-      </div>
-    `;
-  }
-
-  // Default Home View: Clean single row of action buttons over the full-bleed interior (respecting per-button minLevel!)
-  const actionBtns = [];
-  if (fac.recruitment && Array.isArray(fac.recruitment.classes)) {
-    const u = isFacilityButtonUnlocked(fac.recruitment, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Recruit Heroes' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('recruit')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">⚔️ Recruit${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
-  }
-  if (fac.questBoard) {
-    const u = isFacilityButtonUnlocked(fac.questBoard, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Quest Board' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('quests')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#334155] text-[#e6edf3] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">📜 Quest Board${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
-  }
-  if (fac.training) {
-    const u = isFacilityButtonUnlocked(fac.training, lvl);
-    const domainKey = (fac.training.domain && fac.training.domain !== 'thieves') ? fac.training.domain : 'all';
-    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub({ domain: '${domainKey}', sourceFacilityId: '${bId}' })" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
-  }
-  if (fac.research) {
-    const u = isFacilityButtonUnlocked(fac.research, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Open Research Archive' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenResearchHub()" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#c084fc] hover:text-[#080b11] border border-[#c084fc]/50 text-[#c084fc] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">📚 Research${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
-  }
-  if (fac.shop) {
-    const u = isFacilityButtonUnlocked(fac.shop, lvl);
-    actionBtns.push(`<button title="${u.unlocked ? 'Guild Shop' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('shop')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#334155] text-[#e6edf3] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🛒 Shop${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
-  }
-  if (activePlot && !isMaxLvl) {
-    actionBtns.push(`<button title="${upgTitle}" onclick="window.WargameApp.handleQueueBuilding(${activePlot.plotIndex}, '${bId}')" ${!canAffordUpg ? 'disabled' : ''} class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${canAffordUpg ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#080b11]/75 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">⬆️ Upgrade</button>`);
-  }
-
-  return `<div class="flex flex-wrap items-center justify-center gap-2">${actionBtns.join('')}</div>`;
-}
-
-function buildBuildingLevelsTableHtml(bId, bDef, currentLvl) {
-  const rows = getBuildingLevelsTable(bId);
-  if (!rows || rows.length === 0) return '';
-  const trs = rows.map(function(r) {
-    const isCur = r.level === currentLvl;
-    const costParts = [];
-    if (r.cost.wood) costParts.push(r.cost.wood + 'W');
-    if (r.cost.stone) costParts.push(r.cost.stone + 'S');
-    if (r.cost.gold) costParts.push(r.cost.gold + 'G');
-    if (r.cost.water) costParts.push(r.cost.water + '💧');
-    if (r.cost.ore) costParts.push(r.cost.ore + '⛏️');
-    return `
-      <tr class="border-b border-[#1e293b] ${isCur ? 'bg-[#fbbf24]/15 text-[#fbbf24] font-bold' : 'text-[#cbd5e1]'}">
-        <td class="py-1.5 px-2 font-mono">Lv ${r.level}${isCur ? ' ★' : ''}</td>
-        <td class="py-1.5 px-2 font-mono">${costParts.join(' • ') || 'Free'}</td>
-        <td class="py-1.5 px-2 font-mono">${formatSimDuration(r.durationMs)}</td>
-        <td class="py-1.5 px-2">${r.benefits}</td>
-      </tr>
-    `;
-  }).join('');
-
-  return `
-    <div class="mx-3.5 p-3 rounded-lg bg-[#080b11]/95 backdrop-blur-md border border-[#38bdf8]/50 shadow-xl space-y-2 text-xs">
-      <div class="flex items-center justify-between">
-        <span class="font-bold text-[#38bdf8]">📊 ${bDef.name} — Level Progression Table</span>
-        <button onclick="window.WargameApp.handleToggleBuildingLevels()" class="text-[#94a3b8] hover:text-white text-xs font-bold cursor-pointer">✕</button>
-      </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-[11px]">
-          <thead>
-            <tr class="border-b border-[#334155] text-[10px] font-mono uppercase text-[#94a3b8]">
-              <th class="py-1 px-2">Level</th>
-              <th class="py-1 px-2">Cost</th>
-              <th class="py-1 px-2">Build Time</th>
-              <th class="py-1 px-2">Benefits &amp; Unlocks</th>
-            </tr>
-          </thead>
-          <tbody>${trs}</tbody>
-        </table>
-      </div>
-    </div>
-  `;
-}
-
-function renderQuickMapDocks(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
-  const state = simHost.state;
-  const ow = state.world.overworld || {};
-  const hasCity = Object.keys(state.world.cities || {}).length > 0;
-  const activeDungeonParty = (ow.units || []).find(function(u) { return u.alive && u.status === 'in_dungeon'; });
-
-  const dngBtn = activeDungeonParty
-    ? `<button onclick="window.WargameApp.handleEnterDungeon('${activeDungeonParty.activeDungeonPoiId || ''}')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur border border-[#f87171]/60 text-xs font-mono font-bold text-[#f87171] shadow transition cursor-pointer">⚔️ Dungeon</button>`
-    : '';
-
-  // Single toggle button in bottom-right corner of Overworld -> goes to City (+ Deploy Army when Barracks troops exist)
-  const owDock = document.getElementById('wgOverworldMapDock');
-  if (owDock) {
-    const primaryCityDock = getPrimaryCity(simHost.state);
-    const hasBarracksTroops = Boolean(primaryCityDock && getCityTroopInventorySummary(simHost.state.world, primaryCityDock).totals.trained > 0);
-    const deployBtn = hasBarracksTroops
-      ? `<button data-action="open-deploy-army" onclick="window.WargameApp.handleOpenDeployArmyModal()" class="px-2.5 py-1.5 rounded-lg bg-[#450a0a]/90 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur border border-[#f87171]/60 text-xs font-mono font-bold text-[#fecaca] shadow transition cursor-pointer">🛡️ Deploy Army</button>`
-      : '';
-    const owHtml = deployBtn + (hasCity
-      ? `<button onclick="window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur border border-[#fbbf24]/60 text-xs font-mono font-bold text-[#fbbf24] shadow transition cursor-pointer">🏛️ City</button>`
-      : '') + dngBtn;
-    setHtmlIfChanged(owDock, owHtml);
-  }
-
-  // Single toggle button in bottom-right corner of City -> goes to World Map
-  const cityDock = document.getElementById('wgCityMapDock');
-  if (cityDock) {
-    const cityHtml = `<button onclick="window.WargameApp.handleSwitchView('overworld')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur border border-[#fbbf24]/60 text-xs font-mono font-bold text-[#fbbf24] shadow transition cursor-pointer">🗺️ World</button>` + dngBtn;
-    setHtmlIfChanged(cityDock, cityHtml);
-  }
-}
-
-function buildUnifiedBuildingStageHtml(simHost, bId, city) {
-  const world = (simHost && simHost.state) ? simHost.state.world : null;
-  const bDef = bId ? CITY_BUILDINGS_CATALOG[bId] : null;
-  if (!bId || !city || !bDef) return '';
-
-  const plots = Array.isArray(city.plots) ? city.plots : [];
-  const targetPlotIdx = simHost.state._openFacilityPlotIndex;
-  const activePlot = (typeof targetPlotIdx === 'number'
-    ? plots.find(function(p) { return p.plotIndex === targetPlotIdx && p.buildingId === bId; })
-    : null) || plots.find(function(p) { return p.buildingId === bId; }) || null;
-  const lvl = (activePlot && activePlot.level) || (city.buildings && city.buildings[bId]) || 1;
-  const fac = bDef.facilities || {};
-  const sections = [];
-
-  // Stage E.5/E.6: Common Config-Driven Full-Bleed Interior Stage (reads interiorAssetId directly from building config)
-  const interiorAssetId = bDef.interiorAssetId || getFacilityInteriorAssetId(bId);
-  const interiorSrc = getProductionImageSrc(interiorAssetId);
-
-  if (fac.storage) {
-    const slotCap = computeCityStorageSlotCapacity(city);
-    const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
-    const previewItems = items.slice(0, 6).map(function(it) {
-      return `<span class="px-2 py-1 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}</span>`;
-    }).join('');
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#94a3b8]/40 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#fbbf24] font-bold">📦 City Vault Storage</span>
-          <span class="text-[#e6edf3]">Used: <strong class="text-[#38bdf8]">${items.length} / ${slotCap}</strong> Slots (+${(bDef.inventorySlotBonus || 50) * lvl} Warehouse Bonus)</span>
-        </div>
-        <div class="flex flex-wrap gap-1.5">${previewItems || '<span class="text-[11px] text-[#64748b] italic">Vault is currently empty. Dump Hero expedition bags from the Character Sheet while in the City.</span>'}</div>
-      </div>
-    `);
-  }
-
-  if (fac.smelting) {
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace</span>
-          <span class="text-[#e6edf3]">Ore: ${city.stockpile.ore || 0} • Wood: ${city.stockpile.wood || 0} • <strong class="text-[#fbbf24]">Ingots: ${city.stockpile.ingots || 0}</strong></span>
-        </div>
-        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots.</p>
-        <div class="flex gap-2">
-          <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
-          <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
-        </div>
-      </div>
-    `);
-  }
-
-  if (fac.brewing) {
-    const prov = city.provisions || { potions: 0, recalls: 0 };
-    const apothHeroes = (world && Array.isArray(world.heroes))
-      ? world.heroes.filter(function(h) { return h && isHeroPresentAtCity(world, city, h); })
-      : [];
-    const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
-    const provFbHtml = provFb
-      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
-      : '';
-    const issueRowsHtml = apothHeroes.length > 0
-      ? apothHeroes.map(function(ah) {
-          const hpCount = getHeroConsumableCount(ah, 'potions');
-          const hrCount = getHeroConsumableCount(ah, 'recalls');
-          return `
-            <div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono">
-              <span class="text-[#e6edf3]"><strong>${ah.name}</strong> (🧪 ${hpCount} • 📜 ${hrCount})</span>
-              <div class="flex items-center gap-1">
-                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'potions', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1 Tonic</button>
-                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'recalls', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1 Recall</button>
-              </div>
-            </div>
-          `;
-        }).join('')
-      : `<div class="text-[10px] font-mono text-[#64748b] italic">Station a Hero at ${city.name} to issue provisions.</div>`;
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#34d399] font-bold">🧪 Apothecary Provisions</span>
-          <span class="text-[#e6edf3]">Tonics: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Recall Scrolls: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong></span>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button onclick="window.WargameApp.handleBrewProvision('potions')" class="p-2 rounded bg-[#111722] hover:bg-[#1a2232] border border-[#34d399]/40 text-left text-xs cursor-pointer">
-            <div class="font-bold text-[#34d399]">🧪 Brew Healing Tonic</div>
-            <div class="text-[10px] font-mono text-[#8b949e]">Cost: 10 Food • 10 Water • 10 Gold</div>
-          </button>
-          <button onclick="window.WargameApp.handleBrewProvision('recalls')" class="p-2 rounded bg-[#111722] hover:bg-[#1a2232] border border-[#38bdf8]/40 text-left text-xs cursor-pointer">
-            <div class="font-bold text-[#38bdf8]">📜 Scribe Recall Scroll</div>
-            <div class="text-[10px] font-mono text-[#8b949e]">Cost: 25 Gold • 5 Ore</div>
-          </button>
-        </div>
-        <div class="pt-2 border-t border-[#283347]/70 space-y-1.5">
-          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Issue Supplies to Stationed Heroes</div>
-          ${issueRowsHtml}
-          ${provFbHtml}
-        </div>
-      </div>
-    `);
-  }
-
-  if (fac.blacksmithing) {
-    const curIngots = city.stockpile.ingots || 0;
-    const curGold = city.stockpile.gold || 0;
-    const selectedSlot = (simHost.state && simHost.state._selectedForgeSlot && BLACKSMITH_FORGE_SLOTS.indexOf(simHost.state._selectedForgeSlot) !== -1)
-      ? simHost.state._selectedForgeSlot
-      : 'weapon';
-    const selRecipe = getBlacksmithForgeRecipePreview(selectedSlot, lvl);
-    const selRarity = RARITY[selRecipe.rarity] || RARITY.uncommon;
-    const canAffordForge = curIngots >= selRecipe.ingotCost && curGold >= selRecipe.goldCost;
-    const forgeMissingReason = !canAffordForge
-      ? ('Need ' + selRecipe.ingotCost + ' Ingots & ' + selRecipe.goldCost + 'g')
-      : '';
-
-    const slotTabsHtml = BLACKSMITH_FORGE_SLOTS.map(function(sl) {
-      const rec = getBlacksmithForgeRecipePreview(sl, lvl);
-      const isSel = sl === selectedSlot;
-      return `<button onclick="window.WargameApp.handleSelectForgeSlot('${sl}')" class="px-2.5 py-1.5 rounded text-left text-[11px] font-mono cursor-pointer border ${isSel ? 'bg-[#fb923c]/20 border-[#fb923c] text-[#fbbf24] font-bold' : 'bg-[#111722] hover:bg-[#1a2232] border-[#283347] text-[#cbd5e1]'}">${getItemTypeIcon(sl)} ${sl.toUpperCase()}<div class="text-[9px] text-[#94a3b8] truncate">${rec.name}</div></button>`;
-    }).join('');
-
-    const recipeStatParts = [];
-    if (selRecipe.atk) recipeStatParts.push('+' + selRecipe.atk + ' ATK');
-    if (selRecipe.def) recipeStatParts.push('+' + selRecipe.def + ' DEF');
-    if (selRecipe.maxHp) recipeStatParts.push('+' + selRecipe.maxHp + ' Max HP');
-    if (selRecipe.maxDur) recipeStatParts.push('Mining Tool • ' + selRecipe.maxDur + ' Durability (Tier ' + selRecipe.tier + ')');
-    if (selRecipe.slot !== 'pickaxe') {
-      recipeStatParts.push(selRecipe.maxSockets > 0 ? (selRecipe.maxSockets + ' Open Gem Socket' + (selRecipe.maxSockets > 1 ? 's' : '')) : '0 Gem Sockets (Lv 2+ adds sockets)');
-    }
-
-    const forgePreviewCard = `
-      <div class="p-2.5 rounded-lg bg-[#0d1424] border border-[#fb923c]/50 space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div class="text-xs font-bold" style="color:${selRarity.color}">${getItemTypeIcon(selRecipe.slot)} ${selRecipe.name} <span class="text-[10px] font-mono uppercase text-[#94a3b8]">(${selRarity.label} ${selRecipe.slot})</span></div>
-            <div class="text-[10px] font-mono text-[#34d399]">${recipeStatParts.join(' • ')}</div>
-          </div>
-          <span class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#38bdf8]/40 text-[10px] font-mono text-[#38bdf8]">Deterministic • Lv ${lvl}</span>
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
-          <div class="text-[#94a3b8]">Cost: <strong class="${canAffordForge ? 'text-[#fbbf24]' : 'text-[#f87171]'}">${selRecipe.ingotCost} Ingots • ${selRecipe.goldCost}g</strong> • Delivers to: <strong class="text-[#e6edf3]">${selRecipe.destination}</strong></div>
-          <button onclick="window.WargameApp.handleForgeEquipment('${selRecipe.slot}')" ${!canAffordForge ? 'disabled' : ''} class="px-3 py-1 rounded text-xs font-mono font-bold ${canAffordForge ? 'bg-[#fb923c] hover:bg-[#f97316] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canAffordForge ? ('🔨 Forge ' + selRecipe.name) : forgeMissingReason}</button>
-        </div>
-      </div>
-    `;
-
-    // Tempering Anvil: Vault + City-Present Hero Carried & Equipped Equipment
-    const allHeroes = (world && Array.isArray(world.heroes)) ? world.heroes : [];
-    const presentHeroes = allHeroes.filter(function(h) { return isHeroPresentAtCity(world, city, h); });
-    let activeTemperOwner = (simHost.state && simHost.state._selectedTemperOwner) ? simHost.state._selectedTemperOwner : 'vault';
-    if (activeTemperOwner !== 'vault' && !presentHeroes.some(function(h) { return h.id === activeTemperOwner; })) {
-      activeTemperOwner = 'vault';
-    }
-
-    const vaultItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
-    const ownerTabsHtml = [
-      `<button onclick="window.WargameApp.handleSelectTemperOwner('vault')" class="px-2.5 py-1 rounded text-[11px] font-mono cursor-pointer border ${activeTemperOwner === 'vault' ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#111722] border-[#283347] text-[#cbd5e1]'}">🏦 City Vault (${vaultItems.length})</button>`
-    ].concat(allHeroes.map(function(h) {
-      const atCity = isHeroPresentAtCity(world, city, h);
-      if (!atCity) {
-        return `<span class="px-2 py-1 rounded text-[10px] font-mono bg-[#0b101a] border border-[#1e293b] text-[#64748b]" title="${h.name} is away from ${city.name}">🗺️ ${h.name} (Away)</span>`;
-      }
-      const isSelH = activeTemperOwner === h.id;
-      return `<button onclick="window.WargameApp.handleSelectTemperOwner('${h.id}')" class="px-2.5 py-1 rounded text-[11px] font-mono cursor-pointer border ${isSelH ? 'bg-[#38bdf8]/20 border-[#38bdf8] text-[#38bdf8] font-bold' : 'bg-[#111722] border-[#283347] text-[#cbd5e1]'}">🛡️ ${h.name}</button>`;
-    })).join('');
-
-    const temperEntries = [];
-    if (activeTemperOwner === 'vault') {
-      for (let vi = 0; vi < vaultItems.length; vi++) {
-        const it = vaultItems[vi];
-        if (it) temperEntries.push({ item: it, source: 'vault', heroId: null, locBadge: 'Vault', locClass: 'text-[#fbbf24] bg-[#fbbf24]/15 border-[#fbbf24]/40' });
-      }
-    } else {
-      const selHero = presentHeroes.find(function(h) { return h.id === activeTemperOwner; });
-      if (selHero) {
-        const eq = selHero.equipment || {};
-        const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
-        for (let ei = 0; ei < eqSlots.length; ei++) {
-          const eqIt = eq[eqSlots[ei]];
-          if (eqIt) temperEntries.push({ item: eqIt, source: 'equipped', heroId: selHero.id, locBadge: 'Equipped — ' + selHero.name, locClass: 'text-[#34d399] bg-[#34d399]/15 border-[#34d399]/40' });
-        }
-        const bag = Array.isArray(selHero.bagGear) ? selHero.bagGear : [];
-        for (let bi = 0; bi < bag.length; bi++) {
-          const bIt = bag[bi];
-          if (bIt) temperEntries.push({ item: bIt, source: 'carried', heroId: selHero.id, locBadge: 'Carried — ' + selHero.name, locClass: 'text-[#38bdf8] bg-[#38bdf8]/15 border-[#38bdf8]/40' });
-        }
-      }
-    }
-
-    const temperList = temperEntries.length === 0
-      ? `<div class="text-[11px] text-[#64748b] italic py-1">No equipment found in this inventory. Forge gear above or select a hero stationed at ${city.name}.</div>`
-      : temperEntries.map(function(entry) {
-          const it = entry.item;
-          const prev = getBlacksmithTemperPreview(it);
-          const rk = prev.curRank || 0;
-          const canAffordT = curIngots >= prev.ingotCost && curGold >= prev.goldCost;
-          const canTemper = prev.eligible && canAffordT;
-          const effectHtml = prev.eligible
-            ? `<span class="text-[#34d399]">Rank +${rk} → +${prev.nextRank}: <strong>${prev.statLabel} ${prev.currentStat} → ${prev.nextStat} (+${prev.delta})</strong> • +${prev.valueDelta}g value</span>`
-            : `<span class="text-[#94a3b8]">${prev.reason}</span>`;
-          const btnLabel = !prev.eligible
-            ? (rk >= 3 ? 'MAX (+3)' : 'Ineligible')
-            : (!canAffordT ? ('Need ' + prev.ingotCost + ' Ing, ' + prev.goldCost + 'g') : ('🔥 Temper -> +' + prev.nextRank + ' (' + prev.ingotCost + ' Ing, ' + prev.goldCost + 'g)'));
-          const heroArg = entry.heroId ? ("'" + entry.heroId + "'") : 'null';
-          return `
-            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="min-w-0 space-y-0.5">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}${rk > 0 ? (' +' + rk) : ''}</span>
-                  <span class="px-1.5 py-0.2 rounded border text-[9px] font-mono ${entry.locClass}">${entry.locBadge}</span>
-                </div>
-                <div class="text-[10px] font-mono">${effectHtml}</div>
-              </div>
-              <button onclick="window.WargameApp.handleTemperEquipment('${it.uid}', '${entry.source}', ${heroArg})" ${!canTemper ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[10px] font-mono font-bold whitespace-nowrap ${canTemper ? 'bg-[#fb923c] hover:bg-[#f97316] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${btnLabel}</button>
-            </div>
-          `;
-        }).join('');
-
-    const forgeFb = simHost.state && simHost.state._forgeFeedback ? simHost.state._forgeFeedback : null;
-    const forgeFbHtml = forgeFb
-      ? `<div class="px-2.5 py-1.5 rounded text-[11px] font-mono ${forgeFb.ok ? 'bg-[#052e16]/80 border border-[#34d399]/50 text-[#34d399]' : 'bg-[#450a0a]/80 border border-[#f87171]/50 text-[#f87171]'}">${forgeFb.ok ? '✓ ' : '✕ '}${forgeFb.text}</div>`
-      : '';
-
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fb923c]/40 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#fb923c] font-bold">🔨 Star-Forge Crafting (Blacksmith Lv ${lvl})</span>
-          <span class="text-[#e6edf3]">Ingots: <strong class="text-[#fbbf24]">${curIngots}</strong> • Gold: <strong class="text-[#fbbf24]">${curGold}</strong></span>
-        </div>
-        ${forgeFbHtml}
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">${slotTabsHtml}</div>
-        ${forgePreviewCard}
-        <div class="pt-2.5 border-t border-[#1e293b] space-y-2">
-          <div>
-            <div class="text-[11px] font-mono uppercase text-[#fb923c] font-bold">🔥 Tempering Anvil (Reinforce Existing Combat Gear)</div>
-            <div class="text-[10px] font-mono text-[#94a3b8]">Upgrades combat gear up to +3: +2 ATK (Weapons/Accessories) or +2 DEF (Armor/Helms/Boots) &amp; +25g value per rank. Costs 2 Ingots &amp; 20g. Pickaxes cannot be tempered.</div>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">${ownerTabsHtml}</div>
-          <div class="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">${temperList}</div>
-        </div>
-      </div>
-    `);
-  }
-
-  if (fac.lapidary) {
-    const cg = city.gems || { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 };
-    const stItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.slice(0, 6) : [];
-    const sockList = stItems.length === 0
-      ? `<div class="text-[11px] text-[#64748b] italic">Deposit or forge gear into City Vault Storage to punch sockets and inlay Astral Gems.</div>`
-      : stItems.map(function(it) {
-          const maxS = typeof it.maxSockets === 'number' ? it.maxSockets : (typeof it.sockets === 'number' ? it.sockets : 0);
-          const sockArr = Array.isArray(it.sockets) ? it.sockets : (Array.isArray(it.gems) ? it.gems : []);
-          const usedS = sockArr.length;
-          return `
-            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <div class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}</div>
-                <div class="text-[10px] font-mono text-[#a78bfa]">Sockets: ${usedS}/${maxS} ${usedS > 0 ? ('[' + sockArr.join(', ') + ']') : ''}</div>
-              </div>
-              <div class="flex flex-wrap items-center gap-1">
-                ${it.slot !== 'pickaxe' && maxS < 2 ? `<button onclick="window.WargameApp.handlePunchSocket('${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono cursor-pointer">+ Socket (2 Ing, 35g)</button>` : ''}
-                ${usedS < maxS && (cg.ruby || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'ruby')" class="px-2 py-0.5 rounded bg-[#f87171] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Ruby</button>` : ''}
-                ${usedS < maxS && (cg.emerald || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'emerald')" class="px-2 py-0.5 rounded bg-[#34d399] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Emerald</button>` : ''}
-                ${usedS < maxS && (cg.sapphire || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'sapphire')" class="px-2 py-0.5 rounded bg-[#60a5fa] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Sapphire</button>` : ''}
-                ${usedS < maxS && (cg.topaz || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'topaz')" class="px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Topaz</button>` : ''}
-                ${usedS < maxS && (cg.void_diamond || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'void_diamond')" class="px-2 py-0.5 rounded bg-[#e879f9] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Void</button>` : ''}
-                ${usedS > 0 ? `<button onclick="window.WargameApp.handleUnsocketCityGem('${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono cursor-pointer">Extract (20g)</button>` : ''}
-              </div>
-            </div>
-          `;
-        }).join('');
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#a78bfa]/40 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#a78bfa] font-bold">💎 Astral Lapidary Bench</span>
-          <span class="text-[10px] text-[#cbd5e1]">🔴 Ruby:${cg.ruby || 0} • 🟢 Emr:${cg.emerald || 0} • 🔵 Sap:${cg.sapphire || 0} • 🟡 Top:${cg.topaz || 0} • 🟣 Void:${cg.void_diamond || 0}</span>
-        </div>
-        <div class="space-y-1.5">${sockList}</div>
-      </div>
-    `);
-  }
-
-  if (fac.academy) {
-    const rpBonusPct = lvl * 25;
-    const speedBonusPct = lvl * 10;
-    const studyYield = (0.05 * lvl).toFixed(2);
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#c084fc]/50 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#c084fc] font-bold">🎓 Arcane Academy &amp; Library (Lv ${lvl})</span>
-          <span class="text-[#34d399]">+${rpBonusPct}% General RP • +${speedBonusPct}% Research Speed</span>
-        </div>
-        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Academy modifiers stack automatically via BenefitService.</p>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="window.WargameApp.handleCloseFacilityModal(); window.WargameApp.handleOpenResearchHub()" class="px-3 py-1.5 rounded-lg bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-mono font-bold text-xs uppercase cursor-pointer">📚 Open Research Archive →</button>
-          <button onclick="window.WargameApp.handleAcademyStudySession()" class="px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#283347] text-[#c084fc] border border-[#c084fc]/50 font-mono font-bold text-xs uppercase cursor-pointer">📘 Fund Study (+${studyYield} RP • 25g, 10 Food)</button>
-        </div>
-      </div>
-    `);
-  }
-
-  if (fac.market) {
-    const sellBonusPct = Math.max(0, lvl - 1) * 5;
-    const resKeys = Object.keys(MARKET_EXCHANGE_RATES);
-    const tradeRows = resKeys.map(function(rk) {
-      const r = MARKET_EXCHANGE_RATES[rk];
-      const sellVal = Math.round(r.sellGold * (1 + (sellBonusPct / 100)));
-      const owned = city.stockpile[rk] || 0;
-      return `
-        <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs font-mono">
-          <div>
-            <span class="font-bold text-[#e6edf3]">${r.icon} ${r.label}</span>
-            <span class="text-[10px] text-[#94a3b8] ml-1.5">(Have: ${owned})</span>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'sell')" class="px-2 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399] hover:text-[#080b11] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">Sell ${r.lotSize} → +${sellVal}g</button>
-            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'buy')" class="px-2 py-1 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24] hover:text-[#080b11] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">Buy ${r.lotSize} (-${r.buyGold}g)</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    const vaultItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.slice(0, 6) : [];
-    const liqHtml = vaultItems.length === 0
-      ? `<div class="text-[11px] text-[#64748b] italic">Deposit dungeon relics or gear into City Vault Storage to appraise &amp; liquidate them here.</div>`
-      : vaultItems.map(function(it) {
-          return `
-            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] flex items-center justify-between text-xs">
-              <span class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name} <span class="text-[10px] font-mono text-[#94a3b8]">(${it.rarity || 'common'})</span></span>
-              <button onclick="window.WargameApp.handleMarketLiquidateItem('${it.uid}')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">💰 Appraise &amp; Sell</button>
-            </div>
-          `;
-        }).join('');
-
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/50 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#fbbf24] font-bold">⚖️ Market &amp; Trade Exchange (Lv ${lvl})</span>
-          <span class="text-[#34d399]">Gold: <strong>${city.stockpile.gold || 0}g</strong> • Sell Bonus: +${sellBonusPct}%</span>
-        </div>
-        <div class="space-y-1.5">${tradeRows}</div>
-        <div class="pt-2 border-t border-[#1e293b] space-y-1.5">
-          <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">💎 Relic Appraisal &amp; Liquidation (City Vault)</div>
-          ${liqHtml}
-        </div>
-      </div>
-    `);
-  }
-
-  if (fac.partyManagement) {
-    const maxSize = computeMaxPartySize(city);
-    const parties = simHost.state.world.parties || [];
-    const heroes = simHost.state.world.heroes || [];
-    const partiesHtml = parties.length === 0
-      ? `<div class="text-xs text-[#64748b] italic">No active parties yet. Recruit Heroes at a Guild Hall first.</div>`
-      : parties.map(function(pt) {
-          const members = Array.isArray(pt.memberIds) ? pt.memberIds : [];
-          const unassigned = heroes.filter(function(h) { return members.indexOf(h.id) === -1; });
-          return `
-            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1.5 text-xs">
-              <div class="flex items-center justify-between font-mono">
-                <span class="font-bold text-[#fbbf24]">⚔️ Party ${pt.id}</span>
-                <span class="text-[#38bdf8]">${members.length} / ${maxSize} Heroes</span>
-              </div>
-              ${unassigned.length > 0 && members.length < maxSize ? `
-                <div class="flex flex-wrap gap-1 pt-1">
-                  ${unassigned.map(function(uh) {
-                    return `<button onclick="window.WargameApp.handleAssignHeroToParty('${pt.id}', '${uh.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 text-[10px] font-mono cursor-pointer">+ Add ${uh.name}</button>`;
-                  }).join('')}
-                </div>
-              ` : ''}
-            </div>
-          `;
-        }).join('');
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fb923c]/40 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#fb923c] font-bold">🏰 Garrison Party Command</span>
-          <span class="text-[#fbbf24]">Max Party Size: ${maxSize} Heroes</span>
-        </div>
-        ${partiesHtml}
-      </div>
-    `);
-  }
-
-  if (bDef.facilities && bDef.facilities.troopRecruitment) {
-    const inv = getCityTroopInventorySummary(world, city);
-    const usage = inv.capacity;
-    const speedMult = computeCityTrainingSpeedMultiplier(city);
-    const allTroopDefs = getAllTroopDefinitions();
-    const unlockedTroopDefs = allTroopDefs.filter(function(td) {
-      return getTroopMaxUnlockedLevel(city, td) >= 1;
-    });
-    const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
-    const maxSlots = city.maxTroopQueueSlots || 3;
-    const simTimeMs = (world && world.clock) ? world.clock.simTimeMs : 0;
-    const capPct = usage.maxCapacity > 0 ? Math.min(100, Math.round((usage.totalUsed / usage.maxCapacity) * 100)) : 0;
-    const qtyStore = (simHost.state && simHost.state._recruitQtyByTroop) ? simHost.state._recruitQtyByTroop : {};
-    const lvlStore = (simHost.state && simHost.state._recruitLevelByTroop) ? simHost.state._recruitLevelByTroop : {};
-    const upgQtyStore = (simHost.state && simHost.state._upgradeQtyByKey) ? simHost.state._upgradeQtyByKey : {};
-
-    // 1. Barracks Troop Inventory Table (strictly by Type AND Level)
-    const inventoryRowsHtml = inv.byTypeAndLevel.length === 0
-      ? '<tr class="border-t border-[#1e293b]"><td colspan="7" class="py-2 text-center text-[#8b949e] italic">No troops in Barracks inventory yet.</td></tr>'
-      : inv.byTypeAndLevel.map(function(row) {
-          return `
-            <tr class="border-t border-[#1e293b]">
-              <td class="py-1 pr-2 text-[#e6edf3] font-semibold">${row.icon} ${row.name}</td>
-              <td class="py-1 px-1.5 text-center text-[#fbbf24]">Lv ${row.level}</td>
-              <td class="py-1 px-1.5 text-right text-[#34d399]">${row.trained}</td>
-              <td class="py-1 px-1.5 text-right text-[#fbbf24]">${row.training}</td>
-              <td class="py-1 px-1.5 text-right text-[#c084fc]">${row.upgradingIn}</td>
-              <td class="py-1 px-1.5 text-right text-[#38bdf8] font-bold">${row.projectedTotal}</td>
-              <td class="py-1 pl-2 text-right whitespace-nowrap">
-                ${row.trained > 0 ? `
-                  <button data-action="disband-troops" data-troop-def-id="${row.troopDefId}" data-level="${row.level}" data-qty="1" onclick="window.WargameApp.handleDisbandTroopsByLevel('${row.troopDefId}', ${row.level}, 1)" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] border border-[#f87171]/40 text-[9px] cursor-pointer">-1</button>
-                  <button data-action="disband-troops" data-troop-def-id="${row.troopDefId}" data-level="${row.level}" data-qty="${row.trained}" onclick="window.WargameApp.handleDisbandTroopsByLevel('${row.troopDefId}', ${row.level}, ${row.trained})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] border border-[#f87171]/40 text-[9px] cursor-pointer">All</button>
-                ` : '<span class="text-[#64748b] text-[9px]">—</span>'}
-              </td>
-            </tr>
-          `;
-        }).join('');
-
-    // 2. Recruitment Cards (ONLY unlocked troop types shown; hidden until required camp is built)
-    const recruitCardsHtml = unlockedTroopDefs.length === 0
-      ? '<div class="p-2.5 rounded bg-[#111722] border border-[#283347] text-[11px] text-[#8b949e]">No troop types unlocked yet. Build a <strong>Fighter Camp</strong> to unlock Basic Infantry or an <strong>Archer Camp</strong> to unlock Archers.</div>'
-      : unlockedTroopDefs.map(function(td) {
-          const maxUnlockedLvl = getTroopMaxUnlockedLevel(city, td);
-          const storedLvl = lvlStore[td.id];
-          const selLvl = (typeof storedLvl === 'number' && storedLvl >= 1 && storedLvl <= maxUnlockedLvl)
-            ? storedLvl
-            : maxUnlockedLvl;
-          const durMs = computeTroopTrainingDurationMs(city, td, selLvl);
-          const lvlStats = computeTroopStatsForLevel(td, selLvl);
-          const unitCostMap = computeTroopCostForLevel(td, selLvl);
-          const baseEval = evaluateTroopAvailability(world, city, td, 1, selLvl);
-          const maxRec = baseEval.maxRecruitable;
-          const rawSel = typeof qtyStore[td.id] === 'number' ? qtyStore[td.id] : 1;
-          const selQty = maxRec >= 1 ? Math.max(1, Math.min(maxRec, Math.floor(rawSel))) : 1;
-          const avail = evaluateTroopAvailability(world, city, td, selQty, selLvl);
-          const canTrain = avail.state === TROOP_AVAILABILITY_STATES.AVAILABLE;
-          const weight = td.capacityWeight || 1;
-          const costEntries = Object.keys(unitCostMap);
-
-          let levelOptionsHtml = '';
-          for (let lv = maxUnlockedLvl; lv >= 1; lv--) {
-            levelOptionsHtml += `<option value="${lv}" ${lv === selLvl ? 'selected' : ''}>Lv ${lv}${lv === maxUnlockedLvl ? ' (Max)' : ''}</option>`;
-          }
-
-          let statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#064e3b] text-[#34d399]">Available</span>';
-          let statusNote = '';
-          if (avail.state === TROOP_AVAILABILITY_STATES.QUEUE_FULL) {
-            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#1e293b] text-[#94a3b8]">Queue Full</span>';
-            statusNote = 'Shared military queue full (' + tq.length + '/' + maxSlots + ')';
-          } else if (avail.state === TROOP_AVAILABILITY_STATES.INSUFFICIENT_CAPACITY) {
-            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#451a03] text-[#fb923c]">Insufficient Capacity</span>';
-            statusNote = 'Need +' + avail.capacityNeeded + ' capacity (' + usage.available + ' free of ' + usage.maxCapacity + ') — upgrade Barracks or disband troops';
-          } else if (avail.state === TROOP_AVAILABILITY_STATES.INSUFFICIENT_RESOURCES) {
-            const missText = avail.missingResources.map(function(m) { return m.need + ' ' + m.resource + ' (have ' + m.have + ')'; }).join(', ');
-            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#450a0a] text-[#f87171]">Insufficient Resources</span>';
-            statusNote = 'Short on ' + missText;
-          }
-
-          const unitCostParts = costEntries.map(function(rk) {
-            return (unitCostMap[rk] || 0) + ' ' + rk;
-          }).join(' • ');
-
-          const previewCostParts = costEntries.map(function(rk) {
-            const totalNeed = (unitCostMap[rk] || 0) * selQty;
-            const have = (city.stockpile && city.stockpile[rk]) || 0;
-            const rem = have - totalNeed;
-            const cls = rem < 0 ? 'text-[#f87171]' : 'text-[#cbd5e1]';
-            return '<span class="' + cls + '">' + rk + ': <strong>' + totalNeed + '</strong> <span class="text-[#8b949e]">(' + have + ' → ' + Math.max(0, rem) + ')</span></span>';
-          }).join(' • ');
-
-          return `
-            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-2 text-xs">
-              <div class="flex flex-wrap items-center justify-between gap-2 font-mono">
-                <span class="font-bold text-[#e6edf3]">${td.icon} ${td.name} <span class="text-[10px] text-[#8b949e]">(${td.roleLabel || td.role})</span></span>
-                <div class="flex items-center gap-1.5">
-                  <label class="text-[10px] text-[#8b949e]">Level:
-                    <select data-troop-level="${td.id}" onchange="window.WargameApp.handleSetTroopRecruitLevel('${td.id}', this.value)" class="ml-1 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#fbbf24] text-[10px] font-mono cursor-pointer">${levelOptionsHtml}</select>
-                  </label>
-                  ${statusBadgeHtml}
-                  <span class="text-[10px] text-[#34d399]">⏱ ${formatSimDuration(durMs)}/unit</span>
-                </div>
-              </div>
-              <div class="text-[10px] text-[#8b949e] font-mono">Lv ${selLvl} Stats: HP ${lvlStats.hp} • ATK ${lvlStats.atk} • DEF ${lvlStats.def} • Cap ${weight}/unit | Unit Cost: ${unitCostParts}</div>
-              <div class="space-y-1.5 pt-0.5">
-                <div class="flex flex-wrap items-center gap-2 font-mono">
-                  <span class="text-[10px] text-[#8b949e]">Qty:</span>
-                  <input type="range" data-troop-slider="${td.id}" min="1" max="${Math.max(1, maxRec)}" value="${selQty}" ${maxRec < 1 ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopRecruitQty('${td.id}', this.value)" class="flex-1 min-w-[90px] accent-[#f87171] cursor-pointer" />
-                  <input type="number" data-troop-qty="${td.id}" min="1" max="${Math.max(1, maxRec)}" value="${selQty}" ${maxRec < 1 ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopRecruitQty('${td.id}', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center text-[11px]" />
-                  <button type="button" onclick="window.WargameApp.handleSetTroopRecruitQty('${td.id}', ${Math.max(1, maxRec)})" ${maxRec < 1 ? 'disabled' : ''} class="px-2 py-0.5 rounded text-[10px] ${maxRec >= 1 ? 'bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Max (${maxRec})</button>
-                  <button data-action="train-troops" data-troop-def-id="${td.id}" data-level="${selLvl}" data-qty="${selQty}" onclick="window.WargameApp.handleTrainTroops('${td.id}', ${selQty}, ${selLvl})" ${canTrain ? '' : 'disabled'} class="px-3 py-1 rounded text-[10px] font-bold uppercase ${canTrain ? 'bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Recruit ×${selQty} (Lv ${selLvl})</button>
-                </div>
-                <div class="p-1.5 rounded bg-[#080b11] border border-[#1e293b] text-[10px] font-mono space-y-0.5">
-                  <div>Total Cost (×${selQty} Lv ${selLvl}): ${previewCostParts}</div>
-                  <div class="text-[#8b949e]">Capacity: +${selQty * weight} (${usage.totalUsed + (selQty * weight)}/${usage.maxCapacity}) • Est. Time: <span class="text-[#34d399]">${formatSimDuration(durMs * selQty)}</span></div>
-                </div>
-                ${statusNote ? `<div class="text-[10px] font-mono text-[#fbbf24]">⚠️ ${statusNote}</div>` : ''}
-              </div>
-            </div>
-          `;
-        }).join('');
-
-    // 3. Upgrade Eligible Lower-Level Barracks Troops (shares the same city military queue)
-    const upgradeEligibleRows = inv.byTypeAndLevel.filter(function(r) {
-      return r.trained > 0 && r.maxUnlockedLevel > r.level;
-    });
-    const upgradeCardsHtml = upgradeEligibleRows.length === 0
-      ? '<div class="text-[11px] text-[#8b949e] italic">No lower-level Barracks troops eligible for upgrade. Upgrade your Fighter Camp or Archer Camp to unlock higher troop levels.</div>'
-      : upgradeEligibleRows.map(function(row) {
-          const td = getTroopDefinition(row.troopDefId);
-          const toLvl = row.maxUnlockedLevel;
-          const upgCost = computeTroopUpgradeCost(td, row.level, toLvl);
-          const upgDur = computeTroopUpgradeDurationMs(city, td, row.level, toLvl);
-          const maxUpg = computeMaxUpgradeableQuantity(world, city, td, row.level, toLvl);
-          const upgKey = row.troopDefId + ':' + row.level;
-          const rawUpgQty = typeof upgQtyStore[upgKey] === 'number' ? upgQtyStore[upgKey] : maxUpg;
-          const selUpgQty = maxUpg >= 1 ? Math.max(1, Math.min(maxUpg, Math.floor(rawUpgQty))) : 1;
-          const canUpg = maxUpg >= 1 && tq.length < maxSlots;
-          const costParts = Object.keys(upgCost).filter(function(rk) { return (upgCost[rk] || 0) > 0; }).map(function(rk) {
-            return rk + ': ' + ((upgCost[rk] || 0) * selUpgQty);
-          }).join(' • ') || 'No extra resource cost';
-          return `
-            <div class="p-2 rounded bg-[#111722] border border-[#c084fc]/40 space-y-1.5 text-xs font-mono">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[#e6edf3] font-bold">${row.icon} ${row.name} <span class="text-[#fbbf24]">Lv ${row.level}</span> → <span class="text-[#c084fc]">Lv ${toLvl}</span> <span class="text-[10px] text-[#8b949e]">(${row.trained} eligible)</span></span>
-                <span class="text-[10px] text-[#34d399]">⏱ ${formatSimDuration(upgDur * selUpgQty)}</span>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[10px] text-[#8b949e]">Qty:</span>
-                <input type="range" data-troop-upgrade-slider="${upgKey}" min="1" max="${Math.max(1, maxUpg)}" value="${selUpgQty}" ${!canUpg ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopUpgradeQty('${row.troopDefId}', ${row.level}, this.value)" class="flex-1 min-w-[80px] accent-[#c084fc] cursor-pointer" />
-                <input type="number" data-troop-upgrade-qty="${upgKey}" min="1" max="${Math.max(1, maxUpg)}" value="${selUpgQty}" ${!canUpg ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopUpgradeQty('${row.troopDefId}', ${row.level}, this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center text-[11px]" />
-                <button data-action="upgrade-troops" data-troop-def-id="${row.troopDefId}" data-from-level="${row.level}" data-to-level="${toLvl}" data-qty="${selUpgQty}" onclick="window.WargameApp.handleUpgradeTroops('${row.troopDefId}', ${row.level}, ${selUpgQty}, ${toLvl})" ${canUpg ? '' : 'disabled'} class="px-2.5 py-1 rounded text-[10px] font-bold uppercase ${canUpg ? 'bg-[#c084fc] hover:bg-[#a855f7] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Upgrade ×${selUpgQty}</button>
-              </div>
-              <div class="text-[10px] text-[#8b949e]">Upgrade Cost (×${selUpgQty}): <span class="text-[#cbd5e1]">${costParts}</span> • +0 Capacity</div>
-            </div>
-          `;
-        }).join('');
-
-    // 4. Shared City Military Queue (Recruitment & Upgrades sequentially)
-    const queueRowsHtml = tq.length === 0
-      ? '<div class="text-[11px] text-[#8b949e] italic">Military production queue is idle.</div>'
-      : tq.map(function(item, qIdx) {
-          const done = item.completedCount || 0;
-          const total = item.quantity || 1;
-          const isUpg = item.jobKind === 'upgrade';
-          const badge = isUpg
-            ? '<span class="px-1 py-0.5 rounded bg-[#3b0764] text-[#e9d5ff] text-[9px] uppercase">Upgrade</span>'
-            : '<span class="px-1 py-0.5 rounded bg-[#450a0a] text-[#fecaca] text-[9px] uppercase">Recruit</span>';
-          const descLabel = isUpg
-            ? ((item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
-            : ((item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
-          const isActive = (item.status === 'training' || item.status === 'upgrading');
-          if (isActive) {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
-            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-            const barColor = isUpg ? '#c084fc' : '#f87171';
-            return `
-              <div class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} (${done}/${total})</span>
-                  <div class="flex items-center gap-2">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#450a0a] hover:bg-[#7f1d1d] text-[#fecaca] text-[10px] cursor-pointer">Cancel</button>
-                  </div>
-                </div>
-                <div class="w-full h-1.5 bg-[#080b11] rounded-full overflow-hidden"><div class="h-full" style="width:${pct}%;background:${barColor}"></div></div>
-              </div>
-            `;
-          }
-          return `
-            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between text-[11px] font-mono">
-              <span class="text-[#cbd5e1]">#${qIdx + 1} ${badge} ${descLabel} ×${total}</span>
-              <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] text-[10px] cursor-pointer">Cancel</button>
-            </div>
-          `;
-        }).join('');
-
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f87171]/40 space-y-3">
-        <div class="space-y-1">
-          <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-            <span class="text-[#f87171] font-bold">🛡️ Barracks — Central Recruitment, Upgrades & Troop Inventory</span>
-            <span class="text-[#fbbf24]">Barracks Capacity: ${usage.totalUsed} / ${usage.maxCapacity} (${usage.available} free)</span>
-          </div>
-          <p class="text-[11px] text-[#8b949e]">All military recruitment and troop upgrades share this city's Barracks production queue. Specialized camps unlock troop types and higher levels.</p>
-        </div>
-        <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-          <div class="h-full bg-[#f87171]" style="width:${capPct}%"></div>
-        </div>
-        <div class="p-2 rounded bg-[#111722] border border-[#283347] space-y-1">
-          <div class="flex items-center justify-between text-[10px] font-mono uppercase">
-            <span class="text-[#38bdf8] font-bold">Barracks Troop Inventory (By Type & Level)</span>
-            <span class="text-[#8b949e] normal-case">Total Trained: <strong class="text-[#34d399]">${inv.totals.trained}</strong></span>
-          </div>
-          <table class="w-full text-[11px] font-mono">
-            <thead>
-              <tr class="text-[10px] text-[#8b949e]">
-                <th class="text-left pb-1">Troop Type</th>
-                <th class="text-center pb-1 px-1.5">Level</th>
-                <th class="text-right pb-1 px-1.5">Trained</th>
-                <th class="text-right pb-1 px-1.5">Training</th>
-                <th class="text-right pb-1 px-1.5">Upgrading</th>
-                <th class="text-right pb-1 px-1.5">Projected</th>
-                <th class="text-right pb-1 pl-2">Disband</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${inventoryRowsHtml}
-              <tr class="border-t border-[#334155] font-bold">
-                <td class="pt-1 pr-2 text-[#e6edf3]" colspan="2">Total</td>
-                <td class="pt-1 px-1.5 text-right text-[#34d399]">${inv.totals.trained}</td>
-                <td class="pt-1 px-1.5 text-right text-[#fbbf24]">${inv.totals.training}</td>
-                <td class="pt-1 px-1.5 text-right text-[#c084fc]">${inv.totals.upgrading}</td>
-                <td class="pt-1 px-1.5 text-right text-[#38bdf8]">${inv.totals.projectedTotal}</td>
-                <td></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        ${speedMult > 1
-          ? `<div class="px-2 py-1 rounded bg-[#064e3b]/40 border border-[#34d399]/30 text-[10px] font-mono text-[#34d399]">🎯 Fighter Camp Bonus Active: ${Math.round(speedMult * 100)}% training speed</div>`
-          : ''}
-        <div class="space-y-1.5">
-          <div class="text-[10px] font-mono uppercase text-[#cbd5e1] font-bold">Recruit Troops</div>
-          ${recruitCardsHtml}
-        </div>
-        <div class="pt-2 border-t border-[#283347] space-y-1.5">
-          <div class="text-[10px] font-mono uppercase text-[#c084fc] font-bold">Upgrade Existing Barracks Troops</div>
-          ${upgradeCardsHtml}
-        </div>
-        <div class="pt-2 border-t border-[#283347] space-y-1.5">
-          <div class="flex items-center justify-between text-[10px] font-mono uppercase">
-            <span class="text-[#f87171] font-bold">Shared Military Queue (${tq.length}/${maxSlots})</span>
-            <span class="text-[#8b949e] normal-case">Sequential (1 active job at a time)</span>
-          </div>
-          ${queueRowsHtml}
-        </div>
-      </div>
-    `);
-  }
-
-  if (bId === 'fighter_camp') {
-    const speedMult = computeCityTrainingSpeedMultiplier(city);
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f43f5e]/40 space-y-1.5 text-xs">
-        <div class="flex items-center justify-between font-mono">
-          <span class="text-[#f43f5e] font-bold">🎯 Military Drill Grounds</span>
-          <span class="text-[#34d399]">Unlocks: Basic Infantry Lv 1–${lvl} • Speed: ${Math.round(speedMult * 100)}%</span>
-        </div>
-        <p class="text-[11px] text-[#8b949e]">Unlocks <strong>Basic Infantry</strong> up to Level ${lvl} and grants +25% troop training speed per level. All recruitment and upgrades are managed centrally in the <strong>Barracks</strong>.</p>
-      </div>
-    `);
-  }
-
-  if (bId === 'archer_camp') {
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-1.5 text-xs">
-        <div class="flex items-center justify-between font-mono">
-          <span class="text-[#34d399] font-bold">🏹 Archery Drill Range</span>
-          <span class="text-[#fbbf24]">Unlocks: Archers Lv 1–${lvl}</span>
-        </div>
-        <p class="text-[11px] text-[#8b949e]">Unlocks <strong>Archers</strong> up to Level ${lvl}. All troop recruitment and upgrades are managed centrally in the <strong>Barracks</strong>.</p>
-      </div>
-    `);
-  }
-
-  const guildServicesHtml = buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, activePlot);
-  if (guildServicesHtml) {
-    sections.push(guildServicesHtml);
-  }
-
-  const nextLvl = lvl + 1;
-  const isMaxLvl = nextLvl > (bDef.maxLevel || 5);
-  const upgCost = !isMaxLvl ? computeBuildingUpgradeCost(bId, nextLvl) : null;
-  const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
-  const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
-  const isMH = (bId === 'meeting_hall');
-  const cappedByMH = !isMH && nextLvl > mhLvl;
-  const canAffordUpg = Boolean(
-    !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
-    (city.stockpile.wood  || 0) >= (upgCost.wood  || 0) &&
-    (city.stockpile.stone || 0) >= (upgCost.stone || 0) &&
-    (city.stockpile.gold  || 0) >= (upgCost.gold  || 0) &&
-    (city.stockpile.water || 0) >= (upgCost.water || 0) &&
-    (city.stockpile.ore   || 0) >= (upgCost.ore   || 0)
-  );
-
-  // For non-guild buildings, show a clean compact Upgrade action button (no bulky Producing/Consuming box!)
-  if (!guildServicesHtml && activePlot && !isMaxLvl) {
-    const upgTitle = cappedByMH
-      ? ('Requires Meeting Hall Lv ' + nextLvl)
-      : ('Upgrade Lv ' + nextLvl + ': ' + upgCost.wood + 'W, ' + upgCost.stone + 'S' + (upgCost.gold ? (', ' + upgCost.gold + 'G') : '') + ' (' + formatSimDuration(upgDur) + ')');
-    sections.push(`
-      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#080b11]/80 border border-[#283347]">
-        <div class="text-[11px] font-mono text-[#cbd5e1]">
-          Upgrade Lv ${nextLvl}: <span class="text-[#fbbf24]">${upgCost.wood}W • ${upgCost.stone}S${upgCost.gold ? (' • ' + upgCost.gold + 'G') : ''}</span> • ⏱ ${formatSimDuration(upgDur)}
-          ${cappedByMH ? '<span class="text-[#f87171] ml-1">(Needs Meeting Hall Lv ' + nextLvl + ')</span>' : ''}
-        </div>
-        <button title="${upgTitle}" onclick="window.WargameApp.handleQueueBuilding(${activePlot.plotIndex}, '${bId}')" ${!canAffordUpg ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${canAffordUpg ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-          ⬆️ Upgrade
-        </button>
-      </div>
-    `);
-  }
-
-  const innerHtml = sections.join('');
-  const netOverlayText = buildNetResourceOverlayText(bDef, lvl);
-  const showInfo = Boolean(simHost.state && simHost.state._showFacilityInfo);
-  const showLevels = Boolean(simHost.state && simHost.state._showBuildingLevels);
-  const showDemolishConfirm = Boolean(simHost.state && simHost.state._confirmFacilityDemolish);
-  const canDemolish = Boolean(activePlot && !isMH && !activePlot.underConstruction);
-
-  const infoPopoverHtml = showInfo ? `
-    <div class="mx-3.5 p-3 rounded-lg bg-[#080b11]/92 backdrop-blur-md border border-[#fbbf24]/60 shadow-xl space-y-1.5 text-xs">
-      <div class="flex items-center justify-between">
-        <span class="font-bold text-[#fbbf24]">ⓘ About ${bDef.name} (Level ${lvl})</span>
-        <button onclick="window.WargameApp.handleToggleFacilityInfo()" class="text-[#94a3b8] hover:text-white text-xs font-bold cursor-pointer">✕</button>
-      </div>
-      <p class="text-[11px] text-[#e6edf3]/90 leading-relaxed">${bDef.desc || 'Operational town construct.'}</p>
-    </div>
-  ` : '';
-
-  const levelsTableHtml = showLevels ? buildBuildingLevelsTableHtml(bId, bDef, lvl) : '';
-
-  const demolishPopoverHtml = (showDemolishConfirm && canDemolish) ? `
-    <div class="mx-3.5 p-3 rounded-lg bg-[#450a0a]/92 backdrop-blur-md border border-[#f87171]/60 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span class="text-[#fecaca] font-semibold">🗑️ Demolish ${bDef.name} (Lv ${lvl}) for 35% resource salvage?</span>
-      <div class="flex items-center gap-1.5">
-        <button onclick="window.WargameApp.handleDemolishBuilding(${activePlot.plotIndex}); window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">Confirm Demolish</button>
-        <button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] text-[#e6edf3] font-mono text-[10px] cursor-pointer">Cancel</button>
-      </div>
-    </div>
-  ` : '';
-
-  return `
-    <div class="relative min-h-[540px] rounded-xl overflow-hidden border border-[#fbbf24]/50 bg-gradient-to-br from-[#161e2e] via-[#0f1520] to-[#080b11] shadow-2xl flex flex-col justify-between">
-      ${interiorSrc ? `<img src="${interiorSrc}" alt="${bDef.name} Interior" class="absolute inset-0 w-full h-full object-cover object-center" />` : `<div class="absolute inset-0 flex items-center justify-center opacity-10 text-[140px] select-none pointer-events-none">${bDef.icon || '🏛️'}</div>`}
-      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/15 to-[#080b11]/90"></div>
-      <div class="relative z-10 p-4 flex items-start justify-between gap-2">
-        <div class="space-y-1">
-          <div class="px-3.5 py-2 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40 inline-block">
-            <div class="text-sm font-display font-bold text-[#fbbf24]">${bDef.icon || '🏛️'} ${bDef.name} <span class="text-[10px] font-mono text-[#e6edf3]/85">• Lv ${lvl} (${city.name})</span></div>
-          </div>
-          ${netOverlayText ? `<div class="px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#34d399] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">${netOverlayText}</div>` : ''}
-        </div>
-        <div class="flex items-start gap-2">
-          <div class="flex flex-col items-center gap-1.5">
-            <button onclick="window.WargameApp.handleToggleFacilityInfo()" title="Building Info" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md border border-[#fbbf24]/50 text-[#fbbf24] font-bold text-xs flex items-center justify-center cursor-pointer transition">ⓘ</button>
-            <button onclick="window.WargameApp.handleToggleBuildingLevels()" title="View All Building Levels" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#38bdf8] hover:text-[#080b11] backdrop-blur-md border border-[#38bdf8]/50 text-[#38bdf8] text-xs flex items-center justify-center cursor-pointer transition">📊</button>
-            ${canDemolish ? `<button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" title="Demolish Building" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur-md border border-[#f87171]/50 text-[#f87171] text-xs flex items-center justify-center cursor-pointer transition">🗑️</button>` : ''}
-          </div>
-          <button onclick="window.WargameApp.handleSwitchView('city')" class="px-3 py-1.5 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md text-[#fbbf24] border border-[#fbbf24]/50 text-[11px] font-mono font-bold uppercase cursor-pointer transition whitespace-nowrap">🏰 Exit to City</button>
-        </div>
-      </div>
-      ${infoPopoverHtml ? `<div class="relative z-20">${infoPopoverHtml}</div>` : ''}
-      ${levelsTableHtml ? `<div class="relative z-20">${levelsTableHtml}</div>` : ''}
-      ${demolishPopoverHtml ? `<div class="relative z-20">${demolishPopoverHtml}</div>` : ''}
-      <div class="relative z-10 flex-1 min-h-[160px]"></div>
-      ${innerHtml ? `<div class="relative z-10 p-4 space-y-2">${innerHtml}</div>` : ''}
-    </div>
-  `;
-}
-
-function renderWargameFacilityModal(simHost) {
-  if (typeof document === 'undefined') return;
-  const modal = document.getElementById('wgFacilityModal');
-  if (modal) modal.classList.add('hidden');
-}
-
-function renderTitleScreenSummary(simHost) {
-  const continueBox = document.getElementById('wgContinueCampaignBox');
-  const summaryEl   = document.getElementById('wgSavedCampaignSummary');
-  if (!continueBox || !summaryEl) return;
-
-  const summary = simHost.peekSavedSummary();
-  if (!summary) {
-    continueBox.classList.add('hidden');
-  } else {
-    continueBox.classList.remove('hidden');
-    summaryEl.textContent = summary.houseName + ' • ' + summary.worldName + ' (' + summary.seedCode + ') • ' +
-      summary.cityCount + ' Cities • ' + summary.heroCount + ' Heroes';
-  }
-}
-
-function renderLeftCommandSidebar(simHost) {
-  const state = simHost.state;
-  const world = state.world;
-  const ow = world.overworld;
-  const simTimeMs = world.clock.simTimeMs;
-
-  // A. Selected Unit Inspector Card (+ Deployed Armies Quick Selector)
-  const selUnit = getSelectedOverworldUnit(state);
-  const unitCardEl = document.getElementById('wgSelectedUnitCard');
-  if (unitCardEl) {
-    const activeArmies = (ow.units || []).filter(function(u) { return u && u.alive && !u.reintegrated && u.unitType === 'army'; });
-    const armiesStripHtml = activeArmies.length > 0 ? `
-      <div class="pb-2 mb-2 border-b border-[#283347] space-y-1">
-        <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">🛡️ Deployed Armies (${activeArmies.length})</div>
-        <div class="flex flex-wrap gap-1">
-          ${activeArmies.map(function(au) {
-            const isSelArmy = selUnit && selUnit.id === au.id;
-            const cnt = getArmyTotalTroopCount(world, au.id);
-            return `<button onclick="window.WargameApp.handleSelectOverworldUnit('${au.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${isSelArmy ? 'bg-[#f87171] text-[#080b11]' : 'bg-[#111722] text-[#fecaca] border border-[#f87171]/40 hover:bg-[#1a2232]'}">🛡️ ${au.shortName} (${cnt})</button>`;
-          }).join('')}
-        </div>
-      </div>
-    ` : '';
-    let newHtml = '';
-    if (!selUnit || !selUnit.alive) {
-      const hasCity = Object.keys(world.cities || {}).length > 0;
-      if (!hasCity) {
-        newHtml = `
-          <div class="p-3 rounded bg-[#450a0a]/40 border border-[#f87171]/50 space-y-2">
-            <div class="text-xs font-bold text-[#f87171]">Pioneer Settler Lost</div>
-            <p class="text-[11px] text-[#e6edf3]">Your initial pioneer column was lost before founding a city. Call forth a new settler column at the safe starting vale.</p>
-            <button data-action="respawn-settler" onclick="window.WargameApp.handleRespawnSettler()" class="w-full py-1.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🚩 Respawn Pioneer Settler</button>
-          </div>
-        `;
-      } else {
-        newHtml = `
-          <div class="p-3 rounded bg-[#080b11] border border-[#283347] text-xs text-[#8b949e]">
-            <div class="font-bold text-[#fbbf24] mb-1">🏰 Pioneer Settler Settled</div>
-            <p class="text-[11px]">Your Pioneer Settler founded your primary Bastion. Construct the <strong>Adventurers Guild Hall</strong> in your city to recruit Hero Parties for Overworld exploration and dungeon delving!</p>
-          </div>
-        `;
-      }
-    } else {
-      const tId = ow.tiles[selUnit.y][selUnit.x];
-      const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-      const canFoundHere = Boolean(selUnit.canFoundCity && tDef && tDef.buildable);
-      const primaryCity = getPrimaryCity(state);
-      const nearbyDng = (selUnit.canEnterDungeon && selUnit.status === 'idle' && Array.isArray(ow.pois))
-        ? ow.pois.find(function(p) { return p.type === 'dungeon_entrance' && selUnit.x === p.x && selUnit.y === p.y; })
-        : null;
-      const canReturnHome = Boolean(selUnit.canEnterDungeon && selUnit.status !== 'in_dungeon' && primaryCity && (selUnit.x !== primaryCity.x || selUnit.y !== primaryCity.y));
-
-      let cargoHtml = '';
-      if (selUnit.cargo && ((selUnit.cargo.gold || 0) > 0 || (selUnit.cargo.ore || 0) > 0 || (selUnit.cargo.gearCount || 0) > 0)) {
-        cargoHtml = `
-          <div class="p-2 rounded bg-[#451a03]/40 border border-[#fbbf24]/50 text-[11px] font-mono text-[#fbbf24] flex items-center justify-between">
-            <span>💰 Expedition Cargo</span>
-            <span>+${selUnit.cargo.gold || 0}g • +${selUnit.cargo.ore || 0} Ore</span>
-          </div>
-        `;
-      }
-
-      let marchHtml = '';
-      if (selUnit.status === 'in_dungeon') {
-        marchHtml = `
-          <div class="p-2 rounded bg-[#450a0a]/40 border border-[#f87171]/50 space-y-1.5 text-[11px] font-mono text-[#f87171]">
-            <div>⚔️ Currently delving inside Vault.</div>
-            <div class="grid grid-cols-2 gap-1.5 pt-0.5">
-              <button onclick="window.WargameApp.handleEnterDungeon('${selUnit.activeDungeonPoiId || ''}')" class="py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">⚔️ Resume</button>
-              <button onclick="window.WargameApp.handleExitDungeonToSurface('${selUnit.id}')" class="py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">🧗 Exit to Surface</button>
-            </div>
-          </div>
-        `;
-      } else if ((selUnit.status === 'marching' || selUnit.status === 'returning') && selUnit.marchPlan) {
-        const remSteps = selUnit.marchPlan.remainingPath ? selUnit.marchPlan.remainingPath.length : 0;
-        const stepRemMs = Math.max(0, (selUnit.marchPlan.stepDueSimTimeMs || 0) - simTimeMs);
-        const isReturning = selUnit.marchPlan.intent === 'return_city' || selUnit.marchPlan.intent === 'return_home' || selUnit.status === 'returning';
-        marchHtml = `
-          <div class="p-2 rounded bg-[#111722] border ${isReturning ? 'border-[#fbbf24]/50' : 'border-[#38bdf8]/40'} space-y-1">
-            <div class="flex items-center justify-between text-[11px] font-mono">
-              <span class="${isReturning ? 'text-[#fbbf24]' : 'text-[#38bdf8]'} font-bold">${isReturning ? '🏠 Returning Home' : ('⏳ Marching to (' + selUnit.marchPlan.targetX + ', ' + selUnit.marchPlan.targetY + ')')}</span>
-              <span class="text-[#fbbf24]">${remSteps} tiles left</span>
-            </div>
-            <div class="text-[10px] text-[#8b949e] font-mono">Next tile in ${formatSimDuration(stepRemMs)}</div>
-            ${selUnit.unitType !== 'army' ? `<button data-action="cancel-march" onclick="window.WargameApp.handleCancelMarch()" class="w-full mt-1 py-1 rounded bg-[#1a2232] hover:bg-[#f87171]/20 text-[#f87171] border border-[#f87171]/40 text-[10px] font-mono font-bold cursor-pointer">✕ Halt March</button>` : ''}
-          </div>
-        `;
-      } else if (selUnit.unitType === 'army' && selUnit.status === 'objective_in_progress' && selUnit.objective) {
-        const objRemMs = Math.max(0, (selUnit.objective.dueSimTimeMs || 0) - simTimeMs);
-        const isCombatObj = selUnit.objective.type === ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET;
-        const activeBattle = isCombatObj ? selUnit.objective.battle : null;
-        const roundLabel = activeBattle
-          ? ('Round ' + Math.min(activeBattle.plannedRounds || 1, (activeBattle.currentRound || 0) + 1) + ' / ' + (activeBattle.plannedRounds || 1))
-          : '';
-        marchHtml = `
-          <div class="p-2 rounded bg-[#111722] border ${isCombatObj ? 'border-[#ef4444]/60' : 'border-[#c084fc]/50'} space-y-1 text-[11px] font-mono">
-            <div class="flex items-center justify-between">
-              <span class="${isCombatObj ? 'text-[#f87171]' : 'text-[#c084fc]'} font-bold">${isCombatObj ? ('⚔️ Battle: ' + (selUnit.objective.targetName || 'Military Target')) : ('🧭 Executing: ' + selUnit.objective.type)}</span>
-              <span class="text-[#34d399]">${formatSimDuration(objRemMs)}</span>
-            </div>
-            ${activeBattle ? `
-              <div class="flex items-center justify-between text-[10px] text-[#fbbf24]">
-                <span>${roundLabel}</span>
-                <span>Enemy Threat: ${activeBattle.finalStrengths ? activeBattle.finalStrengths.enemyPower : activeBattle.initialStrengths.enemyPower}</span>
-              </div>
-            ` : `<div class="text-[10px] text-[#8b949e]">Location: (${selUnit.x}, ${selUnit.y})</div>`}
-          </div>
-        `;
-      } else {
-        marchHtml = `
-          <div class="text-[11px] text-[#34d399] font-mono">Status: Ready for Orders at (${selUnit.x}, ${selUnit.y})</div>
-        `;
-      }
-
-      let armyDetailHtml = '';
-      if (selUnit.unitType === 'army') {
-        const aGroups = getArmyTroopGroups(world, selUnit.id);
-        const aPower = computeArmyCombatPower(world, selUnit.id);
-        const homeC = (world.cities && selUnit.homeCityId) ? world.cities[selUnit.homeCityId] : null;
-        const obj = selUnit.objective || null;
-        const compRows = aGroups.map(function(g) {
-          const td = getTroopDefinition(g.troopDefId);
-          return '<div class="flex justify-between text-[10px] font-mono"><span class="text-[#e6edf3]">' + (td ? (td.icon + ' ' + td.name) : g.troopDefId) + ' Lv ' + (g.level || 1) + '</span><span class="text-[#34d399]">×' + g.count + '</span></div>';
-        }).join('');
-        const lastCbt = selUnit.lastCombatResult || null;
-        const combatSummaryHtml = lastCbt ? `
-          <div class="p-1.5 rounded ${lastCbt.victory ? 'bg-[#064e3b]/40 border border-[#34d399]/50 text-[#6ee7b7]' : 'bg-[#450a0a]/40 border border-[#f87171]/50 text-[#fecaca]'} text-[10px] font-mono space-y-0.5">
-            <div class="font-bold">${lastCbt.victory ? '✓ Victory' : '✕ Defeat'} vs ${lastCbt.targetName} (${lastCbt.armyPower} vs ${lastCbt.enemyPower})</div>
-            <div>Losses: ${lastCbt.totalLosses} • Survivors: ${lastCbt.survivingTroops}</div>
-            ${lastCbt.victory && lastCbt.unlockedLabels && lastCbt.unlockedLabels.length > 0 ? `<div class="text-[#fbbf24]">Unlocked: ${lastCbt.unlockedLabels.join(', ')}</div>` : ''}
-          </div>
-        ` : '';
-        armyDetailHtml = `
-          <div class="p-2 rounded bg-[#080b11] border border-[#f87171]/40 space-y-1.5">
-            <div class="flex items-center justify-between text-[10px] font-mono">
-              <span class="text-[#f87171] font-bold">Home: ${homeC ? homeC.name : 'Unknown'} • Power ${aPower}</span>
-              <span class="text-[#cbd5e1]">Obj: ${obj ? (obj.type + ' (' + obj.status + ')') : 'none'}</span>
-            </div>
-            <div class="space-y-0.5">${compRows}</div>
-            ${combatSummaryHtml}
-            <label class="flex items-center gap-1.5 text-[10px] font-mono text-[#cbd5e1] pt-1 cursor-pointer">
-              <input type="checkbox" ${selUnit.stayDeployed ? 'checked' : ''} onchange="window.WargameApp.handleSetArmyReturnPolicy('${selUnit.id}', this.checked)" class="accent-[#f87171]" />
-              <span>Stay deployed after completing objective</span>
-            </label>
-            <div class="text-[10px] text-[#8b949e]">Click any passable Overworld hex to redirect this army.</div>
-            ${selUnit.status !== 'returning' ? `
-              <button data-action="return-army-home" onclick="window.WargameApp.handleReturnArmyHome('${selUnit.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-mono font-bold text-[10px] uppercase cursor-pointer">
-                🏠 Return to Barracks
-              </button>
-            ` : ''}
-          </div>
-        `;
-      }
-
-      newHtml = `
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="text-lg">${selUnit.unitType === 'army' ? '🛡️' : (selUnit.unitType === 'settler' ? '🚩' : '⚔️')}</span>
-              <div>
-                <div class="text-xs font-bold text-[#e6edf3]">${selUnit.name}</div>
-                <div class="text-[10px] font-mono text-[#8b949e]">Terrain: <span class="text-[#84cc16]">${tDef ? tDef.name : 'Plains'}</span> • Vision ${selUnit.visionRadius}</div>
-              </div>
-            </div>
-            <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#34d399] border border-[#283347]">${selUnit.unitType === 'army' ? (getArmyTotalTroopCount(world, selUnit.id) + ' Troops') : ('HP ' + selUnit.hp + '/' + selUnit.maxHp)}</span>
-          </div>
-          ${cargoHtml}
-          ${marchHtml}
-          ${armyDetailHtml}
-          ${(function() {
-            const heroForOw = (world.heroes || []).find(function(h) { return h && h.id === selUnit.leaderHeroId; }) || null;
-            const owAbilities = getOverworldAbilitiesForUnit(state, selUnit) || [];
-            if (!heroForOw && owAbilities.length === 0) return '';
-            const owSlots = heroForOw ? getHeroQuickSlots(heroForOw, 'overworld') : [];
-            const hasAnyAssigned = owSlots.some(function(sl) { return Boolean(sl && sl.abilityId); });
-            if (owAbilities.length === 0 && !hasAnyAssigned) return '';
-            const abById = {};
-            for (let oi = 0; oi < owAbilities.length; oi++) abById[owAbilities[oi].id] = owAbilities[oi];
-            const fbHtml = state._lastStrategicFeedback
-              ? '<div class="text-[10px] font-mono text-[#34d399] bg-[#080b11] px-2 py-1 rounded border border-[#34d399]/30">' + state._lastStrategicFeedback + '</div>'
-              : '';
-            const btns = owSlots.map(function(sl) {
-              if (!sl.abilityId) {
-                return '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-2 py-1 rounded text-[10px] font-mono border border-dashed border-[#283347] bg-[#080b11] text-[#64748b] cursor-pointer">[' + sl.hotkey + '] Empty</button>';
-              }
-              const ab = abById[sl.abilityId] || null;
-              if (!sl.granted || !sl.availableInContext || !ab) {
-                const reason = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : 'Unavailable');
-                return '<button type="button" disabled title="' + reason + '" class="px-2 py-1 rounded text-[10px] font-mono border border-[#283347] bg-[#0f141e] text-[#64748b] opacity-60 cursor-not-allowed">[' + sl.hotkey + '] ' + (ab ? (ab.icon + ' ' + ab.name) : sl.abilityId) + ' (' + reason + ')</button>';
-              }
-              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
-              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
-              return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
-            }).join('');
-            const sbBtn = heroForOw
-              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
-              : '';
-            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
-          })()}
-          ${nearbyDng ? `
-            <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
-              ⚔️ Enter ${nearbyDng.name}
-            </button>
-          ` : ''}
-          ${canReturnHome ? `
-            <button data-action="return-to-city" onclick="window.WargameApp.handleReturnToCity()" class="w-full py-1.5 rounded-lg font-bold text-[11px] uppercase tracking-wider bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 cursor-pointer">
-              🏰 March Home to ${primaryCity.name}
-            </button>
-          ` : ''}
-          ${selUnit.canFoundCity ? `
-            <button data-action="found-city" onclick="window.WargameApp.handleFoundCity()" ${!canFoundHere ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundHere ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-              🏰 Found Bastion City Here
-            </button>
-          ` : ''}
-        </div>
-      `;
-    }
-
-    // Task 05B-2: Explicit Military Target Inspector Card (when player selects a discovered target)
-    let targetInspectorHtml = '';
-    const inspectedTarget = state._selectedMilitaryTargetId ? getMilitaryTargetById(ow, state._selectedMilitaryTargetId) : null;
-    if (inspectedTarget && (inspectedTarget.discovered || (ow.explored[inspectedTarget.y] && ow.explored[inspectedTarget.y][inspectedTarget.x]))) {
-      const isClearedMt = inspectedTarget.status === MILITARY_TARGET_STATUS.CLEARED;
-      const blocksText = (inspectedTarget.blocksAccess || []).map(function(b) { return b.label || b.targetRef; }).join(', ') || 'None';
-      const primaryCityMt = getPrimaryCity(state);
-      const hasTrainedBarracks = Boolean(primaryCityMt && getCityTroopInventorySummary(world, primaryCityMt).totals.trained > 0);
-      const selArmyForAssign = (selUnit && selUnit.alive && !selUnit.reintegrated && selUnit.unitType === 'army') ? selUnit : null;
-      const selArmyPower = selArmyForAssign ? computeArmyCombatPower(world, selArmyForAssign.id) : 0;
-      targetInspectorHtml = `
-        <div id="wgMilitaryTargetInspector" class="p-2.5 mb-2 rounded bg-[#080b11] border ${isClearedMt ? 'border-[#34d399]/60' : 'border-[#ef4444]/70'} space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="text-xs font-bold ${isClearedMt ? 'text-[#34d399]' : 'text-[#f87171]'}">${isClearedMt ? '✓' : '⚔️'} ${inspectedTarget.name}</div>
-            <button onclick="window.WargameApp.handleCloseMilitaryTargetInspector()" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] font-mono text-[#cbd5e1] cursor-pointer">✕</button>
-          </div>
-          <div class="text-[10px] font-mono text-[#94a3b8]">(${inspectedTarget.x}, ${inspectedTarget.y}) • ${isClearedMt ? '<span class="text-[#34d399] font-bold">CLEARED</span>' : ('<span class="text-[#f87171] font-bold">ACTIVE THREAT</span> • Threat Power ' + inspectedTarget.enemyPower)}</div>
-          <div class="text-[10px] text-[#cbd5e1]">${inspectedTarget.desc || ''}</div>
-          <div class="text-[10px] font-mono ${isClearedMt ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isClearedMt ? 'Unlocked Access:' : 'Blocks Access:'} <strong>${blocksText}</strong></div>
-          ${!isClearedMt ? `
-            <div class="flex flex-col gap-1 pt-1">
-              ${hasTrainedBarracks ? `
-                <button data-action="deploy-to-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleOpenDeployArmyModal(${inspectedTarget.x}, ${inspectedTarget.y}, '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">🛡️ Deploy Army to Target</button>
-              ` : `<div class="text-[10px] font-mono text-[#8b949e]">Train troops in Barracks to deploy a Field Army.</div>`}
-              ${selArmyForAssign ? `
-                <button data-action="assign-army-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleAssignArmyToTarget('${selArmyForAssign.id}', '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fecaca] border border-[#f87171]/50 font-mono font-bold text-[10px] uppercase cursor-pointer">⚔️ Assign ${selArmyForAssign.shortName} (Pwr ${selArmyPower} vs ${inspectedTarget.enemyPower})</button>
-              ` : ''}
-            </div>
-          ` : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
-        </div>
-      `;
-    }
-
-    setHtmlIfChanged(unitCardEl, targetInspectorHtml + armiesStripHtml + newHtml);
-  }
-
-  // B. Active Timed Queues Summary (Construction, Recruitment, and Marching)
-  const queuesListEl = document.getElementById('wgActiveQueuesList');
-  if (queuesListEl) {
-    const sectionsHtml = [];
-
-    // 1. City Construction & Demolition Queue
-    const cities = Object.values(world.cities || {});
-    for (let c = 0; c < cities.length; c++) {
-      const city = cities[c];
-      const bq = city.buildQueue || [];
-      if (bq.length > 0) {
-        const buildItems = [];
-        for (let q = 0; q < bq.length; q++) {
-          const item = bq[q];
-          const isMove = item.type === 'move';
-          const isDemolish = item.type === 'demolish';
-          const isCleanup = item.type === 'cleanup';
-          if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
-            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-            const label = isMove
-              ? ('↔ Moving ' + item.buildingName)
-              : (isDemolish
-                  ? ('🔥 Demolishing ' + item.buildingName)
-                  : (isCleanup ? ('🧹 Cleaning Site ' + item.buildingName) : ('🔨 ' + item.buildingName + ' (Lv ' + item.targetLevel + ')')));
-            const barColor = isMove ? 'bg-[#38bdf8]' : (isDemolish ? 'bg-[#f87171]' : (isCleanup ? 'bg-[#94a3b8]' : 'bg-[#fbbf24]'));
-
-            buildItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border ${isMove ? 'border-[#38bdf8]/50' : (isDemolish ? 'border-[#f87171]/50' : 'border-[#fbbf24]/50')} space-y-1">
-                <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${label}</span>
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    ${!isCleanup ? `
-                      <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
-                    ` : ''}
-                  </div>
-                </div>
-                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-                  <div class="h-full ${barColor}" style="width:${pct}%"></div>
-                </div>
-              </div>
-            `);
-          } else {
-            const qLabel = isMove
-              ? ('⏳ Queued Move: ' + item.buildingName)
-              : (isDemolish
-                  ? ('⏳ Queued Demolish: ' + item.buildingName)
-                  : ('⏳ Queued: ' + item.buildingName + ' (Lv ' + item.targetLevel + ')'));
-            buildItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
-                <span class="text-[#8b949e]">${qLabel}</span>
-                <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
-              </div>
-            `);
-          }
-        }
-        sectionsHtml.push(`
-          <div class="space-y-1">
-            <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">🏗️ Build Queue (${bq.length}/${city.maxBuildQueueSlots || 3})</div>
-            ${buildItems.join('')}
-          </div>
-        `);
-      }
-    }
-
-    // 2. Hero Recruitment Queue
-    for (let c = 0; c < cities.length; c++) {
-      const city = cities[c];
-      const rq = city.recruitmentQueue || [];
-      if (rq.length > 0) {
-        const recruitItems = [];
-        for (let q = 0; q < rq.length; q++) {
-          const item = rq[q];
-          if (item.status === 'training') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
-            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-            recruitItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border border-[#60a5fa]/50 space-y-1">
-                <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span class="text-[#60a5fa] font-bold">⚔️ Training: ${item.heroName || item.className}</span>
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
-                  </div>
-                </div>
-                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-                  <div class="h-full bg-[#60a5fa]" style="width:${pct}%"></div>
-                </div>
-              </div>
-            `);
-          } else {
-            recruitItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
-                <span class="text-[#8b949e]">⏳ Queued: ${item.heroName || item.className}</span>
-                <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
-              </div>
-            `);
-          }
-        }
-        sectionsHtml.push(`
-          <div class="space-y-1">
-            <div class="text-[10px] font-mono uppercase text-[#60a5fa] font-bold">🛡️ Hero Training (${rq.length}/${city.maxRecruitQueueSlots || 3})</div>
-            ${recruitItems.join('')}
-          </div>
-        `);
-      }
-    }
-
-    // 2B. Shared Military Production Queue (Recruitment & Upgrades)
-    for (let c = 0; c < cities.length; c++) {
-      const city = cities[c];
-      const tq = city.troopTrainingQueue || [];
-      if (tq.length > 0) {
-        const troopItems = [];
-        for (let q = 0; q < tq.length; q++) {
-          const item = tq[q];
-          const done = item.completedCount || 0;
-          const total = item.quantity || 1;
-          const isUpg = item.jobKind === 'upgrade';
-          const label = isUpg
-            ? ('⬆️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
-            : ('🛡️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
-          if (item.status === 'training' || item.status === 'upgrading') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
-            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-            const accent = isUpg ? '#c084fc' : '#f87171';
-            troopItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
-                <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span style="color:${accent}" class="font-bold">${label} (${done}/${total})</span>
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
-                  </div>
-                </div>
-                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-                  <div class="h-full" style="width:${pct}%;background:${accent}"></div>
-                </div>
-              </div>
-            `);
-          } else {
-            troopItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
-                <span class="text-[#8b949e]">⏳ ${label} ×${total}</span>
-                <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
-              </div>
-            `);
-          }
-        }
-        sectionsHtml.push(`
-          <div class="space-y-1">
-            <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Barracks Queue (${tq.length}/${city.maxTroopQueueSlots || 3})</div>
-            ${troopItems.join('')}
-          </div>
-        `);
-      }
-    }
-
-    // 2C. Combined Hero Development Training Queue (Active 1 + Pending up to 5)
-    const progState = world.progression;
-    const tqProg = progState && progState.trainingQueue;
-    if (tqProg && ((tqProg.activeItems && tqProg.activeItems.length > 0) || (tqProg.pendingItems && tqProg.pendingItems.length > 0))) {
-      const allTrainingDefs = getAllTrainingDefinitions();
-      const pendingMax = getConfigValue(progState, 'training_pending_capacity') || 5;
-      const devItems = [];
-      const activeList = tqProg.activeItems || [];
-      for (let ti = 0; ti < activeList.length; ti++) {
-        const a = activeList[ti];
-        const cDef = allTrainingDefs[a.trainingDefinitionId];
-        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === a.subjectId; });
-        const dur = Math.max(1, a.effectiveDurationMs || 1);
-        const rem = Math.max(0, dur - (a.elapsedMs || 0));
-        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / dur) * 100));
-        devItems.push(`
-          <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/50 space-y-1">
-            <div class="flex justify-between items-center text-[11px] font-mono">
-              <span class="text-[#34d399] font-bold truncate">🎯 ${cDef ? cDef.name : a.trainingDefinitionId} (${hRef ? hRef.name : a.subjectId})</span>
-              <span class="text-[#fbbf24] shrink-0">${formatSimDuration(rem)}</span>
-            </div>
-            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-              <div class="h-full bg-[#34d399]" style="width:${pct}%"></div>
-            </div>
-          </div>
-        `);
-      }
-      const pendList = tqProg.pendingItems || [];
-      for (let pi = 0; pi < pendList.length; pi++) {
-        const p = pendList[pi];
-        const cDef = allTrainingDefs[p.trainingDefinitionId];
-        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === p.subjectId; });
-        const blocked = p.status === 'blocked';
-        devItems.push(`
-          <div class="p-1.5 rounded bg-[#080b11] border ${blocked ? 'border-[#f59e0b]/60' : 'border-[#283347]'} flex justify-between items-center text-[10px] font-mono">
-            <span class="${blocked ? 'text-[#fbbf24]' : 'text-[#8b949e]'} truncate">${blocked ? '⚠ BLOCKED: ' : '⏳ '}${cDef ? cDef.name : p.trainingDefinitionId} (${hRef ? hRef.name : p.subjectId})</span>
-            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#34d399] hover:underline shrink-0 ml-1 cursor-pointer">Manage</button>
-          </div>
-        `);
-      }
-      sectionsHtml.push(`
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-[10px] font-mono uppercase text-[#34d399] font-bold">
-            <span>🎯 Hero Development (${activeList.length}/${tqProg.capacity || 1} • Q ${pendList.length}/${pendingMax})</span>
-            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#38bdf8] hover:underline cursor-pointer">Open</button>
-          </div>
-          ${devItems.join('')}
-        </div>
-      `);
-    }
-
-    // 3. Unit Marches
-    const units = ow.units || [];
-    const marchItems = [];
-    for (let i = 0; i < units.length; i++) {
-      const u = units[i];
-      if (u.alive && u.status === 'marching' && u.marchPlan) {
-        const dur = Math.max(1, (u.marchPlan.stepDueSimTimeMs || 0) - (u.marchPlan.stepStartSimTimeMs || 0));
-        const rem = Math.max(0, (u.marchPlan.stepDueSimTimeMs || 0) - simTimeMs);
-        const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-        marchItems.push(`
-          <div class="p-2 rounded bg-[#080b11] border border-[#38bdf8]/40 space-y-1">
-            <div class="flex justify-between text-[11px] font-mono">
-              <span class="text-[#38bdf8] font-bold">🚩 ${u.shortName} → (${u.marchPlan.targetX}, ${u.marchPlan.targetY})</span>
-              <span class="text-[#fbbf24]">${formatSimDuration(rem)}</span>
-            </div>
-            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-              <div class="h-full bg-[#38bdf8]" style="width:${pct}%"></div>
-            </div>
-          </div>
-        `);
-      }
-    }
-    if (marchItems.length > 0) {
-      sectionsHtml.push(`
-        <div class="space-y-1">
-          <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">🗺️ Unit Marches</div>
-          ${marchItems.join('')}
-        </div>
-      `);
-    }
-
-    const newQueuesHtml = sectionsHtml.length > 0
-      ? sectionsHtml.join('')
-      : `<div class="text-[11px] text-[#8b949e] italic py-1">No active construction, training, or march timers.</div>`;
-    setHtmlIfChanged(queuesListEl, newQueuesHtml);
-  }
-
-  // C. Recruited Heroes & Parties Roster (Only visible/populated once Guild Hall exists)
-  const heroesListEl = document.getElementById('wgHeroesRosterList');
-  if (heroesListEl) {
-    const heroes = world.heroes || [];
-    let newHeroesHtml = '';
-    if (heroes.length === 0) {
-      newHeroesHtml = `
-        <div class="text-[11px] text-[#8b949e] italic py-1">
-          No Dungeon Heroes recruited yet. Found a city and construct the <strong>Adventurers Guild Hall</strong> to recruit your first Hero!
-        </div>
-      `;
-    } else {
-      newHeroesHtml = heroes.map(function(h) {
-        return `
-          <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between text-xs">
-            <div class="flex items-center gap-2">
-              <span>${h.icon}</span>
-              <div>
-                <div class="font-bold" style="color:${h.color}">${h.name}</div>
-                <div class="text-[10px] font-mono text-[#8b949e]">Lv ${h.level} ${h.className} • HP ${h.stats.hp} • ATK ${h.stats.atk}</div>
-              </div>
-            </div>
-            <div class="flex items-center gap-1">
-              <button data-action="open-hero-sheet" data-hero-id="${h.id}" onclick="window.WargameApp.handleOpenHeroSheet('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 text-[10px] font-mono font-bold cursor-pointer" title="View Hero">View</button>
-              <button data-action="select-party" data-hero-id="${h.id}" onclick="window.WargameApp.handleSelectPartyByHero('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#60a5fa] text-[10px] font-mono font-bold cursor-pointer">Select</button>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-    setHtmlIfChanged(heroesListEl, newHeroesHtml);
-  }
-}
-
-function renderOverworldHudBar(simHost) {
-  const state = simHost.state;
-  const ow = state.world.overworld;
-  const selUnit = getSelectedOverworldUnit(state);
-  const primaryCity = getPrimaryCity(state);
-
-  const coordEl = document.getElementById('wgOverworldCoordText');
-  if (coordEl) {
-    if (selUnit && selUnit.alive) {
-      coordEl.textContent = '(' + selUnit.x + ', ' + selUnit.y + ')';
-    } else if (primaryCity) {
-      coordEl.textContent = '(' + primaryCity.x + ', ' + primaryCity.y + ')';
-    }
-  }
-
-  // Discovered Military Targets Inspector Bar (Task 05B-2)
-  const mtBarEl = document.getElementById('wgMilitaryTargetsBar');
-  if (mtBarEl) {
-    const discoveredTargets = (ow.militaryTargets || []).filter(function(t) {
-      return t && (t.discovered || (ow.explored[t.y] && ow.explored[t.y][t.x]));
-    });
-    if (discoveredTargets.length === 0) {
-      mtBarEl.classList.add('hidden');
-    } else {
-      mtBarEl.classList.remove('hidden');
-      const mtCardsHtml = discoveredTargets.map(function(t) {
-        const isCleared = t.status === MILITARY_TARGET_STATUS.CLEARED;
-        const isSelT = state._selectedMilitaryTargetId === t.id;
-        const blocksLbl = (t.blocksAccess || []).map(function(b) { return b.label || b.targetRef; }).join(', ');
-        return `
-          <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded ${isSelT ? 'bg-[#1a2232] border border-[#fbbf24]' : 'bg-[#111722] border border-[#283347]'} text-[11px] font-mono">
-            <div class="min-w-0">
-              <div class="flex items-center gap-1.5">
-                <span class="${isCleared ? 'text-[#34d399]' : 'text-[#ef4444]'} font-bold">${isCleared ? '✓' : '⚔️'}</span>
-                <span class="text-[#e6edf3] font-semibold truncate">${t.name}</span>
-                <span class="text-[10px] ${isCleared ? 'text-[#34d399]' : 'text-[#f87171]'}">${isCleared ? 'Cleared' : ('Pwr ' + t.enemyPower)}</span>
-              </div>
-              ${blocksLbl ? `<div class="text-[10px] text-[#8b949e] truncate">${isCleared ? 'Unlocked:' : 'Blocks:'} ${blocksLbl}</div>` : ''}
-            </div>
-            <button data-action="inspect-military-target" data-target-id="${t.id}" onclick="window.WargameApp.handleInspectMilitaryTarget('${t.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">Inspect</button>
-          </div>
-        `;
-      }).join('');
-      setHtmlIfChanged(mtBarEl, `
-        <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Discovered Military Threats (${discoveredTargets.length})</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${mtCardsHtml}</div>
-      `);
-    }
-  }
-
-  // Generalized Discoveries Panel (PF-03 — Threats, Dungeons, Resources/POIs, Locations + Locate)
-  const dngBarEl = document.getElementById('wgDiscoveredDungeonsBar');
-  if (dngBarEl) {
-    const disc = collectOverworldDiscoveries(state.world);
-    if (disc.all.length === 0) {
-      dngBarEl.classList.add('hidden');
-    } else {
-      dngBarEl.classList.remove('hidden');
-      const activeCat = state._discoveryFilter || 'all';
-      const canMarchHero = Boolean(selUnit && selUnit.alive && selUnit.canEnterDungeon && selUnit.status !== 'in_dungeon');
-      const items = activeCat === 'threats'
-        ? disc.threats
-        : (activeCat === 'dungeons'
-          ? disc.dungeons
-          : (activeCat === 'resources'
-            ? disc.resources
-            : (activeCat === 'locations' ? disc.locations : disc.all)));
-
-      const tabs = [
-        { id: 'all', label: 'All (' + disc.all.length + ')' },
-        { id: 'threats', label: 'Threats (' + disc.threats.length + ')' },
-        { id: 'dungeons', label: 'Dungeons (' + disc.dungeons.length + ')' },
-        { id: 'resources', label: 'Resources (' + disc.resources.length + ')' },
-        { id: 'locations', label: 'Locations (' + disc.locations.length + ')' }
-      ];
-      const tabsHtml = tabs.map(function(tb) {
-        const isOn = activeCat === tb.id;
-        return `<button onclick="window.WargameApp.handleSetDiscoveryFilter('${tb.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${isOn ? 'bg-[#38bdf8] text-[#080b11]' : 'bg-[#111722] text-[#94a3b8] border border-[#283347] hover:text-[#e6edf3]'}">${tb.label}</button>`;
-      }).join('');
-
-      const cardsHtml = items.length === 0
-        ? '<div class="text-[10px] font-mono text-[#64748b] italic">No discoveries in this category yet.</div>'
-        : items.map(function(item) {
-            const dist = selUnit ? getHexDistance(selUnit.x, selUnit.y, item.x, item.y) : null;
-            let actionHtml = `<button onclick="window.WargameApp.handleLocateOverworldHex(${item.x}, ${item.y})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] border border-[#283347] font-bold text-[10px] cursor-pointer" title="Center map on (${item.x},${item.y})">◎</button>`;
-            if (item.kind === 'military_target') {
-              actionHtml += `<button data-action="inspect-military-target" data-target-id="${item.id}" onclick="window.WargameApp.handleLocateOverworldHex(${item.x}, ${item.y}, '${item.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">Inspect</button>`;
-            } else if (item.kind === 'dungeon_entrance') {
-              const atGate = Boolean(canMarchHero && selUnit.status === 'idle' && selUnit.x === item.x && selUnit.y === item.y);
-              if (item.blockedBy) {
-                actionHtml += `<span class="text-[10px] text-[#f87171] font-bold truncate" title="Clear ${item.blockedBy.name} with a Field Army first">🔒 ${item.blockedBy.name}</span>`;
-              } else if (atGate) {
-                actionHtml += `<button data-action="enter-dungeon" data-poi-id="${item.id}" onclick="window.WargameApp.handleEnterDungeon('${item.id}')" class="px-2 py-0.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Enter</button>`;
-              } else if (canMarchHero) {
-                actionHtml += `<button data-action="march-to-dungeon" data-poi-id="${item.id}" onclick="window.WargameApp.handleMarchToDungeon('${item.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-[10px] uppercase cursor-pointer">March</button>`;
-              } else {
-                actionHtml += `<span class="text-[10px] text-[#64748b]">Hero Only</span>`;
-              }
-            } else if (item.kind === 'adventure_hostile') {
-              actionHtml += `<span class="text-[10px] text-[#fb923c]">Hero Threat</span>`;
-            } else if (item.category === 'resources') {
-              actionHtml += `<span class="text-[10px] ${item.depleted ? 'text-[#64748b]' : 'text-[#34d399]'}">${item.depleted ? 'Depleted' : 'Resource'}</span>`;
-            } else if (item.kind === 'city') {
-              actionHtml += `<span class="text-[10px] text-[#fbbf24]">Bastion</span>`;
-            }
-
-            return `
-              <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#111722] border ${item.blockedBy ? 'border-[#ef4444]/50' : 'border-[#283347]'} text-[11px] font-mono">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span style="color:${item.accentColor || '#fbbf24'}" class="font-bold">${item.icon}</span>
-                  <span class="text-[#e6edf3] font-semibold truncate">${item.name}</span>
-                  <span class="text-[10px] text-[#8b949e]">(${item.x},${item.y})${dist !== null ? (' • ' + dist + 't') : ''}</span>
-                </div>
-                <div class="flex items-center gap-1 shrink-0">${actionHtml}</div>
-              </div>
-            `;
-          }).join('');
-
-      setHtmlIfChanged(dngBarEl, `
-        <div class="flex flex-wrap items-center justify-between gap-1.5">
-          <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">🧭 Discoveries (${disc.all.length})</div>
-          <div class="flex flex-wrap gap-1">${tabsHtml}</div>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${cardsHtml}</div>
-      `);
-    }
-  }
-}
-
-function renderCityBuilderPanel(simHost) {
-  const state = simHost.state;
-  const city = getPrimaryCity(state);
-  const gridEl = document.getElementById('wgCityPlotsGrid');
-  const inspectorEl = document.getElementById('wgCityPlotInspector');
-  if (!city || !gridEl) return;
-
-  const titleEl = document.getElementById('wgCityPanelTitle');
-  if (titleEl) titleEl.textContent = city.name + ' — 8x8 Spatial Grid';
-
-  const moveBannerEl = document.getElementById('wgCityMoveModeBanner');
-  const moveSourceIdx = typeof state._moveSourcePlotIndex === 'number' ? state._moveSourcePlotIndex : null;
-  if (moveBannerEl) {
-    if (moveSourceIdx !== null) moveBannerEl.classList.remove('hidden');
-    else moveBannerEl.classList.add('hidden');
-  }
-
-  const selectedIdx = typeof city.selectedPlotIndex === 'number' ? city.selectedPlotIndex : 27;
-  const plots = city.plots || [];
-
-  // 1. Render 8x8 Spatial Grid Tiles (64 plots)
-  const tilesHtml = [];
-  for (let i = 0; i < plots.length; i++) {
-    const plot = plots[i];
-    const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
-    const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
-    const bId = plot.buildingId;
-    const bDef = bId ? CITY_BUILDINGS_CATALOG[bId] : null;
-
-    const isSelected = (plot.plotIndex === selectedIdx);
-    const isMoveSource = (plot.plotIndex === moveSourceIdx);
-
-    let borderClass = 'border-slate-800 bg-[#080b11]/80 hover:bg-[#111722] hover:border-slate-600';
-    let icon = '<span class="opacity-20 text-[10px]">+</span>';
-    let label = `<span class="text-[7px] font-mono text-slate-500 leading-none">(${px},${py})</span>`;
-
-    if (isMoveSource) {
-      borderClass = 'border-2 border-sky-400 bg-sky-950/40 animate-pulse';
-      icon = '↔';
-      label = `<span class="text-[7px] font-mono text-sky-400 font-bold leading-none">MOVE</span>`;
-    } else if (plot.relocating) {
-      borderClass = 'border border-sky-500 bg-sky-950/30 animate-pulse';
-      icon = '↔';
-      label = `<span class="text-[7px] font-mono text-sky-400 font-bold leading-none">MOVE</span>`;
-    } else if (plot.demolishing) {
-      borderClass = 'border border-red-500 bg-red-950/30 animate-pulse';
-      icon = '🔥';
-      label = `<span class="text-[7px] font-mono text-red-400 font-bold leading-none">DEMO</span>`;
-    } else if (plot.underConstruction) {
-      borderClass = 'border border-amber-400 bg-amber-950/30 animate-pulse';
-      icon = '🔨';
-      label = `<span class="text-[7px] font-mono text-amber-400 font-bold leading-none">BUILD</span>`;
-    } else if (bId === 'meeting_hall') {
-      borderClass = 'border-2 border-amber-400 bg-amber-950/20 shadow';
-      icon = bDef ? bDef.icon : '🏛️';
-      label = `<span class="text-[7px] font-mono text-amber-400 font-bold leading-none">Hall ${plot.level}</span>`;
-    } else if (bDef) {
-      borderClass = 'border border-emerald-500/50 bg-[#111722] hover:border-emerald-400';
-      icon = bDef.icon;
-      label = `<span class="text-[7px] font-mono font-bold leading-none" style="color:${bDef.color || '#4ade80'}">Lv ${plot.level}</span>`;
-    }
-
-    const ringClass = isSelected ? 'ring-2 ring-amber-400 shadow-md shadow-amber-400/20 z-10' : '';
-
-    tilesHtml.push(`
-      <button data-action="select-plot" data-plot-index="${plot.plotIndex}" onclick="window.WargameApp.handleSelectCityPlot(${plot.plotIndex})" class="aspect-square rounded-md p-1 flex flex-col items-center justify-between transition-all cursor-pointer relative ${borderClass} ${ringClass}">
-        <div class="w-full flex justify-between items-center text-[7px] font-mono text-slate-500 leading-none">
-          <span>${plot.plotIndex}</span>
-        </div>
-        <div class="text-sm select-none leading-none my-auto">${icon}</div>
-        ${label}
-      </button>
-    `);
-  }
-  setHtmlIfChanged(gridEl, tilesHtml.join(''));
-
-  // Toggle 2:1 Isometric City Canvas (ADR-0014 default) vs. Flat Grid fallback
-  const isFlatMode = simHost.state._cityViewMode === 'flat';
-  const isoContainer = document.getElementById('wgCityIsoContainer');
-  const flatContainer = document.getElementById('wgCityFlatContainer');
-  const projBtn = document.getElementById('wgBtnCityProjectionToggle');
-  if (isoContainer) isoContainer.classList.toggle('hidden', isFlatMode);
-  if (flatContainer) flatContainer.classList.toggle('hidden', !isFlatMode);
-  if (projBtn) projBtn.textContent = isFlatMode ? '⊞ Flat Grid' : '◇ Isometric View';
-  if (!isFlatMode) {
-    renderCityIsoCanvas(simHost);
-  }
-
-  // 2. Render Plot Inspector & Action Operations Hub
-  if (!inspectorEl) return;
-  const selPlot = plots.find(function(p) { return p.plotIndex === selectedIdx; }) || plots[27] || plots[0];
-  if (!selPlot) return;
-
-  const spX = selPlot.x !== undefined ? selPlot.x : (selPlot.plotIndex % 8);
-  const spY = selPlot.y !== undefined ? selPlot.y : Math.floor(selPlot.plotIndex / 8);
-  const curBId = selPlot.buildingId;
-  const curBDef = curBId ? CITY_BUILDINGS_CATALOG[curBId] : null;
-
-  let inspectorHtml = `
-    <div class="flex items-center justify-between border-b border-[#283347] pb-2.5">
-      <div>
-        <div class="text-xs font-bold text-[#e6edf3]">Plot #${selPlot.plotIndex} — Coordinates (${spX}, ${spY})</div>
-        <div class="text-[10px] font-mono text-[#8b949e]">Central Bastion Territory</div>
-      </div>
-      <div>
-        ${selPlot.underConstruction ? `
-          <span class="px-2 py-0.5 rounded bg-amber-400/20 text-amber-400 border border-amber-400/40 text-[10px] font-mono font-bold">🔨 Under Construction</span>
-        ` : selPlot.demolishing ? `
-          <span class="px-2 py-0.5 rounded bg-red-400/20 text-red-400 border border-red-400/40 text-[10px] font-mono font-bold">🔥 Demolishing</span>
-        ` : selPlot.relocating ? `
-          <span class="px-2 py-0.5 rounded bg-sky-400/20 text-sky-400 border border-sky-400/40 text-[10px] font-mono font-bold">↔ Relocating</span>
-        ` : curBDef ? `
-          <span class="px-2 py-0.5 rounded bg-emerald-400/20 text-emerald-400 border border-emerald-400/40 text-[10px] font-mono font-bold">Active Structure</span>
-        ` : `
-          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px] font-mono">Empty Plot</span>
-        `}
-      </div>
-    </div>
-  `;
-
-  // Case A: Plot has an active order (underConstruction, demolishing, relocating)
-  if (selPlot.underConstruction || selPlot.demolishing || selPlot.relocating) {
-    const activeItem = (city.buildQueue || []).find(function(q) {
-      return q.plotIndex === selPlot.plotIndex || q.fromPlotIndex === selPlot.plotIndex || q.toPlotIndex === selPlot.plotIndex;
-    });
-    const rem = activeItem && activeItem.dueSimTimeMs ? Math.max(0, activeItem.dueSimTimeMs - simHost.state.world.clock.simTimeMs) : 0;
-    const dur = activeItem && activeItem.durationMs ? activeItem.durationMs : 4000;
-    const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-
-    inspectorHtml += `
-      <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-2.5">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-amber-400 font-bold">${activeItem ? activeItem.buildingName : 'Active Order'}</span>
-          <span class="text-emerald-400 font-bold">${formatSimDuration(rem)}</span>
-        </div>
-        <div class="w-full h-2 bg-[#111722] rounded-full overflow-hidden">
-          <div class="h-full bg-amber-400" style="width:${pct}%"></div>
-        </div>
-        <div class="text-[11px] text-[#8b949e]">
-          ${selPlot.relocating ? 'Workers are preparing foundation stones and safely relocating structural timbers.' :
-            selPlot.demolishing ? 'Demolition crew is dismantling structure and reclaiming 35% salvage materials.' :
-            'Artisans and laborers are constructing facility in accordance with realm blueprints.'}
-        </div>
-        ${activeItem && activeItem.type !== 'cleanup' ? `
-          <button data-action="cancel-building" data-queue-item-id="${activeItem.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${activeItem.queueItemId}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-xs font-mono font-bold cursor-pointer">
-            ✕ Cancel Order
-          </button>
-        ` : ''}
-      </div>
-    `;
-  }
-  // Case B: Plot has an existing structure
-  else if (curBDef) {
-    const curLevel = selPlot.level || 1;
-    const nextLevel = curLevel + 1;
-    const isMax = nextLevel > (curBDef.maxLevel || 5);
-    const upgradeCost = computeBuildingUpgradeCost(curBId, nextLevel);
-    const upgradeDurMs = computeBuildingDurationMs(curBId, nextLevel);
-
-    const meetingHallLevel = Math.max(
-      (city.buildings && city.buildings.meeting_hall) || 0,
-      1
-    );
-    const blockedByMeetingHall = (curBId !== 'meeting_hall' && nextLevel > meetingHallLevel);
-
-    const canAfford = (city.stockpile.wood  || 0) >= (upgradeCost.wood  || 0) &&
-                      (city.stockpile.stone || 0) >= (upgradeCost.stone || 0) &&
-                      (city.stockpile.gold  || 0) >= (upgradeCost.gold  || 0) &&
-                      (city.stockpile.water || 0) >= (upgradeCost.water || 0) &&
-                      (city.stockpile.ore   || 0) >= (upgradeCost.ore   || 0);
-
-    let isAdjacentToWindmill = false;
-    if (Array.isArray(plots)) {
-      const nbs = [
-        { x: spX + 1, y: spY },
-        { x: spX - 1, y: spY },
-        { x: spX, y: spY + 1 },
-        { x: spX, y: spY - 1 }
-      ];
-      for (let n = 0; n < nbs.length; n++) {
-        const nb = nbs[n];
-        if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
-          const np = plots[nb.y * 8 + nb.x];
-          if (np && np.buildingId === 'windmill' && (np.level || 0) > 0 && !np.underConstruction && !np.demolishing) {
-            isAdjacentToWindmill = true;
-            break;
-          }
-        }
-      }
-    }
-
-    const prodEntries = Object.entries(curBDef.productionPerTick || {});
-    let prodText = 'Special Facility';
-    if (prodEntries.length > 0) {
-      const mult = isAdjacentToWindmill ? 1.20 : 1.0;
-      prodText = prodEntries.map(function(e) {
-        const val = Math.round(e[1] * curLevel * mult);
-        return '+' + val + ' ' + e[0];
-      }).join(', ') + ' / tick';
-    } else if (curBDef.providesPopulation) {
-      prodText = '+' + (curBDef.providesPopulation * curLevel) + ' Pop Cap';
-    } else if (curBDef.storageBonus) {
-      prodText = Object.entries(curBDef.storageBonus).map(function(e) { return '+' + (e[1] * curLevel) + ' ' + e[0] + ' Cap'; }).join(', ');
-    } else if (curBDef.adjacencyBonus) {
-      prodText = '+20% Adjacent Production';
-    }
-
-    inspectorHtml += `
-      <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-3">
-        <div class="flex items-start gap-3">
-          <span class="text-3xl">${curBDef.icon}</span>
-          <div class="flex-1">
-            <div class="flex items-center justify-between">
-              <div class="text-sm font-bold text-[#e6edf3]">${curBDef.name} <span class="text-xs font-mono text-emerald-400 font-semibold">(Level ${curLevel})</span></div>
-              ${isAdjacentToWindmill ? `<span class="px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/40 text-[9px] font-mono font-bold">💨 Windmill +20%</span>` : ''}
-            </div>
-            <div class="text-[10px] font-mono uppercase text-[#8b949e]">${curBDef.category} • Yield: <span class="text-[#38bdf8]">${prodText}</span></div>
-            <p class="text-[11px] text-[#8b949e] mt-1">${curBDef.desc}</p>
-          </div>
-        </div>
-
-        <div class="space-y-2 pt-2 border-t border-[#1e293b]">
-          <button data-action="enter-facility" onclick="window.WargameApp.handleOpenFacilityModal('${curBId}', ${selPlot.plotIndex})" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#60a5fa] hover:bg-[#3b82f6] text-[#080b11] cursor-pointer">
-            🚪 Enter ${curBDef.name}
-          </button>
-          <!-- Upgrade Action -->
-          ${!isMax ? `
-            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1.5">
-              <div class="flex justify-between items-center text-[11px] font-mono">
-                <span class="text-[#e6edf3] font-bold">Upgrade to Level ${nextLevel}</span>
-                <span class="text-[#38bdf8]">⏱ ${formatSimDuration(upgradeDurMs)}</span>
-              </div>
-              <div class="text-[10px] font-mono text-[#8b949e]">
-                Cost: ${upgradeCost.wood} Wood • ${upgradeCost.stone} Stone • ${upgradeCost.gold} Gold${upgradeCost.water ? (' • ' + upgradeCost.water + ' Water') : ''}${upgradeCost.ore ? (' • ' + upgradeCost.ore + ' Ore') : ''}
-              </div>
-              ${blockedByMeetingHall ? `
-                <div class="text-[10px] font-mono text-amber-400 font-bold bg-amber-950/30 p-1.5 rounded border border-amber-500/30">
-                  ⚠️ Capped by Meeting Hall (Lv ${meetingHallLevel}). Upgrade Meeting Hall first!
-                </div>
-              ` : ''}
-              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${(!canAfford || blockedByMeetingHall) ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${canAfford && !blockedByMeetingHall ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
-                ${blockedByMeetingHall ? ('Requires Meeting Hall Lv ' + nextLevel) : '▲ Upgrade Structure'}
-              </button>
-            </div>
-          ` : `
-            <div class="p-2 rounded bg-[#111722] text-center text-xs font-mono text-amber-400">★ Maximum Level Reached</div>
-          `}
-
-          <!-- Move & Demolish Action Row -->
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <button data-action="start-move-mode" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleStartMoveMode(${selPlot.plotIndex})" class="py-1.5 px-2 rounded bg-[#1a2232] hover:bg-sky-500/20 text-sky-400 border border-sky-500/40 text-[11px] font-mono font-bold cursor-pointer text-center">
-              ↔ Relocate (2.5s)
-            </button>
-            ${(curBId !== 'meeting_hall') ? `
-              <button data-action="demolish-building" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleDemolishBuilding(${selPlot.plotIndex})" class="py-1.5 px-2 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-[11px] font-mono font-bold cursor-pointer text-center">
-                🔥 Demolish (35%)
-              </button>
-            ` : `
-              <div class="py-1.5 px-2 rounded bg-slate-900 text-slate-600 border border-slate-800 text-[10px] font-mono text-center flex items-center justify-center">
-                Meeting Hall (Seat)
-              </div>
-            `}
-          </div>
-        </div>
-      </div>
-    `;
-  }
-  // Case C: Empty Plot — Construct Facility Catalog
-  else {
-    if (moveSourceIdx !== null) {
-      inspectorHtml += `
-        <div class="p-4 rounded-lg bg-sky-950/30 border border-sky-500/50 text-center space-y-3">
-          <div class="text-base">↔</div>
-          <div class="text-xs font-bold text-sky-300">Relocate to Plot (${spX}, ${spY})?</div>
-          <p class="text-[11px] text-[#8b949e]">Click below to confirm moving the structure from Plot #${moveSourceIdx} to this empty plot.</p>
-          <div class="flex gap-2 justify-center">
-            <button data-action="select-plot" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleSelectCityPlot(${selPlot.plotIndex})" class="py-1.5 px-4 rounded bg-sky-400 hover:bg-sky-300 text-slate-900 font-bold text-xs uppercase cursor-pointer">
-              ✓ Confirm Relocation
-            </button>
-            <button data-action="cancel-move-mode" onclick="window.WargameApp.handleCancelMoveMode()" class="py-1.5 px-3 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono cursor-pointer">
-              Cancel
-            </button>
-          </div>
-        </div>
-      `;
-    } else {
-      let isAdjacentToWindmill = false;
-      if (Array.isArray(plots)) {
-        const nbs = [
-          { x: spX + 1, y: spY },
-          { x: spX - 1, y: spY },
-          { x: spX, y: spY + 1 },
-          { x: spX, y: spY - 1 }
-        ];
-        for (let n = 0; n < nbs.length; n++) {
-          const nb = nbs[n];
-          if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
-            const np = plots[nb.y * 8 + nb.x];
-            if (np && np.buildingId === 'windmill' && (np.level || 0) > 0 && !np.underConstruction && !np.demolishing) {
-              isAdjacentToWindmill = true;
-              break;
-            }
-          }
-        }
-      }
-
-      // Data-driven collapsible building categories with prerequisite locks & per-city uniqueness limits
-      const collapsedCats = (state && state._collapsedBuildingCategories && typeof state._collapsedBuildingCategories === 'object')
-        ? state._collapsedBuildingCategories
-        : {};
-      const categoryGroups = getBuildingsGroupedByMenuCategory(city);
-
-      const groupedHtml = categoryGroups.map(function(grp) {
-        const isCollapsed = Boolean(collapsedCats[grp.id]);
-        let unlockedCount = 0;
-        const rowsHtml = grp.buildingIds.map(function(bId) {
-          const bDef = CITY_BUILDINGS_CATALOG[bId];
-          const prereqMet = isBuildingPrerequisiteMet(city, bId);
-          const limitInfo = evaluateCityBuildingLimit(city, bId);
-          const cost = computeBuildingUpgradeCost(bId, 1);
-          const durMs = computeBuildingDurationMs(bId, 1);
-
-          if (!prereqMet) {
-            const reqText = getBuildingPrerequisiteMissingReason(city, bId) || 'Prerequisite required';
-            return `
-              <div class="p-2 rounded bg-[#06090f] border border-[#1e293b]/80 flex items-center justify-between gap-2 opacity-70">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="text-base">${bDef.icon}</span>
-                  <div class="min-w-0">
-                    <div class="text-[11px] font-bold text-[#94a3b8] truncate">${bDef.name}</div>
-                    <div class="text-[10px] font-mono text-[#fbbf24]/80 truncate">${reqText}</div>
-                  </div>
-                </div>
-                <span class="px-2 py-0.5 rounded bg-[#111722] text-[10px] font-mono text-[#64748b] whitespace-nowrap">🔒 Locked</span>
-              </div>
-            `;
-          }
-
-          if (limitInfo.atLimit) {
-            const capReason = limitInfo.reason || ('Limit ' + limitInfo.maxPerCity + '/city reached');
-            return `
-              <div class="p-2 rounded bg-[#06090f] border border-[#283347]/80 flex items-center justify-between gap-2 opacity-65">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="text-base grayscale">${bDef.icon}</span>
-                  <div class="min-w-0">
-                    <div class="text-[11px] font-bold text-[#94a3b8] truncate">${bDef.name}</div>
-                    <div class="text-[10px] font-mono text-[#f87171]/90 truncate">${capReason}</div>
-                  </div>
-                </div>
-                <button type="button" disabled class="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-slate-500 whitespace-nowrap cursor-not-allowed">Limit Reached</button>
-              </div>
-            `;
-          }
-
-          unlockedCount++;
-          const canAfford = (city.stockpile.wood  || 0) >= (cost.wood  || 0) &&
-                            (city.stockpile.stone || 0) >= (cost.stone || 0) &&
-                            (city.stockpile.gold  || 0) >= (cost.gold  || 0) &&
-                            (city.stockpile.water || 0) >= (cost.water || 0) &&
-                            (city.stockpile.ore   || 0) >= (cost.ore   || 0);
-
-          const uniqueBadge = limitInfo.limited
-            ? `<span class="ml-1 px-1 py-0.5 rounded bg-[#1e293b] text-[9px] font-mono text-[#93c5fd]">Max ${limitInfo.maxPerCity}/City</span>`
-            : '';
-
-          return `
-            <div class="p-2.5 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="text-xl">${bDef.icon}</span>
-                <div class="min-w-0">
-                  <div class="text-xs font-bold text-[#e6edf3] truncate">${bDef.name}${uniqueBadge}</div>
-                  <div class="text-[10px] font-mono text-[#8b949e]">
-                    ${cost.wood}W • ${cost.stone}S${cost.gold ? (' • ' + cost.gold + 'G') : ''}${cost.water ? (' • ' + cost.water + '💧') : ''}${cost.ore ? (' • ' + cost.ore + '⛏️') : ''} • ⏱ ${formatSimDuration(durMs)}
-                  </div>
-                </div>
-              </div>
-              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${bId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${bId}')" ${!canAfford ? 'disabled' : ''} class="px-3 py-1.5 rounded font-bold text-[11px] uppercase whitespace-nowrap cursor-pointer ${canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
-                🔨 Build
-              </button>
-            </div>
-          `;
-        }).join('');
-
-        return `
-          <div class="rounded border border-[#1e293b] bg-[#0b111e]/70 overflow-hidden">
-            <button type="button" onclick="window.WargameApp.handleToggleBuildingCategory('${grp.id}')" class="w-full px-2.5 py-1.5 flex items-center justify-between bg-[#111722] hover:bg-[#1a2232] text-left cursor-pointer">
-              <span class="text-[11px] font-mono font-bold text-[#e6edf3]">${grp.icon} ${grp.label}</span>
-              <span class="text-[10px] font-mono text-[#94a3b8]">${unlockedCount}/${grp.buildingIds.length} ready ${isCollapsed ? '▸' : '▾'}</span>
-            </button>
-            ${isCollapsed ? '' : `<div class="p-1.5 space-y-1.5">${rowsHtml}</div>`}
-          </div>
-        `;
-      }).join('');
-
-      inspectorHtml += `
-        <div class="space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold text-[#fbbf24] uppercase tracking-wider">Construct New Facility</span>
-            ${isAdjacentToWindmill ? `<span class="px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/40 text-[9px] font-mono font-bold">💨 Windmill +20% Bonus Zone</span>` : ''}
-          </div>
-          <div class="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-            ${groupedHtml}
-          </div>
-        </div>
-      `;
-    }
-  }
-
-  setHtmlIfChanged(inspectorEl, inspectorHtml);
-}
-
-function renderGuildRecruitmentPanel(simHost) {
-  const state = simHost.state;
-  const city = getPrimaryCity(state);
-  const gridEl = document.getElementById('wgGuildClassesGrid');
-  if (!city || !gridEl) return;
-
-  // Never arbitrarily default to Adventurers Guild when no valid facility is open!
-  const requestedId = state._openFacilityId || null;
-  if (!requestedId || !CITY_BUILDINGS_CATALOG[requestedId]) {
-    state.activeView = WARGAME_VIEWS.CITY;
-    state._openFacilityId = null;
-    state._openFacilityPlotIndex = null;
-    return;
-  }
-  const unifiedHtml = buildUnifiedBuildingStageHtml(simHost, requestedId, city);
-  if (unifiedHtml) {
-    setHtmlIfChanged(gridEl, unifiedHtml);
-  }
-}
-
-function renderRightTasksAndStreamSidebar(simHost) {
-  const state = simHost.state;
-
-  // 1. Reactive Guided Tasks DAG List (Show ONLY currently available/active milestones; hide claimed & locked!)
-  const tasksEl = document.getElementById('wgGuidedTasksList');
-  if (tasksEl) {
-    const tasks = getFormattedTasksList(state).filter(function(t) {
-      return t.status !== 'claimed' && t.status !== 'locked';
-    });
-    const newTasksHtml = tasks.length > 0 ? tasks.map(function(t) {
-      return `
-        <div class="p-2.5 rounded bg-[#080b11] border ${t.readyToClaim ? 'border-[#34d399]' : 'border-[#38bdf8]/50'} space-y-1.5 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-[#e6edf3]">${t.title}</span>
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#38bdf8]">${t.progress}/${t.target}</span>
-          </div>
-          <p class="text-[11px] text-[#8b949e]">${t.desc}</p>
-          <div class="flex items-center justify-between pt-1">
-            <span class="text-[10px] font-mono text-[#fbbf24]">Reward: ${t.rewardLabel}</span>
-            ${t.readyToClaim ? `
-              <button data-action="claim-task" data-task-id="${t.id}" onclick="window.WargameApp.handleClaimTask('${t.id}')" class="px-2.5 py-1 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] font-bold text-[10px] uppercase animate-pulse cursor-pointer">
-                ✨ Claim Reward
-              </button>
-            ` : ''}
-          </div>
-        </div>
-      `;
-    }).join('') : `<div class="text-xs text-[#34d399] italic py-2 text-center">All available milestones completed!</div>`;
-
-    setHtmlIfChanged(tasksEl, newTasksHtml);
-  }
-
-  // 2. Live Streaming Event Log
-  const streamEl = document.getElementById('wgEventStreamFeed');
-  if (streamEl && simHost.eventStream) {
-    const events = simHost.eventStream.getRecentEvents(30);
-    const newStreamHtml = events.slice().reverse().map(function(ev) {
-      return `
-        <div class="py-1 border-b border-[#1a2232]/60 text-[11px] font-mono">
-          <span class="text-[#64748b]">[#${ev.seqId}]</span>
-          <span class="text-[#38bdf8] font-semibold">${ev.topic}</span>
-          <span class="text-[#cbd5e1]">${formatEventSummary(ev)}</span>
-        </div>
-      `;
-    }).join('');
-
-    setHtmlIfChanged(streamEl, newStreamHtml);
-  }
-}
-
-function formatEventSummary(ev) {
-  const p = ev.payload || {};
-  if (ev.topic === STREAM_TOPICS.CAMPAIGN_STARTED) {
-    return '— ' + p.houseName + ' entered ' + p.worldName + ' (' + p.seedCode + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_STARTED) {
-    return '— ' + p.unitName + ' marching to (' + p.targetX + ',' + p.targetY + ') [' + p.stepsCount + ' tiles]';
-  }
-  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_STEP) {
-    return '— ' + p.unitName + ' reached (' + p.x + ',' + p.y + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_COMPLETED) {
-    return '— ' + p.unitName + ' arrived at (' + p.x + ',' + p.y + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.CITY_FOUNDED) {
-    return '— Founded ' + p.cityName + ' at (' + p.x + ',' + p.y + ')!';
-  }
-  if (ev.topic === STREAM_TOPICS.BUILDING_QUEUED) {
-    return '— Queued ' + p.buildingName + ' Lv ' + p.targetLevel + ' (' + formatSimDuration(p.durationMs) + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.BUILDING_COMPLETED) {
-    return '— Completed ' + p.buildingName + ' Lv ' + p.level + ' in ' + p.cityName + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.HERO_RECRUITED) {
-    return '— Recruited ' + p.heroName + ' (' + p.classId + ')!';
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_TRAINING_STARTED) {
-    return '— Queued ' + (p.quantity || 1) + '× ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.level || 1) + ' at Barracks';
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_TRAINING_CANCELLED) {
-    return '— Cancelled ' + (p.cancelledCount || 0) + '× ' + (p.troopName || p.troopDefId) + ' recruitment';
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_TRAINED) {
-    return '— Trained ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.level || 1) + ' (' + (p.completedCount || 1) + '/' + (p.quantity || 1) + ') -> Barracks ×' + (p.groupCount || 1);
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_STARTED) {
-    return '— Queued upgrade: ' + (p.quantity || 1) + '× ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.fromLevel || 1) + '→' + (p.toLevel || 2);
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_CANCELLED) {
-    return '— Cancelled upgrade of ' + (p.cancelledCount || 0) + '× ' + (p.troopName || p.troopDefId) + ' (returned to Lv ' + (p.fromLevel || 1) + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_COMPLETED) {
-    return '— Upgraded ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.fromLevel || 1) + '→' + (p.toLevel || 2) + ' (' + (p.completedCount || 1) + '/' + (p.quantity || 1) + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.TROOPS_DISBANDED) {
-    return '— Disbanded ' + (p.disbandedCount || 1) + '× ' + (p.troopDefId || 'troops') + (p.level ? (' Lv ' + p.level) : '') + ' from Barracks';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_DEPLOYED) {
-    return '— Deployed ' + p.armyName + ' (' + p.totalTroops + ' troops) from ' + p.homeCityName + ' -> (' + p.targetX + ',' + p.targetY + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_REDIRECTED) {
-    return '— Redirected ' + p.armyName + ' -> (' + p.targetX + ',' + p.targetY + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_STARTED) {
-    return '— ' + p.armyName + ' began ' + p.objectiveType + ' at (' + p.x + ',' + p.y + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_COMPLETED) {
-    return '— ' + p.armyName + ' completed ' + p.objectiveType + ' at (' + p.x + ',' + p.y + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_FAILED) {
-    return '— ' + p.armyName + ' objective failed: ' + (p.reason || 'interrupted');
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_RETURNING) {
-    return '— ' + p.armyName + ' returning to ' + p.homeCityName + ' (' + p.stepsCount + ' hexes)';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_REINTEGRATED) {
-    return '— ' + p.armyName + ' returned ' + p.troopsReturned + ' troops to ' + p.homeCityName + ' Barracks';
-  }
-  if (ev.topic === STREAM_TOPICS.MILITARY_TARGET_DISCOVERED) {
-    return '— Discovered Military Threat: ' + p.targetName + ' (Power ' + p.enemyPower + ') at (' + p.x + ',' + p.y + ')!';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_STARTED) {
-    return '— ' + p.armyName + ' engaged ' + p.targetName + ' (' + (p.plannedRounds || 1) + ' rounds) at (' + p.x + ',' + p.y + ')!';
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_ROUND_RESOLVED) {
-    const fl = p.friendlyLosses > 0 ? ('-' + p.friendlyLosses + ' troops') : '0 troop losses';
-    const el = p.enemyPowerLost > 0 ? ('-' + p.enemyPowerLost + ' enemy threat') : '0 enemy losses';
-    return '— Round ' + p.round + '/' + (p.plannedRounds || p.round) + ' (' + p.targetName + '): ' + fl + ', ' + el;
-  }
-  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_RESOLVED) {
-    return '— ' + (p.victory ? 'VICTORY: ' : 'DEFEAT: ') + p.armyName + ' vs ' + p.targetName + ' (' + p.armyPower + ' vs ' + p.enemyPower + ', lost ' + p.totalLosses + ', ' + p.survivingTroops + ' survived)';
-  }
-  if (ev.topic === STREAM_TOPICS.MILITARY_TARGET_CLEARED) {
-    const unl = (p.unlockedLabels && p.unlockedLabels.length > 0) ? (' — Unlocked: ' + p.unlockedLabels.join(', ')) : '';
-    return '— Cleared ' + p.targetName + unl + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.DUNGEON_DISCOVERED) {
-    return '— Discovered Vault: ' + p.dungeonName + ' at (' + p.x + ',' + p.y + ')!';
-  }
-  if (ev.topic === STREAM_TOPICS.DUNGEON_ENTERED) {
-    return '— ' + p.unitName + ' breached ' + p.dungeonName + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.DUNGEON_RETURNED) {
-    if (p.outcome === 'defeated') {
-      return '— ' + p.unitName + ' rescued to ' + p.cityName + ' (+' + (p.salvagedGold || 0) + 'g salvage)';
-    }
-    return '— ' + p.unitName + ' extracted via ' + p.method + (p.surfacedAtEntrance ? ' (Surfaced at Dungeon Entrance)' : (p.returnMarchStarted ? ' (Marching Home)' : ' (At Surface)'));
-  }
-  if (ev.topic === STREAM_TOPICS.EXPEDITION_BANKED) {
-    return '— Banked +' + (p.gold || 0) + 'g, +' + (p.ore || 0) + ' Ore at ' + p.cityName + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.OVERWORLD_SKIRMISH) {
-    if (p.victory) {
-      return '— ' + p.unitName + ' defeated ' + p.hostileName + ' (+' + (p.rewardGold || 0) + 'g, +' + (p.rewardOre || 0) + ' Ore)';
-    }
-    return '— ' + p.unitName + ' retreated from ' + p.hostileName + ' to ' + p.retreatedToCity;
-  }
-  if (ev.topic === STREAM_TOPICS.CRAFTING_COMPLETED) {
-    return '— Crafted ' + (p.qty || 1) + 'x ' + p.itemName + ' at ' + p.facility + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.MARKET_TRADE) {
-    if (p.side === 'liquidate') return '— Liquidated ' + p.itemName + ' at Market (+' + p.goldDelta + 'g)';
-    return '— Market ' + p.side + ' ' + p.qty + ' ' + p.resourceId + ' (' + (p.goldDelta >= 0 ? ('+' + p.goldDelta) : p.goldDelta) + 'g)';
-  }
-  if (ev.topic === STREAM_TOPICS.ACADEMY_STUDY) {
-    return '— Arcane Academy Study Session granted +' + p.rpAwarded + ' General RP!';
-  }
-  if (ev.topic === STREAM_TOPICS.HERO_DISMISSED) {
-    return '— Dismissed ' + p.heroName + ' (gear secured in City Vault)';
-  }
-  if (ev.topic === STREAM_TOPICS.LEADER_CHANGED) {
-    return '— Designated ' + p.heroName + ' as Overall Leader 👑';
-  }
-  if (ev.topic === STREAM_TOPICS.TASK_COMPLETED) {
-    return '— Milestone Ready: ' + p.title;
-  }
-  if (ev.topic === STREAM_TOPICS.TASK_CLAIMED) {
-    return '— Claimed: ' + p.title + ' (' + p.rewardLabel + ')';
-  }
-  if (ev.topic === STREAM_TOPICS.TRAINING_STARTED) {
-    return '— ' + (p.heroName || p.heroId) + ' enrolled in ' + (p.courseName || p.trainingDefinitionId) + (p.queuedAs === 'pending' ? ' (Queued)' : ' (Active)');
-  }
-  if (ev.topic === STREAM_TOPICS.TRAINING_COMPLETED) {
-    return '— ' + (p.heroName || p.heroId) + ' completed instruction: ' + (p.courseName || p.trainingDefinitionId) + (p.requiresQualification ? ' (Qualification ready!)' : '!');
-  }
-  if (ev.topic === STREAM_TOPICS.TRAINING_CANCELLED) {
-    return '— Cancelled training ' + (p.courseName || p.trainingDefinitionId) + ' for ' + (p.heroName || p.heroId);
-  }
-  if (ev.topic === STREAM_TOPICS.TRAINING_MILESTONE) {
-    return '— ' + (p.heroName || p.heroId) + ' reached ' + (p.subjectName || p.subjectId) + ' Lv ' + (p.newLevel || 1) + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.ABILITY_LEARNED) {
-    return '— ' + (p.heroName || p.heroId) + ' learned ' + (p.abilityName || p.abilityId) + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED) {
-    return '— ' + (p.heroName || p.heroId) + ' qualified in Practice Hall for ' + (p.courseName || p.courseId) + '!';
-  }
-  if (ev.topic === STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED) {
-    return '— ' + (p.heroName || p.unitName || 'Hero') + ' used ' + (p.abilityName || p.abilityId) + ' on Overworld';
-  }
-  if (ev.topic === STREAM_TOPICS.HERO_FIELD_PROGRESS) {
-    return '— ' + (p.heroName || p.heroId) + ' gained +' + (p.credit || 0) + ' ' + (p.subjectId || 'field') + ' progress';
-  }
-  if (ev.topic === STREAM_TOPICS.COMMAND_REJECTED) {
-    return '— [Blocked] ' + p.reason;
-  }
-  return '';
-}
-
-function renderDeployArmyModal(simHost) {
-  if (typeof document === 'undefined') return;
-  const modal = document.getElementById('wgDeployArmyModal');
-  const body = document.getElementById('wgDeployArmyBody');
-  if (!modal || !body) return;
-
-  const state = simHost && simHost.state;
-  const isOpen = Boolean(state && state._deployArmyModalOpen && state.world);
-  modal.classList.toggle('hidden', !isOpen);
-  if (!isOpen) return;
-
-  const world = state.world;
-  const city = getPrimaryCity(state);
-  if (!city) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  const ow = world.overworld;
-  const draft = state._deployArmyDraft || {};
-  const militaryTarget = draft.targetId ? getMilitaryTargetById(ow, draft.targetId) : null;
-  // PF-05: Explicit formation type ('army' | 'hero_party'), NEVER defaulting blindly to Hero Team
-  const formationType = militaryTarget ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
-  const heroParties = (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
-  const selectedHeroPartyId = draft.heroPartyId || (heroParties[0] ? heroParties[0].id : null);
-  const targetX = militaryTarget ? militaryTarget.x : (typeof draft.targetX === 'number' ? draft.targetX : Math.min((ow.width || 56) - 1, city.x + 1));
-  const targetY = militaryTarget ? militaryTarget.y : (typeof draft.targetY === 'number' ? draft.targetY : city.y);
-  const stayDeployed = Boolean(draft.stayDeployed);
-  const qtyByKey = draft.qtyByKey || {};
-
-  const inv = getCityTroopInventorySummary(world, city);
-  const availableRows = inv.byTypeAndLevel.filter(function(r) { return r.trained > 0; });
-
-  let totalSelected = 0;
-  const selectedEntries = [];
-  const rowsHtml = availableRows.length === 0
-    ? '<div class="text-xs text-[#8b949e] italic py-2">No trained troops available in ' + city.name + ' Barracks.</div>'
-    : availableRows.map(function(row) {
-        const key = row.troopDefId + ':' + row.level;
-        const curQty = Math.max(0, Math.min(row.trained, Math.floor(Number(qtyByKey[key] || 0))));
-        totalSelected += curQty;
-        if (curQty > 0) {
-          selectedEntries.push({ troopDefId: row.troopDefId, level: row.level, quantity: curQty });
-        }
-        return `
-          <div class="p-2 rounded bg-[#111722] border border-[#283347] space-y-1 text-xs font-mono">
-            <div class="flex items-center justify-between">
-              <span class="text-[#e6edf3] font-bold">${row.icon} ${row.name} <span class="text-[#fbbf24]">Lv ${row.level}</span></span>
-              <span class="text-[#34d399]">Available: ${row.trained}</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <input type="range" min="0" max="${row.trained}" value="${curQty}" oninput="window.WargameApp.handleSetDeployTroopQty('${row.troopDefId}', ${row.level}, this.value)" class="flex-1 accent-[#f87171] cursor-pointer" />
-              <input type="number" min="0" max="${row.trained}" value="${curQty}" oninput="window.WargameApp.handleSetDeployTroopQty('${row.troopDefId}', ${row.level}, this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center" />
-            </div>
-          </div>
-        `;
-      }).join('');
-
-  const selectedPower = computeTroopListCombatPower(selectedEntries);
-  const blocksSummary = militaryTarget && Array.isArray(militaryTarget.blocksAccess)
-    ? militaryTarget.blocksAccess.map(function(b) { return b.label || b.targetRef; }).join(', ')
-    : '';
-  const formationTypeSwitcherHtml = !militaryTarget ? `
-      <div class="p-2 rounded bg-[#080b11] border border-[#283347] space-y-1.5 text-xs font-mono">
-        <div class="text-[10px] uppercase text-[#94a3b8] font-bold">Formation Type</div>
-        <div class="grid grid-cols-2 gap-1.5">
-          <button data-formation-type="army" onclick="window.WargameApp.handleSetDeployFormationType('army')" class="py-1.5 px-2 rounded font-bold text-[11px] cursor-pointer ${formationType === 'army' ? 'bg-[#f87171] text-[#080b11]' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232]'}">🛡️ Field Army (Barracks)</button>
-          <button data-formation-type="hero_party" onclick="window.WargameApp.handleSetDeployFormationType('hero_party')" ${heroParties.length === 0 ? 'disabled' : ''} class="py-1.5 px-2 rounded font-bold text-[11px] ${formationType === 'hero_party' ? 'bg-[#60a5fa] text-[#080b11] cursor-pointer' : (heroParties.length > 0 ? 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232] cursor-pointer' : 'bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed')}">⚔️ Hero Team (${heroParties.length})</button>
-        </div>
-      </div>
-  ` : '';
-
-  const targetHeaderHtml = militaryTarget ? `
-      <div class="p-2.5 rounded bg-[#450a0a]/40 border border-[#ef4444]/60 space-y-1 text-xs font-mono">
-        <div class="flex items-center justify-between">
-          <span class="text-[#fecaca] font-bold">⚔️ Target: ${militaryTarget.name} (${militaryTarget.x}, ${militaryTarget.y})</span>
-          <span class="text-[#f87171] font-bold">Threat Power: ${militaryTarget.enemyPower}</span>
-        </div>
-        ${blocksSummary ? `<div class="text-[11px] text-[#fbbf24]">Clearing Unlocks: <strong>${blocksSummary}</strong></div>` : ''}
-        <div class="text-[11px] ${selectedPower >= militaryTarget.enemyPower ? 'text-[#34d399]' : 'text-[#fbbf24]'}">
-          Army Power: <strong>${selectedPower}</strong> vs <strong>${militaryTarget.enemyPower}</strong>
-          (${totalSelected === 0 ? 'Select troops' : (selectedPower >= militaryTarget.enemyPower ? 'Favored — Victory Expected' : 'Understrength — Defeat Expected')})
-        </div>
-      </div>
-  ` : `
-      <div class="p-2.5 rounded bg-[#080b11] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-        <span class="text-[#cbd5e1] font-bold">Destination Hex:</span>
-        <div class="flex items-center gap-2">
-          <label class="text-[#8b949e]">X <input type="number" min="0" max="${(ow.width || 56) - 1}" value="${targetX}" oninput="window.WargameApp.handleSetDeployTargetCoord('x', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#111722] border border-[#283347] text-[#e6edf3] text-center" /></label>
-          <label class="text-[#8b949e]">Y <input type="number" min="0" max="${(ow.height || 40) - 1}" value="${targetY}" oninput="window.WargameApp.handleSetDeployTargetCoord('y', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#111722] border border-[#283347] text-[#e6edf3] text-center" /></label>
-          <button data-action="pick-deploy-hex" onclick="window.WargameApp.handleStartPickDeployHex()" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/50 text-[10px] font-bold cursor-pointer">📍 Pick Tile</button>
-        </div>
-      </div>
-  `;
-
-  const heroTeamBodyHtml = `
-      <div class="space-y-1.5">
-        ${heroParties.length === 0
-          ? '<div class="text-xs text-[#8b949e] italic py-2">No active Hero Party available on the Overworld.</div>'
-          : heroParties.map(function(hp) {
-              const isSel = hp.id === selectedHeroPartyId;
-              return `
-                <button onclick="window.WargameApp.handleSelectDeployHeroParty('${hp.id}')" class="w-full p-2 rounded text-left text-xs font-mono flex items-center justify-between cursor-pointer ${isSel ? 'bg-[#1e3a8a]/50 border border-[#60a5fa] text-[#e6edf3]' : 'bg-[#111722] border border-[#283347] text-[#94a3b8]'}">
-                  <span class="font-bold">⚔️ ${hp.name}</span>
-                  <span>(${hp.x},${hp.y}) • HP ${hp.hp}/${hp.maxHp}</span>
-                </button>
-              `;
-            }).join('')}
-      </div>
-  `;
-
-  const canConfirm = formationType === 'hero_party' ? Boolean(selectedHeroPartyId) : (totalSelected > 0);
-
-  const html = `
-    <div class="flex items-center justify-between px-4 py-3 bg-[#080b11] border-b border-[#283347]">
-      <div>
-        <h2 class="text-sm font-bold ${formationType === 'hero_party' ? 'text-[#60a5fa]' : 'text-[#f87171]'}">${formationType === 'hero_party' ? '⚔️ Dispatch Hero Team' : ('🛡️ Deploy Field Army from ' + city.name)}</h2>
-        <div class="text-[11px] font-mono text-[#94a3b8]">${militaryTarget ? ('Assign Barracks troops to engage ' + militaryTarget.name) : 'Choose formation type, destination hex, and units'}</div>
-      </div>
-      <button onclick="window.WargameApp.handleCloseDeployArmyModal()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
-    </div>
-    <div class="p-4 space-y-3 overflow-y-auto">
-      ${formationTypeSwitcherHtml}
-      ${targetHeaderHtml}
-      ${formationType === 'hero_party' ? heroTeamBodyHtml : `<div class="space-y-1.5">${rowsHtml}</div>`}
-      ${formationType === 'army' ? `
-        <label class="flex items-center gap-2 p-2.5 rounded bg-[#080b11] border border-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">
-          <input type="checkbox" ${stayDeployed ? 'checked' : ''} onchange="window.WargameApp.handleToggleDeployStayDeployed(this.checked)" class="accent-[#f87171]" />
-          <span>Stay deployed after completing objective (victory/patrol; unchecked = auto-return to ${city.name} Barracks)</span>
-        </label>
-      ` : ''}
-      <div class="flex items-center justify-between pt-1">
-        <span class="text-xs font-mono text-[#fbbf24]">${formationType === 'hero_party' ? ('Selected Team: <strong>' + (selectedHeroPartyId ? 'Hero Party' : 'None') + '</strong>') : ('Selected Force: <strong>' + totalSelected + ' Troops</strong> (Power ' + selectedPower + ')')}</span>
-        <button data-action="confirm-deploy-army" onclick="window.WargameApp.handleConfirmDeployArmy()" ${!canConfirm ? 'disabled' : ''} class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase ${canConfirm ? (formationType === 'hero_party' ? 'bg-[#60a5fa] hover:bg-[#3b82f6] text-[#080b11] cursor-pointer' : 'bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer') : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${militaryTarget ? '⚔️ Deploy & Engage' : (formationType === 'hero_party' ? '⚔️ March Hero Team' : '🛡️ Deploy Army')}</button>
-      </div>
-    </div>
-  `;
-  setHtmlIfChanged(body, html);
-}
-
-// =============================================================================
-// PF-04: Visibility-Respecting Overworld Map Hover Tooltips
-// =============================================================================
-function buildOverworldTileTooltipData(state, x, y) {
-  if (!state || !state.world || !state.world.overworld) return null;
-  const world = state.world;
-  const ow = world.overworld;
-  if (typeof x !== 'number' || typeof y !== 'number' || x < 0 || y < 0 || x >= ow.width || y >= ow.height) {
-    return null;
-  }
-
-  const isExplored = Boolean(ow.explored && ow.explored[y] && ow.explored[y][x]);
-  if (!isExplored) {
-    return {
-      explored: false,
-      x: x,
-      y: y,
-      title: 'Unexplored Frontier (' + x + ', ' + y + ')',
-      badge: 'Fog of War',
-      lines: ['Scout this area to reveal terrain, resources, and threats.']
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MALFORMED_REQUEST,
+        reason: 'Command request must be an object with a non-empty string type.'
+      })
     };
   }
 
-  const tId = ow.tiles[y][x];
-  const tDef = OVERWORLD_TERRAIN_DEFS[tId] || null;
-  const lines = [];
-  if (tDef) {
-    const marchSec = (typeof tDef.marchTimeMs === 'number' && isFinite(tDef.marchTimeMs))
-      ? ((tDef.marchTimeMs / 1000).toFixed(1) + 's/hex')
-      : 'Impassable';
-    lines.push('Terrain: ' + tDef.name + ' (' + marchSec + (tDef.buildable ? ', Buildable' : '') + ')');
-  }
+  const commandId = (typeof untrustedRequest.commandId === 'string' && untrustedRequest.commandId.trim())
+    ? untrustedRequest.commandId.trim()
+    : generateCommandId('cmd');
+  const cmdType = untrustedRequest.type.trim();
+  const resolvedDomain = resolveCommandDomain(cmdType);
 
-  // City at hex
-  const cities = Object.values(world.cities || {});
-  const cityHere = cities.find(function(c) { return c && c.x === x && c.y === y; });
-  if (cityHere) {
-    lines.push('City: 🏰 ' + cityHere.name + ' (Lv ' + (cityHere.level || 1) + ', ' + (cityHere.ownerPlayerId || 'player_1') + ')');
-  }
-
-  // Alive player unit/army at hex
-  const unitHere = (ow.units || []).find(function(u) { return u && u.alive && u.x === x && u.y === y; });
-  if (unitHere) {
-    if (unitHere.unitType === 'army') {
-      const cnt = getArmyTotalTroopCount(world, unitHere.id);
-      const pwr = computeArmyCombatPower(world, unitHere.id);
-      lines.push('Army: 🛡️ ' + unitHere.name + ' (' + cnt + ' troops, Pwr ' + pwr + ', ' + unitHere.status + ')');
-    } else {
-      lines.push('Unit: ' + (unitHere.unitType === 'hero_party' ? '⚔️ ' : '🚩 ') + unitHere.name + ' (HP ' + unitHere.hp + '/' + unitHere.maxHp + ', ' + unitHere.status + ')');
+  // Reject any attempt to supply authority/role/context fields inside the untrusted request
+  for (let i = 0; i < _ccForbiddenRequestAuthorityKeys.length; i++) {
+    const forbiddenKey = _ccForbiddenRequestAuthorityKeys[i];
+    if (Object.prototype.hasOwnProperty.call(untrustedRequest, forbiddenKey) && untrustedRequest[forbiddenKey] !== undefined) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+          reason: 'Untrusted request may not specify authority field "' + forbiddenKey + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
     }
   }
 
-  // Discovered military target at hex
-  const mtHere = getMilitaryTargetAtHex(ow, x, y);
-  if (mtHere && (mtHere.discovered || isExplored)) {
-    const isCleared = mtHere.status === MILITARY_TARGET_STATUS.CLEARED;
-    lines.push('Military Target: ' + (isCleared ? '✓ ' : '⚔️ ') + mtHere.name + (isCleared ? ' (Cleared)' : (' (Threat Power ' + mtHere.enemyPower + ')')));
-    if (!isCleared && Array.isArray(mtHere.blocksAccess) && mtHere.blocksAccess.length > 0) {
-      lines.push('Blocks: ' + mtHere.blocksAccess.map(function(b) { return b.label || b.targetRef; }).join(', '));
+  if (!resolvedDomain) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE,
+        reason: 'Unsupported command type: ' + cmdType,
+        commandId: commandId,
+        domain: null
+      })
+    };
+  }
+
+  if (untrustedRequest.domain !== undefined && untrustedRequest.domain !== null && untrustedRequest.domain !== resolvedDomain) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.DOMAIN_TYPE_MISMATCH,
+        reason: 'Requested domain "' + untrustedRequest.domain + '" does not match command type "' + cmdType + '" (expected "' + resolvedDomain + '").',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  // Validate trusted execution context
+  if (
+    !_ccIsPlainObject(trustedContext) ||
+    !_ccIsPlainObject(trustedContext.actor) ||
+    typeof trustedContext.actor.playerId !== 'string' ||
+    !trustedContext.actor.playerId.trim() ||
+    (trustedContext.actor.role !== ACTOR_ROLES.PLAYER && trustedContext.actor.role !== ACTOR_ROLES.DEV_OPERATOR)
+  ) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+        reason: 'Valid host-derived trusted execution context with authenticated actor is required.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  if (trustedContext.remoteHost && trustedContext.localSinglePlayerFallback) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+        reason: 'Local single-player actor fallback is forbidden on a remote host.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  // Validate payload & scope structure
+  if (untrustedRequest.payload !== undefined && !_ccIsPlainObject(untrustedRequest.payload)) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+        reason: 'Command payload must be a plain object when provided.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  if (untrustedRequest.scope !== undefined && !_ccIsPlainObject(untrustedRequest.scope)) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+        reason: 'Command scope must be a plain object when provided.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  const scope = untrustedRequest.scope ? Object.assign({}, untrustedRequest.scope) : {};
+  const payload = untrustedRequest.payload ? Object.assign({}, untrustedRequest.payload) : {};
+  const actor = {
+    playerId: trustedContext.actor.playerId.trim(),
+    role: trustedContext.actor.role
+  };
+
+  // Validate campaign scope if both are provided
+  if (scope.campaignId !== undefined && scope.campaignId !== null) {
+    if (typeof scope.campaignId !== 'string' || !scope.campaignId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'scope.campaignId must be a non-empty string when provided.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (trustedContext.campaignId && scope.campaignId !== trustedContext.campaignId) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'Campaign scope mismatch: expected "' + trustedContext.campaignId + '", got "' + scope.campaignId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
     }
   }
 
-  // Discovered POI at hex
-  const poiHere = (ow.pois || []).find(function(p) { return p && p.x === x && p.y === y; });
-  if (poiHere && (poiHere.discovered || isExplored)) {
-    if (poiHere.type === 'dungeon_entrance') {
-      const blk = getBlockingMilitaryTargetForAccess(ow, 'overworld_poi', poiHere.id);
-      lines.push('Dungeon: Ω ' + poiHere.name + ' (Lv ' + (poiHere.recommendedLevel || 1) + (blk ? (', 🔒 Blocked by ' + blk.name) : ', Accessible') + ')');
-    } else {
-      lines.push('Resource POI: ' + poiHere.name + (poiHere.depleted ? ' (Depleted)' : ' (Available)'));
+  // Dual-gate check for privileged commands (fail closed)
+  if (resolvedDomain === COMMAND_DOMAINS.PRIVILEGED) {
+    if (actor.role !== ACTOR_ROLES.DEV_OPERATOR || trustedContext.allowPrivilegedCommands !== true) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+          reason: 'Privileged command "' + cmdType + '" requires trusted dev_operator role and host allowPrivilegedCommands capability.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
     }
   }
 
-  // Wandering Hostile at hex (ONLY if alive AND within active vision of a friendly unit or city)
-  const hostileHere = (ow.hostiles || []).find(function(h) { return h && h.alive && h.x === x && h.y === y; });
-  if (hostileHere) {
-    let inActiveSight = false;
-    const units = ow.units || [];
-    for (let i = 0; i < units.length; i++) {
-      const u = units[i];
-      if (u && u.alive && getHexDistance(x, y, u.x, u.y) <= (u.visionRadius || 4) + 1) {
-        inActiveSight = true;
-        break;
-      }
+  // Reject explicit cross-player scope spoofing for non-privileged calls
+  if (scope.playerId !== undefined && scope.playerId !== null) {
+    if (typeof scope.playerId !== 'string' || !scope.playerId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'scope.playerId must be a non-empty string when provided.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
     }
-    if (!inActiveSight) {
-      for (let i = 0; i < cities.length; i++) {
-        const c = cities[i];
-        if (c && getHexDistance(x, y, c.x, c.y) <= 5) {
-          inActiveSight = true;
-          break;
-        }
-      }
-    }
-    if (inActiveSight) {
-      lines.push('Adventure Hostile: ' + (hostileHere.icon || '☠') + ' ' + hostileHere.name + ' (Lv ' + (hostileHere.level || 1) + ', Power ' + (hostileHere.power || 18) + ')');
+    if (scope.playerId !== actor.playerId && resolvedDomain !== COMMAND_DOMAINS.PRIVILEGED) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+          reason: 'Actor "' + actor.playerId + '" cannot execute command scoped to player "' + scope.playerId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
     }
   }
 
-  const title = cityHere
-    ? ('🏰 ' + cityHere.name)
-    : (mtHere
-      ? ((mtHere.status === MILITARY_TARGET_STATUS.CLEARED ? '✓ ' : '⚔️ ') + mtHere.name)
-      : (poiHere ? poiHere.name : (tDef ? tDef.name : 'Overworld Hex')));
+  const idempotencyKey = (typeof untrustedRequest.idempotencyKey === 'string' && untrustedRequest.idempotencyKey.trim())
+    ? untrustedRequest.idempotencyKey.trim()
+    : null;
 
   return {
-    explored: true,
-    x: x,
-    y: y,
-    title: title + ' (' + x + ', ' + y + ')',
-    badge: mtHere ? (mtHere.status === MILITARY_TARGET_STATUS.CLEARED ? 'Cleared' : 'Military Threat') : (cityHere ? 'City' : (tDef ? tDef.name : '')),
-    lines: lines
-  };
-}
-
-function renderOverworldHoverTooltip(state, tile, screenPos) {
-  if (typeof document === 'undefined') return;
-  const el = document.getElementById('wgOverworldTooltip');
-  if (!el) return;
-  if (!tile || !state || !state.world || state.activeView !== WARGAME_VIEWS.OVERWORLD) {
-    el.classList.add('hidden');
-    return;
-  }
-  const data = buildOverworldTileTooltipData(state, tile.x, tile.y);
-  if (!data) {
-    el.classList.add('hidden');
-    return;
-  }
-  const linesHtml = data.lines.map(function(ln) {
-    return '<div class="text-[10px] text-[#cbd5e1] leading-snug">' + ln + '</div>';
-  }).join('');
-  setHtmlIfChanged(el, `
-    <div class="font-bold text-[#fbbf24] text-[11px] mb-0.5">${data.title}</div>
-    ${linesHtml}
-  `);
-  if (screenPos && typeof screenPos.sx === 'number' && typeof screenPos.sy === 'number') {
-    const leftPx = Math.min(430, Math.max(8, Math.round(screenPos.sx + 14)));
-    const topPx = Math.min(370, Math.max(8, Math.round(screenPos.sy + 14)));
-    el.style.left = leftPx + 'px';
-    el.style.top = topPx + 'px';
-  }
-  el.classList.remove('hidden');
-}
-
-// =============================================================================
-// CB-03 & CB-04: Victory/Defeat Outcome Banner (~2s) & Battle Results Popup
-// =============================================================================
-function renderBattleFeedbackOverlays(simHost) {
-  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
-  const state = simHost.state;
-
-  // 1. CB-03: Prominent Victory / Defeat Outcome Banner
-  const bannerEl = document.getElementById('wgBattleOutcomeBanner');
-  if (bannerEl) {
-    const banner = state._battleOutcomeBanner || null;
-    if (!banner) {
-      bannerEl.classList.add('hidden');
-    } else {
-      const isWin = Boolean(banner.victory);
-      const bannerHtml = `
-        <div class="px-6 py-3 rounded-xl border-2 shadow-2xl text-center backdrop-blur-md ${isWin ? 'bg-[#064e3b]/95 border-[#34d399] text-[#ecfdf5]' : 'bg-[#450a0a]/95 border-[#ef4444] text-[#fef2f2]'}">
-          <div class="text-lg md:text-xl font-display font-extrabold tracking-widest uppercase ${isWin ? 'text-[#fbbf24]' : 'text-[#fca5a5]'}">${isWin ? '⚔️ VICTORY ⚔️' : '💀 DEFEAT 💀'}</div>
-          <div class="text-xs font-mono mt-0.5">${banner.armyName || 'Field Army'} vs ${banner.targetName || 'Hostile Force'}</div>
-          ${banner.summary ? `<div class="text-[11px] font-mono mt-1 text-[#fde68a]">${banner.summary}</div>` : ''}
-        </div>
-      `;
-      setHtmlIfChanged(bannerEl, bannerHtml);
-      bannerEl.classList.remove('hidden');
+    ok: true,
+    normalized: {
+      commandId: commandId,
+      type: cmdType,
+      domain: resolvedDomain,
+      actor: actor,
+      scope: scope,
+      payload: payload,
+      idempotencyKey: idempotencyKey,
+      trustedContext: {
+        actor: actor,
+        campaignId: trustedContext.campaignId || null,
+        allowPrivilegedCommands: Boolean(trustedContext.allowPrivilegedCommands),
+        remoteHost: Boolean(trustedContext.remoteHost),
+        localSinglePlayerFallback: Boolean(trustedContext.localSinglePlayerFallback)
+      }
     }
-  }
-
-  // 2. CB-04: Compact Battle Results Summary Popup
-  const modal = document.getElementById('wgBattleResultsModal');
-  const body = document.getElementById('wgBattleResultsBody');
-  if (!modal || !body) return;
-  const rpt = state._battleResultsPopup || null;
-  if (!rpt) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  const isWin = Boolean(rpt.victory);
-  const rewardsHtml = (isWin && Array.isArray(rpt.unlockedLabels) && rpt.unlockedLabels.length > 0)
-    ? `
-      <div class="p-2.5 rounded bg-[#064e3b]/35 border border-[#34d399]/50 text-xs font-mono text-[#6ee7b7]">
-        <div class="text-[10px] uppercase text-[#fbbf24] font-bold mb-0.5">Access Unlocked / Rewards</div>
-        <div>✓ ${rpt.unlockedLabels.join(', ')} — Now open for Hero Parties</div>
-      </div>
-    `
-    : (isWin
-      ? '<div class="p-2 rounded bg-[#111722] border border-[#283347] text-[11px] font-mono text-[#94a3b8]">Target permanently cleared.</div>'
-      : '<div class="p-2 rounded bg-[#450a0a]/30 border border-[#f87171]/40 text-[11px] font-mono text-[#fecaca]">Target remains active. Surviving troops are retreating to Barracks to regroup.</div>');
-
-  const html = `
-    <div class="px-4 py-3 border-b border-[#283347] flex items-center justify-between ${isWin ? 'bg-[#064e3b]/50' : 'bg-[#450a0a]/50'}">
-      <div>
-        <div class="text-base font-display font-bold uppercase tracking-wider ${isWin ? 'text-[#34d399]' : 'text-[#f87171]'}">${isWin ? '⚔️ Battle Victory' : '💀 Battle Defeat'}</div>
-        <div class="text-[11px] font-mono text-[#cbd5e1]">${rpt.targetName || 'Military Target'} (${rpt.x !== undefined ? rpt.x : '?'}, ${rpt.y !== undefined ? rpt.y : '?'}) • ${rpt.roundCount || 1} Round${(rpt.roundCount || 1) === 1 ? '' : 's'}</div>
-      </div>
-      <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">✕</button>
-    </div>
-    <div class="p-4 space-y-3 text-xs font-mono">
-      <div class="grid grid-cols-2 gap-2.5">
-        <div class="p-2.5 rounded bg-[#080b11] border border-[#38bdf8]/40 space-y-1">
-          <div class="text-[10px] uppercase text-[#38bdf8] font-bold">🛡️ ${rpt.armyName || 'Friendly Army'}</div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Starting:</span><span class="text-[#e6edf3]">${rpt.initialTroops || 0} (Pwr ${rpt.armyPower || 0})</span></div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Surviving:</span><span class="text-[#34d399] font-bold">${rpt.survivingTroops || 0}</span></div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Casualties:</span><span class="${(rpt.totalLosses || 0) > 0 ? 'text-[#f87171]' : 'text-[#94a3b8]'} font-bold">${rpt.totalLosses || 0}</span></div>
-        </div>
-        <div class="p-2.5 rounded bg-[#080b11] border border-[#ef4444]/40 space-y-1">
-          <div class="text-[10px] uppercase text-[#f87171] font-bold">⚔️ Enemy Force</div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Starting:</span><span class="text-[#e6edf3]">Pwr ${rpt.enemyInitialPower !== undefined ? rpt.enemyInitialPower : (rpt.enemyPower || 0)}</span></div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Surviving:</span><span class="text-[#fbbf24] font-bold">Pwr ${rpt.enemySurvivingPower !== undefined ? rpt.enemySurvivingPower : (isWin ? 0 : (rpt.enemyPower || 0))}</span></div>
-          <div class="flex justify-between"><span class="text-[#8b949e]">Losses:</span><span class="text-[#f87171] font-bold">${rpt.enemyLosses !== undefined ? rpt.enemyLosses : (isWin ? (rpt.enemyPower || 0) : 0)}</span></div>
-        </div>
-      </div>
-      ${rewardsHtml}
-      <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider cursor-pointer ${isWin ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]'}">Continue</button>
-    </div>
-  `;
-  setHtmlIfChanged(body, html);
-  modal.classList.remove('hidden');
+  };
 }
 
   // --- Module: src/data/ores.js ---
@@ -40078,6 +35646,6376 @@ function createAppContextController(options) {
   };
 }
 
+  // --- Module: src/engine/dungeonCommandBus.js ---
+// Thin Tactical Dungeon & Practice Hall Command Bus Adapter (AT-F02.1)
+// Routes dungeon state-mutating actions through canonical command envelopes while
+// delegating directly to existing combat.js, actions.js, practiceHall.js, and appContext.js rules.
+
+
+
+
+function _dcbReject(cmd, code, reason) {
+  return createCommandOutcome({
+    ok: false,
+    code: code,
+    reason: reason,
+    commandId: cmd.commandId,
+    domain: COMMAND_DOMAINS.DUNGEON
+  });
+}
+
+function _dcbAccept(cmd, data) {
+  return createCommandOutcome({
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: data !== undefined ? data : null,
+    commandId: cmd.commandId,
+    domain: COMMAND_DOMAINS.DUNGEON
+  });
+}
+
+function dispatchDungeonCommand(normalizedCmd, deps) {
+  const d = deps || {};
+  const appContext = d.appContext;
+  const dungeonState = d.dungeonState;
+  const handlers = d.handlers || {};
+  const payload = normalizedCmd.payload || {};
+  const scope = normalizedCmd.scope || {};
+
+  if (!appContext || appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_CONTEXT, 'Dungeon commands require active dungeon context.');
+  }
+
+  if (!dungeonState || !dungeonState.hero) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active dungeon hero state available.');
+  }
+
+  // Validate explicit scope targets if provided
+  if (scope.heroId && dungeonState.hero.id && scope.heroId !== dungeonState.hero.id) {
+    return _dcbReject(
+      normalizedCmd,
+      COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+      'Dungeon command scoped to hero "' + scope.heroId + '" does not match active dungeon hero "' + dungeonState.hero.id + '".'
+    );
+  }
+  if (scope.dungeonId && dungeonState.activeDungeonId && scope.dungeonId !== dungeonState.activeDungeonId) {
+    return _dcbReject(
+      normalizedCmd,
+      COMMAND_ERROR_CODES.INVALID_SCOPE,
+      'Dungeon command scoped to dungeon "' + scope.dungeonId + '" does not match active dungeon "' + dungeonState.activeDungeonId + '".'
+    );
+  }
+
+  const t = normalizedCmd.type;
+
+  if (t === DUNGEON_COMMAND_TYPES.MOVE) {
+    const dx = Number(payload.dx);
+    const dy = Number(payload.dy);
+    if (!Number.isInteger(dx) || !Number.isInteger(dy) || Math.abs(dx) > 1 || Math.abs(dy) > 1 || (dx === 0 && dy === 0)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_MOVE requires integer step delta dx/dy in {-1, 0, 1} with non-zero movement.');
+    }
+    if (typeof handlers.move !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon move handler unavailable.');
+    }
+    const res = handlers.move(dx, dy);
+    return _dcbAccept(normalizedCmd, { dx: dx, dy: dy, turn: dungeonState.turn, result: res !== undefined ? res : true });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.WAIT) {
+    if (typeof handlers.wait !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon wait handler unavailable.');
+    }
+    handlers.wait();
+    return _dcbAccept(normalizedCmd, { turn: dungeonState.turn });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_STAIRS) {
+    if (typeof handlers.useStairs !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon stairs handler unavailable.');
+    }
+    handlers.useStairs();
+    return _dcbAccept(normalizedCmd, { depth: dungeonState.depth, turn: dungeonState.turn });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.SPEND_STAT) {
+    const statKey = payload.statKey;
+    if (statKey !== 'str' && statKey !== 'dex' && statKey !== 'int' && statKey !== 'vit' && statKey !== 'spi') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_SPEND_STAT requires valid statKey (str|dex|int|vit|spi).');
+    }
+    if ((dungeonState.hero.statPoints || 0) <= 0) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No unspent stat points available.');
+    }
+    if (typeof handlers.spendStat !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon spendStat handler unavailable.');
+    }
+    const ok = handlers.spendStat(statKey);
+    if (!ok) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, 'Stat allocation rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { statKey: statKey, remainingStatPoints: dungeonState.hero.statPoints });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.EQUIP_ITEM) {
+    if (typeof payload.itemUid !== 'string' || !payload.itemUid.trim()) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_EQUIP_ITEM requires non-empty itemUid.');
+    }
+    if (typeof handlers.equipItem !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon equipItem handler unavailable.');
+    }
+    const res = handlers.equipItem(payload.itemUid);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Equip item rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { itemUid: payload.itemUid, result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM) {
+    if (typeof payload.slot !== 'string' || !payload.slot.trim()) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_UNEQUIP_ITEM requires non-empty equipment slot.');
+    }
+    if (typeof handlers.unequipItem !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon unequipItem handler unavailable.');
+    }
+    const res = handlers.unequipItem(payload.slot);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Unequip item rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { slot: payload.slot, result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.AUTO_EQUIP) {
+    if (typeof handlers.autoEquip !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon autoEquip handler unavailable.');
+    }
+    const res = handlers.autoEquip();
+    return _dcbAccept(normalizedCmd, { result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.DROP_ITEM) {
+    if (typeof payload.itemUid !== 'string' || !payload.itemUid.trim()) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_DROP_ITEM requires non-empty itemUid.');
+    }
+    if (typeof handlers.dropItem !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon dropItem handler unavailable.');
+    }
+    const res = handlers.dropItem(payload.itemUid);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Drop item rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { itemUid: payload.itemUid, result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_PRACTICE_TRIAL_ABILITY) {
+    if (!isPracticeSession(dungeonState) || !dungeonState.practiceSession) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_CONTEXT, 'DNG_USE_PRACTICE_TRIAL_ABILITY requires active Practice Hall session.');
+    }
+    if (typeof handlers.usePracticeTrialAbility !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Practice trial ability handler unavailable.');
+    }
+    const res = handlers.usePracticeTrialAbility();
+    if (res && res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Practice trial ability failed.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT) {
+    const slotIndex = Number(payload.slotIndex);
+    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_QUICK_SLOT requires integer slotIndex in 0..3.');
+    }
+    if (typeof handlers.useQuickSlot !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Quick slot handler unavailable.');
+    }
+    const res = handlers.useQuickSlot(slotIndex);
+    if (res && res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Quick slot use rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_ABILITY) {
+    if (typeof payload.abilityId !== 'string' || !payload.abilityId.trim()) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_ABILITY requires non-empty abilityId.');
+    }
+    if (payload.targetX !== undefined || payload.targetY !== undefined) {
+      if (!Number.isInteger(payload.targetX) || !Number.isInteger(payload.targetY)) {
+        return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_ABILITY targetX and targetY must be integers when provided.');
+      }
+    }
+    if (typeof handlers.useAbility !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon ability handler unavailable.');
+    }
+    const targetOpts = (payload.targetX !== undefined && payload.targetY !== undefined)
+      ? { targetX: payload.targetX, targetY: payload.targetY }
+      : null;
+    const res = handlers.useAbility(payload.abilityId, targetOpts);
+    if (res && res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Ability execution rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_TONIC) {
+    if (typeof handlers.useTonic !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon tonic handler unavailable.');
+    }
+    const res = handlers.useTonic();
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Tonic use rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_RECALL) {
+    if (typeof handlers.useRecall !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon recall handler unavailable.');
+    }
+    const res = handlers.useRecall();
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Recall scroll rejected.');
+    }
+    return _dcbAccept(normalizedCmd, { result: res });
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.SURFACE_EXIT) {
+    if (typeof handlers.surfaceExit !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon surface exit handler unavailable.');
+    }
+    const res = handlers.surfaceExit();
+    return _dcbAccept(normalizedCmd, { exited: true, result: res !== undefined ? res : null });
+  }
+
+  return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE, 'Unhandled dungeon command: ' + t);
+}
+
+  // --- Module: src/core/scenarioService.js ---
+// Controlled Scenario Setup Service (AT-F02.1)
+// Bounded, repeat-safe scenario presets executed exclusively through the privileged command boundary.
+// Replaces ad-hoc browser test state writes with deterministic, audited precondition setup.
+
+
+
+
+
+
+
+
+
+
+
+
+
+const SCENARIO_PRESETS = {
+  setup_training_guild: {
+    id: 'setup_training_guild',
+    title: 'Training & Practice Hall Ready',
+    description: 'Ensures founded city has Fighters Guild Lv1, minimum playtest resources (200g / 150w / 150s), and an eligible hero (Trial Mage) stationed at the city. Repeat-safe (floor semantics).'
+  },
+  prepare_dungeon_entry: {
+    id: 'prepare_dungeon_entry',
+    title: 'Dungeon Entry Ready',
+    description: 'Ensures an eligible dungeon hero party (Aldric, Bruiser) is positioned at a valid discovered dungeon entrance, clears blocking guard only if that entrance is blocked, and selects the party. Repeat-safe.'
+  },
+  setup_research_ready: {
+    id: 'setup_research_ready',
+    title: 'Research Hub Ready',
+    description: 'Ensures founded city has minimum 10 General RP and 200 Gold for Tier 1 research flows. Repeat-safe (floor semantics).'
+  }
+};
+
+function listScenarioPresets() {
+  return Object.keys(SCENARIO_PRESETS).map(function(k) {
+    return Object.assign({}, SCENARIO_PRESETS[k]);
+  });
+}
+
+function _scenResolveCity(simHost, params) {
+  if (!simHost || !simHost.state || !simHost.state.world) return null;
+  const w = simHost.state.world;
+  if (params && params.cityId) {
+    return (w.cities && w.cities[params.cityId]) || null;
+  }
+  return getPrimaryCity(simHost.state);
+}
+
+function _scenEnsureHeroPresentAtCity(simHost, city, classId, heroName, targetHeroId) {
+  const w = simHost.state.world;
+  if (!Array.isArray(w.heroes)) w.heroes = [];
+  if (!w.overworld) w.overworld = { units: [], pois: [], fog: {} };
+  if (!Array.isArray(w.overworld.units)) w.overworld.units = [];
+
+  let hero = null;
+  if (targetHeroId) {
+    hero = w.heroes.find(function(h) { return h && h.id === targetHeroId; }) || null;
+  } else {
+    hero = w.heroes.find(function(h) { return h && h.classId === classId; }) || null;
+  }
+  let createdHero = false;
+
+  if (!hero) {
+    const pid = getCanonicalPlayerId(simHost.state);
+    const sCls = CLASSES[classId] || CLASSES.bruiser;
+    const heroId = 'hero_scen_' + classId + '_' + (w.heroes.length + 1);
+    const startEq = {};
+    const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+    for (let ei = 0; ei < eqKeys.length; ei++) {
+      const ek = eqKeys[ei];
+      startEq[ek] = (sCls.starterGear && sCls.starterGear[ek])
+        ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[ek])), { isSecured: true }))
+        : null;
+    }
+    hero = normalizePersistentHeroInstance({
+      id: heroId,
+      ownerId: pid,
+      ownerPlayerId: pid,
+      homeCityId: city.id,
+      classId: classId,
+      name: heroName || sCls.name,
+      level: 1,
+      xp: 0,
+      maxXp: 60,
+      statPoints: 0,
+      talentPoints: 0,
+      talentsAllocated: {},
+      bonusStats: normalizeHeroBonusStats(null),
+      knowledge: normalizeHeroKnowledge(null),
+      equipment: startEq,
+      bagGear: [],
+      canEnterDungeon: isClassDungeonEligible(classId),
+      location: 'overworld',
+      x: city.x,
+      y: city.y,
+      statuses: []
+    });
+    normalizeActorAbilityState(hero);
+    w.heroes.push(hero);
+    createdHero = true;
+  }
+
+  let unit = w.overworld.units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; }) || null;
+  if (!unit) {
+    const sCls = CLASSES[hero.classId] || { name: hero.classId, hpBase: 100, vision: 5 };
+    const maxHp = (hero.stats && hero.stats.maxHp) || hero.maxHp || sCls.hpBase || 100;
+    unit = {
+      id: 'unit_scen_' + hero.id,
+      type: 'hero_party',
+      unitType: 'hero_party',
+      name: hero.name + ' (' + sCls.name + ')',
+      shortName: hero.name,
+      ownerId: getCanonicalPlayerId(simHost.state),
+      ownerPlayerId: getCanonicalPlayerId(simHost.state),
+      x: city.x,
+      y: city.y,
+      hp: hero.hp || maxHp,
+      maxHp: maxHp,
+      vision: sCls.vision || 5,
+      visionRadius: sCls.vision || 5,
+      alive: true,
+      status: 'idle',
+      canEnterDungeon: isHeroDungeonEligible(hero),
+      leaderHeroId: hero.id,
+      heroId: hero.id,
+      heroClassId: hero.classId,
+      heroIds: [hero.id],
+      cargo: { ores: {}, gems: [], gear: [] },
+      marchPlan: null
+    };
+    w.overworld.units.push(unit);
+  }
+
+  return { hero: hero, unit: unit, createdHero: createdHero };
+}
+
+function applyScenarioPreset(presetId, params, runtime) {
+  const p = params || {};
+  const simHost = runtime && runtime.simHost;
+  const appContext = runtime && runtime.appContext;
+
+  if (!presetId || !SCENARIO_PRESETS[presetId]) {
+    return {
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+      reason: 'Unknown scenario preset "' + String(presetId || '') + '". Valid: ' + Object.keys(SCENARIO_PRESETS).join(', ')
+    };
+  }
+  if (!simHost || !simHost.state || !simHost.state.world) {
+    return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No active campaign world. Start a campaign first.' };
+  }
+  if (appContext && typeof appContext.getActiveContext === 'function' && appContext.getActiveContext() === 'dungeon') {
+    return { ok: false, code: 'INVALID_CONTEXT', reason: 'Scenario presets require strategy context; exit dungeon or Practice Hall first.' };
+  }
+
+  const city = _scenResolveCity(simHost, p);
+  if (!city) {
+    return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No founded city available. Found a city before running scenario "' + presetId + '".' };
+  }
+
+  const w = simHost.state.world;
+  const pid = getCanonicalPlayerId(simHost.state);
+
+  // ---------------------------------------------------------------------------
+  // 1. setup_training_guild
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_training_guild') {
+    const desiredClass = (typeof p.classId === 'string' && p.classId.trim()) ? p.classId.trim() : 'mage';
+    const desiredName = (typeof p.heroName === 'string' && p.heroName.trim()) ? p.heroName.trim() : 'Trial Mage';
+    if (!CLASSES[desiredClass]) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown classId "' + desiredClass + '" for setup_training_guild.' };
+    }
+
+    const existingHero = (w.heroes || []).find(function(h) { return h && h.classId === desiredClass; }) || null;
+    if (existingHero) {
+      const existingUnit = (w.overworld && Array.isArray(w.overworld.units))
+        ? w.overworld.units.find(function(u) { return u && u.alive && u.leaderHeroId === existingHero.id; })
+        : null;
+      if (existingHero.location === 'dungeon' || (existingUnit && existingUnit.status === 'in_dungeon')) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Hero "' + existingHero.name + '" is currently in a dungeon.' };
+      }
+    }
+
+    const plots = Array.isArray(city.plots) ? city.plots : [];
+    const hasGuildPlot = plots.some(function(pl) { return pl && pl.buildingId === 'fighters_guild'; });
+    const emptyPlot = hasGuildPlot ? null : plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; });
+
+    // Pre-validate plot availability before mutating anything
+    if (!hasGuildPlot && !emptyPlot && plots.length > 0) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No empty city plot available to place Fighters Guild.' };
+    }
+
+    if (!city.buildings) city.buildings = {};
+    let builtGuild = false;
+    if ((city.buildings.fighters_guild || 0) < 1) {
+      city.buildings.fighters_guild = 1;
+      builtGuild = true;
+    }
+    if (!hasGuildPlot && emptyPlot) {
+      emptyPlot.buildingId = 'fighters_guild';
+      emptyPlot.level = Math.max(1, city.buildings.fighters_guild || 1);
+      builtGuild = true;
+    }
+
+    // Floor semantics: guarantee minimums without stacking infinite grants on rerun
+    if (!city.stockpile) city.stockpile = {};
+    const floors = { gold: 200, wood: 150, stone: 150 };
+    const toppedResources = {};
+    const floorKeys = Object.keys(floors);
+    for (let i = 0; i < floorKeys.length; i++) {
+      const rk = floorKeys[i];
+      const cur = Number(city.stockpile[rk] || 0);
+      if (cur < floors[rk]) {
+        toppedResources[rk] = floors[rk] - cur;
+        city.stockpile[rk] = floors[rk];
+      }
+    }
+
+    const ensured = _scenEnsureHeroPresentAtCity(simHost, city, desiredClass, desiredName, existingHero ? existingHero.id : null);
+    ensured.unit.x = city.x;
+    ensured.unit.y = city.y;
+    ensured.unit.status = 'idle';
+    ensured.unit.marchPlan = null;
+    ensured.hero.location = 'overworld';
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        cityId: city.id,
+        heroId: ensured.hero.id,
+        heroName: ensured.hero.name,
+        builtGuild: builtGuild,
+        createdHero: ensured.createdHero,
+        toppedResources: toppedResources
+      },
+      summary: 'Scenario setup_training_guild ready (city=' + city.name + ', Fighters Guild Lv' + city.buildings.fighters_guild + ', hero=' + ensured.hero.name + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. prepare_dungeon_entry
+  // ---------------------------------------------------------------------------
+  if (presetId === 'prepare_dungeon_entry') {
+    const ow = w.overworld;
+    if (!ow || !Array.isArray(ow.pois) || ow.pois.length === 0) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Overworld POIs are unavailable.' };
+    }
+
+    let poi = null;
+    if (p.poiId) {
+      poi = ow.pois.find(function(x) { return x && x.id === p.poiId && x.type === 'dungeon_entrance'; }) || null;
+      if (!poi) {
+        return { ok: false, code: 'INVALID_SCOPE', reason: 'Dungeon entrance POI "' + p.poiId + '" not found.' };
+      }
+    } else {
+      poi = ow.pois.find(function(x) { return x && x.type === 'dungeon_entrance'; }) || null;
+      if (!poi) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No dungeon_entrance POI exists on overworld.' };
+      }
+    }
+
+    // Pre-validate existing eligible hero & unit state BEFORE mutating world
+    let existingEligibleHero = (w.heroes || []).find(function(h) { return h && isHeroDungeonEligible(h); }) || null;
+    if (existingEligibleHero) {
+      const existingUnit = (ow.units || []).find(function(u) { return u && u.alive && u.leaderHeroId === existingEligibleHero.id; }) || null;
+      if (existingEligibleHero.location === 'dungeon' || (existingUnit && existingUnit.status === 'in_dungeon')) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Hero "' + existingEligibleHero.name + '" is currently in a dungeon.' };
+      }
+      if (existingUnit && !existingUnit.canEnterDungeon) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Existing party unit for hero "' + existingEligibleHero.name + '" cannot enter dungeons.' };
+      }
+    }
+
+    // Reuse an existing eligible hero (by exact hero.id) or recruit default Aldric (Bruiser)
+    let hero = existingEligibleHero;
+    let unit = null;
+    let createdHero = false;
+    if (!hero) {
+      const ensured = _scenEnsureHeroPresentAtCity(simHost, city, 'bruiser', 'Aldric', null);
+      hero = ensured.hero;
+      unit = ensured.unit;
+      createdHero = ensured.createdHero;
+    } else {
+      const ensuredExisting = _scenEnsureHeroPresentAtCity(simHost, city, hero.classId, hero.name, hero.id);
+      unit = ensuredExisting.unit;
+    }
+
+    if (!unit || !unit.canEnterDungeon) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No dungeon-capable party unit available for hero "' + hero.name + '".' };
+    }
+
+    // Clear blocking military guard ONLY when that specific POI is currently blocked
+    const clearedBlockingGuardIds = [];
+    const blocker = getBlockingMilitaryTargetForAccess(ow, 'overworld_poi', poi.id);
+    if (blocker && blocker.status !== 'cleared') {
+      blocker.status = 'cleared';
+      clearedBlockingGuardIds.push(blocker.id);
+    }
+
+    // Reveal vision around POI, position party at POI, and select party
+    unit.x = poi.x;
+    unit.y = poi.y;
+    unit.status = 'idle';
+    unit.marchPlan = null;
+    unit.movePlan = null;
+    ow.selectedUnitId = unit.id;
+    poi.discovered = true;
+    if (typeof revealOverworldVision === 'function') {
+      revealOverworldVision(ow, poi.x, poi.y, 2);
+    }
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        heroId: hero.id,
+        heroName: hero.name,
+        unitId: unit.id,
+        poiId: poi.id,
+        poiName: poi.name || poi.id,
+        x: poi.x,
+        y: poi.y,
+        createdHero: createdHero,
+        clearedBlockingGuardIds: clearedBlockingGuardIds
+      },
+      summary: 'Scenario prepare_dungeon_entry ready (hero=' + hero.name + ' at ' + (poi.name || poi.id) + ', clearedGuards=' + clearedBlockingGuardIds.length + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. setup_research_ready
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_research_ready') {
+    if (p.minRp !== undefined && (typeof p.minRp !== 'number' || !isFinite(p.minRp) || p.minRp < 0 || p.minRp > 10000)) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'setup_research_ready minRp must be a finite number in [0, 10000].' };
+    }
+    if (p.minGold !== undefined && (typeof p.minGold !== 'number' || !isFinite(p.minGold) || p.minGold < 0 || p.minGold > 100000)) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'setup_research_ready minGold must be a finite number in [0, 100000].' };
+    }
+
+    const prog = ensureProgressionState(w);
+    const minRp = (typeof p.minRp === 'number') ? p.minRp : 10;
+    const minGold = (typeof p.minGold === 'number') ? Math.floor(p.minGold) : 200;
+
+    const currentRp = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_general').available;
+    const rpDelta = Math.max(0, Math.round((minRp - currentRp) * 100000) / 100000);
+    if (rpDelta > 0) {
+      const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+        ownerId: pid,
+        ownerType: OWNER_TYPES.PLAYER,
+        currencyId: 'rp_general',
+        amount: rpDelta,
+        transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+        source: 'scenario_setup_research_ready',
+        nowMs: (w.clock && w.clock.simTimeMs) || 0
+      });
+      if (!txRes || !txRes.ok) {
+        return { ok: false, code: 'EXECUTION_REJECTED', reason: (txRes && txRes.reason) || 'Failed to record scenario RP transaction.' };
+      }
+    }
+
+    if (!city.stockpile) city.stockpile = {};
+    const currentGold = Number(city.stockpile.gold || 0);
+    const goldDelta = Math.max(0, minGold - currentGold);
+    if (goldDelta > 0) {
+      city.stockpile.gold = minGold;
+    }
+
+    const finalRp = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, 'rp_general').available;
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        cityId: city.id,
+        rpGeneralBalance: finalRp,
+        rpDeltaAdded: rpDelta,
+        goldBalance: city.stockpile.gold,
+        goldDeltaAdded: goldDelta
+      },
+      summary: 'Scenario setup_research_ready ready (rp_general=' + finalRp + ', gold=' + city.stockpile.gold + ').'
+    };
+  }
+
+  return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unhandled scenario preset: ' + presetId };
+}
+
+  // --- Module: src/core/privilegedCommands.js ---
+// Audited Privileged Developer & Scenario Command Handler (AT-F02.1)
+// Narrowly scoped operations only (no arbitrary patch/setter).
+// Pre-validates all target IDs and preconditions before mutating state to prevent partial writes.
+// Local prototype developer seam only — MUST be gated by real server roles/environment in AT-F04.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const _privAllowedResourceKeys = ['gold', 'wood', 'stone', 'food', 'water', 'ore', 'ingots'];
+const _privAllowedPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame', 'auto'];
+const _privAuditMaxEntries = 100;
+const _privAuditEntries = [];
+
+let _privGrantItemSeq = 1;
+
+function _privReject(cmd, code, reason) {
+  return createCommandOutcome({
+    ok: false,
+    code: code,
+    reason: reason,
+    commandId: cmd.commandId,
+    domain: COMMAND_DOMAINS.PRIVILEGED
+  });
+}
+
+function _privAccept(cmd, data, events) {
+  return createCommandOutcome({
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: data !== undefined ? data : null,
+    commandId: cmd.commandId,
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    events: events || []
+  });
+}
+
+function recordPrivilegedAuditEntry(entry) {
+  if (!entry) return;
+  _privAuditEntries.push(entry);
+  if (_privAuditEntries.length > _privAuditMaxEntries) {
+    _privAuditEntries.shift();
+  }
+}
+
+function getPrivilegedAuditLog() {
+  return _privAuditEntries.slice();
+}
+
+function _privResolveCity(simHost, scope, payload) {
+  if (!simHost || !simHost.state || !simHost.state.world) return null;
+  const w = simHost.state.world;
+  const targetCityId = (scope && scope.cityId) || (payload && payload.cityId) || null;
+  if (targetCityId) {
+    return (w.cities && w.cities[targetCityId]) || null;
+  }
+  return getPrimaryCity(simHost.state);
+}
+
+function _privLookupCurrencyDefReadOnly(world, cid) {
+  if (!cid) return null;
+  if (world && world.progression && world.progression.currencyLedger) {
+    const existingDef = getCurrencyDefinition(world.progression.currencyLedger, cid);
+    if (existingDef) return existingDef;
+  }
+  return DEFAULT_CURRENCY_DEFINITIONS[cid] || null;
+}
+
+function dispatchPrivilegedCommand(normalizedCmd, runtime) {
+  const rt = runtime || {};
+  const simHost = rt.simHost;
+  const dungeonState = rt.dungeonState || null;
+  const appContext = rt.appContext || null;
+  const payload = normalizedCmd.payload || {};
+  const scope = normalizedCmd.scope || {};
+  const ctx = normalizedCmd.trustedContext || {};
+  const w = (simHost && simHost.state) ? simHost.state.world : null;
+  const simTimeMs = (w && w.clock && w.clock.simTimeMs) || 0;
+  const t = normalizedCmd.type;
+
+  function finish(outcome) {
+    recordPrivilegedAuditEntry({
+      commandId: normalizedCmd.commandId,
+      type: t,
+      actorPlayerId: (ctx.actor && ctx.actor.playerId) || 'unknown',
+      role: (ctx.actor && ctx.actor.role) || 'unknown',
+      ok: outcome.ok,
+      code: outcome.code,
+      simTimeMs: simTimeMs
+    });
+    return outcome;
+  }
+
+  // Defense-in-depth second privilege check inside handler (fail closed)
+  if (
+    !ctx.actor ||
+    ctx.actor.role !== ACTOR_ROLES.DEV_OPERATOR ||
+    ctx.allowPrivilegedCommands !== true
+  ) {
+    return finish(_privReject(
+      normalizedCmd,
+      COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+      'Privileged handler denied execution: dev_operator role and host capability required.'
+    ));
+  }
+
+  if (!simHost || !simHost.state || !w) {
+    return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.'));
+  }
+
+  const pid = getCanonicalPlayerId(simHost.state);
+
+  // ---------------------------------------------------------------------------
+  // 1. PRIV_ADJUST_RESOURCE
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE) {
+    const resKey = typeof payload.resourceId === 'string' ? payload.resourceId.toLowerCase().trim() : '';
+    const delta = Number(payload.delta);
+    if (_privAllowedResourceKeys.indexOf(resKey) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid resourceId "' + resKey + '". Valid: ' + _privAllowedResourceKeys.join(', ')));
+    }
+    if (!isFinite(delta) || Math.abs(delta) > 1000000) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Resource delta must be a finite number within [-1000000, 1000000].'));
+    }
+    const city = _privResolveCity(simHost, scope, payload);
+    if (!city || !city.stockpile) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target city not found for resource adjustment.'));
+    }
+    const prev = Number(city.stockpile[resKey] || 0);
+    const next = Math.max(0, Math.floor(prev + delta));
+    city.stockpile[resKey] = next;
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { cityId: city.id, resourceId: resKey, previous: prev, value: next, delta: delta }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. PRIV_SET_CURRENCY & PRIV_ADD_CURRENCY
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_CURRENCY) {
+    const cid = typeof payload.currencyId === 'string' ? payload.currencyId.trim() : '';
+    const targetVal = Number(payload.value);
+    if (!cid || !isFinite(targetVal) || targetVal < 0 || targetVal > 10000000) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_SET_CURRENCY requires valid currencyId and finite value in [0, 10000000].'));
+    }
+    if (cid === 'gold') {
+      const city = _privResolveCity(simHost, scope, payload);
+      if (!city || !city.stockpile) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target city not found for gold treasury update.'));
+      }
+      city.stockpile.gold = Math.floor(targetVal);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { currencyId: 'gold', cityId: city.id, balance: city.stockpile.gold }));
+    }
+    // Validate currency definition read-only BEFORE calling ensureProgressionState(w)
+    const defPreview = _privLookupCurrencyDefReadOnly(w, cid);
+    if (!defPreview) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown currencyId "' + cid + '".'));
+    }
+    const prog = ensureProgressionState(w);
+    const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
+    const delta = Math.round((targetVal - current) * 100000) / 100000;
+    if (Math.abs(delta) > 0) {
+      const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+        ownerId: pid,
+        ownerType: OWNER_TYPES.PLAYER,
+        currencyId: cid,
+        amount: delta,
+        transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+        source: payload.source || 'priv_set_currency',
+        nowMs: simTimeMs
+      });
+      if (!txRes || !txRes.ok) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (txRes && txRes.reason) || 'Currency set transaction rejected.'));
+      }
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { currencyId: cid, balance: targetVal, delta: delta }));
+  }
+
+  if (t === PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY) {
+    const cid = typeof payload.currencyId === 'string' ? payload.currencyId.trim() : '';
+    const deltaIn = Number(payload.delta);
+    if (!cid || !isFinite(deltaIn) || Math.abs(deltaIn) > 10000000) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_ADD_CURRENCY requires valid currencyId and finite delta in [-10000000, 10000000].'));
+    }
+    if (cid === 'gold') {
+      const city = _privResolveCity(simHost, scope, payload);
+      if (!city || !city.stockpile) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target city not found for gold treasury update.'));
+      }
+      const nextGold = Math.max(0, Math.floor(Number(city.stockpile.gold || 0) + deltaIn));
+      city.stockpile.gold = nextGold;
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { currencyId: 'gold', cityId: city.id, balance: nextGold, delta: deltaIn }));
+    }
+    const defPreview = _privLookupCurrencyDefReadOnly(w, cid);
+    if (!defPreview) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown currencyId "' + cid + '".'));
+    }
+    const prog = ensureProgressionState(w);
+    const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
+    const targetVal = Math.max(0, current + deltaIn);
+    const actualDelta = Math.round((targetVal - current) * 100000) / 100000;
+    if (Math.abs(actualDelta) > 0) {
+      const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+        ownerId: pid,
+        ownerType: OWNER_TYPES.PLAYER,
+        currencyId: cid,
+        amount: actualDelta,
+        transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+        source: payload.source || 'priv_add_currency',
+        nowMs: simTimeMs
+      });
+      if (!txRes || !txRes.ok) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (txRes && txRes.reason) || 'Currency add transaction rejected.'));
+      }
+    }
+    const finalBal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { currencyId: cid, balance: finalBal, delta: actualDelta }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. PRIV_GRANT_RP
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.GRANT_RP) {
+    const cid = typeof payload.currencyId === 'string' ? payload.currencyId.toLowerCase().trim() : '';
+    const amt = Number(payload.amount);
+    // Validate currency pool and amount read-only BEFORE calling ensureProgressionState(w)
+    const defPreview = _privLookupCurrencyDefReadOnly(w, cid);
+    if (!defPreview || defPreview.enabled === false || (defPreview.category !== 'personal_research' && defPreview.category !== 'guild_research' && defPreview.category !== 'alliance_research')) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown RP pool "' + cid + '". Valid: rp_general, rp_adventurer, rp_warrior, rp_guild_adventurer, rp_guild_war, rp_guild_artisan, rp_alliance.'));
+    }
+    if (!isFinite(amt) || amt <= 0 || amt > 1000000) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'RP grant amount must be a finite number > 0 and <= 1000000.'));
+    }
+    const rounded = Math.round(amt * 100000) / 100000;
+    if (rounded <= 0) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'RP grant amount is below minimum currency precision.'));
+    }
+    const prog = ensureProgressionState(w);
+    const def = getCurrencyDefinition(prog.currencyLedger, cid) || defPreview;
+    const txRes = recordCurrencyTransaction(prog.currencyLedger, {
+      ownerId: pid,
+      ownerType: OWNER_TYPES.PLAYER,
+      currencyId: cid,
+      amount: rounded,
+      transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+      source: 'dev_console_rp_grant',
+      referenceId: 'priv_rp_' + normalizedCmd.commandId + '_' + cid + '_' + simTimeMs,
+      nowMs: simTimeMs
+    });
+    if (!txRes || !txRes.ok) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (txRes && txRes.reason) || 'RP grant transaction rejected.'));
+    }
+    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid);
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, {
+      currencyId: cid,
+      currencyName: def.name,
+      amount: rounded,
+      balance: bal.available,
+      formattedAmount: formatRpDisplay(rounded),
+      formattedBalance: formatRpDisplay(bal.available)
+    }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. PRIV_SETUP_BUILDING
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SETUP_BUILDING) {
+    const bId = typeof payload.buildingId === 'string' ? payload.buildingId.trim() : '';
+    const level = payload.level !== undefined ? Math.floor(Number(payload.level)) : 1;
+    if (!bId || !CITY_BUILDINGS_CATALOG[bId]) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown buildingId "' + bId + '".'));
+    }
+    if (!Number.isInteger(level) || level < 1 || level > (CITY_BUILDINGS_CATALOG[bId].maxLevel || 10)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid building level ' + level + ' for "' + bId + '".'));
+    }
+    const city = _privResolveCity(simHost, scope, payload);
+    if (!city) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target city not found for building setup.'));
+    }
+    const plots = Array.isArray(city.plots) ? city.plots : [];
+    const existingPlot = plots.find(function(pl) { return pl && pl.buildingId === bId; }) || null;
+    const emptyPlot = existingPlot ? null : (plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; }) || null);
+    if (!existingPlot && !emptyPlot && plots.length > 0) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No empty plot available in city "' + city.id + '" for "' + bId + '".'));
+    }
+    if (!city.buildings) city.buildings = {};
+    city.buildings[bId] = Math.max(city.buildings[bId] || 0, level);
+    if (existingPlot) {
+      existingPlot.level = Math.max(existingPlot.level || 1, city.buildings[bId]);
+    } else if (emptyPlot) {
+      emptyPlot.buildingId = bId;
+      emptyPlot.level = city.buildings[bId];
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { cityId: city.id, buildingId: bId, level: city.buildings[bId] }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. PRIV_SETUP_FORGE_WORKFLOW
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SETUP_FORGE_WORKFLOW) {
+    const city = _privResolveCity(simHost, scope, payload);
+    if (!city) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Found a city first before setting up Blacksmith & Star-Forge.'));
+    }
+    const reqBuildings = ['quarry', 'smeltery', 'blacksmith', 'lapidary'];
+    const plots = Array.isArray(city.plots) ? city.plots : [];
+    const neededPlots = reqBuildings.filter(function(bId) {
+      return !plots.some(function(pl) { return pl && pl.buildingId === bId; });
+    }).length;
+    const availablePlots = plots.filter(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; }).length;
+    if (plots.length > 0 && neededPlots > availablePlots) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Insufficient empty city plots to set up Quarry, Smeltery, Blacksmith, and Lapidary.'));
+    }
+    if (!city.buildings) city.buildings = {};
+    const placed = [];
+    for (let i = 0; i < reqBuildings.length; i++) {
+      const bId = reqBuildings[i];
+      if ((city.buildings[bId] || 0) >= 1) continue;
+      city.buildings[bId] = 1;
+      if (!plots.some(function(pl) { return pl && pl.buildingId === bId; })) {
+        const ep = plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; });
+        if (ep) {
+          ep.buildingId = bId;
+          ep.level = 1;
+          ep.underConstruction = false;
+        }
+      }
+      placed.push(bId);
+    }
+    if (!city.stockpile) city.stockpile = {};
+    city.stockpile.ingots = Math.max(20, Number(city.stockpile.ingots || 0));
+    city.stockpile.gold = Math.max(200, Number(city.stockpile.gold || 0));
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, {
+      cityId: city.id,
+      cityName: city.name,
+      placed: placed,
+      buildings: { quarry: city.buildings.quarry, smeltery: city.buildings.smeltery, blacksmith: city.buildings.blacksmith, lapidary: city.buildings.lapidary },
+      ingots: city.stockpile.ingots,
+      gold: city.stockpile.gold
+    }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. PRIV_RECRUIT_HERO
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.RECRUIT_HERO) {
+    const rawCls = typeof payload.classId === 'string' ? payload.classId.trim() : '';
+    const classId = normalizeHeroClassId(rawCls);
+    if (!rawCls || !CLASSES[classId]) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown hero classId "' + rawCls + '".'));
+    }
+    const city = _privResolveCity(simHost, scope, payload);
+    if (!city) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Found a city first before recruiting heroes.'));
+    }
+    const heroName = (typeof payload.heroName === 'string' && payload.heroName.trim()) ? payload.heroName.trim() : null;
+    const res = simHost.dispatch({
+      type: COMMAND_TYPES.RECRUIT_HERO,
+      payload: { classId: classId, heroName: heroName }
+    });
+    if (res && res.ok) {
+      return finish(_privAccept(normalizedCmd, { queued: true, classId: classId, heroName: heroName, result: res.data }));
+    }
+    if (['bruiser', 'mage', 'acolyte', 'scout', 'adventurer'].indexOf(classId) !== -1) {
+      if (!Array.isArray(w.heroes)) w.heroes = [];
+      const sCls = CLASSES[classId];
+      const heroId = 'hero_' + classId + '_' + simTimeMs + '_' + w.heroes.length;
+      const startEq = {};
+      const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+      for (let ei = 0; ei < eqKeys.length; ei++) {
+        const ek = eqKeys[ei];
+        startEq[ek] = (sCls.starterGear && sCls.starterGear[ek])
+          ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[ek])), { isSecured: true }))
+          : null;
+      }
+      const norm = normalizePersistentHeroInstance({
+        id: heroId,
+        ownerId: pid,
+        ownerPlayerId: pid,
+        homeCityId: city.id,
+        classId: classId,
+        name: heroName || sCls.name,
+        level: 1,
+        xp: 0,
+        maxXp: 60,
+        statPoints: 0,
+        talentPoints: 0,
+        talentsAllocated: {},
+        bonusStats: normalizeHeroBonusStats(null),
+        knowledge: normalizeHeroKnowledge(null),
+        equipment: startEq,
+        bagGear: [],
+        canEnterDungeon: isClassDungeonEligible(classId),
+        location: 'overworld',
+        x: city.x,
+        y: city.y,
+        statuses: []
+      });
+      normalizeActorAbilityState(norm);
+      w.heroes.push(norm);
+      if (w.overworld && Array.isArray(w.overworld.units)) {
+        const unitId = 'unit_' + heroId;
+        const maxHp = (norm.stats && norm.stats.maxHp) || norm.maxHp || sCls.hpBase || 100;
+        w.overworld.units.push({
+          id: unitId,
+          type: 'hero_party',
+          unitType: 'hero_party',
+          name: norm.name + ' (' + sCls.name + ')',
+          shortName: norm.name,
+          ownerId: pid,
+          x: city.x,
+          y: city.y,
+          hp: norm.hp || maxHp,
+          maxHp: maxHp,
+          vision: sCls.vision || 5,
+          visionRadius: sCls.vision || 5,
+          alive: true,
+          status: 'idle',
+          canEnterDungeon: isClassDungeonEligible(classId),
+          leaderHeroId: norm.id,
+          heroId: norm.id,
+          heroClassId: classId,
+          heroIds: [norm.id],
+          cargo: { ores: {}, gems: [], gear: [] },
+          marchPlan: null
+        });
+        w.overworld.selectedUnitId = unitId;
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { queued: false, instantDevRecruit: true, heroId: norm.id, heroName: norm.name, classId: classId, className: sCls.name }));
+    }
+    return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Hero recruitment rejected.'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. PRIV_POSITION_PARTY_AT_POI
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.POSITION_PARTY_AT_POI) {
+    const ow = w.overworld;
+    if (!ow || !Array.isArray(ow.pois) || !Array.isArray(ow.units)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Overworld state unavailable.'));
+    }
+    const poiId = (scope && scope.poiId) || payload.poiId || null;
+    const poi = poiId
+      ? (ow.pois.find(function(x) { return x && x.id === poiId; }) || null)
+      : (ow.pois.find(function(x) { return x && x.type === 'dungeon_entrance'; }) || null);
+    if (!poi) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target POI not found.'));
+    }
+    const heroId = (scope && scope.heroId) || payload.heroId || null;
+    const unit = heroId
+      ? (ow.units.find(function(u) { return u && u.alive && u.leaderHeroId === heroId; }) || null)
+      : (ow.units.find(function(u) { return u && u.alive && u.canEnterDungeon; }) || null);
+    if (!unit) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target dungeon-capable party unit not found.'));
+    }
+    unit.x = poi.x;
+    unit.y = poi.y;
+    unit.status = 'idle';
+    unit.marchPlan = null;
+    ow.selectedUnitId = unit.id;
+    poi.discovered = true;
+    revealOverworldVision(ow, poi.x, poi.y, 2);
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { unitId: unit.id, poiId: poi.id, x: poi.x, y: poi.y }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. PRIV_CLEAR_BLOCKING_GUARDS
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.CLEAR_BLOCKING_GUARDS) {
+    const ow = w.overworld;
+    if (!ow || !Array.isArray(ow.pois)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Overworld state unavailable.'));
+    }
+    const poiId = (scope && scope.poiId) || payload.poiId || null;
+    if (!poiId) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'PRIV_CLEAR_BLOCKING_GUARDS requires explicit poiId.'));
+    }
+    const poi = ow.pois.find(function(x) { return x && x.id === poiId; }) || null;
+    if (!poi) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Unknown poiId "' + poiId + '".'));
+    }
+    const cleared = [];
+    const blocker = getBlockingMilitaryTargetForAccess(ow, 'overworld_poi', poiId);
+    if (blocker && blocker.status !== 'cleared') {
+      blocker.status = 'cleared';
+      cleared.push(blocker.id);
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { poiId: poiId, clearedGuardIds: cleared }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8b. PRIV_SPAWN_COMBAT_SITE
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE) {
+    const spawnRes = spawnMilitaryCombatSite(w, payload || {});
+    if (!spawnRes || !spawnRes.ok) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (spawnRes && spawnRes.reason) || 'Could not spawn combat site.'));
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, spawnRes));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. PRIV_STEP_CLOCK
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.STEP_CLOCK) {
+    const sec = Number(payload.seconds);
+    if (!isFinite(sec) || sec <= 0 || sec > 86400) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_STEP_CLOCK requires seconds in (0, 86400].'));
+    }
+    const clock = w.clock;
+    const wasPaused = Boolean(clock && clock.paused);
+    if (wasPaused && clock) clock.paused = false;
+    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+    const realMs = Math.max(1, Math.ceil((sec * 1000) / mult));
+    simHost.stepClock(realMs);
+    if (wasPaused && clock) clock.paused = true;
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { seconds: sec, simTimeMs: clock ? clock.simTimeMs : 0 }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10. PRIV_TIME_JUMP (Dev Portal offline-style time jump)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.TIME_JUMP) {
+    const sec = Number(payload.seconds);
+    if (!isFinite(sec) || sec <= 0 || sec > 604800) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_TIME_JUMP requires seconds in (0, 604800].'));
+    }
+    const prog = ensureProgressionState(w);
+    const clock = w.clock;
+    const deltaMs = Math.max(1000, Math.round(sec * 1000));
+    const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
+    const wasPaused = Boolean(clock && clock.paused);
+    if (wasPaused && clock) clock.paused = false;
+    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+    // simHost.stepClock advances simTimeMs and triggers advanceSimClockProgression (including passive RP accrual) once
+    simHost.stepClock(Math.max(1, Math.ceil(deltaMs / mult)));
+    if (wasPaused && clock) clock.paused = true;
+    prog.lastWallClockAtMs = newWallMs;
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { jumpedSec: sec, simTimeMs: clock ? clock.simTimeMs : 0 }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. PRIV_COMPLETE_QUEUES
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES) {
+    const prog = ensureProgressionState(w);
+    const clock = w.clock;
+    let maxRemMs = 0;
+    const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
+    for (let i = 0; i < rAct.length; i++) {
+      maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
+    }
+    const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
+    for (let i = 0; i < tAct.length; i++) {
+      maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
+    }
+    const stepTargetMs = Math.max(1000, maxRemMs + 1000);
+    const wasPaused = Boolean(clock && clock.paused);
+    if (wasPaused && clock) clock.paused = false;
+    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
+    simHost.stepClock(Math.max(1, Math.ceil(stepTargetMs / mult)));
+    if (wasPaused && clock) clock.paused = true;
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { advancedMs: stepTargetMs, simTimeMs: clock ? clock.simTimeMs : 0 }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 12. PRIV_GRANT_ITEM
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.GRANT_ITEM) {
+    const shopItemId = typeof payload.shopItemId === 'string' ? payload.shopItemId.trim() : '';
+    const tpl = SHOP_ITEMS.find(function(it) { return it.id === shopItemId; }) || null;
+    if (!tpl) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown shopItemId "' + shopItemId + '".'));
+    }
+    const isSecuredFlag = payload.isSecured !== false;
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHero = inDungeon
+      ? dungeonState.hero
+      : ((scope && scope.heroId && (w.heroes || []).find(function(h) { return h && h.id === scope.heroId; })) || (w.heroes && w.heroes[0]) || null);
+    if (!targetHero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No target hero available to receive granted item.'));
+    }
+    if (tpl.type === 'consumable') {
+      const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
+      const addRes = addHeroConsumable(targetHero, cKind, 1, { isSecured: isSecuredFlag });
+      if (!addRes || !addRes.ok) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (addRes && addRes.reason) || 'Could not grant consumable.'));
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { shopItemId: tpl.id, kind: cKind, heroId: targetHero.id, isSecured: isSecuredFlag }));
+    }
+    const uid = 'priv_item_' + (_privGrantItemSeq++);
+    const item = normalizeEquipmentItem(Object.assign({}, tpl, {
+      uid: uid,
+      affixes: [],
+      sockets: [],
+      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
+      isSecured: isSecuredFlag
+    }));
+    if (item.slot === 'pickaxe') {
+      item.curDur = item.maxDur || 50;
+    }
+    if (inDungeon) {
+      if (!Array.isArray(targetHero.expeditionGear)) targetHero.expeditionGear = [];
+      targetHero.expeditionGear.push(item);
+    } else {
+      if (!Array.isArray(targetHero.bagGear)) targetHero.bagGear = [];
+      targetHero.bagGear.push(item);
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { item: item, heroId: targetHero.id, isSecured: isSecuredFlag }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 13. PRIV_SET_CONFIG_OVERRIDE & PRIV_RESET_CONFIG_OVERRIDES
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE) {
+    const key = typeof payload.key === 'string' ? payload.key.trim() : '';
+    const val = Number(payload.value);
+    const keyExists = Array.isArray(DEV_CONFIG_REGISTRY)
+      ? DEV_CONFIG_REGISTRY.some(function(c) { return c && c.key === key; })
+      : Boolean(DEV_CONFIG_REGISTRY && DEV_CONFIG_REGISTRY[key]);
+    if (!key || !keyExists) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown config override key "' + key + '".'));
+    }
+    if (!isFinite(val)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Config override value must be finite.'));
+    }
+    const prog = ensureProgressionState(w);
+    const res = setConfigValue(prog, key, val);
+    if (!res || !res.ok) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Config override rejected.'));
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, res));
+  }
+
+  if (t === PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES) {
+    const prog = ensureProgressionState(w);
+    resetAllConfigValues(prog);
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { reset: true }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 14. PRIV_SET_PHASE
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_PHASE) {
+    const phase = typeof payload.phase === 'string' ? payload.phase.toLowerCase().trim() : '';
+    if (_privAllowedPhases.indexOf(phase) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid campaign phase "' + phase + '". Valid: ' + _privAllowedPhases.join(', ')));
+    }
+    if (phase === 'auto') {
+      delete w.campaignPhaseOverride;
+    } else {
+      w.campaignPhaseOverride = phase;
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { phase: phase }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 15. PRIV_APPLY_SCENARIO
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO) {
+    const presetId = typeof payload.presetId === 'string' ? payload.presetId.trim() : '';
+    const scenRes = applyScenarioPreset(presetId, payload.params || scope, rt);
+    if (!scenRes || !scenRes.ok) {
+      return finish(_privReject(normalizedCmd, (scenRes && scenRes.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED, (scenRes && scenRes.reason) || 'Scenario failed.'));
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, Object.assign({}, scenRes.data, { summary: scenRes.summary })));
+  }
+
+  return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE, 'Unhandled privileged command: ' + t));
+}
+
+  // --- Module: src/core/appCommandRouter.js ---
+// Unified Application Command Router (AT-F02.1)
+// Single thin application entry point routing Strategic, Tactical Dungeon/Practice Hall,
+// and Privileged Dev/Scenario commands with explicit request/context separation.
+
+
+
+
+
+function _acrResolveTargetRef(scopeVal, payloadVal, fieldName) {
+  const hasScope = scopeVal !== undefined && scopeVal !== null;
+  const hasPayload = payloadVal !== undefined && payloadVal !== null;
+  if (hasScope && (typeof scopeVal !== 'string' || !scopeVal.trim())) {
+    return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'scope.' + fieldName + ' must be a non-empty string when provided.' };
+  }
+  if (hasPayload && (typeof payloadVal !== 'string' || !payloadVal.trim())) {
+    return { ok: false, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.' + fieldName + ' must be a non-empty string when provided.' };
+  }
+  if (hasScope && hasPayload && scopeVal !== payloadVal) {
+    return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'scope.' + fieldName + ' ("' + scopeVal + '") does not match payload.' + fieldName + ' ("' + payloadVal + '").' };
+  }
+  return { ok: true, id: hasScope ? scopeVal : (hasPayload ? payloadVal : null) };
+}
+
+function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
+  const scope = normalizedCmd.scope || {};
+  const payload = normalizedCmd.payload || {};
+  const actorId = normalizedCmd.actor.playerId;
+  const w = simHost && simHost.state ? simHost.state.world : null;
+
+  const cityRef = _acrResolveTargetRef(scope.cityId, payload.cityId, 'cityId');
+  if (!cityRef.ok) return cityRef;
+  if (cityRef.id) {
+    if (!w || !w.cities || !w.cities[cityRef.id]) {
+      return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped city "' + cityRef.id + '" does not exist.' };
+    }
+    const city = w.cities[cityRef.id];
+    const cityOwner = city.ownerPlayerId || city.ownerId || (w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    if (cityOwner !== actorId) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own city "' + cityRef.id + '".' };
+    }
+  }
+
+  const heroRef = _acrResolveTargetRef(scope.heroId, payload.heroId, 'heroId');
+  if (!heroRef.ok) return heroRef;
+  if (heroRef.id) {
+    const heroes = (w && Array.isArray(w.heroes)) ? w.heroes : [];
+    const hero = heroes.find(function(h) { return h && h.id === heroRef.id; }) || null;
+    if (!hero) {
+      return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped hero "' + heroRef.id + '" does not exist.' };
+    }
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    if (heroOwner !== actorId) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own hero "' + heroRef.id + '".' };
+    }
+  }
+
+  const unitRef = _acrResolveTargetRef(scope.unitId, payload.unitId, 'unitId');
+  if (!unitRef.ok) return unitRef;
+  if (unitRef.id) {
+    const units = (w && w.overworld && Array.isArray(w.overworld.units)) ? w.overworld.units : [];
+    const unit = units.find(function(u) { return u && u.id === unitRef.id; }) || null;
+    if (!unit) {
+      return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped unit "' + unitRef.id + '" does not exist.' };
+    }
+    const unitOwner = unit.ownerPlayerId || unit.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    if (unitOwner !== actorId) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own unit "' + unitRef.id + '".' };
+    }
+  }
+
+  return { ok: true };
+}
+
+function createAppCommandRouter(options) {
+  const opts = options || {};
+  const simHost = opts.simHost || null;
+  const appContext = opts.appContext || null;
+  const dungeonState = opts.dungeonState || null;
+  const getDungeonHandlers = typeof opts.getDungeonHandlers === 'function' ? opts.getDungeonHandlers : function() { return opts.dungeonHandlers || {}; };
+  const hostAllowPrivileged = opts.allowPrivilegedCommands === true;
+  const isRemoteHost = Boolean(opts.remoteHost);
+
+  function buildPlayerContext(overrides) {
+    const ov = overrides || {};
+    const campaignId = (simHost && simHost.state && simHost.state.world && simHost.state.world.campaignId) || ov.campaignId || null;
+    const playerId = ov.playerId || (simHost && simHost.state ? getCanonicalPlayerId(simHost.state) : null);
+    return createTrustedExecutionContext({
+      playerId: playerId,
+      role: ACTOR_ROLES.PLAYER,
+      campaignId: campaignId,
+      allowPrivilegedCommands: false,
+      remoteHost: isRemoteHost,
+      allowLocalSinglePlayerFallback: !isRemoteHost
+    });
+  }
+
+  function buildDevOperatorContext(overrides) {
+    const ov = overrides || {};
+    const campaignId = (simHost && simHost.state && simHost.state.world && simHost.state.world.campaignId) || ov.campaignId || null;
+    const playerId = ov.playerId || (simHost && simHost.state ? getCanonicalPlayerId(simHost.state) : null);
+    return createTrustedExecutionContext({
+      playerId: playerId,
+      role: ACTOR_ROLES.DEV_OPERATOR,
+      campaignId: campaignId,
+      allowPrivilegedCommands: hostAllowPrivileged && ov.allowPrivilegedCommands !== false,
+      remoteHost: isRemoteHost,
+      allowLocalSinglePlayerFallback: !isRemoteHost
+    });
+  }
+
+  function dispatch(untrustedRequest, explicitTrustedContext) {
+    const trustedCtx = explicitTrustedContext !== undefined
+      ? explicitTrustedContext
+      : buildPlayerContext();
+
+    const validation = normalizeAndValidateCommand(untrustedRequest, trustedCtx);
+    if (!validation.ok) {
+      if (validation.outcome && validation.outcome.domain === COMMAND_DOMAINS.PRIVILEGED) {
+        recordPrivilegedAuditEntry({
+          commandId: validation.outcome.commandId,
+          type: untrustedRequest && untrustedRequest.type ? String(untrustedRequest.type) : 'unknown',
+          actorPlayerId: (trustedCtx && trustedCtx.actor && trustedCtx.actor.playerId) || 'unknown',
+          role: (trustedCtx && trustedCtx.actor && trustedCtx.actor.role) || 'unknown',
+          ok: false,
+          code: validation.outcome.code,
+          simTimeMs: (simHost && simHost.state && simHost.state.world && simHost.state.world.clock) ? simHost.state.world.clock.simTimeMs : 0
+        });
+      }
+      return validation.outcome;
+    }
+
+    const cmd = validation.normalized;
+
+    // 1. Strategic Domain -> simHost.dispatch
+    if (cmd.domain === COMMAND_DOMAINS.STRATEGY) {
+      if (!simHost || typeof simHost.dispatch !== 'function') {
+        return createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE,
+          reason: 'Strategic simHost is unavailable.',
+          commandId: cmd.commandId,
+          domain: COMMAND_DOMAINS.STRATEGY
+        });
+      }
+      const scopeCheck = _acrValidateStrategyOwnershipAndScope(cmd, simHost);
+      if (!scopeCheck.ok) {
+        return createCommandOutcome({
+          ok: false,
+          code: scopeCheck.code,
+          reason: scopeCheck.reason,
+          commandId: cmd.commandId,
+          domain: COMMAND_DOMAINS.STRATEGY
+        });
+      }
+      const res = simHost.dispatch({
+        type: cmd.type,
+        payload: cmd.payload,
+        commandId: cmd.commandId,
+        scope: cmd.scope,
+        idempotencyKey: cmd.idempotencyKey
+      });
+      if (!res || !res.ok) {
+        return createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+          reason: (res && res.reason) || 'Strategic command rejected.',
+          data: res && res.data !== undefined ? res.data : null,
+          commandId: cmd.commandId,
+          domain: COMMAND_DOMAINS.STRATEGY
+        });
+      }
+      return createCommandOutcome({
+        ok: true,
+        code: COMMAND_ERROR_CODES.OK,
+        data: res.data !== undefined ? res.data : null,
+        commandId: cmd.commandId,
+        domain: COMMAND_DOMAINS.STRATEGY
+      });
+    }
+
+    // 2. Tactical Dungeon & Practice Hall Domain -> dungeonCommandBus
+    if (cmd.domain === COMMAND_DOMAINS.DUNGEON) {
+      return dispatchDungeonCommand(cmd, {
+        appContext: appContext,
+        dungeonState: dungeonState,
+        handlers: getDungeonHandlers()
+      });
+    }
+
+    // 3. Privileged Dev/Scenario Domain -> privilegedCommands
+    if (cmd.domain === COMMAND_DOMAINS.PRIVILEGED) {
+      return dispatchPrivilegedCommand(cmd, {
+        simHost: simHost,
+        appContext: appContext,
+        dungeonState: dungeonState
+      });
+    }
+
+    return createCommandOutcome({
+      ok: false,
+      code: COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE,
+      reason: 'Unhandled command domain: ' + cmd.domain,
+      commandId: cmd.commandId,
+      domain: cmd.domain
+    });
+  }
+
+  function dispatchAsPlayer(untrustedRequest) {
+    return dispatch(untrustedRequest, buildPlayerContext());
+  }
+
+  function dispatchAsDevOperator(untrustedRequest) {
+    return dispatch(untrustedRequest, buildDevOperatorContext());
+  }
+
+  return {
+    dispatch: dispatch,
+    dispatchAsPlayer: dispatchAsPlayer,
+    dispatchAsDevOperator: dispatchAsDevOperator,
+    buildPlayerContext: buildPlayerContext,
+    buildDevOperatorContext: buildDevOperatorContext,
+    getPrivilegedAuditLog: getPrivilegedAuditLog,
+    isPrivilegedEnabled: function() { return hostAllowPrivileged; }
+  };
+}
+
+  // --- Module: src/wargame/ui/devPortal.js ---
+// =============================================================================
+// WARGAME DEVELOPER PORTAL (Live Currency Editor & Auto-Surfaced Key Configs)
+// Automatically renders every entry registered in src/progression/configRegistry.js
+// plus live currency/stockpile editors and offline time-jump testing tools.
+// =============================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+function _dpDispatchPrivileged(simHost, commandRouter, request) {
+  const router = commandRouter || createAppCommandRouter({
+    simHost: simHost,
+    allowPrivilegedCommands: true
+  });
+  return router.dispatchAsDevOperator(request);
+}
+
+function renderDevPortalModal(simHost, forceRender) {
+  const modal = document.getElementById('wgDevPortalModal');
+  if (!modal) return;
+  const state = simHost ? simHost.state : null;
+  if (!state || !state.world || !state._devPortalOpen) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  modal.classList.remove('hidden');
+  // Prevent background 400ms UI sync from wiping out live user input values!
+  if (!forceRender && !state._devPortalNeedsRender) {
+    return;
+  }
+  state._devPortalNeedsRender = false;
+  const bodyEl = document.getElementById('wgDevPortalBody');
+  if (!bodyEl) return;
+
+  const world = state.world;
+  const prog = ensureProgressionState(world);
+  const pid = getCanonicalPlayerId(state);
+  const city = getPrimaryCity(state);
+
+  // 1. Progression Currencies Editor (gold is managed in City Stockpile below — single gold treasury!)
+  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS).filter(function(cid) { return cid !== 'gold'; });
+  const currRows = currIds.map(function(cid) {
+    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
+    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
+    return `
+      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+        <div class="min-w-0">
+          <div class="font-bold text-[#e6edf3]">${def.icon || '💎'} ${def.name}</div>
+          <div class="text-[10px] text-[#64748b]">${cid} • Current: <span class="text-[#fbbf24]">${Number(bal).toFixed(5)}</span></div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <input id="wgDevCurrInput_${cid}" type="number" step="any" value="${bal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs font-mono" />
+          <button onclick="window.WargameApp.handleDevSetCurrency('${cid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Set</button>
+          <button onclick="window.WargameApp.handleDevAddCurrency('${cid}', ${cid === 'gold' ? 500 : 10})" class="px-2 py-1 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold text-[10px] cursor-pointer">+${cid === 'gold' ? 500 : 10}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // 2. City Stockpiles Editor
+  const stockKeys = ['wood', 'stone', 'food', 'water', 'ore', 'ingots', 'gold'];
+  const stockHtml = city ? stockKeys.map(function(sk) {
+    const val = (city.stockpile && city.stockpile[sk]) || 0;
+    return `
+      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
+        <span class="uppercase text-[#94a3b8] font-bold">${sk}: <strong class="text-[#e6edf3]">${val}</strong></span>
+        <div class="flex items-center gap-1">
+          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 100)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">+100</button>
+          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 1000)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">+1000</button>
+        </div>
+      </div>
+    `;
+  }).join('') : '<div class="text-xs text-[#64748b] italic">Found a city to edit city stockpiles.</div>';
+
+  // 3. Auto-Surfaced Key Configurations grouped by category
+  const byCat = {};
+  for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
+    const cfg = DEV_CONFIG_REGISTRY[i];
+    if (!byCat[cfg.category]) byCat[cfg.category] = [];
+    byCat[cfg.category].push(cfg);
+  }
+
+  const configSections = Object.keys(byCat).map(function(cat) {
+    const rows = byCat[cat].map(function(cfg) {
+      const curVal = getConfigValue(prog, cfg.key);
+      return `
+        <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="min-w-0 flex-1">
+            <div class="font-bold text-[#e6edf3]">${cfg.label}</div>
+            <div class="text-[10px] text-[#64748b]">${cfg.desc} <span class="font-mono text-[#94a3b8]">(default: ${cfg.defaultValue})</span></div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <input id="wgDevCfgInput_${cfg.key}" type="number" step="${cfg.step}" min="${cfg.min}" max="${cfg.max}" value="${curVal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#38bdf8] text-xs font-mono" />
+            <button onclick="window.WargameApp.handleDevSetConfig('${cfg.key}')" class="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] font-bold text-[10px] font-mono uppercase cursor-pointer">Apply</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="space-y-1.5">
+        <div class="text-[10px] font-mono uppercase tracking-wider text-[#38bdf8] font-bold">${cat}</div>
+        ${rows}
+      </div>
+    `;
+  }).join('');
+
+  // 3b. DC-01: Developer Combat Site Spawner
+  const archIds = Object.keys(MILITARY_TARGET_ARCHETYPES || {});
+  const archOptsHtml = archIds.map(function(aid) {
+    const a = MILITARY_TARGET_ARCHETYPES[aid];
+    return '<option value="' + aid + '">' + (a.icon || '⚔️') + ' ' + a.name + '</option>';
+  }).join('');
+  const devSpawnFeedback = state._devCombatSiteFeedback || '';
+  const defSpawnX = city ? Math.max(1, city.x - 2) : (world.overworld ? Math.max(1, world.overworld.spawnX - 2) : 26);
+  const defSpawnY = city ? Math.max(1, city.y + 1) : (world.overworld ? Math.max(1, world.overworld.spawnY + 1) : 21);
+
+  bodyEl.innerHTML = `
+    <div class="space-y-4">
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#ef4444]/50 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-[#f87171] uppercase">⚔️ Spawn Military Combat Site (DC-01)</div>
+            <div class="text-[10px] text-[#94a3b8]">Spawn a valid military target for repeated combat testing without resetting progress.</div>
+          </div>
+          <button data-action="dev-spawn-combat-site" onclick="window.WargameApp.handleDevSpawnCombatSite()" class="px-3 py-1.5 rounded bg-[#ef4444] hover:bg-[#dc2626] text-[#080b11] text-[10px] font-mono font-bold uppercase cursor-pointer">⚔️ Spawn Combat Site</button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
+          <label class="space-y-1">
+            <span class="text-[10px] text-[#94a3b8] block">Combat Site Type</span>
+            <select id="wgDevCombatSiteType" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">${archOptsHtml}</select>
+          </label>
+          <label class="space-y-1">
+            <span class="text-[10px] text-[#94a3b8] block">Threat Power</span>
+            <select id="wgDevCombatSitePower" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">
+              <option value="60">60 — Weak (1-Round Test)</option>
+              <option value="100" selected>100 — Standard (Default)</option>
+              <option value="180">180 — Strong (Multi-Round)</option>
+            </select>
+          </label>
+          <div class="space-y-1">
+            <span class="text-[10px] text-[#94a3b8] block">Location (blank = Near City)</span>
+            <div class="flex items-center gap-1">
+              <input id="wgDevCombatSiteX" type="number" placeholder="X (${defSpawnX})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
+              <input id="wgDevCombatSiteY" type="number" placeholder="Y (${defSpawnY})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
+            </div>
+          </div>
+        </div>
+        ${devSpawnFeedback ? `<div class="text-[11px] font-mono px-2 py-1 rounded bg-[#111722] border border-[#283347] text-[#fbbf24]">${devSpawnFeedback}</div>` : ''}
+      </div>
+
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/40 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="text-xs font-bold text-[#fbbf24] uppercase">⚡ Live Simulation &amp; Offline Testing Tools</div>
+          <div class="text-[10px] text-[#94a3b8]">Simulate offline time passage for General RP accrual &amp; active queue completion.</div>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button onclick="window.WargameApp.handleDevTimeJump(600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +10m Offline</button>
+          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Sim Clock</button>
+          <button onclick="window.WargameApp.handleDevCompleteQueues()" class="px-2.5 py-1.5 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">✓ Finish Active Queues</button>
+          <button onclick="window.WargameApp.handleOpenDevTrainingTab()" class="px-2.5 py-1.5 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 text-[#e9d5ff] border border-[#a855f7]/50 text-[10px] font-mono font-bold cursor-pointer">🎯 Training Dev Console</button>
+          <button onclick="window.WargameApp.handleDevResetConfigs()" class="px-2.5 py-1.5 rounded bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-500/40 text-[10px] font-mono font-bold cursor-pointer">↺ Reset Configs</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
+          <span class="text-[#94a3b8] uppercase">Campaign Phase Cap:</span>
+          ${['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(ph) {
+            const curPh = (world.campaignPhaseOverride || '');
+            const activeCls = curPh === ph ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]';
+            return `<button onclick="window.WargameApp.handleDevSetCampaignPhase('${ph}')" class="px-2 py-0.5 rounded ${activeCls} cursor-pointer">${ph}</button>`;
+          }).join('')}
+          <button onclick="window.WargameApp.handleDevSetCampaignPhase('')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] border border-[#283347] cursor-pointer">Auto</button>
+        </div>
+      </div>
+
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
+        <div class="text-xs font-bold text-[#fbbf24] uppercase">💰 Progression Currencies (Ledger)</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${currRows}</div>
+      </div>
+
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
+        <div class="text-xs font-bold text-[#34d399] uppercase">📦 Primary City Stockpiles</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${stockHtml}</div>
+      </div>
+
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#38bdf8]/40 space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="text-xs font-bold text-[#38bdf8] uppercase">⚙️ Registered Key Configurations (Auto-Surfaced)</div>
+          <span class="text-[10px] font-mono text-[#64748b]">${DEV_CONFIG_REGISTRY.length} live settings</span>
+        </div>
+        ${configSections}
+      </div>
+    </div>
+  `;
+}
+
+function handleOpenDevPortal(simHost) {
+  if (!simHost || !simHost.state || !simHost.state.world) return;
+  simHost.state._devPortalOpen = true;
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+}
+
+function handleCloseDevPortal(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._devPortalOpen = false;
+  simHost.state._devPortalNeedsRender = false;
+  renderDevPortalModal(simHost);
+}
+
+function handleDevSetCurrencyAction(simHost, currencyId, explicitValue, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  let targetVal = explicitValue;
+  if (typeof targetVal !== 'number' && typeof document !== 'undefined') {
+    const inp = document.getElementById('wgDevCurrInput_' + currencyId);
+    targetVal = inp ? parseFloat(inp.value) : NaN;
+  }
+  if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
+
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_CURRENCY,
+    payload: { currencyId: currencyId, value: targetVal, source: 'dev_portal_set' }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : targetVal };
+}
+
+function handleDevAddCurrencyAction(simHost, currencyId, delta, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  if (currencyId === 'gold') {
+    return handleDevAddStockpileAction(simHost, 'gold', delta, commandRouter);
+  }
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY,
+    payload: { currencyId: currencyId, delta: Number(delta || 0), source: 'dev_portal_add' }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : 0 };
+}
+
+function handleDevAddStockpileAction(simHost, resourceId, delta, commandRouter) {
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+    payload: { resourceId: resourceId, delta: Number(delta || 0) }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, resourceId: resourceId, value: out.data ? out.data.value : 0 };
+}
+
+function handleDevSetConfigAction(simHost, key, explicitValue, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  let val = explicitValue;
+  if (typeof val !== 'number' && typeof document !== 'undefined') {
+    const inp = document.getElementById('wgDevCfgInput_' + key);
+    val = inp ? parseFloat(inp.value) : NaN;
+  }
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE,
+    payload: { key: key, value: val }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return out.data || { ok: true };
+}
+
+function handleDevResetConfigsAction(simHost, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES,
+    payload: {}
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true };
+}
+
+function handleDevTimeJumpAction(simHost, seconds, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.TIME_JUMP,
+    payload: { seconds: Number(seconds || 600) }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, jumpedSec: seconds, simTimeMs: out.data ? out.data.simTimeMs : 0 };
+}
+
+function handleDevCompleteQueuesAction(simHost, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES,
+    payload: {}
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, advancedMs: out.data ? out.data.advancedMs : 0 };
+}
+
+function handleDevSetCampaignPhaseAction(simHost, phaseId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
+  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : 'auto';
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_PHASE,
+    payload: { phase: clean }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, campaignPhaseOverride: clean === 'auto' ? null : clean };
+}
+
+function handleDevSpawnCombatSiteAction(simHost, explicitOptions, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) {
+    return { ok: false, reason: 'No active campaign world' };
+  }
+  const opts = Object.assign({}, explicitOptions || {});
+  if (typeof document !== 'undefined') {
+    const portalBody = document.getElementById('wgDevPortalBody');
+    if (portalBody && typeof portalBody.querySelector === 'function') {
+      if (!opts.archetypeId) {
+        const typeEl = portalBody.querySelector('#wgDevCombatSiteType');
+        if (typeEl && typeEl.value) opts.archetypeId = typeEl.value;
+      }
+      if (typeof opts.enemyPower !== 'number') {
+        const pwrEl = portalBody.querySelector('#wgDevCombatSitePower');
+        if (pwrEl && pwrEl.value) opts.enemyPower = parseInt(pwrEl.value, 10);
+      }
+      if (typeof opts.x !== 'number' && typeof opts.y !== 'number') {
+        const xEl = portalBody.querySelector('#wgDevCombatSiteX');
+        const yEl = portalBody.querySelector('#wgDevCombatSiteY');
+        if (xEl && yEl && xEl.value !== '' && yEl.value !== '') {
+          const px = parseInt(xEl.value, 10);
+          const py = parseInt(yEl.value, 10);
+          if (isFinite(px) && isFinite(py)) {
+            opts.x = px;
+            opts.y = py;
+          }
+        }
+      }
+    }
+  }
+
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE,
+    payload: opts
+  });
+  const res = (out && out.ok && out.data) ? out.data : { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'Invalid location' };
+  if (res.ok && res.target) {
+    const t = res.target;
+    simHost.state._devCombatSiteFeedback = '✓ Spawned ' + t.name + ' (Power ' + t.enemyPower + ') at (' + t.x + ', ' + t.y + ')' +
+      (t.discovered ? ' [Discovered]' : ' [Unexplored — scout to discover]') +
+      (res.usedFallbackLocation ? ' (used nearest valid hex)' : '');
+    simHost.save();
+  } else {
+    simHost.state._devCombatSiteFeedback = '✕ Spawn failed: ' + ((res && res.reason) || 'Invalid location');
+  }
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return res;
+}
+
+  // --- Module: src/ui/shared/characterSheet.js ---
+// Shared Cross-Engine Character Sheet, Anatomical Paper-Doll & Prestige Cosmetic Showcase
+// Used natively by BOTH the Turn-Based Dungeon Engine (index.html) and Macro Wargame (wargame.html).
+
+
+
+
+
+
+const SHARED_PAPER_DOLL_SLOTS = [
+  // Row 1: Head & Neck
+  { id: 'accessory', label: 'Trinket',  left: '10px',  top: '10px',  width: '84px', height: '64px', active: true },
+  { id: 'helm',      label: 'Helm',     left: '128px', top: '10px',  width: '84px', height: '64px', active: true },
+  { id: 'amulet',    label: 'Amulet',   right: '10px', top: '10px',  width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
+
+  // Row 2: Torso & Weapons
+  { id: 'weapon',    label: 'Weapon',   left: '10px',  top: '86px',  width: '84px', height: '70px', active: true },
+  { id: 'armor',     label: 'Armor',    left: '128px', top: '86px',  width: '84px', height: '70px', active: true },
+  { id: 'pickaxe',   label: 'Off-Hand', right: '10px', top: '86px',  width: '84px', height: '70px', active: true },
+
+  // Row 3: Hands, Waist, Rings (Reserved for Track A Inc 8.7)
+  { id: 'gloves',    label: 'Gloves',   left: '10px',  top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
+  { id: 'belt',      label: 'Belt',     left: '128px', top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 3 Expansion' },
+  { id: 'ring',      label: 'Ring',     right: '10px', top: '168px', width: '84px', height: '64px', active: false, tier: 'Tier 2 Expansion' },
+
+  // Row 4: Feet
+  { id: 'boots',     label: 'Boots',    left: '128px', top: '254px', width: '84px', height: '64px', active: true }
+];
+
+// Tier 1 Prestige Cosmetic Showcase Slots (Stage E.1 Art Direction — Fair Non-P2W Cosmetic System)
+const COSMETIC_SLOTS = [
+  { id: 'cloak',        label: 'Mantle / Cloak',  icon: '🧣' },
+  { id: 'aura',         label: 'Astral Aura',     icon: '✨' },
+  { id: 'banner_crest', label: 'Heraldic Crest',  icon: '🛡️' },
+  { id: 'weapon_glow',  label: 'Weapon Enchant',  icon: '⚔️' }
+];
+
+function drawSharedSafeEllipse(ctx, cx, cy, rx, ry) {
+  if (typeof ctx.ellipse === 'function') {
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  } else {
+    ctx.arc(cx, cy, Math.max(rx, ry), 0, Math.PI * 2);
+  }
+}
+
+function normalizeSharedHeroProfile(hero) {
+  const h = hero || {};
+  const classId = h.classId || 'bruiser';
+  const cls = CLASSES[classId] || CLASSES.fighter;
+  const st = h.stats || {};
+  const derived = computeHeroDerivedStats(h);
+
+  const str = formatAttributeDisplay(h.computedStr !== undefined ? h.computedStr : (derived ? derived.attributes.str : (st.str || (cls.baseStats && cls.baseStats.str) || 10)));
+  const dex = formatAttributeDisplay(h.computedDex !== undefined ? h.computedDex : (derived ? derived.attributes.dex : (st.dex || (cls.baseStats && cls.baseStats.dex) || 10)));
+  const intel = formatAttributeDisplay(h.computedInt !== undefined ? h.computedInt : (derived ? derived.attributes.int : (st.int || (cls.baseStats && cls.baseStats.int) || 10)));
+  const vit = formatAttributeDisplay(h.computedVit !== undefined ? h.computedVit : (derived ? derived.attributes.vit : (st.vit || (cls.baseStats && cls.baseStats.vit) || 10)));
+  const spi = formatAttributeDisplay(h.computedSpi !== undefined ? h.computedSpi : (derived ? derived.attributes.spi : (st.spi || (cls.baseStats && cls.baseStats.spi) || 10)));
+
+  const eq = h.equipment || {};
+  const hasCurrentVitals = typeof h.hp === 'number' && isFinite(h.hp);
+  const baseMaxHp = derived ? derived.maxHp : (h.maxHp !== undefined ? h.maxHp : (st.maxHp || st.hp || 140));
+  const baseMaxMp = derived ? derived.maxMp : (h.maxMp !== undefined ? h.maxMp : (st.maxMp || st.mp || 60));
+  const atk = derived ? derived.atk : (h.atk !== undefined ? h.atk : (st.atk || 22));
+  const magicPower = derived ? derived.magicPower : (h.magicPower !== undefined ? h.magicPower : (st.magicPower || 12));
+  const def = derived ? derived.def : (h.def !== undefined ? h.def : (st.def || 10));
+  const crit = derived ? derived.crit : (h.crit !== undefined ? h.crit : Math.min(60, 8 + Math.floor(dex * 0.6)));
+  const dodge = derived ? derived.dodge : (h.dodge !== undefined ? h.dodge : Math.min(45, 5 + Math.floor(dex * 0.5)));
+
+  return {
+    id: h.id || 'hero_active',
+    name: h.name || cls.name,
+    classId: classId,
+    className: h.className || cls.name,
+    title: h.title || cls.title || 'Guild Vanguard',
+    color: h.color || cls.color || '#fbbf24',
+    level: h.level || 1,
+    xp: h.xp || 0,
+    hasCurrentVitals: hasCurrentVitals,
+    hp: hasCurrentVitals ? h.hp : null,
+    maxHp: baseMaxHp,
+    mp: (typeof h.mp === 'number' && isFinite(h.mp)) ? h.mp : null,
+    maxMp: baseMaxMp,
+    stats: {
+      str: str,
+      dex: dex,
+      int: intel,
+      vit: vit,
+      spi: spi,
+      atk: atk,
+      magicPower: magicPower,
+      def: def,
+      crit: crit,
+      dodge: dodge
+    },
+    equipment: eq,
+    cosmetics: h.cosmetics || { cloak: null, aura: null, banner_crest: null, weapon_glow: null },
+    bagGear: Array.isArray(h.bagGear) ? h.bagGear : []
+  };
+}
+
+function renderSharedPaperDollMannequin(canvas, hero) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const classId = hero ? hero.classId : 'bruiser';
+  const cls = CLASSES[classId] || CLASSES.fighter;
+  const cosmeticAura = hero && hero.cosmetics && hero.cosmetics.aura ? hero.cosmetics.aura.color : null;
+  const themeColor = cosmeticAura || cls.color || '#fbbf24';
+
+  ctx.save();
+
+  const cx = Math.floor(w / 2);
+  const cy = Math.floor(h / 2);
+
+  // Radial celestial aura behind chest
+  if (typeof ctx.createRadialGradient === 'function') {
+    const grad = ctx.createRadialGradient(cx, cy - 20, 10, cx, cy - 20, 120);
+    if (grad && typeof grad.addColorStop === 'function') {
+      grad.addColorStop(0, themeColor + '22');
+      grad.addColorStop(0.6, themeColor + '08');
+      grad.addColorStop(1, 'transparent');
+      ctx.fillStyle = grad;
+    }
+  } else {
+    ctx.fillStyle = themeColor + '15';
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy - 20, 120, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Stage E.5 Golden Slice: Tier 1 Prestige Realism Portrait Medallion (when production art exists)
+  const portraitId = getHeroPortraitAssetId(classId);
+  const portraitImg = getCachedImage(portraitId, function() {
+    renderSharedPaperDollMannequin(canvas, hero);
+  });
+  if (portraitImg && typeof ctx.drawImage === 'function') {
+    const rad = Math.min(Math.floor(w * 0.34), Math.floor(h * 0.34));
+    const py = Math.floor(h * 0.46);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, py, rad, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(portraitImg, cx - rad, py - rad, rad * 2, rad * 2);
+    ctx.restore();
+
+    // Brushed Celestial Gold outer medallion bezel
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, py, rad + 1, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = themeColor + '66';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, py, rad + 5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
+  // Pedestal / Dais ellipse at feet
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  drawSharedSafeEllipse(ctx, cx, h - 35, 75, 18);
+  ctx.fill();
+  ctx.strokeStyle = themeColor + '44';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Runic floor circle rings
+  ctx.strokeStyle = '#283347';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  drawSharedSafeEllipse(ctx, cx, h - 35, 60, 14);
+  ctx.stroke();
+
+  // Body shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+  ctx.beginPath();
+  drawSharedSafeEllipse(ctx, cx, h - 34, 45, 10);
+  ctx.fill();
+
+  // Class-specific silhouette cape & back ornaments
+  if (classId === 'bruiser') {
+    ctx.fillStyle = 'rgba(185, 28, 28, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 36, 100);
+    ctx.lineTo(cx - 65, 235);
+    ctx.lineTo(cx + 65, 235);
+    ctx.lineTo(cx + 36, 100);
+    ctx.closePath();
+    ctx.fill();
+  } else if (classId === 'thief') {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 36, 100);
+    ctx.lineTo(cx - 72, 235);
+    ctx.lineTo(cx - 15, 235);
+    ctx.lineTo(cx - 20, 100);
+    ctx.closePath();
+    ctx.fill();
+  } else if (classId === 'paladin') {
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 36, 100);
+    ctx.lineTo(cx - 65, 235);
+    ctx.lineTo(cx + 65, 235);
+    ctx.lineTo(cx + 36, 100);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(cx - 65, 230, 130, 5);
+  } else if (classId === 'ranger') {
+    ctx.fillStyle = 'rgba(22, 101, 52, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 36, 100);
+    ctx.lineTo(cx - 60, 225);
+    ctx.lineTo(cx + 40, 225);
+    ctx.lineTo(cx + 30, 100);
+    ctx.closePath();
+    ctx.fill();
+  } else if (classId === 'mage') {
+    ctx.fillStyle = 'rgba(30, 58, 138, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 36, 105);
+    ctx.lineTo(cx - 56, 265);
+    ctx.lineTo(cx + 56, 265);
+    ctx.lineTo(cx + 36, 105);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Legs & Boots
+  ctx.fillStyle = '#1e293b';
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.fillRect(cx - 24, 185, 18, 90);
+  ctx.strokeRect(cx - 24, 185, 18, 90);
+  ctx.fillRect(cx + 6, 185, 18, 90);
+  ctx.strokeRect(cx + 6, 185, 18, 90);
+
+  // Arms
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(cx - 52, 108, 16, 75);
+  ctx.strokeRect(cx - 52, 108, 16, 75);
+  ctx.fillRect(cx + 36, 108, 16, 75);
+  ctx.strokeRect(cx + 36, 108, 16, 75);
+
+  // Torso / Cuirass
+  ctx.fillStyle = '#253247';
+  ctx.beginPath();
+  ctx.moveTo(cx - 38, 100);
+  ctx.lineTo(cx + 38, 100);
+  ctx.lineTo(cx + 28, 186);
+  ctx.lineTo(cx - 28, 186);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = themeColor + '66';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Class chest emblem
+  if (classId === 'paladin') {
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(cx - 3, 114, 6, 36);
+    ctx.fillRect(cx - 14, 126, 28, 6);
+  } else if (classId === 'mage') {
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(cx, 132, 9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Head / Helm
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.arc(cx, 72, 22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = themeColor;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Class head crest / visor
+  if (classId === 'bruiser') {
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(cx - 12, 70, 24, 4);
+  } else if (classId === 'mage') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.beginPath();
+    ctx.moveTo(cx, 26);
+    ctx.lineTo(cx + 26, 62);
+    ctx.lineTo(cx - 26, 62);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.stroke();
+  } else if (classId === 'paladin') {
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, 38, 16, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (classId === 'thief') {
+    ctx.fillStyle = '#34d399';
+    ctx.fillRect(cx - 10, 68, 6, 3);
+    ctx.fillRect(cx + 4, 68, 6, 3);
+  } else if (classId === 'ranger') {
+    ctx.fillStyle = '#4ade80';
+    ctx.fillRect(cx - 10, 68, 6, 3);
+    ctx.fillRect(cx + 4, 68, 6, 3);
+  }
+
+  ctx.restore();
+}
+
+function buildSharedPaperDollGridHtml(hero, options = {}) {
+  const eq = (hero && hero.equipment) ? hero.equipment : {};
+  const mode = options.mode || 'wargame';
+  const heroId = (hero && hero.id) || '';
+
+  return SHARED_PAPER_DOLL_SLOTS.map(function(cfg) {
+    const posStyle = 'top:' + cfg.top + ';width:' + cfg.width + ';height:' + cfg.height + ';' +
+      (cfg.left ? ('left:' + cfg.left + ';') : ('right:' + cfg.right + ';'));
+
+    if (!cfg.active) {
+      const icon = getItemTypeIcon(cfg.id);
+      return `
+        <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#05080e]/80 backdrop-blur-sm border border-[#1e293b]/60 flex flex-col justify-between items-center text-center opacity-60 cursor-not-allowed select-none"
+             style="${posStyle}"
+             title="${cfg.label} Slot (${cfg.tier}) — Reserved for Track A Inc 8.7">
+          <div class="w-full flex items-center justify-between text-[9px] text-[#475569]">
+            <span class="uppercase tracking-wider font-semibold">${cfg.label}</span>
+            <span>🔒</span>
+          </div>
+          <div class="text-base opacity-30">${icon}</div>
+          <div class="text-[8px] font-mono text-[#475569]">Locked</div>
+        </div>
+      `;
+    }
+
+    const it = eq[cfg.id] || null;
+    const typeIcon = getItemTypeIcon(cfg.id);
+
+    if (!it) {
+      return `
+        <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#080b11]/75 backdrop-blur-sm border border-dashed border-[#283347]/80 flex flex-col justify-between items-center text-center select-none"
+             style="${posStyle}">
+          <div class="w-full flex items-center justify-between text-[9px] text-[#64748b]">
+            <span class="uppercase tracking-wider font-semibold">${cfg.label}</span>
+          </div>
+          <div class="text-base opacity-25">${typeIcon}</div>
+          <div class="text-[8px] font-mono text-[#475569]">Empty</div>
+        </div>
+      `;
+    }
+
+    const rInfo = RARITY[it.rarity] || RARITY.common;
+    const isUnsec = it.isSecured === false;
+    const statTag = it.atk ? ('+' + it.atk + ' ATK') : (it.def ? ('+' + it.def + ' DEF') : (it.maxDurability ? ('Tier ' + (it.tier || 1)) : 'Equipped'));
+    const canUnequip = cfg.id !== 'pickaxe';
+    const unequipAction = mode === 'wargame'
+      ? `window.WargameApp.handleUnequipHeroItem('${heroId}', '${cfg.id}')`
+      : `window.Aethelgard.handleInventoryUnequip('${cfg.id}')`;
+
+    return `
+      <div class="pointer-events-auto absolute p-1.5 rounded-lg bg-[#0e1524]/90 backdrop-blur-sm border flex flex-col justify-between text-left select-none shadow-md"
+           style="${posStyle}border-color:${isUnsec ? '#f59e0b' : (rInfo.color + '88')};"
+           title="${it.name} (${rInfo.label})${isUnsec ? ' — Unsecured loot' : ''}">
+        <div class="w-full flex items-center justify-between text-[9px]">
+          <span class="uppercase tracking-wider font-semibold text-[#8b949e]">${cfg.label}</span>
+          ${canUnequip ? `<button onclick="${unequipAction}" class="text-[#f87171] hover:text-white font-bold text-[10px] leading-none cursor-pointer" title="Unequip">✕</button>` : ''}
+        </div>
+        <div class="text-[10px] font-bold truncate" style="color:${rInfo.color}">${typeIcon} ${it.name}</div>
+        <div class="text-[9px] font-mono ${isUnsec ? 'text-[#fbbf24]' : 'text-[#34d399]'} truncate">${isUnsec ? '⚠ Unsecured' : statTag}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function buildSharedHeroStatsHtml(profile) {
+  const s = profile.stats;
+  const hpCell = profile.hasCurrentVitals
+    ? { label: 'HP', val: profile.hp + '/' + profile.maxHp, color: '#34d399' }
+    : { label: 'MAX HP', val: profile.maxHp, color: '#34d399' };
+  const mpCell = (profile.hasCurrentVitals && typeof profile.mp === 'number')
+    ? { label: 'MP', val: profile.mp + '/' + profile.maxMp, color: '#60a5fa' }
+    : { label: 'MAX MP', val: profile.maxMp, color: '#60a5fa' };
+  const cells = [
+    hpCell,
+    mpCell,
+    { label: 'ATK', val: s.atk, color: '#fb923c' },
+    { label: 'MAG', val: s.magicPower || 0, color: '#c084fc' },
+    { label: 'DEF', val: s.def, color: '#38bdf8' },
+    { label: 'CRIT', val: s.crit + '%', color: '#facc15' },
+    { label: 'DODGE', val: s.dodge + '%', color: '#a78bfa' },
+    { label: 'SPI', val: s.spi || 0, color: '#fef08a' },
+    { label: 'STR', val: s.str, color: '#f87171' },
+    { label: 'DEX', val: s.dex, color: '#34d399' },
+    { label: 'INT', val: s.int, color: '#60a5fa' },
+    { label: 'VIT', val: s.vit, color: '#fbbf24' }
+  ];
+  return cells.map(function(c) {
+    return `
+      <div class="p-1.5 rounded bg-[#080b11] border border-[#283347] text-center">
+        <div class="text-[9px] font-mono text-[#8b949e] uppercase">${c.label}</div>
+        <div class="text-xs font-mono font-bold" style="color:${c.color}">${c.val}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function buildSharedCosmeticsPreviewHtml(profile) {
+  const cos = profile.cosmetics || {};
+  return COSMETIC_SLOTS.map(function(slot) {
+    const equipped = cos[slot.id];
+    return `
+      <div class="p-2 rounded bg-[#080b11] border border-[#fbbf24]/30 flex items-center justify-between text-[10px] font-mono">
+        <span class="text-[#8b949e]">${slot.icon} ${slot.label}</span>
+        <span class="${equipped ? 'text-[#fbbf24] font-bold' : 'text-[#475569]'}">${equipped ? equipped.name : 'Default'}</span>
+      </div>
+    `;
+  }).join('');
+}
+
+  // --- Module: src/ui/shared/renderAdapter.js ---
+// =============================================================================
+// DECOUPLED RENDER ADAPTER (Stage E.5 — Golden Slice / ADR-0013)
+// Isolates rendering backend selection (PixiJS v8 WebGPU/WebGL2 vs. Canvas 2D fallback)
+// from core simulation modules while resolving assets strictly through AssetRegistry.
+// =============================================================================
+
+
+const RENDER_BACKENDS = {
+  PIXI_WEBGPU: 'pixi_webgpu',
+  PIXI_WEBGL2: 'pixi_webgl2',
+  CANVAS_2D: 'canvas2d'
+};
+
+function detectRenderCapabilities() {
+  const hasWindow = typeof window !== 'undefined';
+  const hasDocument = typeof document !== 'undefined';
+  const hasPixi = Boolean(hasWindow && window.PIXI && typeof window.PIXI.Application === 'function');
+  let hasWebGL2 = false;
+  let hasWebGPU = false;
+
+  if (hasWindow && typeof navigator !== 'undefined' && navigator.gpu) {
+    hasWebGPU = true;
+  }
+  if (hasDocument) {
+    try {
+      const testCanvas = document.createElement('canvas');
+      if (testCanvas && typeof testCanvas.getContext === 'function') {
+        hasWebGL2 = Boolean(testCanvas.getContext('webgl2'));
+      }
+    } catch (_err) {
+      hasWebGL2 = false;
+    }
+  }
+
+  return {
+    hasWindow: hasWindow,
+    hasDocument: hasDocument,
+    hasPixi: hasPixi,
+    hasWebGL2: hasWebGL2,
+    hasWebGPU: hasWebGPU
+  };
+}
+
+function createRenderAdapter(options) {
+  const opts = options || {};
+  const preferred = opts.mode || 'auto';
+  const caps = detectRenderCapabilities();
+
+  let activeBackend = RENDER_BACKENDS.CANVAS_2D;
+  if (preferred !== 'canvas2d' && caps.hasPixi) {
+    activeBackend = caps.hasWebGPU ? RENDER_BACKENDS.PIXI_WEBGPU : RENDER_BACKENDS.PIXI_WEBGL2;
+  }
+
+  return {
+    backend: activeBackend,
+    capabilities: caps,
+    resolveSprite: function(assetId) {
+      return resolveAsset(assetId);
+    },
+    getCachedImage: function(assetId, onLoad) {
+      return getCachedImage(assetId, onLoad);
+    },
+    getStats: function() {
+      return Object.assign({ backend: activeBackend }, getAssetRegistryStats());
+    }
+  };
+}
+
+let sharedAdapter = null;
+
+function getActiveRenderAdapter() {
+  if (!sharedAdapter) {
+    sharedAdapter = createRenderAdapter({ mode: 'auto' });
+  }
+  return sharedAdapter;
+}
+
+  // --- Module: src/wargame/ui/cityIsoCanvas.js ---
+// =============================================================================
+// 2:1 ISOMETRIC BASTION CITY CANVAS RENDERER (ADR-0014 Step 2 — Art Bible §2.2)
+// Handcrafted 2:1 isometric architectural models for every town structure
+// (carved ashlar stone, half-timbering, terracotta/slate roofs, windmills,
+// chimneys, crenellated keeps, stained-glass spires, crop rows & stone wells),
+// with automatic Tier 2 AssetRegistry sprite override support.
+// =============================================================================
+
+
+
+
+
+
+let cityIsoAdapter = null;
+let cityViewport = null;
+let hoveredPlotCoord = null;
+let attachedCanvas = null;
+
+function ensureCityIsoViewport(canvas) {
+  if (!cityIsoAdapter) {
+    cityIsoAdapter = createIsoGridAdapter({ tileWidth: 82, tileHeight: 41 });
+  }
+  const w = canvas ? canvas.width : 660;
+  const h = canvas ? canvas.height : 400;
+  if (!cityViewport) {
+    cityViewport = createMapViewport({
+      gridAdapter: cityIsoAdapter,
+      viewportWidth: w,
+      viewportHeight: h,
+      minZoom: 0.65,
+      maxZoom: 2.2,
+      zoom: 0.96,
+      bounds: { minX: -460, maxX: 460, minY: -90, maxY: 460 }
+    });
+    cityViewport.centerOnTile({ x: 3.5, y: 3.5 });
+  } else if (canvas && (cityViewport.camera.width !== w || cityViewport.camera.height !== h)) {
+    cityViewport.resize(w, h);
+  }
+  return cityViewport;
+}
+
+function attachCityIsoControls(canvas, callbacks) {
+  if (!canvas || attachedCanvas === canvas) return;
+  attachedCanvas = canvas;
+  const vp = ensureCityIsoViewport(canvas);
+  const cb = callbacks || {};
+
+  vp.attachPointerControls(canvas, {
+    onHoverTile: function(coord) {
+      if (coord && coord.x >= 0 && coord.x < 8 && coord.y >= 0 && coord.y < 8) {
+        hoveredPlotCoord = coord;
+      } else {
+        hoveredPlotCoord = null;
+      }
+      if (typeof cb.onRepaint === 'function') cb.onRepaint();
+    },
+    onTapTile: function(coord) {
+      if (!coord || coord.x < 0 || coord.x < 0 || coord.x >= 8 || coord.y < 0 || coord.y >= 8) return;
+      const plotIndex = coord.y * 8 + coord.x;
+      if (typeof cb.onSelectPlot === 'function') cb.onSelectPlot(plotIndex);
+    },
+    onCameraChange: function() {
+      if (typeof cb.onRepaint === 'function') cb.onRepaint();
+    }
+  });
+}
+
+function drawPoly(ctx, pts, fill, stroke, lineWidth) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0].sx, pts[0].sy);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].sx, pts[i].sy);
+  }
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth || 1;
+    ctx.stroke();
+  }
+}
+
+// Helper: draw an isometric 3D rectangular prism anchored at screen center (cx, cy)
+function drawIsoBox(ctx, cx, cy, rx, ry, h, colors) {
+  const bTop = { sx: cx, sy: cy - ry };
+  const bRight = { sx: cx + rx, sy: cy };
+  const bBot = { sx: cx, sy: cy + ry };
+  const bLeft = { sx: cx - rx, sy: cy };
+
+  const tTop = { sx: cx, sy: cy - ry - h };
+  const tRight = { sx: cx + rx, sy: cy - h };
+  const tBot = { sx: cx, sy: cy + ry - h };
+  const tLeft = { sx: cx - rx, sy: cy - h };
+
+  // Left sunlit wall
+  drawPoly(ctx, [bLeft, bBot, tBot, tLeft], colors.left, 'rgba(15,23,42,0.45)', 0.9);
+  // Right shaded wall
+  drawPoly(ctx, [bBot, bRight, tRight, tBot], colors.right, 'rgba(15,23,42,0.5)', 0.9);
+  // Flat top (if provided)
+  if (colors.top) {
+    drawPoly(ctx, [tTop, tRight, tBot, tLeft], colors.top, 'rgba(15,23,42,0.35)', 0.8);
+  }
+  return { bTop: bTop, bRight: bRight, bBot: bBot, bLeft: bLeft, tTop: tTop, tRight: tRight, tBot: tBot, tLeft: tLeft };
+}
+
+// Helper: draw a pitched 4-facet roof on top of an IsoBox
+function drawPitchedRoof(ctx, box, cx, cy, wallH, peakH, roofLight, roofDark) {
+  const apex = { sx: cx, sy: cy - wallH - peakH };
+  // Back facets
+  drawPoly(ctx, [box.tTop, box.tLeft, apex], roofLight, 'rgba(15,23,42,0.35)', 0.8);
+  drawPoly(ctx, [box.tTop, box.tRight, apex], roofDark, 'rgba(15,23,42,0.35)', 0.8);
+  // Front facets
+  drawPoly(ctx, [box.tLeft, box.tBot, apex], roofLight, 'rgba(255,244,214,0.22)', 0.9);
+  drawPoly(ctx, [box.tBot, box.tRight, apex], roofDark, 'rgba(15,23,42,0.45)', 0.9);
+  return apex;
+}
+
+// Helper: draw warm glowing lit window on left or right wall
+function drawIsoWindow(ctx, x, y, w, h, glowColor) {
+  ctx.fillStyle = glowColor || '#fde68a';
+  ctx.fillRect(x - w * 0.5, y - h * 0.5, w, h);
+  ctx.strokeStyle = '#3b2414';
+  ctx.lineWidth = 0.8;
+  ctx.strokeRect(x - w * 0.5, y - h * 0.5, w, h);
+}
+
+// Helper: draw fluttering heraldic banner
+function drawBanner(ctx, x, y, z, color) {
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = Math.max(1, 1.4 * z);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, y - 13 * z);
+  ctx.stroke();
+
+  ctx.fillStyle = color || '#dc2626';
+  ctx.beginPath();
+  ctx.moveTo(x, y - 13 * z);
+  ctx.lineTo(x + 9 * z, y - 10 * z);
+  ctx.lineTo(x, y - 7 * z);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Helper: draw construction timber scaffolding
+function drawConstructionScaffolding(ctx, cx, cy, z) {
+  drawIsoBox(ctx, cx, cy, 24 * z, 12 * z, 11 * z, { left: '#9a6b3e', right: '#704925', top: '#b88b5a' });
+  ctx.strokeStyle = '#d4a373';
+  ctx.lineWidth = Math.max(1, 1.3 * z);
+  ctx.beginPath();
+  ctx.moveTo(cx - 22 * z, cy + 2 * z);
+  ctx.lineTo(cx - 22 * z, cy - 22 * z);
+  ctx.moveTo(cx + 22 * z, cy + 2 * z);
+  ctx.lineTo(cx + 22 * z, cy - 22 * z);
+  ctx.moveTo(cx - 22 * z, cy - 16 * z);
+  ctx.lineTo(cx + 22 * z, cy - 16 * z);
+  ctx.moveTo(cx - 22 * z, cy - 2 * z);
+  ctx.lineTo(cx + 22 * z, cy - 16 * z);
+  ctx.stroke();
+}
+
+// Bespoke Architectural Renderer for every Town Building
+function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
+  const lvl = plot.level || 1;
+  const z = vp.camera.zoom;
+  const c = vp.tileToScreen(coord);
+  const cx = c.sx;
+  const cy = c.sy;
+  const id = bDef.id;
+
+  // 0. Check AssetRegistry for future Tier 2 production isometric sprite override
+  const spriteId = 'city_bldg_' + id + '_lv' + lvl + '_idle';
+  const prodImg = getCachedImage(spriteId, onRepaint);
+  if (prodImg && typeof ctx.drawImage === 'function') {
+    const sw = 84 * z;
+    const sh = 84 * z;
+    ctx.drawImage(prodImg, cx - sw * 0.5, cy - sh * 0.72, sw, sh);
+    return;
+  }
+
+  // Soft 135-degree sunlit contact shadow
+  ctx.fillStyle = 'rgba(10, 16, 24, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (plot.underConstruction) {
+    drawConstructionScaffolding(ctx, cx, cy, z);
+    return;
+  }
+
+  // 1. GARDEN: Sunlit plowed earth crop furrows + fence + thatched toolshed
+  if (id === 'garden') {
+    const rx = 28 * z;
+    const ry = 14 * z;
+    // Rich dark soil bed
+    drawPoly(ctx, [
+      { sx: cx, sy: cy - ry * 0.85 },
+      { sx: cx + rx * 0.85, sy: cy },
+      { sx: cx, sy: cy + ry * 0.85 },
+      { sx: cx - rx * 0.85, sy: cy }
+    ], '#5c4028', '#3d2817', 1);
+
+    // Lush green & golden crop rows
+    for (let r = -2; r <= 2; r++) {
+      const offX = r * 4.5 * z;
+      const offY = r * 2.2 * z;
+      ctx.strokeStyle = (r % 2 === 0) ? '#4ade80' : '#eab308';
+      ctx.lineWidth = Math.max(1.5, 2.4 * z);
+      ctx.beginPath();
+      ctx.moveTo(cx - 11 * z + offX, cy - 5 * z + offY);
+      ctx.lineTo(cx + 11 * z + offX, cy + 5 * z + offY);
+      ctx.stroke();
+    }
+    // Small thatched toolshed at back-top corner
+    const shed = drawIsoBox(ctx, cx - 10 * z, cy - 5 * z, 9 * z, 4.5 * z, 7 * z, { left: '#a47148', right: '#704925' });
+    drawPitchedRoof(ctx, shed, cx - 10 * z, cy - 5 * z, 7 * z, 5 * z, '#d4a359', '#9c7133');
+    return;
+  }
+
+  // 2. WELL: Carved stone circular wellhead + azure water + timber canopy
+  if (id === 'well') {
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 2 * z, 13 * z, 7 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(cx - 13 * z, cy - 6 * z, 26 * z, 8 * z);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 6 * z, 13 * z, 6.5 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.stroke();
+    // Shimmering water inside
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 6 * z, 9 * z, 4.2 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Timber posts & peaked shingle canopy
+    ctx.strokeStyle = '#7c5233';
+    ctx.lineWidth = Math.max(1.5, 2.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(cx - 10 * z, cy - 6 * z);
+    ctx.lineTo(cx - 10 * z, cy - 22 * z);
+    ctx.moveTo(cx + 10 * z, cy - 6 * z);
+    ctx.lineTo(cx + 10 * z, cy - 22 * z);
+    ctx.stroke();
+    drawPoly(ctx, [
+      { sx: cx, sy: cy - 30 * z },
+      { sx: cx + 15 * z, sy: cy - 20 * z },
+      { sx: cx, sy: cy - 17 * z },
+      { sx: cx - 15 * z, sy: cy - 20 * z }
+    ], '#b85a3a', '#6b2c19', 1);
+    return;
+  }
+
+  // 3. WINDMILL: Tapered stone/timber tower + 4 large wooden lattice sails
+  if (id === 'windmill') {
+    const base = drawIsoBox(ctx, cx, cy + 2 * z, 14 * z, 7 * z, (24 + lvl * 3) * z, { left: '#cfc7bc', right: '#9b9388' });
+    const h = (24 + lvl * 3) * z;
+    drawPitchedRoof(ctx, base, cx, cy + 2 * z, h, 10 * z, '#64748b', '#334155');
+    // 4 Windmill lattice sails
+    const hubX = cx + 6 * z;
+    const hubY = cy - h + 4 * z;
+    const angles = [0.45, 2.02, 3.59, 5.16];
+    for (let a = 0; a < angles.length; a++) {
+      const ang = angles[a];
+      const ex = hubX + Math.cos(ang) * 20 * z;
+      const ey = hubY + Math.sin(ang) * 20 * z;
+      ctx.strokeStyle = '#f1e5d1';
+      ctx.lineWidth = Math.max(2, 3.2 * z);
+      ctx.beginPath();
+      ctx.moveTo(hubX, hubY);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.strokeStyle = '#7c5233';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(hubX, hubY, 2.5 * z, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  // 4. SILO: Cylindrical reinforced stone grain tower with conical terracotta roof
+  if (id === 'silo') {
+    const h = (22 + lvl * 3) * z;
+    ctx.fillStyle = '#a8a29e';
+    ctx.fillRect(cx - 12 * z, cy - h, 24 * z, h + 2 * z);
+    ctx.fillStyle = '#78716c';
+    ctx.fillRect(cx, cy - h, 12 * z, h + 2 * z);
+    ctx.fillStyle = '#78716c';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 2 * z, 12 * z, 6 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Conical roof
+    drawPoly(ctx, [
+      { sx: cx, sy: cy - h - 12 * z },
+      { sx: cx + 14 * z, sy: cy - h + 1 * z },
+      { sx: cx, sy: cy - h + 5 * z },
+      { sx: cx - 14 * z, sy: cy - h + 1 * z }
+    ], '#b85a3a', '#7c2d12', 1);
+    return;
+  }
+
+  // 5. LUMBER CAMP: Timber shed + stacked cut pine logs
+  if (id === 'lumber_camp') {
+    const shed = drawIsoBox(ctx, cx - 5 * z, cy - 2 * z, 16 * z, 8 * z, 11 * z, { left: '#a47148', right: '#6b4423' });
+    drawPitchedRoof(ctx, shed, cx - 5 * z, cy - 2 * z, 11 * z, 7 * z, '#854d0e', '#573309');
+    // Stacked logs in front yard
+    for (let l = 0; l < 3; l++) {
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.ellipse(cx + (8 + l * 4) * z, cy + (4 - l * 1.5) * z, 5 * z, 2.5 * z, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#5c3415';
+      ctx.stroke();
+    }
+    return;
+  }
+
+  // 6. QUARRY / MINE: Stepped terraced stone excavation + timber hoist + ore glints
+  if (id === 'quarry' || id === 'mine') {
+    drawIsoBox(ctx, cx, cy + 3 * z, 24 * z, 12 * z, 5 * z, { left: '#64748b', right: '#475569', top: '#94a3b8' });
+    drawIsoBox(ctx, cx - 4 * z, cy - 1 * z, 14 * z, 7 * z, 7 * z, { left: '#94a3b8', right: '#64748b', top: '#cbd5e1' });
+    // Timber A-frame mine hoist
+    ctx.strokeStyle = '#7c5233';
+    ctx.lineWidth = Math.max(1.5, 2 * z);
+    ctx.beginPath();
+    ctx.moveTo(cx + 4 * z, cy + 2 * z);
+    ctx.lineTo(cx + 10 * z, cy - 18 * z);
+    ctx.lineTo(cx + 16 * z, cy + 1 * z);
+    ctx.stroke();
+    if (id === 'mine') {
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(cx - 8 * z, cy - 4 * z, 2.5 * z, 0, Math.PI * 2);
+      ctx.arc(cx + 2 * z, cy + 4 * z, 2 * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
+  // 7. HUT: Cozy half-timbered frontier cottage + terracotta roof + glowing window + chimney
+  if (id === 'hut') {
+    const h = (11 + lvl * 2) * z;
+    const box = drawIsoBox(ctx, cx, cy + 2 * z, 19 * z, 9.5 * z, h, { left: '#e5dccb', right: '#b8ae9c' });
+    // Timber corner beams
+    ctx.strokeStyle = '#6b4423';
+    ctx.lineWidth = Math.max(1, 1.6 * z);
+    ctx.beginPath();
+    ctx.moveTo(box.bBot.sx, box.bBot.sy);
+    ctx.lineTo(box.tBot.sx, box.tBot.sy);
+    ctx.stroke();
+    drawIsoWindow(ctx, cx - 9 * z, cy - h * 0.45 + 3 * z, 5 * z, 5 * z, '#fde68a');
+    drawPitchedRoof(ctx, box, cx, cy + 2 * z, h, 10 * z, '#c2593a', '#8c3820');
+    // Chimney
+    drawIsoBox(ctx, cx + 6 * z, cy - h - 2 * z, 3.5 * z, 2 * z, 8 * z, { left: '#78716c', right: '#57534e', top: '#a8a29e' });
+    return;
+  }
+
+  // 8. SMELTERY / BLACKSMITH: Ashlar foundry + smoking chimney + glowing furnace
+  if (id === 'smeltery' || id === 'blacksmith') {
+    const h = (14 + lvl * 2.5) * z;
+    const box = drawIsoBox(ctx, cx, cy + 2 * z, 23 * z, 11.5 * z, h, { left: '#57534e', right: '#3b3734' });
+    drawPitchedRoof(ctx, box, cx, cy + 2 * z, h, 9 * z, '#334155', '#1e293b');
+    // Tall blast chimney
+    drawIsoBox(ctx, cx - 10 * z, cy - h + 1 * z, 5 * z, 2.5 * z, 15 * z, { left: '#78716c', right: '#44403c', top: '#292524' });
+    // Glowing furnace arch
+    drawIsoWindow(ctx, cx + 9 * z, cy - 3 * z, 7 * z, 8 * z, '#f97316');
+    // Smoke puff
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
+    ctx.beginPath();
+    ctx.arc(cx - 10 * z, cy - h - 18 * z, 4 * z, 0, Math.PI * 2);
+    ctx.arc(cx - 6 * z, cy - h - 23 * z, 5.5 * z, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  // 9. GARRISON: Crenellated Ashlar Fortress Keep + Iron Portcullis + War Banner
+  if (id === 'garrison' || id === 'barracks') {
+    const h = (18 + lvl * 3) * z;
+    drawIsoBox(ctx, cx, cy + 2 * z, 25 * z, 12.5 * z, h, { left: '#94a3b8', right: '#64748b', top: '#cbd5e1' });
+    // Corner crenellated watch-turrets
+    drawIsoBox(ctx, cx - 15 * z, cy - h + 4 * z, 6 * z, 3 * z, 7 * z, { left: '#cbd5e1', right: '#64748b', top: '#e2e8f0' });
+    drawIsoBox(ctx, cx + 15 * z, cy - h + 4 * z, 6 * z, 3 * z, 7 * z, { left: '#cbd5e1', right: '#64748b', top: '#e2e8f0' });
+    // Portcullis gate
+    drawIsoWindow(ctx, cx - 10 * z, cy - 3 * z, 7 * z, 9 * z, '#1e293b');
+    drawBanner(ctx, cx, cy - h - 2 * z, z, '#ef4444');
+    return;
+  }
+
+  // 10. TEMPLE CHAPTERHOUSE: Pale limestone sanctuary + tall golden spire + stained glass
+  if (id === 'temple_chapterhouse') {
+    const h = (16 + lvl * 3) * z;
+    const nave = drawIsoBox(ctx, cx, cy + 2 * z, 23 * z, 11.5 * z, h, { left: '#f1f5f9', right: '#cbd5e1' });
+    const apex = drawPitchedRoof(ctx, nave, cx, cy + 2 * z, h, 14 * z, '#e2e8f0', '#94a3b8');
+    // Golden spire
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = Math.max(1.5, 2.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(apex.sx, apex.sy);
+    ctx.lineTo(apex.sx, apex.sy - 14 * z);
+    ctx.stroke();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(apex.sx, apex.sy - 14 * z, 3 * z, 0, Math.PI * 2);
+    ctx.fill();
+    // Radiant stained-glass window
+    drawIsoWindow(ctx, cx - 10 * z, cy - h * 0.45 + 2 * z, 6 * z, 8 * z, '#fef08a');
+    return;
+  }
+
+  // 11. MEETING HALL / TOWN HALL: Grand Tiered Stone Citadel + Central Clock Turret + Gold Banner
+  if (id === 'meeting_hall') {
+    const h = (20 + lvl * 3.5) * z;
+    const main = drawIsoBox(ctx, cx, cy + 2 * z, 27 * z, 13.5 * z, h, { left: '#d6cfc2', right: '#9b9388' });
+    const apex = drawPitchedRoof(ctx, main, cx, cy + 2 * z, h, 12 * z, '#475569', '#1e293b');
+    // Central gold-capped tower
+    const tower = drawIsoBox(ctx, cx, apex.sy + 4 * z, 9 * z, 4.5 * z, 10 * z, { left: '#e2d9c8', right: '#a89f91' });
+    const tApex = drawPitchedRoof(ctx, tower, cx, apex.sy + 4 * z, 10 * z, 8 * z, '#d97706', '#92400e');
+    drawBanner(ctx, tApex.sx, tApex.sy, z, '#fbbf24');
+    // Arched entrance & warm windows
+    drawIsoWindow(ctx, cx - 12 * z, cy - 3 * z, 7 * z, 9 * z, '#78350f');
+    drawIsoWindow(ctx, cx + 11 * z, cy - h * 0.5, 5 * z, 5 * z, '#fde68a');
+    return;
+  }
+
+  // 12. ALL GUILDS, APOTHECARY, LAPIDARY & WAREHOUSE: Grand Two-Story Timber & Stone Hall + Domain Accent
+  const h = (15 + lvl * 2.5) * z;
+  const roofMap = {
+    guild_hall:     ['#3b82f6', '#1d4ed8', '#fbbf24'],
+    fighters_guild: ['#dc2626', '#991b1b', '#f87171'],
+    thieves_guild:  ['#4c1d95', '#2e1065', '#c084fc'],
+    mages_guild:    ['#4338ca', '#1e1b4b', '#38bdf8'],
+    rangers_lodge:  ['#15803d', '#14532d', '#4ade80'],
+    apothecary:     ['#0f766e', '#115e59', '#34d399'],
+    lapidary:       ['#6d28d9', '#4c1d95', '#e879f9'],
+    warehouse:      ['#64748b', '#334155', '#fbbf24']
+  };
+  const pal = roofMap[id] || ['#b85a3a', '#7c2d12', '#fbbf24'];
+  const hall = drawIsoBox(ctx, cx, cy + 2 * z, 24 * z, 12 * z, h, { left: '#d6cfc2', right: '#9b9388' });
+  const hallApex = drawPitchedRoof(ctx, hall, cx, cy + 2 * z, h, 11 * z, pal[0], pal[1]);
+
+  // Warm glowing windows & timber doorway
+  drawIsoWindow(ctx, cx - 11 * z, cy - h * 0.5 + 2 * z, 5.5 * z, 5.5 * z, '#fde68a');
+  drawIsoWindow(ctx, cx + 11 * z, cy - h * 0.5 + 2 * z, 5.5 * z, 5.5 * z, id === 'mages_guild' ? '#38bdf8' : '#fde68a');
+  drawBanner(ctx, hallApex.sx, hallApex.sy, z, pal[2]);
+}
+
+function renderCityIsoCanvas(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const canvas = document.getElementById('wgCityIsoCanvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const city = getPrimaryCity(simHost.state);
+  if (!city || !Array.isArray(city.plots)) return;
+
+  const vp = ensureCityIsoViewport(canvas);
+  const w = canvas.width;
+  const h = canvas.height;
+  const z = vp.camera.zoom;
+
+  // 1. Sunlit Golden-Hour Meadow Backdrop (Art Bible §2.1 & §2.2)
+  if (typeof ctx.createRadialGradient === 'function') {
+    const bgGrad = ctx.createRadialGradient(w * 0.35, h * 0.25, 40, w * 0.5, h * 0.5, w * 0.78);
+    bgGrad.addColorStop(0, '#5a8f5c');
+    bgGrad.addColorStop(0.65, '#355c3c');
+    bgGrad.addColorStop(1, '#182b20');
+    ctx.fillStyle = bgGrad;
+  } else {
+    ctx.fillStyle = '#355c3c';
+  }
+  ctx.fillRect(0, 0, w, h);
+
+  const selectedIdx = typeof simHost.state.selectedPlotIndex === 'number' ? simHost.state.selectedPlotIndex : 27;
+  const moveSourceIdx = typeof simHost.state.moveSourcePlotIndex === 'number' ? simHost.state.moveSourcePlotIndex : null;
+
+  // 2. Back-to-Front Painter's Order across all 64 (8x8) Spatial Plots
+  const drawOrder = cityIsoAdapter.getDrawOrder(8, 8);
+  const repaintFn = function() { renderCityIsoCanvas(simHost); };
+
+  for (let i = 0; i < drawOrder.length; i++) {
+    const cell = drawOrder[i];
+    const plot = city.plots[cell.plotIndex];
+    if (!plot) continue;
+
+    const polyWorld = cityIsoAdapter.getTilePolygon(cell);
+    const pts = polyWorld.map(function(p) { return vp.worldToScreen(p.wx, p.wy); });
+
+    const isSelected = plot.plotIndex === selectedIdx;
+    const isMoveSource = plot.plotIndex === moveSourceIdx;
+    const isHovered = Boolean(hoveredPlotCoord && hoveredPlotCoord.x === cell.x && hoveredPlotCoord.y === cell.y);
+    const bDef = plot.buildingId ? CITY_BUILDINGS_CATALOG[plot.buildingId] : null;
+
+    // Ground tile: carved cobblestone plaza if built, sunlit meadow turf if empty
+    let tileFill = bDef ? '#8c857b' : (((cell.x + cell.y) % 2 === 0) ? '#5e8c59' : '#53804f');
+    if (plot.underConstruction) tileFill = '#7c6a53';
+    if (isHovered && !isSelected) tileFill = bDef ? '#a59e93' : '#74a86e';
+
+    let strokeColor = bDef ? 'rgba(40, 36, 32, 0.45)' : 'rgba(20, 40, 24, 0.28)';
+    let strokeW = 1;
+    if (isSelected) {
+      strokeColor = '#fbbf24';
+      strokeW = 2.5;
+    } else if (isMoveSource) {
+      strokeColor = '#38bdf8';
+      strokeW = 2.5;
+    } else if (isHovered) {
+      strokeColor = '#fef08a';
+      strokeW = 1.6;
+    }
+
+    drawPoly(ctx, pts, tileFill, strokeColor, strokeW);
+
+    if (isSelected) {
+      drawPoly(ctx, pts, 'rgba(251, 191, 36, 0.22)', '#fbbf24', 2.5);
+    }
+
+    // Bespoke Architectural Isometric Building
+    if (bDef) {
+      drawArchitecturalBuilding(ctx, vp, cell, bDef, plot, repaintFn);
+
+      // Subtle Level Pill on hover/select only (keeps cityscape clean & architectural!)
+      if (isSelected || isHovered) {
+        const center = vp.tileToScreen(cell);
+        const label = bDef.name + ' Lv ' + (plot.level || 1);
+        ctx.font = 'bold ' + Math.max(9, Math.round(10 * z)) + 'px monospace';
+        const tw = Math.max(64, label.length * 6.2) * z;
+        ctx.fillStyle = 'rgba(8, 11, 17, 0.88)';
+        ctx.fillRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
+        ctx.fillStyle = '#fbbf24';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, center.sx, center.sy + 16 * z);
+      }
+    }
+  }
+}
+
+  // --- Module: src/wargame/ui/wargameUiSync.js ---
+// Wargame DOM Synchronizer — Start Screen, Pioneer Overworld HUD, Real-Time City Builder, Guild Recruitment & Event Feed
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function setHtmlIfChanged(el, newHtml) {
+  if (!el) return;
+  if (!el.dataset) el.dataset = {};
+  if (el.dataset.renderedHtml !== newHtml) {
+    el.innerHTML = newHtml;
+    el.dataset.renderedHtml = newHtml;
+  }
+}
+
+function formatSimDuration(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0) {
+    return mins + 'm ' + (secs < 10 ? '0' + secs : secs) + 's';
+  }
+  return secs + 's';
+}
+
+function formatWorldClock(simTimeMs) {
+  const totalSec = Math.floor(Math.max(0, simTimeMs) / 1000);
+  const day = Math.floor(totalSec / 60) + 1;
+  const secInDay = totalSec % 60;
+  return 'Day ' + day + ' • ' + (secInDay < 10 ? '0' + secInDay : secInDay) + 's';
+}
+
+function updateHeaderFastTick(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const world = simHost.state.world;
+  const clock = world.clock || { simTimeMs: 0, paused: false };
+
+  const clockTextEl = document.getElementById('wgHeaderClockText');
+  if (clockTextEl) {
+    clockTextEl.textContent = formatWorldClock(clock.simTimeMs) + (clock.paused ? ' [PAUSED]' : '');
+  }
+
+  const stock = getEffectiveStockpile(simHost.state);
+  const city = getPrimaryCity(simHost.state);
+  const resWoodEl  = document.getElementById('wgStockWood');
+  const resStoneEl = document.getElementById('wgStockStone');
+  const resFoodEl  = document.getElementById('wgStockFood');
+  const resGoldEl  = document.getElementById('wgStockGold');
+  const resWaterEl = document.getElementById('wgStockWater');
+  const resOreEl   = document.getElementById('wgStockOre');
+  const popEl      = document.getElementById('wgStockPop');
+
+  if (resWoodEl  && resWoodEl.textContent  != String(stock.wood  || 0)) resWoodEl.textContent  = stock.wood  || 0;
+  if (resStoneEl && resStoneEl.textContent != String(stock.stone || 0)) resStoneEl.textContent = stock.stone || 0;
+  if (resFoodEl  && resFoodEl.textContent  != String(stock.food  || 0)) resFoodEl.textContent  = stock.food  || 0;
+  if (resGoldEl  && resGoldEl.textContent  != String(stock.gold  || 0)) resGoldEl.textContent  = stock.gold  || 0;
+  if (resWaterEl && resWaterEl.textContent != String(stock.water || 0)) resWaterEl.textContent = stock.water || 0;
+  if (resOreEl   && resOreEl.textContent   != String(stock.ore   || 0)) resOreEl.textContent   = stock.ore   || 0;
+
+  if (popEl && city) {
+    const pop = computeCityPopulation(city, world);
+    const popStr = pop.starving ? (pop.current + '/' + pop.max + ' ⚠️') : (pop.current + '/' + pop.max);
+    if (popEl.textContent != popStr) popEl.textContent = popStr;
+  }
+}
+
+function syncWargameUI(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
+  const state = simHost.state;
+
+  const titleOverlay = document.getElementById('wgTitleScreenOverlay');
+  const workspaceEl  = document.getElementById('wgCampaignWorkspace');
+
+  // 1. Handle Start / Title Screen vs Active Campaign Workspace
+  if (state.campaignPhase === CAMPAIGN_PHASES.TITLE || !state.world) {
+    if (titleOverlay) titleOverlay.classList.remove('hidden');
+    if (workspaceEl)  workspaceEl.classList.add('hidden');
+    renderTitleScreenSummary(simHost);
+    return;
+  }
+
+  if (titleOverlay) titleOverlay.classList.add('hidden');
+  if (workspaceEl)  workspaceEl.classList.remove('hidden');
+
+  const world = state.world;
+  const clock = world.clock || { simTimeMs: 0, speedMultiplier: 1, paused: false };
+  const primaryCity = getPrimaryCity(state);
+  const stock = getEffectiveStockpile(state);
+
+  // 2. Top Header Bar: Campaign Phase Badge, Clock, Speed Controls & Resource Stockpiles
+  const houseEl = document.getElementById('wgHeaderHouseName');
+  if (houseEl) houseEl.textContent = (world.player && world.player.houseName) || 'House Vanguard';
+
+  const worldNameEl = document.getElementById('wgHeaderWorldName');
+  if (worldNameEl) worldNameEl.textContent = world.name + ' (' + world.seedCode + ')';
+
+  const phaseBadgeEl = document.getElementById('wgHeaderPhaseBadge');
+  if (phaseBadgeEl) {
+    if (state.campaignPhase === CAMPAIGN_PHASES.SETTLER_PIONEER) {
+      phaseBadgeEl.textContent = 'Phase I: Pioneer Expedition';
+      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] border border-[#fbbf24]/40 font-bold';
+    } else if (state.campaignPhase === CAMPAIGN_PHASES.CITY_ESTABLISHED) {
+      phaseBadgeEl.textContent = 'Phase II: City Founding & Industry';
+      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] border border-[#34d399]/40 font-bold';
+    } else {
+      phaseBadgeEl.textContent = 'Phase III: Guild & Vanguard Parties';
+      phaseBadgeEl.className = 'text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-[#60a5fa]/20 text-[#60a5fa] border border-[#60a5fa]/40 font-bold';
+    }
+  }
+
+  const clockTextEl = document.getElementById('wgHeaderClockText');
+  if (clockTextEl) {
+    clockTextEl.textContent = formatWorldClock(clock.simTimeMs) + (clock.paused ? ' [PAUSED]' : '');
+  }
+
+  // Speed multiplier button highlights
+  const speeds = [1, 2, 5];
+  for (let i = 0; i < speeds.length; i++) {
+    const sp = speeds[i];
+    const btn = document.getElementById('wgBtnSpeed_' + sp + 'x');
+    if (btn) {
+      const isAct = !clock.paused && clock.speedMultiplier === sp;
+      btn.className = isAct
+        ? 'px-2 py-1 rounded text-xs font-mono font-bold bg-[#fbbf24] text-[#080b11]'
+        : 'px-2 py-1 rounded text-xs font-mono font-semibold bg-[#1a2232] text-[#8b949e] hover:text-[#e6edf3]';
+    }
+  }
+  const btnPause = document.getElementById('wgBtnPauseClock');
+  if (btnPause) {
+    btnPause.className = clock.paused
+      ? 'px-2 py-1 rounded text-xs font-mono font-bold bg-[#f87171] text-[#080b11]'
+      : 'px-2 py-1 rounded text-xs font-mono font-semibold bg-[#1a2232] text-[#8b949e] hover:text-[#e6edf3]';
+  }
+
+  // Stockpile counters
+  const resWoodEl  = document.getElementById('wgStockWood');
+  const resStoneEl = document.getElementById('wgStockStone');
+  const resFoodEl  = document.getElementById('wgStockFood');
+  const resGoldEl  = document.getElementById('wgStockGold');
+  if (resWoodEl)  resWoodEl.textContent  = stock.wood  || 0;
+  if (resStoneEl) resStoneEl.textContent = stock.stone || 0;
+  if (resFoodEl)  resFoodEl.textContent  = stock.food  || 0;
+  if (resGoldEl)  resGoldEl.textContent  = stock.gold  || 0;
+
+  // 3. View Navigation Buttons (With Phase Gating!)
+  const hasCity = Boolean(primaryCity);
+  const hasGuildHall = Boolean(primaryCity && primaryCity.buildings && primaryCity.buildings.guild_hall >= 1);
+
+  const btnViewOw    = document.getElementById('wgBtnViewOverworld');
+  const btnViewCity  = document.getElementById('wgBtnViewCity');
+  const btnViewGuild = document.getElementById('wgBtnViewGuild');
+
+  if (btnViewOw) {
+    btnViewOw.className = state.activeView === WARGAME_VIEWS.OVERWORLD
+      ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#fbbf24] text-[#080b11] shadow'
+      : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]';
+  }
+  if (btnViewCity) {
+    btnViewCity.disabled = !hasCity;
+    btnViewCity.textContent = hasCity ? ('🏰 ' + primaryCity.name) : '🔒 City (Found First)';
+    btnViewCity.className = !hasCity
+      ? 'px-3 py-1.5 text-xs font-semibold rounded bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed'
+      : (state.activeView === WARGAME_VIEWS.CITY
+          ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#fbbf24] text-[#080b11] shadow'
+          : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]');
+  }
+  if (btnViewGuild) {
+    btnViewGuild.disabled = !hasGuildHall;
+    btnViewGuild.textContent = hasGuildHall ? '⚔️ Adventurers Guild' : '🔒 Guild Hall (Build First)';
+    btnViewGuild.className = !hasGuildHall
+      ? 'px-3 py-1.5 text-xs font-semibold rounded bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed'
+      : (state.activeView === WARGAME_VIEWS.GUILD
+          ? 'px-3 py-1.5 text-xs font-bold rounded bg-[#60a5fa] text-[#080b11] shadow'
+          : 'px-3 py-1.5 text-xs font-semibold rounded bg-[#1a2232] text-[#e6edf3] hover:bg-[#283347]');
+  }
+
+  // Toggle center viewport panels
+  const panelOw    = document.getElementById('wgPanelOverworld');
+  const panelCity  = document.getElementById('wgPanelCity');
+  const panelGuild = document.getElementById('wgPanelGuild');
+
+  if (panelOw)    panelOw.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.OVERWORLD);
+  if (panelCity)  panelCity.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.CITY);
+  if (panelGuild) panelGuild.classList.toggle('hidden', state.activeView !== WARGAME_VIEWS.GUILD);
+
+  // 4. Sync Left Sidebar: Expedition Units, Active Queues & Heroes Roster
+  renderLeftCommandSidebar(simHost);
+
+  // 5. Sync Center Active Viewport
+  if (state.activeView === WARGAME_VIEWS.CITY) {
+    renderCityBuilderPanel(simHost);
+  } else if (state.activeView === WARGAME_VIEWS.GUILD) {
+    renderGuildRecruitmentPanel(simHost);
+  } else {
+    renderOverworldHudBar(simHost);
+  }
+
+  // 6. Sync Right Sidebar: Reactive Task DAG & Live Streaming Event Feed
+  renderRightTasksAndStreamSidebar(simHost);
+
+  // 7. Sync Shared Character Sheet Modal, Enterable Facility Modal, Screen Info Popup & Mobile Drawers
+  renderWargameCharacterSheetModal(simHost);
+  renderWargameFacilityModal(simHost);
+  renderProgressionModals(simHost);
+  renderDevPortalModal(simHost);
+  renderDeployArmyModal(simHost);
+  renderBattleFeedbackOverlays(simHost);
+  renderScreenInfoModal(simHost);
+  renderQuickMapDocks(simHost);
+  syncMobileDrawers(simHost);
+}
+
+function getScreenInfoContent(activeView, state) {
+  if (activeView === WARGAME_VIEWS.CITY) {
+    return {
+      title: '🏛️ Settlement & City Builder',
+      subtitle: '8×8 Spatial Grid • All Buildings Unified',
+      summary: 'Construct and upgrade your Bastion City across 64 spatial plots. Every built structure—from Farms and Wells to Guilds and Forges—can be entered for statistics, upgrades, and specialized services.',
+      tips: [
+        'Click any empty plot to construct unlocked facilities; upgrade your Meeting Hall to raise the city level cap.',
+        'Click any active building and press Enter to open its full-bleed interior screen.',
+        'Place Windmills adjacent to Food/Wood/Stone/Water producers for a +20% production synergy bonus.'
+      ]
+    };
+  }
+  if (activeView === WARGAME_VIEWS.GUILD) {
+    return {
+      title: '⚔️ Adventurers Guild Hall',
+      subtitle: 'Adventurer Class • Quests, Training, Research & Shop',
+      summary: 'The Adventurers Guild recruits versatile Adventurer delvers and coordinates subterranean Starfall expeditions. Specialist classes (Fighter, Thief, Mage, Ranger, Cleric, Paladin) are recruited at their own Class Guilds and Temple Chapterhouse.',
+      tips: [
+        'Switch between Recruit, Quests, Training, Research, and Shop tabs along the bottom of the hall.',
+        'Exiting any Guild always returns you directly to your Bastion City.'
+      ]
+    };
+  }
+  return {
+    title: '🗺️ Overworld Strategic Map',
+    subtitle: 'Real-Time Marching • Dungeons & Frontier Exploration',
+    summary: 'Command your Pioneer Settlers and Hero Vanguard Parties across the uncharted frontier in real time. Discover subterranean vaults, clear wandering hostiles, and return extracted loot to your city.',
+    tips: [
+      'Click any passable tile to march your selected unit, or use WASD to step tile-by-tile.',
+      'March a Hero Party onto a discovered Dungeon POI and press Enter Vault to launch the tactical delve.',
+      'Using an Astral Recall Scroll inside a dungeon surfaces your party at the dungeon entrance so you can choose which city to march back to.'
+    ]
+  };
+}
+
+function renderScreenInfoModal(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
+  const modal = document.getElementById('wgScreenInfoModal');
+  if (!modal) return;
+  if (!simHost.state._showScreenInfo) {
+    modal.classList.add('hidden');
+    return;
+  }
+  modal.classList.remove('hidden');
+  const info = getScreenInfoContent(simHost.state.activeView || WARGAME_VIEWS.OVERWORLD, simHost.state);
+  const titleEl = document.getElementById('wgScreenInfoTitle');
+  const subEl = document.getElementById('wgScreenInfoSubtitle');
+  const bodyEl = document.getElementById('wgScreenInfoBody');
+  if (titleEl) titleEl.textContent = info.title;
+  if (subEl) subEl.textContent = info.subtitle;
+  if (bodyEl) {
+    const tipsHtml = (info.tips || []).map(function(t) {
+      return `<li class="flex items-start gap-2"><span class="text-[#fbbf24]">•</span><span>${t}</span></li>`;
+    }).join('');
+    setHtmlIfChanged(bodyEl, `
+      <p class="text-xs text-[#e6edf3]/90 leading-relaxed">${info.summary}</p>
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-1.5">
+        <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">Key Actions &amp; Tips</div>
+        <ul class="space-y-1.5 text-[11px] text-[#cbd5e1]">${tipsHtml}</ul>
+      </div>
+    `);
+  }
+}
+
+function syncMobileDrawers(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
+  const isMobilePreview = Boolean(simHost.state._mobilePreview);
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('wg-mobile-preview', isMobilePreview);
+  }
+  const previewBtn = document.getElementById('wgBtnMobilePreview');
+  if (previewBtn && previewBtn.classList) {
+    previewBtn.classList.toggle('bg-[#fbbf24]', isMobilePreview);
+    previewBtn.classList.toggle('text-[#080b11]', isMobilePreview);
+    previewBtn.classList.toggle('bg-[#1a2232]', !isMobilePreview);
+    previewBtn.classList.toggle('text-[#38bdf8]', !isMobilePreview);
+  }
+
+  const drawer = simHost.state._mobileDrawer || null;
+  const leftEl = document.getElementById('wgLeftSidebar');
+  const rightEl = document.getElementById('wgRightSidebar');
+  if (leftEl) {
+    leftEl.classList.toggle('hidden', drawer !== 'left');
+    leftEl.classList.toggle('flex', drawer === 'left');
+  }
+  if (rightEl) {
+    rightEl.classList.toggle('hidden', drawer !== 'right');
+    rightEl.classList.toggle('flex', drawer === 'right');
+  }
+}
+
+function renderWargameCharacterSheetModal(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const state = simHost.state;
+  const world = simHost.state.world;
+  const modal = document.getElementById('wgCharacterSheetModal');
+  if (!modal) return;
+
+  const openHeroId = simHost.state._openHeroSheetId || null;
+  if (!openHeroId) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  const heroes = simHost.state.world.heroes || [];
+  const rawHero = heroes.find(function(h) { return h.id === openHeroId; }) || heroes[0];
+  if (!rawHero) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  modal.classList.remove('hidden');
+  const profile = normalizeSharedHeroProfile(rawHero);
+
+  const nameEl = document.getElementById('wgSheetHeroName');
+  const titleEl = document.getElementById('wgSheetHeroTitle');
+  if (nameEl) nameEl.textContent = profile.name + ' — ' + profile.className;
+  if (titleEl) {
+    titleEl.textContent = profile.hasCurrentVitals
+      ? ('Level ' + profile.level + ' ' + profile.title + ' • HP ' + profile.hp + '/' + profile.maxHp + ' • MP ' + profile.mp + '/' + profile.maxMp)
+      : ('Level ' + profile.level + ' ' + profile.title + ' • Max HP ' + profile.maxHp + ' • Max MP ' + profile.maxMp);
+  }
+
+  const canvas = document.getElementById('wgSheetPaperDollCanvas');
+  if (canvas) {
+    renderSharedPaperDollMannequin(canvas, rawHero);
+  }
+
+  const gridEl = document.getElementById('wgSheetPaperDollGrid');
+  if (gridEl) {
+    setHtmlIfChanged(gridEl, buildSharedPaperDollGridHtml(rawHero, { mode: 'wargame' }));
+  }
+
+  const statsEl = document.getElementById('wgSheetStatsGrid');
+  if (statsEl) {
+    const sbCtxFilter = state._spellbookContextFilter || 'all';
+    const sbKindFilter = state._spellbookKindFilter || 'all';
+    const devDerived = computeHeroDerivedStats(rawHero);
+    const permD = (devDerived && devDerived.permanentDerived) ? devDerived.permanentDerived : devDerived;
+    const devObj = rawHero.development || null;
+    const subjectsMap = (devObj && devObj.subjects) ? devObj.subjects : {};
+    const campaignPhase = getHeroCampaignPhase(world);
+    const pendingQuals = getHeroPendingQualifications(rawHero);
+    const allCourses = getAllTrainingDefinitions();
+
+    const subjIds = Object.keys(HERO_DEVELOPMENT_SUBJECTS);
+    const discPills = [];
+    const lorePills = [];
+    for (let si = 0; si < subjIds.length; si++) {
+      const sId = subjIds[si];
+      const sDef = HERO_DEVELOPMENT_SUBJECTS[sId];
+      const rec = subjectsMap[sId] || { level: 0, credit: 0 };
+      const cap = getEffectiveSubjectCap(sId, campaignPhase);
+      const lv = Math.floor(rec.level || 0);
+      const isLore = sDef.kind === 'lore' || sDef.category === 'lore';
+      const pill = '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border ' + (lv > 0 ? (isLore ? 'border-[#c084fc]/50 text-[#e9d5ff]' : 'border-[#34d399]/50 text-[#a7f3d0]') : 'border-[#1e293b] text-[#64748b]') + ' text-[10px] font-mono" title="' + (sDef.desc || sDef.description || sDef.name) + '">' + (sDef.icon || '') + ' ' + sDef.name + ' <strong>Lv ' + lv + '/' + cap + '</strong></span>';
+      if (isLore) lorePills.push(pill);
+      else discPills.push(pill);
+    }
+
+    const pendingQualBanner = pendingQuals.length > 0
+      ? '<div class="p-2 rounded bg-amber-950/35 border border-[#fbbf24]/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">' +
+          '<span class="text-[#fde68a]">⚔️ Pending Qualification: <strong>' + pendingQuals.map(function(q) {
+            const cDef = allCourses[q.courseId];
+            return (cDef ? cDef.name : q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')';
+          }).join(', ') + '</strong></span>' +
+          '<button type="button" onclick="window.WargameApp.handleEnterTrainingPractice(\'' + rawHero.id + '\', \'' + pendingQuals[0].courseId + '\')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold uppercase cursor-pointer">Enter Practice Hall</button>' +
+        '</div>'
+      : '';
+
+    const devSummaryHtml =
+      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#34d399]">🎯 Proficiency, Lore &amp; Mastery</span>' +
+          '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>' +
+        '</div>' +
+        (permD && devDerived ? (
+          '<div class="flex flex-wrap gap-2 text-[10px] font-mono text-[#94a3b8]">' +
+            '<span>Perm/Eff ATK <strong class="text-[#e6edf3]">' + permD.atk + '/' + devDerived.atk + '</strong></span>' +
+            '<span>DEF <strong class="text-[#e6edf3]">' + permD.def + '/' + devDerived.def + '</strong></span>' +
+            '<span>MAG <strong class="text-[#e6edf3]">' + permD.magicPower + '/' + devDerived.magicPower + '</strong></span>' +
+            '<span>CRIT <strong class="text-[#e6edf3]">' + permD.crit + '%/' + devDerived.crit + '%</strong></span>' +
+          '</div>'
+        ) : '') +
+        pendingQualBanner +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Disciplines &amp; Study (Phase: ' + campaignPhase + ')</div>' +
+          '<div class="flex flex-wrap gap-1">' + discPills.join('') + '</div>' +
+        '</div>' +
+        '<div class="space-y-1">' +
+          '<div class="text-[9px] font-mono uppercase text-[#64748b]">Lore Subjects (9 Broad Domains)</div>' +
+          '<div class="flex flex-wrap gap-1">' + lorePills.join('') + '</div>' +
+        '</div>' +
+      '</div>';
+
+    const sbHtml =
+      '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
+        '<div class="flex items-center justify-between">' +
+          '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#60a5fa]">📖 Abilities</span>' +
+          '<span class="text-[10px] font-mono text-[#94a3b8]">Quick Slots &amp; Known Abilities</span>' +
+        '</div>' +
+        renderHeroSpellbookHtml(rawHero, {
+          context: state._spellbookActiveContext || 'tactical_dungeon',
+          contextFilter: sbCtxFilter,
+          kindFilter: sbKindFilter,
+          nowSimTimeMs: (world.clock && world.clock.simTimeMs) || 0,
+          allowCast: false,
+          actionPrefix: 'window.WargameApp'
+        }) +
+      '</div>';
+    setHtmlIfChanged(statsEl, buildSharedHeroStatsHtml(profile) + devSummaryHtml + sbHtml);
+  }
+
+  const cosEl = document.getElementById('wgSheetCosmeticsStrip');
+  if (cosEl) {
+    setHtmlIfChanged(cosEl, buildSharedCosmeticsPreviewHtml(profile));
+  }
+
+  const wgFormatItemStatSummary = function(it) {
+    if (!it) return 'Equipment';
+    const maxHpVal = typeof it.maxHp === 'number' ? it.maxHp : (it.hp || 0);
+    const maxMpVal = typeof it.maxMp === 'number' ? it.maxMp : (it.mp || 0);
+    const usedS = Array.isArray(it.sockets) ? it.sockets.length : 0;
+    const maxS = typeof it.maxSockets === 'number' ? it.maxSockets : 0;
+    const parts = [
+      it.atk ? ('+' + it.atk + ' ATK') : '',
+      it.magicPower ? ('+' + it.magicPower + ' MAG') : '',
+      it.def ? ('+' + it.def + ' DEF') : '',
+      maxHpVal ? ('+' + maxHpVal + ' HP') : '',
+      maxMpVal ? ('+' + maxMpVal + ' MP') : '',
+      it.crit ? ('+' + it.crit + '% CRIT') : '',
+      it.dodge ? ('+' + it.dodge + '% DODGE') : '',
+      it.ward ? ('+' + it.ward + ' WARD') : '',
+      it.spi ? ('+' + it.spi + ' SPI') : '',
+      it.int ? ('+' + it.int + ' INT') : '',
+      it.str ? ('+' + it.str + ' STR') : '',
+      it.dex ? ('+' + it.dex + ' DEX') : '',
+      it.vit ? ('+' + it.vit + ' VIT') : '',
+      maxS > 0 ? ('[' + usedS + '/' + maxS + ' Gem' + (usedS > 0 ? (': ' + it.sockets.join(',')) : '') + ']') : ''
+    ].filter(Boolean);
+    return parts.join(' • ') || 'Equipment';
+  };
+
+  const bagEl = document.getElementById('wgSheetBagList');
+  if (bagEl) {
+    const bag = profile.bagGear || [];
+    const carriedPack = Array.isArray(rawHero.carriedPack) ? rawHero.carriedPack : [];
+    const carriedPackHtml = carriedPack.length > 0
+      ? '<div class="mt-2 pt-2 border-t border-[#283347]/70 flex flex-wrap gap-1.5 text-[10px] font-mono">' +
+          carriedPack.map(function(ci) {
+            const q = typeof ci.qty === 'number' ? ci.qty : (typeof ci.quantity === 'number' ? ci.quantity : 1);
+            const cIcon = isConsumablePackItem(ci) ? getItemTypeIcon(ci) : '🔑';
+            const cUnsec = ci.isSecured === false ? ' <span class="text-[#fbbf24]">(Unsecured)</span>' : '';
+            return '<span class="px-2 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#34d399]">' + cIcon + ' ' + (ci.name || ci.id) + ' ×' + q + cUnsec + '</span>';
+          }).join('') +
+        '</div>'
+      : '';
+    if (bag.length === 0) {
+      setHtmlIfChanged(bagEl, `<div class="text-[11px] text-[#64748b] italic py-2 text-center">No unequipped gear in pack. Unequip worn gear or forge items at the City Blacksmith!</div>` + carriedPackHtml);
+    } else {
+      const bagHtml = bag.map(function(it) {
+        const rInfo = RARITY[it.rarity] || RARITY.common;
+        const icon = getItemTypeIcon(it.slot);
+        const statTxt = wgFormatItemStatSummary(it);
+        const loreInfo = evaluateEquipmentLoreIdentification(rawHero, it);
+        const loreNotes = [];
+        if (it.appraisalNotes) loreNotes.push('Appraised: ' + it.appraisalNotes);
+        if (loreInfo && Array.isArray(loreInfo.disclosures) && loreInfo.disclosures.length > 0) {
+          loreNotes.push(loreInfo.disclosures.join(' • '));
+        }
+        const loreLine = loreNotes.length > 0
+          ? '<div class="text-[10px] font-mono text-[#c084fc] truncate">' + loreNotes.join(' | ') + '</div>'
+          : '';
+        const unsecTag = it.isSecured === false
+          ? ' <span class="px-1 py-0.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#fbbf24] text-[9px] font-mono uppercase">Unsecured loot</span>'
+          : '';
+        return `
+          <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}${unsecTag}</div>
+              <div class="text-[10px] font-mono text-[#8b949e]">${it.slot.toUpperCase()} • ${rInfo.label} • <span class="text-[#34d399]">${statTxt}</span></div>
+              ${loreLine}
+            </div>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleDepositToCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 font-bold text-[10px] uppercase cursor-pointer" title="${it.isSecured === false ? 'Bank in City Vault (must be at City)' : 'Store in City Vault'}">Store</button>
+              <button onclick="window.WargameApp.handleEquipHeroItem('${rawHero.id}', '${it.uid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Equip</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      setHtmlIfChanged(bagEl, bagHtml + carriedPackHtml);
+    }
+  }
+
+  // City Vault Storage Container (200-slot shared city inventory)
+  const storageSection = document.getElementById('wgSheetCityStorageSection');
+  const storageCountEl = document.getElementById('wgSheetStorageCount');
+  const storageListEl = document.getElementById('wgSheetCityStorageList');
+  const city = getPrimaryCity(simHost.state);
+  if (storageSection && storageListEl) {
+    if (!city) {
+      storageSection.classList.add('hidden');
+    } else {
+      storageSection.classList.remove('hidden');
+      const prov = city.provisions || { potions: 0, recalls: 0 };
+      const heroPotions = getHeroConsumableCount(rawHero, 'potions');
+      const heroRecalls = getHeroConsumableCount(rawHero, 'recalls');
+      const heroAtCity = isHeroPresentAtCity(world, city, rawHero);
+      const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+      const provFbHtml = provFb
+        ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+        : '';
+      const provisionTransferHtml = `
+        <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/35 space-y-1.5 mb-2">
+          <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">
+            <span class="text-[#34d399] font-bold">🧪 City Provisions Resupply</span>
+            <span class="${heroAtCity ? 'text-[#6ee7b7]' : 'text-[#fbbf24]'}">${heroAtCity ? ('At ' + city.name) : ('Away — Return to ' + city.name + ' to resupply')}</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">🧪 Tonics — City: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroPotions}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 2, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+2</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'potions', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="text-[#cbd5e1]">📜 Recalls — City: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong> • Hero: <strong class="text-[#e6edf3]">${heroRecalls}</strong></span>
+            <div class="flex items-center gap-1">
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_hero')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1</button>
+              <button onclick="window.WargameApp.handleTransferCityProvision('${rawHero.id}', 'recalls', 1, 'to_city')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] border border-[#334155] cursor-pointer" title="Return 1 to City">-1</button>
+            </div>
+          </div>
+          ${provFbHtml}
+        </div>
+      `;
+      const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
+      const cap = computeCityStorageSlotCapacity(city);
+      if (storageCountEl) storageCountEl.textContent = items.length + ' / ' + cap + ' slots';
+      if (items.length === 0) {
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + `<div class="text-[11px] text-[#64748b] italic py-2 text-center">City Vault Storage is empty. Click "📦 Dump to City" to offload loot from your Hero's pack!</div>`);
+      } else {
+        const stHtml = items.map(function(it) {
+          const rInfo = RARITY[it.rarity] || RARITY.common;
+          const icon = getItemTypeIcon(it.slot || 'weapon');
+          return `
+            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs">
+              <div class="min-w-0">
+                <div class="font-bold truncate" style="color:${rInfo.color}">${icon} ${it.name}</div>
+                <div class="text-[10px] font-mono text-[#8b949e]">${(it.slot || 'item').toUpperCase()} • ${rInfo.label} • ${wgFormatItemStatSummary(it)}</div>
+              </div>
+              <button onclick="window.WargameApp.handleWithdrawFromCityStorage('${rawHero.id}', '${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-[10px] uppercase cursor-pointer">Take</button>
+            </div>
+          `;
+        }).join('');
+        setHtmlIfChanged(storageListEl, provisionTransferHtml + stHtml);
+      }
+    }
+  }
+
+  // Safe Retire Hero Zone (Requires explicit warning confirmation on Character Sheet)
+  const retireEl = document.getElementById('wgSheetRetireZone');
+  if (retireEl) {
+    const confirmRetire = Boolean(simHost.state && simHost.state._confirmRetireHero);
+    const retireHtml = confirmRetire
+      ? `
+        <div class="p-2.5 rounded-lg bg-[#450a0a]/85 border border-[#f87171]/60 space-y-2 text-xs">
+          <div class="text-[#fecaca] font-semibold">⚠️ Permanently retire <strong>${rawHero.name}</strong>? This cannot be undone. Equipped gear will be moved safely to City Vault Storage.</div>
+          <div class="flex items-center justify-end gap-2">
+            <button onclick="window.WargameApp.handleToggleRetireHeroConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] text-[10px] font-mono cursor-pointer">Cancel</button>
+            <button onclick="window.WargameApp.handleDismissHero('${rawHero.id}')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] text-[10px] font-mono font-bold uppercase cursor-pointer">Confirm Retire</button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="flex justify-end">
+          <button onclick="window.WargameApp.handleToggleRetireHeroConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171]/80 hover:text-[#f87171] border border-[#f87171]/30 text-[10px] font-mono cursor-pointer">Retire Hero...</button>
+        </div>
+      `;
+    setHtmlIfChanged(retireEl, retireHtml);
+  }
+}
+
+function buildNetResourceOverlayText(bDef, lvl) {
+  if (!bDef) return '';
+  const net = {};
+  if (bDef.productionPerTick) {
+    Object.entries(bDef.productionPerTick).forEach(function(e) {
+      net[e[0]] = (net[e[0]] || 0) + (e[1] * lvl);
+    });
+  }
+  if (bDef.consumptionPerTick) {
+    Object.entries(bDef.consumptionPerTick).forEach(function(e) {
+      net[e[0]] = (net[e[0]] || 0) - (e[1] * lvl);
+    });
+  }
+  const parts = [];
+  Object.entries(net).forEach(function(e) {
+    if (e[1] !== 0) {
+      const sign = e[1] > 0 ? '+' : '';
+      const label = e[0].charAt(0).toUpperCase() + e[0].slice(1);
+      parts.push(sign + e[1] + ' ' + label + '/tick');
+    }
+  });
+  if (bDef.providesPopulation) parts.push('+' + (bDef.providesPopulation * lvl) + ' Max Pop');
+  if (bDef.storageBonus) {
+    Object.entries(bDef.storageBonus).forEach(function(e) {
+      parts.push('+' + (e[1] * lvl) + ' ' + e[0] + ' Cap');
+    });
+  }
+  if (bDef.adjacencyBonus) parts.push('+20% Adjacent Yield');
+  return parts.length > 0 ? ('Net: ' + parts.join(' • ')) : '';
+}
+
+function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, activePlot) {
+  const fac = (bDef && bDef.facilities) || {};
+  const hasGuildServices = Boolean(
+    (fac.recruitment && Array.isArray(fac.recruitment.classes)) ||
+    fac.questBoard || fac.training || fac.research || fac.shop
+  );
+  if (!hasGuildServices) return '';
+
+  const subPage = simHost && simHost.state ? (simHost.state._facilityTab || null) : null;
+  const domain = (fac.questBoard && fac.questBoard.domain)
+    || (fac.training && fac.training.domain)
+    || (fac.research && fac.research.domain)
+    || 'adventurers';
+  const catalog = GUILD_SERVICE_CATALOGS[domain] || GUILD_SERVICE_CATALOGS.adventurers;
+
+  // Compute Upgrade button state
+  const nextLvl = lvl + 1;
+  const isMaxLvl = nextLvl > (bDef.maxLevel || 5);
+  const upgCost = !isMaxLvl ? computeBuildingUpgradeCost(bId, nextLvl) : null;
+  const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
+  const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
+  const isMH = (bId === 'meeting_hall');
+  const cappedByMH = !isMH && nextLvl > mhLvl;
+  const canAffordUpg = Boolean(
+    !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
+    (city.stockpile.wood  || 0) >= (upgCost.wood  || 0) &&
+    (city.stockpile.stone || 0) >= (upgCost.stone || 0) &&
+    (city.stockpile.gold  || 0) >= (upgCost.gold  || 0) &&
+    (city.stockpile.water || 0) >= (upgCost.water || 0) &&
+    (city.stockpile.ore   || 0) >= (upgCost.ore   || 0)
+  );
+  const upgTitle = isMaxLvl
+    ? 'Maximum Level Reached'
+    : (cappedByMH
+      ? ('Requires Meeting Hall Lv ' + nextLvl)
+      : ('Upgrade Lv ' + nextLvl + ': ' + upgCost.wood + 'W, ' + upgCost.stone + 'S' + (upgCost.gold ? (', ' + upgCost.gold + 'G') : '') + ' (' + formatSimDuration(upgDur) + ')'));
+
+  // Dedicated Sub-Pages: Recruit / Quest Board / Shop (opened from the clean action row)
+  if (subPage === 'recruit' && fac.recruitment && Array.isArray(fac.recruitment.classes)) {
+    const classCards = fac.recruitment.classes.map(function(entry) {
+      const cDef = getRecruitableHeroEntry(entry.classId);
+      if (!cDef) return '';
+      const unlocked = lvl >= (entry.minLevel || 1);
+      const canAfford = unlocked && (city.stockpile.gold || 0) >= cDef.costGold && (city.stockpile.food || 0) >= cDef.costFood;
+      const portraitSrc = getProductionImageSrc(getHeroPortraitAssetId(cDef.classId));
+      const portraitHtml = portraitSrc
+        ? `<img src="${portraitSrc}" alt="${cDef.name}" class="w-16 h-16 rounded-lg object-cover border border-[#fbbf24]/50 shadow shrink-0 bg-[#080b11]" />`
+        : `<div class="w-16 h-16 rounded-lg bg-[#080b11] border border-[#283347] flex items-center justify-center text-2xl shrink-0">${cDef.icon}</div>`;
+      const bs = cDef.baseStats || { hp: 80, mp: 20, atk: 10, def: 5 };
+      return `
+        <div class="p-3 rounded-lg bg-[#111722]/92 border border-[#283347] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-3 min-w-0 flex-1">
+            ${portraitHtml}
+            <div class="min-w-0 space-y-1">
+              <div class="font-bold text-sm truncate" style="color:${cDef.color}">${cDef.icon} ${cDef.name} <span class="text-[10px] font-mono text-[#fbbf24]">• ${cDef.title}</span></div>
+              <div class="text-[11px] text-[#94a3b8]">${cDef.specialty || ''}</div>
+              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#cbd5e1]">
+                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">HP <strong>${bs.hp}</strong></span>
+                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">MP <strong>${bs.mp}</strong></span>
+                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">ATK <strong>${bs.atk}</strong></span>
+                <span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#1e293b]">DEF <strong>${bs.def}</strong></span>
+              </div>
+              <div class="text-[10px] font-mono text-[#fbbf24]">${unlocked ? ('Recruit Cost: ' + cDef.costGold + 'g • ' + cDef.costFood + ' Food') : ('Unlocks at ' + bDef.name + ' Lv ' + entry.minLevel)}</div>
+            </div>
+          </div>
+          <button onclick="window.WargameApp.handleRecruitHero('${cDef.classId}')" ${!canAfford ? 'disabled' : ''} class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase whitespace-nowrap ${canAfford ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+            ${unlocked ? '⚔️ Recruit (60s)' : ('Lv ' + entry.minLevel)}
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-display text-sm font-bold text-[#fbbf24]">⚔️ Recruit Heroes — ${bDef.name}</span>
+          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
+        </div>
+        <div class="space-y-2">${classCards}</div>
+      </div>
+    `;
+  }
+
+  if (subPage === 'quests' && fac.questBoard) {
+    const qList = (catalog.quests || []).map(function(q) {
+      return `
+        <div class="p-2.5 rounded-lg bg-[#111722]/90 border border-[#283347] flex items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="font-bold text-[#fbbf24]">📜 ${q.name}</div>
+            <div class="text-[10px] text-[#94a3b8]">${q.desc}</div>
+          </div>
+          <span class="px-2 py-1 rounded bg-[#080b11] border border-[#34d399]/40 text-[10px] font-mono text-[#34d399] whitespace-nowrap">${q.reward}</span>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-display text-sm font-bold text-[#fbbf24]">📜 Quest Board — ${bDef.name}</span>
+          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
+        </div>
+        <div class="space-y-1.5">${qList}</div>
+      </div>
+    `;
+  }
+
+  if (subPage === 'shop' && fac.shop) {
+    const sList = (catalog.shop || []).map(function(sh) {
+      return `
+        <div class="p-2.5 rounded-lg bg-[#111722]/90 border border-[#283347] flex items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="font-bold text-[#34d399]">🛒 ${sh.name}</div>
+            <div class="text-[10px] text-[#94a3b8]">${sh.desc}</div>
+          </div>
+          <span class="px-2 py-1 rounded bg-[#080b11] border border-[#fbbf24]/40 text-[10px] font-mono text-[#fbbf24] whitespace-nowrap">${sh.cost}</span>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-display text-sm font-bold text-[#34d399]">🛒 Quartermaster Shop — ${bDef.name}</span>
+          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
+        </div>
+        <div class="space-y-1.5">${sList}</div>
+      </div>
+    `;
+  }
+
+  // Default Home View: Clean single row of action buttons over the full-bleed interior (respecting per-button minLevel!)
+  const actionBtns = [];
+  if (fac.recruitment && Array.isArray(fac.recruitment.classes)) {
+    const u = isFacilityButtonUnlocked(fac.recruitment, lvl);
+    actionBtns.push(`<button title="${u.unlocked ? 'Recruit Heroes' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('recruit')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">⚔️ Recruit${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+  }
+  if (fac.questBoard) {
+    const u = isFacilityButtonUnlocked(fac.questBoard, lvl);
+    actionBtns.push(`<button title="${u.unlocked ? 'Quest Board' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('quests')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#334155] text-[#e6edf3] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">📜 Quest Board${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+  }
+  if (fac.training) {
+    const u = isFacilityButtonUnlocked(fac.training, lvl);
+    const domainKey = (fac.training.domain && fac.training.domain !== 'thieves') ? fac.training.domain : 'all';
+    actionBtns.push(`<button title="${u.unlocked ? 'Open Training Grounds' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenTrainingHub({ domain: '${domainKey}', sourceFacilityId: '${bId}' })" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🎯 Training${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+  }
+  if (fac.research) {
+    const u = isFacilityButtonUnlocked(fac.research, lvl);
+    actionBtns.push(`<button title="${u.unlocked ? 'Open Research Archive' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleOpenResearchHub()" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#c084fc] hover:text-[#080b11] border border-[#c084fc]/50 text-[#c084fc] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">📚 Research${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+  }
+  if (fac.shop) {
+    const u = isFacilityButtonUnlocked(fac.shop, lvl);
+    actionBtns.push(`<button title="${u.unlocked ? 'Guild Shop' : ('Unlocks at Lv ' + u.minLevel)}" ${!u.unlocked ? 'disabled' : ''} onclick="window.WargameApp.handleSwitchFacilityTab('shop')" class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${u.unlocked ? 'bg-[#080b11]/85 hover:bg-[#34d399] hover:text-[#080b11] border border-[#334155] text-[#e6edf3] cursor-pointer' : 'bg-[#080b11]/60 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">🛒 Shop${u.unlocked ? '' : (' (Lv ' + u.minLevel + ')')}</button>`);
+  }
+  if (activePlot && !isMaxLvl) {
+    actionBtns.push(`<button title="${upgTitle}" onclick="window.WargameApp.handleQueueBuilding(${activePlot.plotIndex}, '${bId}')" ${!canAffordUpg ? 'disabled' : ''} class="px-3 py-2 rounded-lg text-xs font-mono font-bold uppercase transition ${canAffordUpg ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#080b11]/75 text-[#64748b] border border-[#1e293b] cursor-not-allowed'}">⬆️ Upgrade</button>`);
+  }
+
+  return `<div class="flex flex-wrap items-center justify-center gap-2">${actionBtns.join('')}</div>`;
+}
+
+function buildBuildingLevelsTableHtml(bId, bDef, currentLvl) {
+  const rows = getBuildingLevelsTable(bId);
+  if (!rows || rows.length === 0) return '';
+  const trs = rows.map(function(r) {
+    const isCur = r.level === currentLvl;
+    const costParts = [];
+    if (r.cost.wood) costParts.push(r.cost.wood + 'W');
+    if (r.cost.stone) costParts.push(r.cost.stone + 'S');
+    if (r.cost.gold) costParts.push(r.cost.gold + 'G');
+    if (r.cost.water) costParts.push(r.cost.water + '💧');
+    if (r.cost.ore) costParts.push(r.cost.ore + '⛏️');
+    return `
+      <tr class="border-b border-[#1e293b] ${isCur ? 'bg-[#fbbf24]/15 text-[#fbbf24] font-bold' : 'text-[#cbd5e1]'}">
+        <td class="py-1.5 px-2 font-mono">Lv ${r.level}${isCur ? ' ★' : ''}</td>
+        <td class="py-1.5 px-2 font-mono">${costParts.join(' • ') || 'Free'}</td>
+        <td class="py-1.5 px-2 font-mono">${formatSimDuration(r.durationMs)}</td>
+        <td class="py-1.5 px-2">${r.benefits}</td>
+      </tr>
+    `;
+  }).join('');
+
+  return `
+    <div class="mx-3.5 p-3 rounded-lg bg-[#080b11]/95 backdrop-blur-md border border-[#38bdf8]/50 shadow-xl space-y-2 text-xs">
+      <div class="flex items-center justify-between">
+        <span class="font-bold text-[#38bdf8]">📊 ${bDef.name} — Level Progression Table</span>
+        <button onclick="window.WargameApp.handleToggleBuildingLevels()" class="text-[#94a3b8] hover:text-white text-xs font-bold cursor-pointer">✕</button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-[11px]">
+          <thead>
+            <tr class="border-b border-[#334155] text-[10px] font-mono uppercase text-[#94a3b8]">
+              <th class="py-1 px-2">Level</th>
+              <th class="py-1 px-2">Cost</th>
+              <th class="py-1 px-2">Build Time</th>
+              <th class="py-1 px-2">Benefits &amp; Unlocks</th>
+            </tr>
+          </thead>
+          <tbody>${trs}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderQuickMapDocks(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state || !simHost.state.world) return;
+  const state = simHost.state;
+  const ow = state.world.overworld || {};
+  const hasCity = Object.keys(state.world.cities || {}).length > 0;
+  const activeDungeonParty = (ow.units || []).find(function(u) { return u.alive && u.status === 'in_dungeon'; });
+
+  const dngBtn = activeDungeonParty
+    ? `<button onclick="window.WargameApp.handleEnterDungeon('${activeDungeonParty.activeDungeonPoiId || ''}')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur border border-[#f87171]/60 text-xs font-mono font-bold text-[#f87171] shadow transition cursor-pointer">⚔️ Dungeon</button>`
+    : '';
+
+  // Single toggle button in bottom-right corner of Overworld -> goes to City (+ Deploy Army when Barracks troops exist)
+  const owDock = document.getElementById('wgOverworldMapDock');
+  if (owDock) {
+    const primaryCityDock = getPrimaryCity(simHost.state);
+    const hasBarracksTroops = Boolean(primaryCityDock && getCityTroopInventorySummary(simHost.state.world, primaryCityDock).totals.trained > 0);
+    const deployBtn = hasBarracksTroops
+      ? `<button data-action="open-deploy-army" onclick="window.WargameApp.handleOpenDeployArmyModal()" class="px-2.5 py-1.5 rounded-lg bg-[#450a0a]/90 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur border border-[#f87171]/60 text-xs font-mono font-bold text-[#fecaca] shadow transition cursor-pointer">🛡️ Deploy Army</button>`
+      : '';
+    const owHtml = deployBtn + (hasCity
+      ? `<button onclick="window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur border border-[#fbbf24]/60 text-xs font-mono font-bold text-[#fbbf24] shadow transition cursor-pointer">🏛️ City</button>`
+      : '') + dngBtn;
+    setHtmlIfChanged(owDock, owHtml);
+  }
+
+  // Single toggle button in bottom-right corner of City -> goes to World Map
+  const cityDock = document.getElementById('wgCityMapDock');
+  if (cityDock) {
+    const cityHtml = `<button onclick="window.WargameApp.handleSwitchView('overworld')" class="px-2.5 py-1.5 rounded-lg bg-[#080b11]/85 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur border border-[#fbbf24]/60 text-xs font-mono font-bold text-[#fbbf24] shadow transition cursor-pointer">🗺️ World</button>` + dngBtn;
+    setHtmlIfChanged(cityDock, cityHtml);
+  }
+}
+
+function buildUnifiedBuildingStageHtml(simHost, bId, city) {
+  const world = (simHost && simHost.state) ? simHost.state.world : null;
+  const bDef = bId ? CITY_BUILDINGS_CATALOG[bId] : null;
+  if (!bId || !city || !bDef) return '';
+
+  const plots = Array.isArray(city.plots) ? city.plots : [];
+  const targetPlotIdx = simHost.state._openFacilityPlotIndex;
+  const activePlot = (typeof targetPlotIdx === 'number'
+    ? plots.find(function(p) { return p.plotIndex === targetPlotIdx && p.buildingId === bId; })
+    : null) || plots.find(function(p) { return p.buildingId === bId; }) || null;
+  const lvl = (activePlot && activePlot.level) || (city.buildings && city.buildings[bId]) || 1;
+  const fac = bDef.facilities || {};
+  const sections = [];
+
+  // Stage E.5/E.6: Common Config-Driven Full-Bleed Interior Stage (reads interiorAssetId directly from building config)
+  const interiorAssetId = bDef.interiorAssetId || getFacilityInteriorAssetId(bId);
+  const interiorSrc = getProductionImageSrc(interiorAssetId);
+
+  if (fac.storage) {
+    const slotCap = computeCityStorageSlotCapacity(city);
+    const items = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
+    const previewItems = items.slice(0, 6).map(function(it) {
+      return `<span class="px-2 py-1 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}</span>`;
+    }).join('');
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#94a3b8]/40 space-y-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-[#fbbf24] font-bold">📦 City Vault Storage</span>
+          <span class="text-[#e6edf3]">Used: <strong class="text-[#38bdf8]">${items.length} / ${slotCap}</strong> Slots (+${(bDef.inventorySlotBonus || 50) * lvl} Warehouse Bonus)</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">${previewItems || '<span class="text-[11px] text-[#64748b] italic">Vault is currently empty. Dump Hero expedition bags from the Character Sheet while in the City.</span>'}</div>
+      </div>
+    `);
+  }
+
+  if (fac.smelting) {
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace</span>
+          <span class="text-[#e6edf3]">Ore: ${city.stockpile.ore || 0} • Wood: ${city.stockpile.wood || 0} • <strong class="text-[#fbbf24]">Ingots: ${city.stockpile.ingots || 0}</strong></span>
+        </div>
+        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots.</p>
+        <div class="flex gap-2">
+          <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
+          <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
+        </div>
+      </div>
+    `);
+  }
+
+  if (fac.brewing) {
+    const prov = city.provisions || { potions: 0, recalls: 0 };
+    const apothHeroes = (world && Array.isArray(world.heroes))
+      ? world.heroes.filter(function(h) { return h && isHeroPresentAtCity(world, city, h); })
+      : [];
+    const provFb = simHost.state && simHost.state._provisionFeedback ? simHost.state._provisionFeedback : null;
+    const provFbHtml = provFb
+      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${provFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${provFb.text}</div>`
+      : '';
+    const issueRowsHtml = apothHeroes.length > 0
+      ? apothHeroes.map(function(ah) {
+          const hpCount = getHeroConsumableCount(ah, 'potions');
+          const hrCount = getHeroConsumableCount(ah, 'recalls');
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono">
+              <span class="text-[#e6edf3]"><strong>${ah.name}</strong> (🧪 ${hpCount} • 📜 ${hrCount})</span>
+              <div class="flex items-center gap-1">
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'potions', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold cursor-pointer">+1 Tonic</button>
+                <button onclick="window.WargameApp.handleTransferCityProvision('${ah.id}', 'recalls', 1, 'to_hero')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold cursor-pointer">+1 Recall</button>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `<div class="text-[10px] font-mono text-[#64748b] italic">Station a Hero at ${city.name} to issue provisions.</div>`;
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-[#34d399] font-bold">🧪 Apothecary Provisions</span>
+          <span class="text-[#e6edf3]">Tonics: <strong class="text-[#34d399]">${prov.potions || 0}</strong> • Recall Scrolls: <strong class="text-[#38bdf8]">${prov.recalls || 0}</strong></span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button onclick="window.WargameApp.handleBrewProvision('potions')" class="p-2 rounded bg-[#111722] hover:bg-[#1a2232] border border-[#34d399]/40 text-left text-xs cursor-pointer">
+            <div class="font-bold text-[#34d399]">🧪 Brew Healing Tonic</div>
+            <div class="text-[10px] font-mono text-[#8b949e]">Cost: 10 Food • 10 Water • 10 Gold</div>
+          </button>
+          <button onclick="window.WargameApp.handleBrewProvision('recalls')" class="p-2 rounded bg-[#111722] hover:bg-[#1a2232] border border-[#38bdf8]/40 text-left text-xs cursor-pointer">
+            <div class="font-bold text-[#38bdf8]">📜 Scribe Recall Scroll</div>
+            <div class="text-[10px] font-mono text-[#8b949e]">Cost: 25 Gold • 5 Ore</div>
+          </button>
+        </div>
+        <div class="pt-2 border-t border-[#283347]/70 space-y-1.5">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8]">Issue Supplies to Stationed Heroes</div>
+          ${issueRowsHtml}
+          ${provFbHtml}
+        </div>
+      </div>
+    `);
+  }
+
+  if (fac.blacksmithing) {
+    const curIngots = city.stockpile.ingots || 0;
+    const curGold = city.stockpile.gold || 0;
+    const selectedSlot = (simHost.state && simHost.state._selectedForgeSlot && BLACKSMITH_FORGE_SLOTS.indexOf(simHost.state._selectedForgeSlot) !== -1)
+      ? simHost.state._selectedForgeSlot
+      : 'weapon';
+    const selRecipe = getBlacksmithForgeRecipePreview(selectedSlot, lvl);
+    const selRarity = RARITY[selRecipe.rarity] || RARITY.uncommon;
+    const canAffordForge = curIngots >= selRecipe.ingotCost && curGold >= selRecipe.goldCost;
+    const forgeMissingReason = !canAffordForge
+      ? ('Need ' + selRecipe.ingotCost + ' Ingots & ' + selRecipe.goldCost + 'g')
+      : '';
+
+    const slotTabsHtml = BLACKSMITH_FORGE_SLOTS.map(function(sl) {
+      const rec = getBlacksmithForgeRecipePreview(sl, lvl);
+      const isSel = sl === selectedSlot;
+      return `<button onclick="window.WargameApp.handleSelectForgeSlot('${sl}')" class="px-2.5 py-1.5 rounded text-left text-[11px] font-mono cursor-pointer border ${isSel ? 'bg-[#fb923c]/20 border-[#fb923c] text-[#fbbf24] font-bold' : 'bg-[#111722] hover:bg-[#1a2232] border-[#283347] text-[#cbd5e1]'}">${getItemTypeIcon(sl)} ${sl.toUpperCase()}<div class="text-[9px] text-[#94a3b8] truncate">${rec.name}</div></button>`;
+    }).join('');
+
+    const recipeStatParts = [];
+    if (selRecipe.atk) recipeStatParts.push('+' + selRecipe.atk + ' ATK');
+    if (selRecipe.def) recipeStatParts.push('+' + selRecipe.def + ' DEF');
+    if (selRecipe.maxHp) recipeStatParts.push('+' + selRecipe.maxHp + ' Max HP');
+    if (selRecipe.maxDur) recipeStatParts.push('Mining Tool • ' + selRecipe.maxDur + ' Durability (Tier ' + selRecipe.tier + ')');
+    if (selRecipe.slot !== 'pickaxe') {
+      recipeStatParts.push(selRecipe.maxSockets > 0 ? (selRecipe.maxSockets + ' Open Gem Socket' + (selRecipe.maxSockets > 1 ? 's' : '')) : '0 Gem Sockets (Lv 2+ adds sockets)');
+    }
+
+    const forgePreviewCard = `
+      <div class="p-2.5 rounded-lg bg-[#0d1424] border border-[#fb923c]/50 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold" style="color:${selRarity.color}">${getItemTypeIcon(selRecipe.slot)} ${selRecipe.name} <span class="text-[10px] font-mono uppercase text-[#94a3b8]">(${selRarity.label} ${selRecipe.slot})</span></div>
+            <div class="text-[10px] font-mono text-[#34d399]">${recipeStatParts.join(' • ')}</div>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-[#1a2232] border border-[#38bdf8]/40 text-[10px] font-mono text-[#38bdf8]">Deterministic • Lv ${lvl}</span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
+          <div class="text-[#94a3b8]">Cost: <strong class="${canAffordForge ? 'text-[#fbbf24]' : 'text-[#f87171]'}">${selRecipe.ingotCost} Ingots • ${selRecipe.goldCost}g</strong> • Delivers to: <strong class="text-[#e6edf3]">${selRecipe.destination}</strong></div>
+          <button onclick="window.WargameApp.handleForgeEquipment('${selRecipe.slot}')" ${!canAffordForge ? 'disabled' : ''} class="px-3 py-1 rounded text-xs font-mono font-bold ${canAffordForge ? 'bg-[#fb923c] hover:bg-[#f97316] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canAffordForge ? ('🔨 Forge ' + selRecipe.name) : forgeMissingReason}</button>
+        </div>
+      </div>
+    `;
+
+    // Tempering Anvil: Vault + City-Present Hero Carried & Equipped Equipment
+    const allHeroes = (world && Array.isArray(world.heroes)) ? world.heroes : [];
+    const presentHeroes = allHeroes.filter(function(h) { return isHeroPresentAtCity(world, city, h); });
+    let activeTemperOwner = (simHost.state && simHost.state._selectedTemperOwner) ? simHost.state._selectedTemperOwner : 'vault';
+    if (activeTemperOwner !== 'vault' && !presentHeroes.some(function(h) { return h.id === activeTemperOwner; })) {
+      activeTemperOwner = 'vault';
+    }
+
+    const vaultItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
+    const ownerTabsHtml = [
+      `<button onclick="window.WargameApp.handleSelectTemperOwner('vault')" class="px-2.5 py-1 rounded text-[11px] font-mono cursor-pointer border ${activeTemperOwner === 'vault' ? 'bg-[#fbbf24]/20 border-[#fbbf24] text-[#fbbf24] font-bold' : 'bg-[#111722] border-[#283347] text-[#cbd5e1]'}">🏦 City Vault (${vaultItems.length})</button>`
+    ].concat(allHeroes.map(function(h) {
+      const atCity = isHeroPresentAtCity(world, city, h);
+      if (!atCity) {
+        return `<span class="px-2 py-1 rounded text-[10px] font-mono bg-[#0b101a] border border-[#1e293b] text-[#64748b]" title="${h.name} is away from ${city.name}">🗺️ ${h.name} (Away)</span>`;
+      }
+      const isSelH = activeTemperOwner === h.id;
+      return `<button onclick="window.WargameApp.handleSelectTemperOwner('${h.id}')" class="px-2.5 py-1 rounded text-[11px] font-mono cursor-pointer border ${isSelH ? 'bg-[#38bdf8]/20 border-[#38bdf8] text-[#38bdf8] font-bold' : 'bg-[#111722] border-[#283347] text-[#cbd5e1]'}">🛡️ ${h.name}</button>`;
+    })).join('');
+
+    const temperEntries = [];
+    if (activeTemperOwner === 'vault') {
+      for (let vi = 0; vi < vaultItems.length; vi++) {
+        const it = vaultItems[vi];
+        if (it) temperEntries.push({ item: it, source: 'vault', heroId: null, locBadge: 'Vault', locClass: 'text-[#fbbf24] bg-[#fbbf24]/15 border-[#fbbf24]/40' });
+      }
+    } else {
+      const selHero = presentHeroes.find(function(h) { return h.id === activeTemperOwner; });
+      if (selHero) {
+        const eq = selHero.equipment || {};
+        const eqSlots = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+        for (let ei = 0; ei < eqSlots.length; ei++) {
+          const eqIt = eq[eqSlots[ei]];
+          if (eqIt) temperEntries.push({ item: eqIt, source: 'equipped', heroId: selHero.id, locBadge: 'Equipped — ' + selHero.name, locClass: 'text-[#34d399] bg-[#34d399]/15 border-[#34d399]/40' });
+        }
+        const bag = Array.isArray(selHero.bagGear) ? selHero.bagGear : [];
+        for (let bi = 0; bi < bag.length; bi++) {
+          const bIt = bag[bi];
+          if (bIt) temperEntries.push({ item: bIt, source: 'carried', heroId: selHero.id, locBadge: 'Carried — ' + selHero.name, locClass: 'text-[#38bdf8] bg-[#38bdf8]/15 border-[#38bdf8]/40' });
+        }
+      }
+    }
+
+    const temperList = temperEntries.length === 0
+      ? `<div class="text-[11px] text-[#64748b] italic py-1">No equipment found in this inventory. Forge gear above or select a hero stationed at ${city.name}.</div>`
+      : temperEntries.map(function(entry) {
+          const it = entry.item;
+          const prev = getBlacksmithTemperPreview(it);
+          const rk = prev.curRank || 0;
+          const canAffordT = curIngots >= prev.ingotCost && curGold >= prev.goldCost;
+          const canTemper = prev.eligible && canAffordT;
+          const effectHtml = prev.eligible
+            ? `<span class="text-[#34d399]">Rank +${rk} → +${prev.nextRank}: <strong>${prev.statLabel} ${prev.currentStat} → ${prev.nextStat} (+${prev.delta})</strong> • +${prev.valueDelta}g value</span>`
+            : `<span class="text-[#94a3b8]">${prev.reason}</span>`;
+          const btnLabel = !prev.eligible
+            ? (rk >= 3 ? 'MAX (+3)' : 'Ineligible')
+            : (!canAffordT ? ('Need ' + prev.ingotCost + ' Ing, ' + prev.goldCost + 'g') : ('🔥 Temper -> +' + prev.nextRank + ' (' + prev.ingotCost + ' Ing, ' + prev.goldCost + 'g)'));
+          const heroArg = entry.heroId ? ("'" + entry.heroId + "'") : 'null';
+          return `
+            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}${rk > 0 ? (' +' + rk) : ''}</span>
+                  <span class="px-1.5 py-0.2 rounded border text-[9px] font-mono ${entry.locClass}">${entry.locBadge}</span>
+                </div>
+                <div class="text-[10px] font-mono">${effectHtml}</div>
+              </div>
+              <button onclick="window.WargameApp.handleTemperEquipment('${it.uid}', '${entry.source}', ${heroArg})" ${!canTemper ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[10px] font-mono font-bold whitespace-nowrap ${canTemper ? 'bg-[#fb923c] hover:bg-[#f97316] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${btnLabel}</button>
+            </div>
+          `;
+        }).join('');
+
+    const forgeFb = simHost.state && simHost.state._forgeFeedback ? simHost.state._forgeFeedback : null;
+    const forgeFbHtml = forgeFb
+      ? `<div class="px-2.5 py-1.5 rounded text-[11px] font-mono ${forgeFb.ok ? 'bg-[#052e16]/80 border border-[#34d399]/50 text-[#34d399]' : 'bg-[#450a0a]/80 border border-[#f87171]/50 text-[#f87171]'}">${forgeFb.ok ? '✓ ' : '✕ '}${forgeFb.text}</div>`
+      : '';
+
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fb923c]/40 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#fb923c] font-bold">🔨 Star-Forge Crafting (Blacksmith Lv ${lvl})</span>
+          <span class="text-[#e6edf3]">Ingots: <strong class="text-[#fbbf24]">${curIngots}</strong> • Gold: <strong class="text-[#fbbf24]">${curGold}</strong></span>
+        </div>
+        ${forgeFbHtml}
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">${slotTabsHtml}</div>
+        ${forgePreviewCard}
+        <div class="pt-2.5 border-t border-[#1e293b] space-y-2">
+          <div>
+            <div class="text-[11px] font-mono uppercase text-[#fb923c] font-bold">🔥 Tempering Anvil (Reinforce Existing Combat Gear)</div>
+            <div class="text-[10px] font-mono text-[#94a3b8]">Upgrades combat gear up to +3: +2 ATK (Weapons/Accessories) or +2 DEF (Armor/Helms/Boots) &amp; +25g value per rank. Costs 2 Ingots &amp; 20g. Pickaxes cannot be tempered.</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">${ownerTabsHtml}</div>
+          <div class="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">${temperList}</div>
+        </div>
+      </div>
+    `);
+  }
+
+  if (fac.lapidary) {
+    const cg = city.gems || { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 };
+    const stItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.slice(0, 6) : [];
+    const sockList = stItems.length === 0
+      ? `<div class="text-[11px] text-[#64748b] italic">Deposit or forge gear into City Vault Storage to punch sockets and inlay Astral Gems.</div>`
+      : stItems.map(function(it) {
+          const maxS = typeof it.maxSockets === 'number' ? it.maxSockets : (typeof it.sockets === 'number' ? it.sockets : 0);
+          const sockArr = Array.isArray(it.sockets) ? it.sockets : (Array.isArray(it.gems) ? it.gems : []);
+          const usedS = sockArr.length;
+          return `
+            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name}</div>
+                <div class="text-[10px] font-mono text-[#a78bfa]">Sockets: ${usedS}/${maxS} ${usedS > 0 ? ('[' + sockArr.join(', ') + ']') : ''}</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-1">
+                ${it.slot !== 'pickaxe' && maxS < 2 ? `<button onclick="window.WargameApp.handlePunchSocket('${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono cursor-pointer">+ Socket (2 Ing, 35g)</button>` : ''}
+                ${usedS < maxS && (cg.ruby || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'ruby')" class="px-2 py-0.5 rounded bg-[#f87171] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Ruby</button>` : ''}
+                ${usedS < maxS && (cg.emerald || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'emerald')" class="px-2 py-0.5 rounded bg-[#34d399] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Emerald</button>` : ''}
+                ${usedS < maxS && (cg.sapphire || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'sapphire')" class="px-2 py-0.5 rounded bg-[#60a5fa] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Sapphire</button>` : ''}
+                ${usedS < maxS && (cg.topaz || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'topaz')" class="px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Topaz</button>` : ''}
+                ${usedS < maxS && (cg.void_diamond || 0) > 0 ? `<button onclick="window.WargameApp.handleSocketCityGem('${it.uid}', 'void_diamond')" class="px-2 py-0.5 rounded bg-[#e879f9] text-[#080b11] font-bold text-[10px] font-mono cursor-pointer">Socket Void</button>` : ''}
+                ${usedS > 0 ? `<button onclick="window.WargameApp.handleUnsocketCityGem('${it.uid}')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono cursor-pointer">Extract (20g)</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#a78bfa]/40 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#a78bfa] font-bold">💎 Astral Lapidary Bench</span>
+          <span class="text-[10px] text-[#cbd5e1]">🔴 Ruby:${cg.ruby || 0} • 🟢 Emr:${cg.emerald || 0} • 🔵 Sap:${cg.sapphire || 0} • 🟡 Top:${cg.topaz || 0} • 🟣 Void:${cg.void_diamond || 0}</span>
+        </div>
+        <div class="space-y-1.5">${sockList}</div>
+      </div>
+    `);
+  }
+
+  if (fac.academy) {
+    const rpBonusPct = lvl * 25;
+    const speedBonusPct = lvl * 10;
+    const studyYield = (0.05 * lvl).toFixed(2);
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#c084fc]/50 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#c084fc] font-bold">🎓 Arcane Academy &amp; Library (Lv ${lvl})</span>
+          <span class="text-[#34d399]">+${rpBonusPct}% General RP • +${speedBonusPct}% Research Speed</span>
+        </div>
+        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Academy modifiers stack automatically via BenefitService.</p>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="window.WargameApp.handleCloseFacilityModal(); window.WargameApp.handleOpenResearchHub()" class="px-3 py-1.5 rounded-lg bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-mono font-bold text-xs uppercase cursor-pointer">📚 Open Research Archive →</button>
+          <button onclick="window.WargameApp.handleAcademyStudySession()" class="px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#283347] text-[#c084fc] border border-[#c084fc]/50 font-mono font-bold text-xs uppercase cursor-pointer">📘 Fund Study (+${studyYield} RP • 25g, 10 Food)</button>
+        </div>
+      </div>
+    `);
+  }
+
+  if (fac.market) {
+    const sellBonusPct = Math.max(0, lvl - 1) * 5;
+    const resKeys = Object.keys(MARKET_EXCHANGE_RATES);
+    const tradeRows = resKeys.map(function(rk) {
+      const r = MARKET_EXCHANGE_RATES[rk];
+      const sellVal = Math.round(r.sellGold * (1 + (sellBonusPct / 100)));
+      const owned = city.stockpile[rk] || 0;
+      return `
+        <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs font-mono">
+          <div>
+            <span class="font-bold text-[#e6edf3]">${r.icon} ${r.label}</span>
+            <span class="text-[10px] text-[#94a3b8] ml-1.5">(Have: ${owned})</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'sell')" class="px-2 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399] hover:text-[#080b11] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">Sell ${r.lotSize} → +${sellVal}g</button>
+            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'buy')" class="px-2 py-1 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24] hover:text-[#080b11] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">Buy ${r.lotSize} (-${r.buyGold}g)</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const vaultItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.slice(0, 6) : [];
+    const liqHtml = vaultItems.length === 0
+      ? `<div class="text-[11px] text-[#64748b] italic">Deposit dungeon relics or gear into City Vault Storage to appraise &amp; liquidate them here.</div>`
+      : vaultItems.map(function(it) {
+          return `
+            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] flex items-center justify-between text-xs">
+              <span class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name} <span class="text-[10px] font-mono text-[#94a3b8]">(${it.rarity || 'common'})</span></span>
+              <button onclick="window.WargameApp.handleMarketLiquidateItem('${it.uid}')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">💰 Appraise &amp; Sell</button>
+            </div>
+          `;
+        }).join('');
+
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/50 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#fbbf24] font-bold">⚖️ Market &amp; Trade Exchange (Lv ${lvl})</span>
+          <span class="text-[#34d399]">Gold: <strong>${city.stockpile.gold || 0}g</strong> • Sell Bonus: +${sellBonusPct}%</span>
+        </div>
+        <div class="space-y-1.5">${tradeRows}</div>
+        <div class="pt-2 border-t border-[#1e293b] space-y-1.5">
+          <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">💎 Relic Appraisal &amp; Liquidation (City Vault)</div>
+          ${liqHtml}
+        </div>
+      </div>
+    `);
+  }
+
+  if (fac.partyManagement) {
+    const maxSize = computeMaxPartySize(city);
+    const parties = simHost.state.world.parties || [];
+    const heroes = simHost.state.world.heroes || [];
+    const partiesHtml = parties.length === 0
+      ? `<div class="text-xs text-[#64748b] italic">No active parties yet. Recruit Heroes at a Guild Hall first.</div>`
+      : parties.map(function(pt) {
+          const members = Array.isArray(pt.memberIds) ? pt.memberIds : [];
+          const unassigned = heroes.filter(function(h) { return members.indexOf(h.id) === -1; });
+          return `
+            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1.5 text-xs">
+              <div class="flex items-center justify-between font-mono">
+                <span class="font-bold text-[#fbbf24]">⚔️ Party ${pt.id}</span>
+                <span class="text-[#38bdf8]">${members.length} / ${maxSize} Heroes</span>
+              </div>
+              ${unassigned.length > 0 && members.length < maxSize ? `
+                <div class="flex flex-wrap gap-1 pt-1">
+                  ${unassigned.map(function(uh) {
+                    return `<button onclick="window.WargameApp.handleAssignHeroToParty('${pt.id}', '${uh.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 text-[10px] font-mono cursor-pointer">+ Add ${uh.name}</button>`;
+                  }).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fb923c]/40 space-y-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-[#fb923c] font-bold">🏰 Garrison Party Command</span>
+          <span class="text-[#fbbf24]">Max Party Size: ${maxSize} Heroes</span>
+        </div>
+        ${partiesHtml}
+      </div>
+    `);
+  }
+
+  if (bDef.facilities && bDef.facilities.troopRecruitment) {
+    const inv = getCityTroopInventorySummary(world, city);
+    const usage = inv.capacity;
+    const speedMult = computeCityTrainingSpeedMultiplier(city);
+    const allTroopDefs = getAllTroopDefinitions();
+    const unlockedTroopDefs = allTroopDefs.filter(function(td) {
+      return getTroopMaxUnlockedLevel(city, td) >= 1;
+    });
+    const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
+    const maxSlots = city.maxTroopQueueSlots || 3;
+    const simTimeMs = (world && world.clock) ? world.clock.simTimeMs : 0;
+    const capPct = usage.maxCapacity > 0 ? Math.min(100, Math.round((usage.totalUsed / usage.maxCapacity) * 100)) : 0;
+    const qtyStore = (simHost.state && simHost.state._recruitQtyByTroop) ? simHost.state._recruitQtyByTroop : {};
+    const lvlStore = (simHost.state && simHost.state._recruitLevelByTroop) ? simHost.state._recruitLevelByTroop : {};
+    const upgQtyStore = (simHost.state && simHost.state._upgradeQtyByKey) ? simHost.state._upgradeQtyByKey : {};
+
+    // 1. Barracks Troop Inventory Table (strictly by Type AND Level)
+    const inventoryRowsHtml = inv.byTypeAndLevel.length === 0
+      ? '<tr class="border-t border-[#1e293b]"><td colspan="7" class="py-2 text-center text-[#8b949e] italic">No troops in Barracks inventory yet.</td></tr>'
+      : inv.byTypeAndLevel.map(function(row) {
+          return `
+            <tr class="border-t border-[#1e293b]">
+              <td class="py-1 pr-2 text-[#e6edf3] font-semibold">${row.icon} ${row.name}</td>
+              <td class="py-1 px-1.5 text-center text-[#fbbf24]">Lv ${row.level}</td>
+              <td class="py-1 px-1.5 text-right text-[#34d399]">${row.trained}</td>
+              <td class="py-1 px-1.5 text-right text-[#fbbf24]">${row.training}</td>
+              <td class="py-1 px-1.5 text-right text-[#c084fc]">${row.upgradingIn}</td>
+              <td class="py-1 px-1.5 text-right text-[#38bdf8] font-bold">${row.projectedTotal}</td>
+              <td class="py-1 pl-2 text-right whitespace-nowrap">
+                ${row.trained > 0 ? `
+                  <button data-action="disband-troops" data-troop-def-id="${row.troopDefId}" data-level="${row.level}" data-qty="1" onclick="window.WargameApp.handleDisbandTroopsByLevel('${row.troopDefId}', ${row.level}, 1)" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] border border-[#f87171]/40 text-[9px] cursor-pointer">-1</button>
+                  <button data-action="disband-troops" data-troop-def-id="${row.troopDefId}" data-level="${row.level}" data-qty="${row.trained}" onclick="window.WargameApp.handleDisbandTroopsByLevel('${row.troopDefId}', ${row.level}, ${row.trained})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] border border-[#f87171]/40 text-[9px] cursor-pointer">All</button>
+                ` : '<span class="text-[#64748b] text-[9px]">—</span>'}
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+    // 2. Recruitment Cards (ONLY unlocked troop types shown; hidden until required camp is built)
+    const recruitCardsHtml = unlockedTroopDefs.length === 0
+      ? '<div class="p-2.5 rounded bg-[#111722] border border-[#283347] text-[11px] text-[#8b949e]">No troop types unlocked yet. Build a <strong>Fighter Camp</strong> to unlock Basic Infantry or an <strong>Archer Camp</strong> to unlock Archers.</div>'
+      : unlockedTroopDefs.map(function(td) {
+          const maxUnlockedLvl = getTroopMaxUnlockedLevel(city, td);
+          const storedLvl = lvlStore[td.id];
+          const selLvl = (typeof storedLvl === 'number' && storedLvl >= 1 && storedLvl <= maxUnlockedLvl)
+            ? storedLvl
+            : maxUnlockedLvl;
+          const durMs = computeTroopTrainingDurationMs(city, td, selLvl);
+          const lvlStats = computeTroopStatsForLevel(td, selLvl);
+          const unitCostMap = computeTroopCostForLevel(td, selLvl);
+          const baseEval = evaluateTroopAvailability(world, city, td, 1, selLvl);
+          const maxRec = baseEval.maxRecruitable;
+          const rawSel = typeof qtyStore[td.id] === 'number' ? qtyStore[td.id] : 1;
+          const selQty = maxRec >= 1 ? Math.max(1, Math.min(maxRec, Math.floor(rawSel))) : 1;
+          const avail = evaluateTroopAvailability(world, city, td, selQty, selLvl);
+          const canTrain = avail.state === TROOP_AVAILABILITY_STATES.AVAILABLE;
+          const weight = td.capacityWeight || 1;
+          const costEntries = Object.keys(unitCostMap);
+
+          let levelOptionsHtml = '';
+          for (let lv = maxUnlockedLvl; lv >= 1; lv--) {
+            levelOptionsHtml += `<option value="${lv}" ${lv === selLvl ? 'selected' : ''}>Lv ${lv}${lv === maxUnlockedLvl ? ' (Max)' : ''}</option>`;
+          }
+
+          let statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#064e3b] text-[#34d399]">Available</span>';
+          let statusNote = '';
+          if (avail.state === TROOP_AVAILABILITY_STATES.QUEUE_FULL) {
+            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#1e293b] text-[#94a3b8]">Queue Full</span>';
+            statusNote = 'Shared military queue full (' + tq.length + '/' + maxSlots + ')';
+          } else if (avail.state === TROOP_AVAILABILITY_STATES.INSUFFICIENT_CAPACITY) {
+            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#451a03] text-[#fb923c]">Insufficient Capacity</span>';
+            statusNote = 'Need +' + avail.capacityNeeded + ' capacity (' + usage.available + ' free of ' + usage.maxCapacity + ') — upgrade Barracks or disband troops';
+          } else if (avail.state === TROOP_AVAILABILITY_STATES.INSUFFICIENT_RESOURCES) {
+            const missText = avail.missingResources.map(function(m) { return m.need + ' ' + m.resource + ' (have ' + m.have + ')'; }).join(', ');
+            statusBadgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#450a0a] text-[#f87171]">Insufficient Resources</span>';
+            statusNote = 'Short on ' + missText;
+          }
+
+          const unitCostParts = costEntries.map(function(rk) {
+            return (unitCostMap[rk] || 0) + ' ' + rk;
+          }).join(' • ');
+
+          const previewCostParts = costEntries.map(function(rk) {
+            const totalNeed = (unitCostMap[rk] || 0) * selQty;
+            const have = (city.stockpile && city.stockpile[rk]) || 0;
+            const rem = have - totalNeed;
+            const cls = rem < 0 ? 'text-[#f87171]' : 'text-[#cbd5e1]';
+            return '<span class="' + cls + '">' + rk + ': <strong>' + totalNeed + '</strong> <span class="text-[#8b949e]">(' + have + ' → ' + Math.max(0, rem) + ')</span></span>';
+          }).join(' • ');
+
+          return `
+            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-2 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 font-mono">
+                <span class="font-bold text-[#e6edf3]">${td.icon} ${td.name} <span class="text-[10px] text-[#8b949e]">(${td.roleLabel || td.role})</span></span>
+                <div class="flex items-center gap-1.5">
+                  <label class="text-[10px] text-[#8b949e]">Level:
+                    <select data-troop-level="${td.id}" onchange="window.WargameApp.handleSetTroopRecruitLevel('${td.id}', this.value)" class="ml-1 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#fbbf24] text-[10px] font-mono cursor-pointer">${levelOptionsHtml}</select>
+                  </label>
+                  ${statusBadgeHtml}
+                  <span class="text-[10px] text-[#34d399]">⏱ ${formatSimDuration(durMs)}/unit</span>
+                </div>
+              </div>
+              <div class="text-[10px] text-[#8b949e] font-mono">Lv ${selLvl} Stats: HP ${lvlStats.hp} • ATK ${lvlStats.atk} • DEF ${lvlStats.def} • Cap ${weight}/unit | Unit Cost: ${unitCostParts}</div>
+              <div class="space-y-1.5 pt-0.5">
+                <div class="flex flex-wrap items-center gap-2 font-mono">
+                  <span class="text-[10px] text-[#8b949e]">Qty:</span>
+                  <input type="range" data-troop-slider="${td.id}" min="1" max="${Math.max(1, maxRec)}" value="${selQty}" ${maxRec < 1 ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopRecruitQty('${td.id}', this.value)" class="flex-1 min-w-[90px] accent-[#f87171] cursor-pointer" />
+                  <input type="number" data-troop-qty="${td.id}" min="1" max="${Math.max(1, maxRec)}" value="${selQty}" ${maxRec < 1 ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopRecruitQty('${td.id}', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center text-[11px]" />
+                  <button type="button" onclick="window.WargameApp.handleSetTroopRecruitQty('${td.id}', ${Math.max(1, maxRec)})" ${maxRec < 1 ? 'disabled' : ''} class="px-2 py-0.5 rounded text-[10px] ${maxRec >= 1 ? 'bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Max (${maxRec})</button>
+                  <button data-action="train-troops" data-troop-def-id="${td.id}" data-level="${selLvl}" data-qty="${selQty}" onclick="window.WargameApp.handleTrainTroops('${td.id}', ${selQty}, ${selLvl})" ${canTrain ? '' : 'disabled'} class="px-3 py-1 rounded text-[10px] font-bold uppercase ${canTrain ? 'bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Recruit ×${selQty} (Lv ${selLvl})</button>
+                </div>
+                <div class="p-1.5 rounded bg-[#080b11] border border-[#1e293b] text-[10px] font-mono space-y-0.5">
+                  <div>Total Cost (×${selQty} Lv ${selLvl}): ${previewCostParts}</div>
+                  <div class="text-[#8b949e]">Capacity: +${selQty * weight} (${usage.totalUsed + (selQty * weight)}/${usage.maxCapacity}) • Est. Time: <span class="text-[#34d399]">${formatSimDuration(durMs * selQty)}</span></div>
+                </div>
+                ${statusNote ? `<div class="text-[10px] font-mono text-[#fbbf24]">⚠️ ${statusNote}</div>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+    // 3. Upgrade Eligible Lower-Level Barracks Troops (shares the same city military queue)
+    const upgradeEligibleRows = inv.byTypeAndLevel.filter(function(r) {
+      return r.trained > 0 && r.maxUnlockedLevel > r.level;
+    });
+    const upgradeCardsHtml = upgradeEligibleRows.length === 0
+      ? '<div class="text-[11px] text-[#8b949e] italic">No lower-level Barracks troops eligible for upgrade. Upgrade your Fighter Camp or Archer Camp to unlock higher troop levels.</div>'
+      : upgradeEligibleRows.map(function(row) {
+          const td = getTroopDefinition(row.troopDefId);
+          const toLvl = row.maxUnlockedLevel;
+          const upgCost = computeTroopUpgradeCost(td, row.level, toLvl);
+          const upgDur = computeTroopUpgradeDurationMs(city, td, row.level, toLvl);
+          const maxUpg = computeMaxUpgradeableQuantity(world, city, td, row.level, toLvl);
+          const upgKey = row.troopDefId + ':' + row.level;
+          const rawUpgQty = typeof upgQtyStore[upgKey] === 'number' ? upgQtyStore[upgKey] : maxUpg;
+          const selUpgQty = maxUpg >= 1 ? Math.max(1, Math.min(maxUpg, Math.floor(rawUpgQty))) : 1;
+          const canUpg = maxUpg >= 1 && tq.length < maxSlots;
+          const costParts = Object.keys(upgCost).filter(function(rk) { return (upgCost[rk] || 0) > 0; }).map(function(rk) {
+            return rk + ': ' + ((upgCost[rk] || 0) * selUpgQty);
+          }).join(' • ') || 'No extra resource cost';
+          return `
+            <div class="p-2 rounded bg-[#111722] border border-[#c084fc]/40 space-y-1.5 text-xs font-mono">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[#e6edf3] font-bold">${row.icon} ${row.name} <span class="text-[#fbbf24]">Lv ${row.level}</span> → <span class="text-[#c084fc]">Lv ${toLvl}</span> <span class="text-[10px] text-[#8b949e]">(${row.trained} eligible)</span></span>
+                <span class="text-[10px] text-[#34d399]">⏱ ${formatSimDuration(upgDur * selUpgQty)}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[10px] text-[#8b949e]">Qty:</span>
+                <input type="range" data-troop-upgrade-slider="${upgKey}" min="1" max="${Math.max(1, maxUpg)}" value="${selUpgQty}" ${!canUpg ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopUpgradeQty('${row.troopDefId}', ${row.level}, this.value)" class="flex-1 min-w-[80px] accent-[#c084fc] cursor-pointer" />
+                <input type="number" data-troop-upgrade-qty="${upgKey}" min="1" max="${Math.max(1, maxUpg)}" value="${selUpgQty}" ${!canUpg ? 'disabled' : ''} oninput="window.WargameApp.handleSetTroopUpgradeQty('${row.troopDefId}', ${row.level}, this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center text-[11px]" />
+                <button data-action="upgrade-troops" data-troop-def-id="${row.troopDefId}" data-from-level="${row.level}" data-to-level="${toLvl}" data-qty="${selUpgQty}" onclick="window.WargameApp.handleUpgradeTroops('${row.troopDefId}', ${row.level}, ${selUpgQty}, ${toLvl})" ${canUpg ? '' : 'disabled'} class="px-2.5 py-1 rounded text-[10px] font-bold uppercase ${canUpg ? 'bg-[#c084fc] hover:bg-[#a855f7] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">Upgrade ×${selUpgQty}</button>
+              </div>
+              <div class="text-[10px] text-[#8b949e]">Upgrade Cost (×${selUpgQty}): <span class="text-[#cbd5e1]">${costParts}</span> • +0 Capacity</div>
+            </div>
+          `;
+        }).join('');
+
+    // 4. Shared City Military Queue (Recruitment & Upgrades sequentially)
+    const queueRowsHtml = tq.length === 0
+      ? '<div class="text-[11px] text-[#8b949e] italic">Military production queue is idle.</div>'
+      : tq.map(function(item, qIdx) {
+          const done = item.completedCount || 0;
+          const total = item.quantity || 1;
+          const isUpg = item.jobKind === 'upgrade';
+          const badge = isUpg
+            ? '<span class="px-1 py-0.5 rounded bg-[#3b0764] text-[#e9d5ff] text-[9px] uppercase">Upgrade</span>'
+            : '<span class="px-1 py-0.5 rounded bg-[#450a0a] text-[#fecaca] text-[9px] uppercase">Recruit</span>';
+          const descLabel = isUpg
+            ? ((item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
+            : ((item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
+          const isActive = (item.status === 'training' || item.status === 'upgrading');
+          if (isActive) {
+            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
+            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const barColor = isUpg ? '#c084fc' : '#f87171';
+            return `
+              <div class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} (${done}/${total})</span>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#450a0a] hover:bg-[#7f1d1d] text-[#fecaca] text-[10px] cursor-pointer">Cancel</button>
+                  </div>
+                </div>
+                <div class="w-full h-1.5 bg-[#080b11] rounded-full overflow-hidden"><div class="h-full" style="width:${pct}%;background:${barColor}"></div></div>
+              </div>
+            `;
+          }
+          return `
+            <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between text-[11px] font-mono">
+              <span class="text-[#cbd5e1]">#${qIdx + 1} ${badge} ${descLabel} ×${total}</span>
+              <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#450a0a] text-[#f87171] text-[10px] cursor-pointer">Cancel</button>
+            </div>
+          `;
+        }).join('');
+
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f87171]/40 space-y-3">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <span class="text-[#f87171] font-bold">🛡️ Barracks — Central Recruitment, Upgrades & Troop Inventory</span>
+            <span class="text-[#fbbf24]">Barracks Capacity: ${usage.totalUsed} / ${usage.maxCapacity} (${usage.available} free)</span>
+          </div>
+          <p class="text-[11px] text-[#8b949e]">All military recruitment and troop upgrades share this city's Barracks production queue. Specialized camps unlock troop types and higher levels.</p>
+        </div>
+        <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+          <div class="h-full bg-[#f87171]" style="width:${capPct}%"></div>
+        </div>
+        <div class="p-2 rounded bg-[#111722] border border-[#283347] space-y-1">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase">
+            <span class="text-[#38bdf8] font-bold">Barracks Troop Inventory (By Type & Level)</span>
+            <span class="text-[#8b949e] normal-case">Total Trained: <strong class="text-[#34d399]">${inv.totals.trained}</strong></span>
+          </div>
+          <table class="w-full text-[11px] font-mono">
+            <thead>
+              <tr class="text-[10px] text-[#8b949e]">
+                <th class="text-left pb-1">Troop Type</th>
+                <th class="text-center pb-1 px-1.5">Level</th>
+                <th class="text-right pb-1 px-1.5">Trained</th>
+                <th class="text-right pb-1 px-1.5">Training</th>
+                <th class="text-right pb-1 px-1.5">Upgrading</th>
+                <th class="text-right pb-1 px-1.5">Projected</th>
+                <th class="text-right pb-1 pl-2">Disband</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${inventoryRowsHtml}
+              <tr class="border-t border-[#334155] font-bold">
+                <td class="pt-1 pr-2 text-[#e6edf3]" colspan="2">Total</td>
+                <td class="pt-1 px-1.5 text-right text-[#34d399]">${inv.totals.trained}</td>
+                <td class="pt-1 px-1.5 text-right text-[#fbbf24]">${inv.totals.training}</td>
+                <td class="pt-1 px-1.5 text-right text-[#c084fc]">${inv.totals.upgrading}</td>
+                <td class="pt-1 px-1.5 text-right text-[#38bdf8]">${inv.totals.projectedTotal}</td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        ${speedMult > 1
+          ? `<div class="px-2 py-1 rounded bg-[#064e3b]/40 border border-[#34d399]/30 text-[10px] font-mono text-[#34d399]">🎯 Fighter Camp Bonus Active: ${Math.round(speedMult * 100)}% training speed</div>`
+          : ''}
+        <div class="space-y-1.5">
+          <div class="text-[10px] font-mono uppercase text-[#cbd5e1] font-bold">Recruit Troops</div>
+          ${recruitCardsHtml}
+        </div>
+        <div class="pt-2 border-t border-[#283347] space-y-1.5">
+          <div class="text-[10px] font-mono uppercase text-[#c084fc] font-bold">Upgrade Existing Barracks Troops</div>
+          ${upgradeCardsHtml}
+        </div>
+        <div class="pt-2 border-t border-[#283347] space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase">
+            <span class="text-[#f87171] font-bold">Shared Military Queue (${tq.length}/${maxSlots})</span>
+            <span class="text-[#8b949e] normal-case">Sequential (1 active job at a time)</span>
+          </div>
+          ${queueRowsHtml}
+        </div>
+      </div>
+    `);
+  }
+
+  if (bId === 'fighter_camp') {
+    const speedMult = computeCityTrainingSpeedMultiplier(city);
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f43f5e]/40 space-y-1.5 text-xs">
+        <div class="flex items-center justify-between font-mono">
+          <span class="text-[#f43f5e] font-bold">🎯 Military Drill Grounds</span>
+          <span class="text-[#34d399]">Unlocks: Basic Infantry Lv 1–${lvl} • Speed: ${Math.round(speedMult * 100)}%</span>
+        </div>
+        <p class="text-[11px] text-[#8b949e]">Unlocks <strong>Basic Infantry</strong> up to Level ${lvl} and grants +25% troop training speed per level. All recruitment and upgrades are managed centrally in the <strong>Barracks</strong>.</p>
+      </div>
+    `);
+  }
+
+  if (bId === 'archer_camp') {
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#34d399]/40 space-y-1.5 text-xs">
+        <div class="flex items-center justify-between font-mono">
+          <span class="text-[#34d399] font-bold">🏹 Archery Drill Range</span>
+          <span class="text-[#fbbf24]">Unlocks: Archers Lv 1–${lvl}</span>
+        </div>
+        <p class="text-[11px] text-[#8b949e]">Unlocks <strong>Archers</strong> up to Level ${lvl}. All troop recruitment and upgrades are managed centrally in the <strong>Barracks</strong>.</p>
+      </div>
+    `);
+  }
+
+  const guildServicesHtml = buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, activePlot);
+  if (guildServicesHtml) {
+    sections.push(guildServicesHtml);
+  }
+
+  const nextLvl = lvl + 1;
+  const isMaxLvl = nextLvl > (bDef.maxLevel || 5);
+  const upgCost = !isMaxLvl ? computeBuildingUpgradeCost(bId, nextLvl) : null;
+  const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
+  const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
+  const isMH = (bId === 'meeting_hall');
+  const cappedByMH = !isMH && nextLvl > mhLvl;
+  const canAffordUpg = Boolean(
+    !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
+    (city.stockpile.wood  || 0) >= (upgCost.wood  || 0) &&
+    (city.stockpile.stone || 0) >= (upgCost.stone || 0) &&
+    (city.stockpile.gold  || 0) >= (upgCost.gold  || 0) &&
+    (city.stockpile.water || 0) >= (upgCost.water || 0) &&
+    (city.stockpile.ore   || 0) >= (upgCost.ore   || 0)
+  );
+
+  // For non-guild buildings, show a clean compact Upgrade action button (no bulky Producing/Consuming box!)
+  if (!guildServicesHtml && activePlot && !isMaxLvl) {
+    const upgTitle = cappedByMH
+      ? ('Requires Meeting Hall Lv ' + nextLvl)
+      : ('Upgrade Lv ' + nextLvl + ': ' + upgCost.wood + 'W, ' + upgCost.stone + 'S' + (upgCost.gold ? (', ' + upgCost.gold + 'G') : '') + ' (' + formatSimDuration(upgDur) + ')');
+    sections.push(`
+      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#080b11]/80 border border-[#283347]">
+        <div class="text-[11px] font-mono text-[#cbd5e1]">
+          Upgrade Lv ${nextLvl}: <span class="text-[#fbbf24]">${upgCost.wood}W • ${upgCost.stone}S${upgCost.gold ? (' • ' + upgCost.gold + 'G') : ''}</span> • ⏱ ${formatSimDuration(upgDur)}
+          ${cappedByMH ? '<span class="text-[#f87171] ml-1">(Needs Meeting Hall Lv ' + nextLvl + ')</span>' : ''}
+        </div>
+        <button title="${upgTitle}" onclick="window.WargameApp.handleQueueBuilding(${activePlot.plotIndex}, '${bId}')" ${!canAffordUpg ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${canAffordUpg ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+          ⬆️ Upgrade
+        </button>
+      </div>
+    `);
+  }
+
+  const innerHtml = sections.join('');
+  const netOverlayText = buildNetResourceOverlayText(bDef, lvl);
+  const showInfo = Boolean(simHost.state && simHost.state._showFacilityInfo);
+  const showLevels = Boolean(simHost.state && simHost.state._showBuildingLevels);
+  const showDemolishConfirm = Boolean(simHost.state && simHost.state._confirmFacilityDemolish);
+  const canDemolish = Boolean(activePlot && !isMH && !activePlot.underConstruction);
+
+  const infoPopoverHtml = showInfo ? `
+    <div class="mx-3.5 p-3 rounded-lg bg-[#080b11]/92 backdrop-blur-md border border-[#fbbf24]/60 shadow-xl space-y-1.5 text-xs">
+      <div class="flex items-center justify-between">
+        <span class="font-bold text-[#fbbf24]">ⓘ About ${bDef.name} (Level ${lvl})</span>
+        <button onclick="window.WargameApp.handleToggleFacilityInfo()" class="text-[#94a3b8] hover:text-white text-xs font-bold cursor-pointer">✕</button>
+      </div>
+      <p class="text-[11px] text-[#e6edf3]/90 leading-relaxed">${bDef.desc || 'Operational town construct.'}</p>
+    </div>
+  ` : '';
+
+  const levelsTableHtml = showLevels ? buildBuildingLevelsTableHtml(bId, bDef, lvl) : '';
+
+  const demolishPopoverHtml = (showDemolishConfirm && canDemolish) ? `
+    <div class="mx-3.5 p-3 rounded-lg bg-[#450a0a]/92 backdrop-blur-md border border-[#f87171]/60 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+      <span class="text-[#fecaca] font-semibold">🗑️ Demolish ${bDef.name} (Lv ${lvl}) for 35% resource salvage?</span>
+      <div class="flex items-center gap-1.5">
+        <button onclick="window.WargameApp.handleDemolishBuilding(${activePlot.plotIndex}); window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">Confirm Demolish</button>
+        <button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] text-[#e6edf3] font-mono text-[10px] cursor-pointer">Cancel</button>
+      </div>
+    </div>
+  ` : '';
+
+  return `
+    <div class="relative min-h-[540px] rounded-xl overflow-hidden border border-[#fbbf24]/50 bg-gradient-to-br from-[#161e2e] via-[#0f1520] to-[#080b11] shadow-2xl flex flex-col justify-between">
+      ${interiorSrc ? `<img src="${interiorSrc}" alt="${bDef.name} Interior" class="absolute inset-0 w-full h-full object-cover object-center" />` : `<div class="absolute inset-0 flex items-center justify-center opacity-10 text-[140px] select-none pointer-events-none">${bDef.icon || '🏛️'}</div>`}
+      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/15 to-[#080b11]/90"></div>
+      <div class="relative z-10 p-4 flex items-start justify-between gap-2">
+        <div class="space-y-1">
+          <div class="px-3.5 py-2 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40 inline-block">
+            <div class="text-sm font-display font-bold text-[#fbbf24]">${bDef.icon || '🏛️'} ${bDef.name} <span class="text-[10px] font-mono text-[#e6edf3]/85">• Lv ${lvl} (${city.name})</span></div>
+          </div>
+          ${netOverlayText ? `<div class="px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#34d399] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">${netOverlayText}</div>` : ''}
+        </div>
+        <div class="flex items-start gap-2">
+          <div class="flex flex-col items-center gap-1.5">
+            <button onclick="window.WargameApp.handleToggleFacilityInfo()" title="Building Info" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md border border-[#fbbf24]/50 text-[#fbbf24] font-bold text-xs flex items-center justify-center cursor-pointer transition">ⓘ</button>
+            <button onclick="window.WargameApp.handleToggleBuildingLevels()" title="View All Building Levels" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#38bdf8] hover:text-[#080b11] backdrop-blur-md border border-[#38bdf8]/50 text-[#38bdf8] text-xs flex items-center justify-center cursor-pointer transition">📊</button>
+            ${canDemolish ? `<button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" title="Demolish Building" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#f87171] hover:text-[#080b11] backdrop-blur-md border border-[#f87171]/50 text-[#f87171] text-xs flex items-center justify-center cursor-pointer transition">🗑️</button>` : ''}
+          </div>
+          <button onclick="window.WargameApp.handleSwitchView('city')" class="px-3 py-1.5 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md text-[#fbbf24] border border-[#fbbf24]/50 text-[11px] font-mono font-bold uppercase cursor-pointer transition whitespace-nowrap">🏰 Exit to City</button>
+        </div>
+      </div>
+      ${infoPopoverHtml ? `<div class="relative z-20">${infoPopoverHtml}</div>` : ''}
+      ${levelsTableHtml ? `<div class="relative z-20">${levelsTableHtml}</div>` : ''}
+      ${demolishPopoverHtml ? `<div class="relative z-20">${demolishPopoverHtml}</div>` : ''}
+      <div class="relative z-10 flex-1 min-h-[160px]"></div>
+      ${innerHtml ? `<div class="relative z-10 p-4 space-y-2">${innerHtml}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderWargameFacilityModal(simHost) {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgFacilityModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderTitleScreenSummary(simHost) {
+  const continueBox = document.getElementById('wgContinueCampaignBox');
+  const summaryEl   = document.getElementById('wgSavedCampaignSummary');
+  if (!continueBox || !summaryEl) return;
+
+  const summary = simHost.peekSavedSummary();
+  if (!summary) {
+    continueBox.classList.add('hidden');
+  } else {
+    continueBox.classList.remove('hidden');
+    summaryEl.textContent = summary.houseName + ' • ' + summary.worldName + ' (' + summary.seedCode + ') • ' +
+      summary.cityCount + ' Cities • ' + summary.heroCount + ' Heroes';
+  }
+}
+
+function renderLeftCommandSidebar(simHost) {
+  const state = simHost.state;
+  const world = state.world;
+  const ow = world.overworld;
+  const simTimeMs = world.clock.simTimeMs;
+
+  // A. Selected Unit Inspector Card (+ Deployed Armies Quick Selector)
+  const selUnit = getSelectedOverworldUnit(state);
+  const unitCardEl = document.getElementById('wgSelectedUnitCard');
+  if (unitCardEl) {
+    const activeArmies = (ow.units || []).filter(function(u) { return u && u.alive && !u.reintegrated && u.unitType === 'army'; });
+    const armiesStripHtml = activeArmies.length > 0 ? `
+      <div class="pb-2 mb-2 border-b border-[#283347] space-y-1">
+        <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">🛡️ Deployed Armies (${activeArmies.length})</div>
+        <div class="flex flex-wrap gap-1">
+          ${activeArmies.map(function(au) {
+            const isSelArmy = selUnit && selUnit.id === au.id;
+            const cnt = getArmyTotalTroopCount(world, au.id);
+            return `<button onclick="window.WargameApp.handleSelectOverworldUnit('${au.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${isSelArmy ? 'bg-[#f87171] text-[#080b11]' : 'bg-[#111722] text-[#fecaca] border border-[#f87171]/40 hover:bg-[#1a2232]'}">🛡️ ${au.shortName} (${cnt})</button>`;
+          }).join('')}
+        </div>
+      </div>
+    ` : '';
+    let newHtml = '';
+    if (!selUnit || !selUnit.alive) {
+      const hasCity = Object.keys(world.cities || {}).length > 0;
+      if (!hasCity) {
+        newHtml = `
+          <div class="p-3 rounded bg-[#450a0a]/40 border border-[#f87171]/50 space-y-2">
+            <div class="text-xs font-bold text-[#f87171]">Pioneer Settler Lost</div>
+            <p class="text-[11px] text-[#e6edf3]">Your initial pioneer column was lost before founding a city. Call forth a new settler column at the safe starting vale.</p>
+            <button data-action="respawn-settler" onclick="window.WargameApp.handleRespawnSettler()" class="w-full py-1.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🚩 Respawn Pioneer Settler</button>
+          </div>
+        `;
+      } else {
+        newHtml = `
+          <div class="p-3 rounded bg-[#080b11] border border-[#283347] text-xs text-[#8b949e]">
+            <div class="font-bold text-[#fbbf24] mb-1">🏰 Pioneer Settler Settled</div>
+            <p class="text-[11px]">Your Pioneer Settler founded your primary Bastion. Construct the <strong>Adventurers Guild Hall</strong> in your city to recruit Hero Parties for Overworld exploration and dungeon delving!</p>
+          </div>
+        `;
+      }
+    } else {
+      const tId = ow.tiles[selUnit.y][selUnit.x];
+      const tDef = OVERWORLD_TERRAIN_DEFS[tId];
+      const canFoundHere = Boolean(selUnit.canFoundCity && tDef && tDef.buildable);
+      const primaryCity = getPrimaryCity(state);
+      const nearbyDng = (selUnit.canEnterDungeon && selUnit.status === 'idle' && Array.isArray(ow.pois))
+        ? ow.pois.find(function(p) { return p.type === 'dungeon_entrance' && selUnit.x === p.x && selUnit.y === p.y; })
+        : null;
+      const canReturnHome = Boolean(selUnit.canEnterDungeon && selUnit.status !== 'in_dungeon' && primaryCity && (selUnit.x !== primaryCity.x || selUnit.y !== primaryCity.y));
+
+      let cargoHtml = '';
+      if (selUnit.cargo && ((selUnit.cargo.gold || 0) > 0 || (selUnit.cargo.ore || 0) > 0 || (selUnit.cargo.gearCount || 0) > 0)) {
+        cargoHtml = `
+          <div class="p-2 rounded bg-[#451a03]/40 border border-[#fbbf24]/50 text-[11px] font-mono text-[#fbbf24] flex items-center justify-between">
+            <span>💰 Expedition Cargo</span>
+            <span>+${selUnit.cargo.gold || 0}g • +${selUnit.cargo.ore || 0} Ore</span>
+          </div>
+        `;
+      }
+
+      let marchHtml = '';
+      if (selUnit.status === 'in_dungeon') {
+        marchHtml = `
+          <div class="p-2 rounded bg-[#450a0a]/40 border border-[#f87171]/50 space-y-1.5 text-[11px] font-mono text-[#f87171]">
+            <div>⚔️ Currently delving inside Vault.</div>
+            <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button onclick="window.WargameApp.handleEnterDungeon('${selUnit.activeDungeonPoiId || ''}')" class="py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">⚔️ Resume</button>
+              <button onclick="window.WargameApp.handleExitDungeonToSurface('${selUnit.id}')" class="py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">🧗 Exit to Surface</button>
+            </div>
+          </div>
+        `;
+      } else if ((selUnit.status === 'marching' || selUnit.status === 'returning') && selUnit.marchPlan) {
+        const remSteps = selUnit.marchPlan.remainingPath ? selUnit.marchPlan.remainingPath.length : 0;
+        const stepRemMs = Math.max(0, (selUnit.marchPlan.stepDueSimTimeMs || 0) - simTimeMs);
+        const isReturning = selUnit.marchPlan.intent === 'return_city' || selUnit.marchPlan.intent === 'return_home' || selUnit.status === 'returning';
+        marchHtml = `
+          <div class="p-2 rounded bg-[#111722] border ${isReturning ? 'border-[#fbbf24]/50' : 'border-[#38bdf8]/40'} space-y-1">
+            <div class="flex items-center justify-between text-[11px] font-mono">
+              <span class="${isReturning ? 'text-[#fbbf24]' : 'text-[#38bdf8]'} font-bold">${isReturning ? '🏠 Returning Home' : ('⏳ Marching to (' + selUnit.marchPlan.targetX + ', ' + selUnit.marchPlan.targetY + ')')}</span>
+              <span class="text-[#fbbf24]">${remSteps} tiles left</span>
+            </div>
+            <div class="text-[10px] text-[#8b949e] font-mono">Next tile in ${formatSimDuration(stepRemMs)}</div>
+            ${selUnit.unitType !== 'army' ? `<button data-action="cancel-march" onclick="window.WargameApp.handleCancelMarch()" class="w-full mt-1 py-1 rounded bg-[#1a2232] hover:bg-[#f87171]/20 text-[#f87171] border border-[#f87171]/40 text-[10px] font-mono font-bold cursor-pointer">✕ Halt March</button>` : ''}
+          </div>
+        `;
+      } else if (selUnit.unitType === 'army' && selUnit.status === 'objective_in_progress' && selUnit.objective) {
+        const objRemMs = Math.max(0, (selUnit.objective.dueSimTimeMs || 0) - simTimeMs);
+        const isCombatObj = selUnit.objective.type === ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET;
+        const activeBattle = isCombatObj ? selUnit.objective.battle : null;
+        const roundLabel = activeBattle
+          ? ('Round ' + Math.min(activeBattle.plannedRounds || 1, (activeBattle.currentRound || 0) + 1) + ' / ' + (activeBattle.plannedRounds || 1))
+          : '';
+        marchHtml = `
+          <div class="p-2 rounded bg-[#111722] border ${isCombatObj ? 'border-[#ef4444]/60' : 'border-[#c084fc]/50'} space-y-1 text-[11px] font-mono">
+            <div class="flex items-center justify-between">
+              <span class="${isCombatObj ? 'text-[#f87171]' : 'text-[#c084fc]'} font-bold">${isCombatObj ? ('⚔️ Battle: ' + (selUnit.objective.targetName || 'Military Target')) : ('🧭 Executing: ' + selUnit.objective.type)}</span>
+              <span class="text-[#34d399]">${formatSimDuration(objRemMs)}</span>
+            </div>
+            ${activeBattle ? `
+              <div class="flex items-center justify-between text-[10px] text-[#fbbf24]">
+                <span>${roundLabel}</span>
+                <span>Enemy Threat: ${activeBattle.finalStrengths ? activeBattle.finalStrengths.enemyPower : activeBattle.initialStrengths.enemyPower}</span>
+              </div>
+            ` : `<div class="text-[10px] text-[#8b949e]">Location: (${selUnit.x}, ${selUnit.y})</div>`}
+          </div>
+        `;
+      } else {
+        marchHtml = `
+          <div class="text-[11px] text-[#34d399] font-mono">Status: Ready for Orders at (${selUnit.x}, ${selUnit.y})</div>
+        `;
+      }
+
+      let armyDetailHtml = '';
+      if (selUnit.unitType === 'army') {
+        const aGroups = getArmyTroopGroups(world, selUnit.id);
+        const aPower = computeArmyCombatPower(world, selUnit.id);
+        const homeC = (world.cities && selUnit.homeCityId) ? world.cities[selUnit.homeCityId] : null;
+        const obj = selUnit.objective || null;
+        const compRows = aGroups.map(function(g) {
+          const td = getTroopDefinition(g.troopDefId);
+          return '<div class="flex justify-between text-[10px] font-mono"><span class="text-[#e6edf3]">' + (td ? (td.icon + ' ' + td.name) : g.troopDefId) + ' Lv ' + (g.level || 1) + '</span><span class="text-[#34d399]">×' + g.count + '</span></div>';
+        }).join('');
+        const lastCbt = selUnit.lastCombatResult || null;
+        const combatSummaryHtml = lastCbt ? `
+          <div class="p-1.5 rounded ${lastCbt.victory ? 'bg-[#064e3b]/40 border border-[#34d399]/50 text-[#6ee7b7]' : 'bg-[#450a0a]/40 border border-[#f87171]/50 text-[#fecaca]'} text-[10px] font-mono space-y-0.5">
+            <div class="font-bold">${lastCbt.victory ? '✓ Victory' : '✕ Defeat'} vs ${lastCbt.targetName} (${lastCbt.armyPower} vs ${lastCbt.enemyPower})</div>
+            <div>Losses: ${lastCbt.totalLosses} • Survivors: ${lastCbt.survivingTroops}</div>
+            ${lastCbt.victory && lastCbt.unlockedLabels && lastCbt.unlockedLabels.length > 0 ? `<div class="text-[#fbbf24]">Unlocked: ${lastCbt.unlockedLabels.join(', ')}</div>` : ''}
+          </div>
+        ` : '';
+        armyDetailHtml = `
+          <div class="p-2 rounded bg-[#080b11] border border-[#f87171]/40 space-y-1.5">
+            <div class="flex items-center justify-between text-[10px] font-mono">
+              <span class="text-[#f87171] font-bold">Home: ${homeC ? homeC.name : 'Unknown'} • Power ${aPower}</span>
+              <span class="text-[#cbd5e1]">Obj: ${obj ? (obj.type + ' (' + obj.status + ')') : 'none'}</span>
+            </div>
+            <div class="space-y-0.5">${compRows}</div>
+            ${combatSummaryHtml}
+            <label class="flex items-center gap-1.5 text-[10px] font-mono text-[#cbd5e1] pt-1 cursor-pointer">
+              <input type="checkbox" ${selUnit.stayDeployed ? 'checked' : ''} onchange="window.WargameApp.handleSetArmyReturnPolicy('${selUnit.id}', this.checked)" class="accent-[#f87171]" />
+              <span>Stay deployed after completing objective</span>
+            </label>
+            <div class="text-[10px] text-[#8b949e]">Click any passable Overworld hex to redirect this army.</div>
+            ${selUnit.status !== 'returning' ? `
+              <button data-action="return-army-home" onclick="window.WargameApp.handleReturnArmyHome('${selUnit.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-mono font-bold text-[10px] uppercase cursor-pointer">
+                🏠 Return to Barracks
+              </button>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      newHtml = `
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="text-lg">${selUnit.unitType === 'army' ? '🛡️' : (selUnit.unitType === 'settler' ? '🚩' : '⚔️')}</span>
+              <div>
+                <div class="text-xs font-bold text-[#e6edf3]">${selUnit.name}</div>
+                <div class="text-[10px] font-mono text-[#8b949e]">Terrain: <span class="text-[#84cc16]">${tDef ? tDef.name : 'Plains'}</span> • Vision ${selUnit.visionRadius}</div>
+              </div>
+            </div>
+            <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#34d399] border border-[#283347]">${selUnit.unitType === 'army' ? (getArmyTotalTroopCount(world, selUnit.id) + ' Troops') : ('HP ' + selUnit.hp + '/' + selUnit.maxHp)}</span>
+          </div>
+          ${cargoHtml}
+          ${marchHtml}
+          ${armyDetailHtml}
+          ${(function() {
+            const heroForOw = (world.heroes || []).find(function(h) { return h && h.id === selUnit.leaderHeroId; }) || null;
+            const owAbilities = getOverworldAbilitiesForUnit(state, selUnit) || [];
+            if (!heroForOw && owAbilities.length === 0) return '';
+            const owSlots = heroForOw ? getHeroQuickSlots(heroForOw, 'overworld') : [];
+            const hasAnyAssigned = owSlots.some(function(sl) { return Boolean(sl && sl.abilityId); });
+            if (owAbilities.length === 0 && !hasAnyAssigned) return '';
+            const abById = {};
+            for (let oi = 0; oi < owAbilities.length; oi++) abById[owAbilities[oi].id] = owAbilities[oi];
+            const fbHtml = state._lastStrategicFeedback
+              ? '<div class="text-[10px] font-mono text-[#34d399] bg-[#080b11] px-2 py-1 rounded border border-[#34d399]/30">' + state._lastStrategicFeedback + '</div>'
+              : '';
+            const btns = owSlots.map(function(sl) {
+              if (!sl.abilityId) {
+                return '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-2 py-1 rounded text-[10px] font-mono border border-dashed border-[#283347] bg-[#080b11] text-[#64748b] cursor-pointer">[' + sl.hotkey + '] Empty</button>';
+              }
+              const ab = abById[sl.abilityId] || null;
+              if (!sl.granted || !sl.availableInContext || !ab) {
+                const reason = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : 'Unavailable');
+                return '<button type="button" disabled title="' + reason + '" class="px-2 py-1 rounded text-[10px] font-mono border border-[#283347] bg-[#0f141e] text-[#64748b] opacity-60 cursor-not-allowed">[' + sl.hotkey + '] ' + (ab ? (ab.icon + ' ' + ab.name) : sl.abilityId) + ' (' + reason + ')</button>';
+              }
+              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
+              const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
+              return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
+            }).join('');
+            const sbBtn = heroForOw
+              ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
+              : '';
+            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
+          })()}
+          ${nearbyDng ? `
+            <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
+              ⚔️ Enter ${nearbyDng.name}
+            </button>
+          ` : ''}
+          ${canReturnHome ? `
+            <button data-action="return-to-city" onclick="window.WargameApp.handleReturnToCity()" class="w-full py-1.5 rounded-lg font-bold text-[11px] uppercase tracking-wider bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 cursor-pointer">
+              🏰 March Home to ${primaryCity.name}
+            </button>
+          ` : ''}
+          ${selUnit.canFoundCity ? `
+            <button data-action="found-city" onclick="window.WargameApp.handleFoundCity()" ${!canFoundHere ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundHere ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+              🏰 Found Bastion City Here
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // Task 05B-2: Explicit Military Target Inspector Card (when player selects a discovered target)
+    let targetInspectorHtml = '';
+    const inspectedTarget = state._selectedMilitaryTargetId ? getMilitaryTargetById(ow, state._selectedMilitaryTargetId) : null;
+    if (inspectedTarget && (inspectedTarget.discovered || (ow.explored[inspectedTarget.y] && ow.explored[inspectedTarget.y][inspectedTarget.x]))) {
+      const isClearedMt = inspectedTarget.status === MILITARY_TARGET_STATUS.CLEARED;
+      const blocksText = (inspectedTarget.blocksAccess || []).map(function(b) { return b.label || b.targetRef; }).join(', ') || 'None';
+      const primaryCityMt = getPrimaryCity(state);
+      const hasTrainedBarracks = Boolean(primaryCityMt && getCityTroopInventorySummary(world, primaryCityMt).totals.trained > 0);
+      const selArmyForAssign = (selUnit && selUnit.alive && !selUnit.reintegrated && selUnit.unitType === 'army') ? selUnit : null;
+      const selArmyPower = selArmyForAssign ? computeArmyCombatPower(world, selArmyForAssign.id) : 0;
+      targetInspectorHtml = `
+        <div id="wgMilitaryTargetInspector" class="p-2.5 mb-2 rounded bg-[#080b11] border ${isClearedMt ? 'border-[#34d399]/60' : 'border-[#ef4444]/70'} space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-xs font-bold ${isClearedMt ? 'text-[#34d399]' : 'text-[#f87171]'}">${isClearedMt ? '✓' : '⚔️'} ${inspectedTarget.name}</div>
+            <button onclick="window.WargameApp.handleCloseMilitaryTargetInspector()" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] font-mono text-[#cbd5e1] cursor-pointer">✕</button>
+          </div>
+          <div class="text-[10px] font-mono text-[#94a3b8]">(${inspectedTarget.x}, ${inspectedTarget.y}) • ${isClearedMt ? '<span class="text-[#34d399] font-bold">CLEARED</span>' : ('<span class="text-[#f87171] font-bold">ACTIVE THREAT</span> • Threat Power ' + inspectedTarget.enemyPower)}</div>
+          <div class="text-[10px] text-[#cbd5e1]">${inspectedTarget.desc || ''}</div>
+          <div class="text-[10px] font-mono ${isClearedMt ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isClearedMt ? 'Unlocked Access:' : 'Blocks Access:'} <strong>${blocksText}</strong></div>
+          ${!isClearedMt ? `
+            <div class="flex flex-col gap-1 pt-1">
+              ${hasTrainedBarracks ? `
+                <button data-action="deploy-to-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleOpenDeployArmyModal(${inspectedTarget.x}, ${inspectedTarget.y}, '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">🛡️ Deploy Army to Target</button>
+              ` : `<div class="text-[10px] font-mono text-[#8b949e]">Train troops in Barracks to deploy a Field Army.</div>`}
+              ${selArmyForAssign ? `
+                <button data-action="assign-army-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleAssignArmyToTarget('${selArmyForAssign.id}', '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fecaca] border border-[#f87171]/50 font-mono font-bold text-[10px] uppercase cursor-pointer">⚔️ Assign ${selArmyForAssign.shortName} (Pwr ${selArmyPower} vs ${inspectedTarget.enemyPower})</button>
+              ` : ''}
+            </div>
+          ` : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
+        </div>
+      `;
+    }
+
+    setHtmlIfChanged(unitCardEl, targetInspectorHtml + armiesStripHtml + newHtml);
+  }
+
+  // B. Active Timed Queues Summary (Construction, Recruitment, and Marching)
+  const queuesListEl = document.getElementById('wgActiveQueuesList');
+  if (queuesListEl) {
+    const sectionsHtml = [];
+
+    // 1. City Construction & Demolition Queue
+    const cities = Object.values(world.cities || {});
+    for (let c = 0; c < cities.length; c++) {
+      const city = cities[c];
+      const bq = city.buildQueue || [];
+      if (bq.length > 0) {
+        const buildItems = [];
+        for (let q = 0; q < bq.length; q++) {
+          const item = bq[q];
+          const isMove = item.type === 'move';
+          const isDemolish = item.type === 'demolish';
+          const isCleanup = item.type === 'cleanup';
+          if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
+            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
+            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const label = isMove
+              ? ('↔ Moving ' + item.buildingName)
+              : (isDemolish
+                  ? ('🔥 Demolishing ' + item.buildingName)
+                  : (isCleanup ? ('🧹 Cleaning Site ' + item.buildingName) : ('🔨 ' + item.buildingName + ' (Lv ' + item.targetLevel + ')')));
+            const barColor = isMove ? 'bg-[#38bdf8]' : (isDemolish ? 'bg-[#f87171]' : (isCleanup ? 'bg-[#94a3b8]' : 'bg-[#fbbf24]'));
+
+            buildItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border ${isMove ? 'border-[#38bdf8]/50' : (isDemolish ? 'border-[#f87171]/50' : 'border-[#fbbf24]/50')} space-y-1">
+                <div class="flex justify-between items-center text-[11px] font-mono">
+                  <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${label}</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    ${!isCleanup ? `
+                      <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
+                    ` : ''}
+                  </div>
+                </div>
+                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+                  <div class="h-full ${barColor}" style="width:${pct}%"></div>
+                </div>
+              </div>
+            `);
+          } else {
+            const qLabel = isMove
+              ? ('⏳ Queued Move: ' + item.buildingName)
+              : (isDemolish
+                  ? ('⏳ Queued Demolish: ' + item.buildingName)
+                  : ('⏳ Queued: ' + item.buildingName + ' (Lv ' + item.targetLevel + ')'));
+            buildItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
+                <span class="text-[#8b949e]">${qLabel}</span>
+                <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
+              </div>
+            `);
+          }
+        }
+        sectionsHtml.push(`
+          <div class="space-y-1">
+            <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">🏗️ Build Queue (${bq.length}/${city.maxBuildQueueSlots || 3})</div>
+            ${buildItems.join('')}
+          </div>
+        `);
+      }
+    }
+
+    // 2. Hero Recruitment Queue
+    for (let c = 0; c < cities.length; c++) {
+      const city = cities[c];
+      const rq = city.recruitmentQueue || [];
+      if (rq.length > 0) {
+        const recruitItems = [];
+        for (let q = 0; q < rq.length; q++) {
+          const item = rq[q];
+          if (item.status === 'training') {
+            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
+            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            recruitItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border border-[#60a5fa]/50 space-y-1">
+                <div class="flex justify-between items-center text-[11px] font-mono">
+                  <span class="text-[#60a5fa] font-bold">⚔️ Training: ${item.heroName || item.className}</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
+                  </div>
+                </div>
+                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+                  <div class="h-full bg-[#60a5fa]" style="width:${pct}%"></div>
+                </div>
+              </div>
+            `);
+          } else {
+            recruitItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
+                <span class="text-[#8b949e]">⏳ Queued: ${item.heroName || item.className}</span>
+                <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
+              </div>
+            `);
+          }
+        }
+        sectionsHtml.push(`
+          <div class="space-y-1">
+            <div class="text-[10px] font-mono uppercase text-[#60a5fa] font-bold">🛡️ Hero Training (${rq.length}/${city.maxRecruitQueueSlots || 3})</div>
+            ${recruitItems.join('')}
+          </div>
+        `);
+      }
+    }
+
+    // 2B. Shared Military Production Queue (Recruitment & Upgrades)
+    for (let c = 0; c < cities.length; c++) {
+      const city = cities[c];
+      const tq = city.troopTrainingQueue || [];
+      if (tq.length > 0) {
+        const troopItems = [];
+        for (let q = 0; q < tq.length; q++) {
+          const item = tq[q];
+          const done = item.completedCount || 0;
+          const total = item.quantity || 1;
+          const isUpg = item.jobKind === 'upgrade';
+          const label = isUpg
+            ? ('⬆️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
+            : ('🛡️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
+          if (item.status === 'training' || item.status === 'upgrading') {
+            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
+            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const accent = isUpg ? '#c084fc' : '#f87171';
+            troopItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
+                <div class="flex justify-between items-center text-[11px] font-mono">
+                  <span style="color:${accent}" class="font-bold">${label} (${done}/${total})</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
+                  </div>
+                </div>
+                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+                  <div class="h-full" style="width:${pct}%;background:${accent}"></div>
+                </div>
+              </div>
+            `);
+          } else {
+            troopItems.push(`
+              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
+                <span class="text-[#8b949e]">⏳ ${label} ×${total}</span>
+                <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
+              </div>
+            `);
+          }
+        }
+        sectionsHtml.push(`
+          <div class="space-y-1">
+            <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Barracks Queue (${tq.length}/${city.maxTroopQueueSlots || 3})</div>
+            ${troopItems.join('')}
+          </div>
+        `);
+      }
+    }
+
+    // 2C. Combined Hero Development Training Queue (Active 1 + Pending up to 5)
+    const progState = world.progression;
+    const tqProg = progState && progState.trainingQueue;
+    if (tqProg && ((tqProg.activeItems && tqProg.activeItems.length > 0) || (tqProg.pendingItems && tqProg.pendingItems.length > 0))) {
+      const allTrainingDefs = getAllTrainingDefinitions();
+      const pendingMax = getConfigValue(progState, 'training_pending_capacity') || 5;
+      const devItems = [];
+      const activeList = tqProg.activeItems || [];
+      for (let ti = 0; ti < activeList.length; ti++) {
+        const a = activeList[ti];
+        const cDef = allTrainingDefs[a.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === a.subjectId; });
+        const dur = Math.max(1, a.effectiveDurationMs || 1);
+        const rem = Math.max(0, dur - (a.elapsedMs || 0));
+        const pct = Math.min(100, Math.round(((a.elapsedMs || 0) / dur) * 100));
+        devItems.push(`
+          <div class="p-2 rounded bg-[#080b11] border border-[#34d399]/50 space-y-1">
+            <div class="flex justify-between items-center text-[11px] font-mono">
+              <span class="text-[#34d399] font-bold truncate">🎯 ${cDef ? cDef.name : a.trainingDefinitionId} (${hRef ? hRef.name : a.subjectId})</span>
+              <span class="text-[#fbbf24] shrink-0">${formatSimDuration(rem)}</span>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+              <div class="h-full bg-[#34d399]" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `);
+      }
+      const pendList = tqProg.pendingItems || [];
+      for (let pi = 0; pi < pendList.length; pi++) {
+        const p = pendList[pi];
+        const cDef = allTrainingDefs[p.trainingDefinitionId];
+        const hRef = (world.heroes || []).find(function(hr) { return hr && hr.id === p.subjectId; });
+        const blocked = p.status === 'blocked';
+        devItems.push(`
+          <div class="p-1.5 rounded bg-[#080b11] border ${blocked ? 'border-[#f59e0b]/60' : 'border-[#283347]'} flex justify-between items-center text-[10px] font-mono">
+            <span class="${blocked ? 'text-[#fbbf24]' : 'text-[#8b949e]'} truncate">${blocked ? '⚠ BLOCKED: ' : '⏳ '}${cDef ? cDef.name : p.trainingDefinitionId} (${hRef ? hRef.name : p.subjectId})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#34d399] hover:underline shrink-0 ml-1 cursor-pointer">Manage</button>
+          </div>
+        `);
+      }
+      sectionsHtml.push(`
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase text-[#34d399] font-bold">
+            <span>🎯 Hero Development (${activeList.length}/${tqProg.capacity || 1} • Q ${pendList.length}/${pendingMax})</span>
+            <button onclick="window.WargameApp.handleOpenTrainingHub()" class="text-[#38bdf8] hover:underline cursor-pointer">Open</button>
+          </div>
+          ${devItems.join('')}
+        </div>
+      `);
+    }
+
+    // 3. Unit Marches
+    const units = ow.units || [];
+    const marchItems = [];
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (u.alive && u.status === 'marching' && u.marchPlan) {
+        const dur = Math.max(1, (u.marchPlan.stepDueSimTimeMs || 0) - (u.marchPlan.stepStartSimTimeMs || 0));
+        const rem = Math.max(0, (u.marchPlan.stepDueSimTimeMs || 0) - simTimeMs);
+        const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+        marchItems.push(`
+          <div class="p-2 rounded bg-[#080b11] border border-[#38bdf8]/40 space-y-1">
+            <div class="flex justify-between text-[11px] font-mono">
+              <span class="text-[#38bdf8] font-bold">🚩 ${u.shortName} → (${u.marchPlan.targetX}, ${u.marchPlan.targetY})</span>
+              <span class="text-[#fbbf24]">${formatSimDuration(rem)}</span>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+              <div class="h-full bg-[#38bdf8]" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `);
+      }
+    }
+    if (marchItems.length > 0) {
+      sectionsHtml.push(`
+        <div class="space-y-1">
+          <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">🗺️ Unit Marches</div>
+          ${marchItems.join('')}
+        </div>
+      `);
+    }
+
+    const newQueuesHtml = sectionsHtml.length > 0
+      ? sectionsHtml.join('')
+      : `<div class="text-[11px] text-[#8b949e] italic py-1">No active construction, training, or march timers.</div>`;
+    setHtmlIfChanged(queuesListEl, newQueuesHtml);
+  }
+
+  // C. Recruited Heroes & Parties Roster (Only visible/populated once Guild Hall exists)
+  const heroesListEl = document.getElementById('wgHeroesRosterList');
+  if (heroesListEl) {
+    const heroes = world.heroes || [];
+    let newHeroesHtml = '';
+    if (heroes.length === 0) {
+      newHeroesHtml = `
+        <div class="text-[11px] text-[#8b949e] italic py-1">
+          No Dungeon Heroes recruited yet. Found a city and construct the <strong>Adventurers Guild Hall</strong> to recruit your first Hero!
+        </div>
+      `;
+    } else {
+      newHeroesHtml = heroes.map(function(h) {
+        return `
+          <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between text-xs">
+            <div class="flex items-center gap-2">
+              <span>${h.icon}</span>
+              <div>
+                <div class="font-bold" style="color:${h.color}">${h.name}</div>
+                <div class="text-[10px] font-mono text-[#8b949e]">Lv ${h.level} ${h.className} • HP ${h.stats.hp} • ATK ${h.stats.atk}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-1">
+              <button data-action="open-hero-sheet" data-hero-id="${h.id}" onclick="window.WargameApp.handleOpenHeroSheet('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 text-[10px] font-mono font-bold cursor-pointer" title="View Hero">View</button>
+              <button data-action="select-party" data-hero-id="${h.id}" onclick="window.WargameApp.handleSelectPartyByHero('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#60a5fa] text-[10px] font-mono font-bold cursor-pointer">Select</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+    setHtmlIfChanged(heroesListEl, newHeroesHtml);
+  }
+}
+
+function renderOverworldHudBar(simHost) {
+  const state = simHost.state;
+  const ow = state.world.overworld;
+  const selUnit = getSelectedOverworldUnit(state);
+  const primaryCity = getPrimaryCity(state);
+
+  const coordEl = document.getElementById('wgOverworldCoordText');
+  if (coordEl) {
+    if (selUnit && selUnit.alive) {
+      coordEl.textContent = '(' + selUnit.x + ', ' + selUnit.y + ')';
+    } else if (primaryCity) {
+      coordEl.textContent = '(' + primaryCity.x + ', ' + primaryCity.y + ')';
+    }
+  }
+
+  // Discovered Military Targets Inspector Bar (Task 05B-2)
+  const mtBarEl = document.getElementById('wgMilitaryTargetsBar');
+  if (mtBarEl) {
+    const discoveredTargets = (ow.militaryTargets || []).filter(function(t) {
+      return t && (t.discovered || (ow.explored[t.y] && ow.explored[t.y][t.x]));
+    });
+    if (discoveredTargets.length === 0) {
+      mtBarEl.classList.add('hidden');
+    } else {
+      mtBarEl.classList.remove('hidden');
+      const mtCardsHtml = discoveredTargets.map(function(t) {
+        const isCleared = t.status === MILITARY_TARGET_STATUS.CLEARED;
+        const isSelT = state._selectedMilitaryTargetId === t.id;
+        const blocksLbl = (t.blocksAccess || []).map(function(b) { return b.label || b.targetRef; }).join(', ');
+        return `
+          <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded ${isSelT ? 'bg-[#1a2232] border border-[#fbbf24]' : 'bg-[#111722] border border-[#283347]'} text-[11px] font-mono">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="${isCleared ? 'text-[#34d399]' : 'text-[#ef4444]'} font-bold">${isCleared ? '✓' : '⚔️'}</span>
+                <span class="text-[#e6edf3] font-semibold truncate">${t.name}</span>
+                <span class="text-[10px] ${isCleared ? 'text-[#34d399]' : 'text-[#f87171]'}">${isCleared ? 'Cleared' : ('Pwr ' + t.enemyPower)}</span>
+              </div>
+              ${blocksLbl ? `<div class="text-[10px] text-[#8b949e] truncate">${isCleared ? 'Unlocked:' : 'Blocks:'} ${blocksLbl}</div>` : ''}
+            </div>
+            <button data-action="inspect-military-target" data-target-id="${t.id}" onclick="window.WargameApp.handleInspectMilitaryTarget('${t.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">Inspect</button>
+          </div>
+        `;
+      }).join('');
+      setHtmlIfChanged(mtBarEl, `
+        <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Discovered Military Threats (${discoveredTargets.length})</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${mtCardsHtml}</div>
+      `);
+    }
+  }
+
+  // Generalized Discoveries Panel (PF-03 — Threats, Dungeons, Resources/POIs, Locations + Locate)
+  const dngBarEl = document.getElementById('wgDiscoveredDungeonsBar');
+  if (dngBarEl) {
+    const disc = collectOverworldDiscoveries(state.world);
+    if (disc.all.length === 0) {
+      dngBarEl.classList.add('hidden');
+    } else {
+      dngBarEl.classList.remove('hidden');
+      const activeCat = state._discoveryFilter || 'all';
+      const canMarchHero = Boolean(selUnit && selUnit.alive && selUnit.canEnterDungeon && selUnit.status !== 'in_dungeon');
+      const items = activeCat === 'threats'
+        ? disc.threats
+        : (activeCat === 'dungeons'
+          ? disc.dungeons
+          : (activeCat === 'resources'
+            ? disc.resources
+            : (activeCat === 'locations' ? disc.locations : disc.all)));
+
+      const tabs = [
+        { id: 'all', label: 'All (' + disc.all.length + ')' },
+        { id: 'threats', label: 'Threats (' + disc.threats.length + ')' },
+        { id: 'dungeons', label: 'Dungeons (' + disc.dungeons.length + ')' },
+        { id: 'resources', label: 'Resources (' + disc.resources.length + ')' },
+        { id: 'locations', label: 'Locations (' + disc.locations.length + ')' }
+      ];
+      const tabsHtml = tabs.map(function(tb) {
+        const isOn = activeCat === tb.id;
+        return `<button onclick="window.WargameApp.handleSetDiscoveryFilter('${tb.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${isOn ? 'bg-[#38bdf8] text-[#080b11]' : 'bg-[#111722] text-[#94a3b8] border border-[#283347] hover:text-[#e6edf3]'}">${tb.label}</button>`;
+      }).join('');
+
+      const cardsHtml = items.length === 0
+        ? '<div class="text-[10px] font-mono text-[#64748b] italic">No discoveries in this category yet.</div>'
+        : items.map(function(item) {
+            const dist = selUnit ? getHexDistance(selUnit.x, selUnit.y, item.x, item.y) : null;
+            let actionHtml = `<button onclick="window.WargameApp.handleLocateOverworldHex(${item.x}, ${item.y})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] border border-[#283347] font-bold text-[10px] cursor-pointer" title="Center map on (${item.x},${item.y})">◎</button>`;
+            if (item.kind === 'military_target') {
+              actionHtml += `<button data-action="inspect-military-target" data-target-id="${item.id}" onclick="window.WargameApp.handleLocateOverworldHex(${item.x}, ${item.y}, '${item.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer">Inspect</button>`;
+            } else if (item.kind === 'dungeon_entrance') {
+              const atGate = Boolean(canMarchHero && selUnit.status === 'idle' && selUnit.x === item.x && selUnit.y === item.y);
+              if (item.blockedBy) {
+                actionHtml += `<span class="text-[10px] text-[#f87171] font-bold truncate" title="Clear ${item.blockedBy.name} with a Field Army first">🔒 ${item.blockedBy.name}</span>`;
+              } else if (atGate) {
+                actionHtml += `<button data-action="enter-dungeon" data-poi-id="${item.id}" onclick="window.WargameApp.handleEnterDungeon('${item.id}')" class="px-2 py-0.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Enter</button>`;
+              } else if (canMarchHero) {
+                actionHtml += `<button data-action="march-to-dungeon" data-poi-id="${item.id}" onclick="window.WargameApp.handleMarchToDungeon('${item.id}')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-[10px] uppercase cursor-pointer">March</button>`;
+              } else {
+                actionHtml += `<span class="text-[10px] text-[#64748b]">Hero Only</span>`;
+              }
+            } else if (item.kind === 'adventure_hostile') {
+              actionHtml += `<span class="text-[10px] text-[#fb923c]">Hero Threat</span>`;
+            } else if (item.category === 'resources') {
+              actionHtml += `<span class="text-[10px] ${item.depleted ? 'text-[#64748b]' : 'text-[#34d399]'}">${item.depleted ? 'Depleted' : 'Resource'}</span>`;
+            } else if (item.kind === 'city') {
+              actionHtml += `<span class="text-[10px] text-[#fbbf24]">Bastion</span>`;
+            }
+
+            return `
+              <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#111722] border ${item.blockedBy ? 'border-[#ef4444]/50' : 'border-[#283347]'} text-[11px] font-mono">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span style="color:${item.accentColor || '#fbbf24'}" class="font-bold">${item.icon}</span>
+                  <span class="text-[#e6edf3] font-semibold truncate">${item.name}</span>
+                  <span class="text-[10px] text-[#8b949e]">(${item.x},${item.y})${dist !== null ? (' • ' + dist + 't') : ''}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">${actionHtml}</div>
+              </div>
+            `;
+          }).join('');
+
+      setHtmlIfChanged(dngBarEl, `
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <div class="text-[10px] font-mono uppercase text-[#38bdf8] font-bold">🧭 Discoveries (${disc.all.length})</div>
+          <div class="flex flex-wrap gap-1">${tabsHtml}</div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${cardsHtml}</div>
+      `);
+    }
+  }
+}
+
+function renderCityBuilderPanel(simHost) {
+  const state = simHost.state;
+  const city = getPrimaryCity(state);
+  const gridEl = document.getElementById('wgCityPlotsGrid');
+  const inspectorEl = document.getElementById('wgCityPlotInspector');
+  if (!city || !gridEl) return;
+
+  const titleEl = document.getElementById('wgCityPanelTitle');
+  if (titleEl) titleEl.textContent = city.name + ' — 8x8 Spatial Grid';
+
+  const moveBannerEl = document.getElementById('wgCityMoveModeBanner');
+  const moveSourceIdx = typeof state._moveSourcePlotIndex === 'number' ? state._moveSourcePlotIndex : null;
+  if (moveBannerEl) {
+    if (moveSourceIdx !== null) moveBannerEl.classList.remove('hidden');
+    else moveBannerEl.classList.add('hidden');
+  }
+
+  const selectedIdx = typeof city.selectedPlotIndex === 'number' ? city.selectedPlotIndex : 27;
+  const plots = city.plots || [];
+
+  // 1. Render 8x8 Spatial Grid Tiles (64 plots)
+  const tilesHtml = [];
+  for (let i = 0; i < plots.length; i++) {
+    const plot = plots[i];
+    const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
+    const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
+    const bId = plot.buildingId;
+    const bDef = bId ? CITY_BUILDINGS_CATALOG[bId] : null;
+
+    const isSelected = (plot.plotIndex === selectedIdx);
+    const isMoveSource = (plot.plotIndex === moveSourceIdx);
+
+    let borderClass = 'border-slate-800 bg-[#080b11]/80 hover:bg-[#111722] hover:border-slate-600';
+    let icon = '<span class="opacity-20 text-[10px]">+</span>';
+    let label = `<span class="text-[7px] font-mono text-slate-500 leading-none">(${px},${py})</span>`;
+
+    if (isMoveSource) {
+      borderClass = 'border-2 border-sky-400 bg-sky-950/40 animate-pulse';
+      icon = '↔';
+      label = `<span class="text-[7px] font-mono text-sky-400 font-bold leading-none">MOVE</span>`;
+    } else if (plot.relocating) {
+      borderClass = 'border border-sky-500 bg-sky-950/30 animate-pulse';
+      icon = '↔';
+      label = `<span class="text-[7px] font-mono text-sky-400 font-bold leading-none">MOVE</span>`;
+    } else if (plot.demolishing) {
+      borderClass = 'border border-red-500 bg-red-950/30 animate-pulse';
+      icon = '🔥';
+      label = `<span class="text-[7px] font-mono text-red-400 font-bold leading-none">DEMO</span>`;
+    } else if (plot.underConstruction) {
+      borderClass = 'border border-amber-400 bg-amber-950/30 animate-pulse';
+      icon = '🔨';
+      label = `<span class="text-[7px] font-mono text-amber-400 font-bold leading-none">BUILD</span>`;
+    } else if (bId === 'meeting_hall') {
+      borderClass = 'border-2 border-amber-400 bg-amber-950/20 shadow';
+      icon = bDef ? bDef.icon : '🏛️';
+      label = `<span class="text-[7px] font-mono text-amber-400 font-bold leading-none">Hall ${plot.level}</span>`;
+    } else if (bDef) {
+      borderClass = 'border border-emerald-500/50 bg-[#111722] hover:border-emerald-400';
+      icon = bDef.icon;
+      label = `<span class="text-[7px] font-mono font-bold leading-none" style="color:${bDef.color || '#4ade80'}">Lv ${plot.level}</span>`;
+    }
+
+    const ringClass = isSelected ? 'ring-2 ring-amber-400 shadow-md shadow-amber-400/20 z-10' : '';
+
+    tilesHtml.push(`
+      <button data-action="select-plot" data-plot-index="${plot.plotIndex}" onclick="window.WargameApp.handleSelectCityPlot(${plot.plotIndex})" class="aspect-square rounded-md p-1 flex flex-col items-center justify-between transition-all cursor-pointer relative ${borderClass} ${ringClass}">
+        <div class="w-full flex justify-between items-center text-[7px] font-mono text-slate-500 leading-none">
+          <span>${plot.plotIndex}</span>
+        </div>
+        <div class="text-sm select-none leading-none my-auto">${icon}</div>
+        ${label}
+      </button>
+    `);
+  }
+  setHtmlIfChanged(gridEl, tilesHtml.join(''));
+
+  // Toggle 2:1 Isometric City Canvas (ADR-0014 default) vs. Flat Grid fallback
+  const isFlatMode = simHost.state._cityViewMode === 'flat';
+  const isoContainer = document.getElementById('wgCityIsoContainer');
+  const flatContainer = document.getElementById('wgCityFlatContainer');
+  const projBtn = document.getElementById('wgBtnCityProjectionToggle');
+  if (isoContainer) isoContainer.classList.toggle('hidden', isFlatMode);
+  if (flatContainer) flatContainer.classList.toggle('hidden', !isFlatMode);
+  if (projBtn) projBtn.textContent = isFlatMode ? '⊞ Flat Grid' : '◇ Isometric View';
+  if (!isFlatMode) {
+    renderCityIsoCanvas(simHost);
+  }
+
+  // 2. Render Plot Inspector & Action Operations Hub
+  if (!inspectorEl) return;
+  const selPlot = plots.find(function(p) { return p.plotIndex === selectedIdx; }) || plots[27] || plots[0];
+  if (!selPlot) return;
+
+  const spX = selPlot.x !== undefined ? selPlot.x : (selPlot.plotIndex % 8);
+  const spY = selPlot.y !== undefined ? selPlot.y : Math.floor(selPlot.plotIndex / 8);
+  const curBId = selPlot.buildingId;
+  const curBDef = curBId ? CITY_BUILDINGS_CATALOG[curBId] : null;
+
+  let inspectorHtml = `
+    <div class="flex items-center justify-between border-b border-[#283347] pb-2.5">
+      <div>
+        <div class="text-xs font-bold text-[#e6edf3]">Plot #${selPlot.plotIndex} — Coordinates (${spX}, ${spY})</div>
+        <div class="text-[10px] font-mono text-[#8b949e]">Central Bastion Territory</div>
+      </div>
+      <div>
+        ${selPlot.underConstruction ? `
+          <span class="px-2 py-0.5 rounded bg-amber-400/20 text-amber-400 border border-amber-400/40 text-[10px] font-mono font-bold">🔨 Under Construction</span>
+        ` : selPlot.demolishing ? `
+          <span class="px-2 py-0.5 rounded bg-red-400/20 text-red-400 border border-red-400/40 text-[10px] font-mono font-bold">🔥 Demolishing</span>
+        ` : selPlot.relocating ? `
+          <span class="px-2 py-0.5 rounded bg-sky-400/20 text-sky-400 border border-sky-400/40 text-[10px] font-mono font-bold">↔ Relocating</span>
+        ` : curBDef ? `
+          <span class="px-2 py-0.5 rounded bg-emerald-400/20 text-emerald-400 border border-emerald-400/40 text-[10px] font-mono font-bold">Active Structure</span>
+        ` : `
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px] font-mono">Empty Plot</span>
+        `}
+      </div>
+    </div>
+  `;
+
+  // Case A: Plot has an active order (underConstruction, demolishing, relocating)
+  if (selPlot.underConstruction || selPlot.demolishing || selPlot.relocating) {
+    const activeItem = (city.buildQueue || []).find(function(q) {
+      return q.plotIndex === selPlot.plotIndex || q.fromPlotIndex === selPlot.plotIndex || q.toPlotIndex === selPlot.plotIndex;
+    });
+    const rem = activeItem && activeItem.dueSimTimeMs ? Math.max(0, activeItem.dueSimTimeMs - simHost.state.world.clock.simTimeMs) : 0;
+    const dur = activeItem && activeItem.durationMs ? activeItem.durationMs : 4000;
+    const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+
+    inspectorHtml += `
+      <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-2.5">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-amber-400 font-bold">${activeItem ? activeItem.buildingName : 'Active Order'}</span>
+          <span class="text-emerald-400 font-bold">${formatSimDuration(rem)}</span>
+        </div>
+        <div class="w-full h-2 bg-[#111722] rounded-full overflow-hidden">
+          <div class="h-full bg-amber-400" style="width:${pct}%"></div>
+        </div>
+        <div class="text-[11px] text-[#8b949e]">
+          ${selPlot.relocating ? 'Workers are preparing foundation stones and safely relocating structural timbers.' :
+            selPlot.demolishing ? 'Demolition crew is dismantling structure and reclaiming 35% salvage materials.' :
+            'Artisans and laborers are constructing facility in accordance with realm blueprints.'}
+        </div>
+        ${activeItem && activeItem.type !== 'cleanup' ? `
+          <button data-action="cancel-building" data-queue-item-id="${activeItem.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${activeItem.queueItemId}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-xs font-mono font-bold cursor-pointer">
+            ✕ Cancel Order
+          </button>
+        ` : ''}
+      </div>
+    `;
+  }
+  // Case B: Plot has an existing structure
+  else if (curBDef) {
+    const curLevel = selPlot.level || 1;
+    const nextLevel = curLevel + 1;
+    const isMax = nextLevel > (curBDef.maxLevel || 5);
+    const upgradeCost = computeBuildingUpgradeCost(curBId, nextLevel);
+    const upgradeDurMs = computeBuildingDurationMs(curBId, nextLevel);
+
+    const meetingHallLevel = Math.max(
+      (city.buildings && city.buildings.meeting_hall) || 0,
+      1
+    );
+    const blockedByMeetingHall = (curBId !== 'meeting_hall' && nextLevel > meetingHallLevel);
+
+    const canAfford = (city.stockpile.wood  || 0) >= (upgradeCost.wood  || 0) &&
+                      (city.stockpile.stone || 0) >= (upgradeCost.stone || 0) &&
+                      (city.stockpile.gold  || 0) >= (upgradeCost.gold  || 0) &&
+                      (city.stockpile.water || 0) >= (upgradeCost.water || 0) &&
+                      (city.stockpile.ore   || 0) >= (upgradeCost.ore   || 0);
+
+    let isAdjacentToWindmill = false;
+    if (Array.isArray(plots)) {
+      const nbs = [
+        { x: spX + 1, y: spY },
+        { x: spX - 1, y: spY },
+        { x: spX, y: spY + 1 },
+        { x: spX, y: spY - 1 }
+      ];
+      for (let n = 0; n < nbs.length; n++) {
+        const nb = nbs[n];
+        if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
+          const np = plots[nb.y * 8 + nb.x];
+          if (np && np.buildingId === 'windmill' && (np.level || 0) > 0 && !np.underConstruction && !np.demolishing) {
+            isAdjacentToWindmill = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const prodEntries = Object.entries(curBDef.productionPerTick || {});
+    let prodText = 'Special Facility';
+    if (prodEntries.length > 0) {
+      const mult = isAdjacentToWindmill ? 1.20 : 1.0;
+      prodText = prodEntries.map(function(e) {
+        const val = Math.round(e[1] * curLevel * mult);
+        return '+' + val + ' ' + e[0];
+      }).join(', ') + ' / tick';
+    } else if (curBDef.providesPopulation) {
+      prodText = '+' + (curBDef.providesPopulation * curLevel) + ' Pop Cap';
+    } else if (curBDef.storageBonus) {
+      prodText = Object.entries(curBDef.storageBonus).map(function(e) { return '+' + (e[1] * curLevel) + ' ' + e[0] + ' Cap'; }).join(', ');
+    } else if (curBDef.adjacencyBonus) {
+      prodText = '+20% Adjacent Production';
+    }
+
+    inspectorHtml += `
+      <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-3">
+        <div class="flex items-start gap-3">
+          <span class="text-3xl">${curBDef.icon}</span>
+          <div class="flex-1">
+            <div class="flex items-center justify-between">
+              <div class="text-sm font-bold text-[#e6edf3]">${curBDef.name} <span class="text-xs font-mono text-emerald-400 font-semibold">(Level ${curLevel})</span></div>
+              ${isAdjacentToWindmill ? `<span class="px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/40 text-[9px] font-mono font-bold">💨 Windmill +20%</span>` : ''}
+            </div>
+            <div class="text-[10px] font-mono uppercase text-[#8b949e]">${curBDef.category} • Yield: <span class="text-[#38bdf8]">${prodText}</span></div>
+            <p class="text-[11px] text-[#8b949e] mt-1">${curBDef.desc}</p>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-[#1e293b]">
+          <button data-action="enter-facility" onclick="window.WargameApp.handleOpenFacilityModal('${curBId}', ${selPlot.plotIndex})" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#60a5fa] hover:bg-[#3b82f6] text-[#080b11] cursor-pointer">
+            🚪 Enter ${curBDef.name}
+          </button>
+          <!-- Upgrade Action -->
+          ${!isMax ? `
+            <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1.5">
+              <div class="flex justify-between items-center text-[11px] font-mono">
+                <span class="text-[#e6edf3] font-bold">Upgrade to Level ${nextLevel}</span>
+                <span class="text-[#38bdf8]">⏱ ${formatSimDuration(upgradeDurMs)}</span>
+              </div>
+              <div class="text-[10px] font-mono text-[#8b949e]">
+                Cost: ${upgradeCost.wood} Wood • ${upgradeCost.stone} Stone • ${upgradeCost.gold} Gold${upgradeCost.water ? (' • ' + upgradeCost.water + ' Water') : ''}${upgradeCost.ore ? (' • ' + upgradeCost.ore + ' Ore') : ''}
+              </div>
+              ${blockedByMeetingHall ? `
+                <div class="text-[10px] font-mono text-amber-400 font-bold bg-amber-950/30 p-1.5 rounded border border-amber-500/30">
+                  ⚠️ Capped by Meeting Hall (Lv ${meetingHallLevel}). Upgrade Meeting Hall first!
+                </div>
+              ` : ''}
+              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${(!canAfford || blockedByMeetingHall) ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${canAfford && !blockedByMeetingHall ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
+                ${blockedByMeetingHall ? ('Requires Meeting Hall Lv ' + nextLevel) : '▲ Upgrade Structure'}
+              </button>
+            </div>
+          ` : `
+            <div class="p-2 rounded bg-[#111722] text-center text-xs font-mono text-amber-400">★ Maximum Level Reached</div>
+          `}
+
+          <!-- Move & Demolish Action Row -->
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button data-action="start-move-mode" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleStartMoveMode(${selPlot.plotIndex})" class="py-1.5 px-2 rounded bg-[#1a2232] hover:bg-sky-500/20 text-sky-400 border border-sky-500/40 text-[11px] font-mono font-bold cursor-pointer text-center">
+              ↔ Relocate (2.5s)
+            </button>
+            ${(curBId !== 'meeting_hall') ? `
+              <button data-action="demolish-building" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleDemolishBuilding(${selPlot.plotIndex})" class="py-1.5 px-2 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-[11px] font-mono font-bold cursor-pointer text-center">
+                🔥 Demolish (35%)
+              </button>
+            ` : `
+              <div class="py-1.5 px-2 rounded bg-slate-900 text-slate-600 border border-slate-800 text-[10px] font-mono text-center flex items-center justify-center">
+                Meeting Hall (Seat)
+              </div>
+            `}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  // Case C: Empty Plot — Construct Facility Catalog
+  else {
+    if (moveSourceIdx !== null) {
+      inspectorHtml += `
+        <div class="p-4 rounded-lg bg-sky-950/30 border border-sky-500/50 text-center space-y-3">
+          <div class="text-base">↔</div>
+          <div class="text-xs font-bold text-sky-300">Relocate to Plot (${spX}, ${spY})?</div>
+          <p class="text-[11px] text-[#8b949e]">Click below to confirm moving the structure from Plot #${moveSourceIdx} to this empty plot.</p>
+          <div class="flex gap-2 justify-center">
+            <button data-action="select-plot" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleSelectCityPlot(${selPlot.plotIndex})" class="py-1.5 px-4 rounded bg-sky-400 hover:bg-sky-300 text-slate-900 font-bold text-xs uppercase cursor-pointer">
+              ✓ Confirm Relocation
+            </button>
+            <button data-action="cancel-move-mode" onclick="window.WargameApp.handleCancelMoveMode()" class="py-1.5 px-3 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono cursor-pointer">
+              Cancel
+            </button>
+          </div>
+        </div>
+      `;
+    } else {
+      let isAdjacentToWindmill = false;
+      if (Array.isArray(plots)) {
+        const nbs = [
+          { x: spX + 1, y: spY },
+          { x: spX - 1, y: spY },
+          { x: spX, y: spY + 1 },
+          { x: spX, y: spY - 1 }
+        ];
+        for (let n = 0; n < nbs.length; n++) {
+          const nb = nbs[n];
+          if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
+            const np = plots[nb.y * 8 + nb.x];
+            if (np && np.buildingId === 'windmill' && (np.level || 0) > 0 && !np.underConstruction && !np.demolishing) {
+              isAdjacentToWindmill = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // Data-driven collapsible building categories with prerequisite locks & per-city uniqueness limits
+      const collapsedCats = (state && state._collapsedBuildingCategories && typeof state._collapsedBuildingCategories === 'object')
+        ? state._collapsedBuildingCategories
+        : {};
+      const categoryGroups = getBuildingsGroupedByMenuCategory(city);
+
+      const groupedHtml = categoryGroups.map(function(grp) {
+        const isCollapsed = Boolean(collapsedCats[grp.id]);
+        let unlockedCount = 0;
+        const rowsHtml = grp.buildingIds.map(function(bId) {
+          const bDef = CITY_BUILDINGS_CATALOG[bId];
+          const prereqMet = isBuildingPrerequisiteMet(city, bId);
+          const limitInfo = evaluateCityBuildingLimit(city, bId);
+          const cost = computeBuildingUpgradeCost(bId, 1);
+          const durMs = computeBuildingDurationMs(bId, 1);
+
+          if (!prereqMet) {
+            const reqText = getBuildingPrerequisiteMissingReason(city, bId) || 'Prerequisite required';
+            return `
+              <div class="p-2 rounded bg-[#06090f] border border-[#1e293b]/80 flex items-center justify-between gap-2 opacity-70">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-base">${bDef.icon}</span>
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-bold text-[#94a3b8] truncate">${bDef.name}</div>
+                    <div class="text-[10px] font-mono text-[#fbbf24]/80 truncate">${reqText}</div>
+                  </div>
+                </div>
+                <span class="px-2 py-0.5 rounded bg-[#111722] text-[10px] font-mono text-[#64748b] whitespace-nowrap">🔒 Locked</span>
+              </div>
+            `;
+          }
+
+          if (limitInfo.atLimit) {
+            const capReason = limitInfo.reason || ('Limit ' + limitInfo.maxPerCity + '/city reached');
+            return `
+              <div class="p-2 rounded bg-[#06090f] border border-[#283347]/80 flex items-center justify-between gap-2 opacity-65">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-base grayscale">${bDef.icon}</span>
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-bold text-[#94a3b8] truncate">${bDef.name}</div>
+                    <div class="text-[10px] font-mono text-[#f87171]/90 truncate">${capReason}</div>
+                  </div>
+                </div>
+                <button type="button" disabled class="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-slate-500 whitespace-nowrap cursor-not-allowed">Limit Reached</button>
+              </div>
+            `;
+          }
+
+          unlockedCount++;
+          const canAfford = (city.stockpile.wood  || 0) >= (cost.wood  || 0) &&
+                            (city.stockpile.stone || 0) >= (cost.stone || 0) &&
+                            (city.stockpile.gold  || 0) >= (cost.gold  || 0) &&
+                            (city.stockpile.water || 0) >= (cost.water || 0) &&
+                            (city.stockpile.ore   || 0) >= (cost.ore   || 0);
+
+          const uniqueBadge = limitInfo.limited
+            ? `<span class="ml-1 px-1 py-0.5 rounded bg-[#1e293b] text-[9px] font-mono text-[#93c5fd]">Max ${limitInfo.maxPerCity}/City</span>`
+            : '';
+
+          return `
+            <div class="p-2.5 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="text-xl">${bDef.icon}</span>
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-[#e6edf3] truncate">${bDef.name}${uniqueBadge}</div>
+                  <div class="text-[10px] font-mono text-[#8b949e]">
+                    ${cost.wood}W • ${cost.stone}S${cost.gold ? (' • ' + cost.gold + 'G') : ''}${cost.water ? (' • ' + cost.water + '💧') : ''}${cost.ore ? (' • ' + cost.ore + '⛏️') : ''} • ⏱ ${formatSimDuration(durMs)}
+                  </div>
+                </div>
+              </div>
+              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${bId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${bId}')" ${!canAfford ? 'disabled' : ''} class="px-3 py-1.5 rounded font-bold text-[11px] uppercase whitespace-nowrap cursor-pointer ${canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
+                🔨 Build
+              </button>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="rounded border border-[#1e293b] bg-[#0b111e]/70 overflow-hidden">
+            <button type="button" onclick="window.WargameApp.handleToggleBuildingCategory('${grp.id}')" class="w-full px-2.5 py-1.5 flex items-center justify-between bg-[#111722] hover:bg-[#1a2232] text-left cursor-pointer">
+              <span class="text-[11px] font-mono font-bold text-[#e6edf3]">${grp.icon} ${grp.label}</span>
+              <span class="text-[10px] font-mono text-[#94a3b8]">${unlockedCount}/${grp.buildingIds.length} ready ${isCollapsed ? '▸' : '▾'}</span>
+            </button>
+            ${isCollapsed ? '' : `<div class="p-1.5 space-y-1.5">${rowsHtml}</div>`}
+          </div>
+        `;
+      }).join('');
+
+      inspectorHtml += `
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-[#fbbf24] uppercase tracking-wider">Construct New Facility</span>
+            ${isAdjacentToWindmill ? `<span class="px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/40 text-[9px] font-mono font-bold">💨 Windmill +20% Bonus Zone</span>` : ''}
+          </div>
+          <div class="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+            ${groupedHtml}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  setHtmlIfChanged(inspectorEl, inspectorHtml);
+}
+
+function renderGuildRecruitmentPanel(simHost) {
+  const state = simHost.state;
+  const city = getPrimaryCity(state);
+  const gridEl = document.getElementById('wgGuildClassesGrid');
+  if (!city || !gridEl) return;
+
+  // Never arbitrarily default to Adventurers Guild when no valid facility is open!
+  const requestedId = state._openFacilityId || null;
+  if (!requestedId || !CITY_BUILDINGS_CATALOG[requestedId]) {
+    state.activeView = WARGAME_VIEWS.CITY;
+    state._openFacilityId = null;
+    state._openFacilityPlotIndex = null;
+    return;
+  }
+  const unifiedHtml = buildUnifiedBuildingStageHtml(simHost, requestedId, city);
+  if (unifiedHtml) {
+    setHtmlIfChanged(gridEl, unifiedHtml);
+  }
+}
+
+function renderRightTasksAndStreamSidebar(simHost) {
+  const state = simHost.state;
+
+  // 1. Reactive Guided Tasks DAG List (Show ONLY currently available/active milestones; hide claimed & locked!)
+  const tasksEl = document.getElementById('wgGuidedTasksList');
+  if (tasksEl) {
+    const tasks = getFormattedTasksList(state).filter(function(t) {
+      return t.status !== 'claimed' && t.status !== 'locked';
+    });
+    const newTasksHtml = tasks.length > 0 ? tasks.map(function(t) {
+      return `
+        <div class="p-2.5 rounded bg-[#080b11] border ${t.readyToClaim ? 'border-[#34d399]' : 'border-[#38bdf8]/50'} space-y-1.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-[#e6edf3]">${t.title}</span>
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#38bdf8]">${t.progress}/${t.target}</span>
+          </div>
+          <p class="text-[11px] text-[#8b949e]">${t.desc}</p>
+          <div class="flex items-center justify-between pt-1">
+            <span class="text-[10px] font-mono text-[#fbbf24]">Reward: ${t.rewardLabel}</span>
+            ${t.readyToClaim ? `
+              <button data-action="claim-task" data-task-id="${t.id}" onclick="window.WargameApp.handleClaimTask('${t.id}')" class="px-2.5 py-1 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] font-bold text-[10px] uppercase animate-pulse cursor-pointer">
+                ✨ Claim Reward
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join('') : `<div class="text-xs text-[#34d399] italic py-2 text-center">All available milestones completed!</div>`;
+
+    setHtmlIfChanged(tasksEl, newTasksHtml);
+  }
+
+  // 2. Live Streaming Event Log
+  const streamEl = document.getElementById('wgEventStreamFeed');
+  if (streamEl && simHost.eventStream) {
+    const events = simHost.eventStream.getRecentEvents(30);
+    const newStreamHtml = events.slice().reverse().map(function(ev) {
+      return `
+        <div class="py-1 border-b border-[#1a2232]/60 text-[11px] font-mono">
+          <span class="text-[#64748b]">[#${ev.seqId}]</span>
+          <span class="text-[#38bdf8] font-semibold">${ev.topic}</span>
+          <span class="text-[#cbd5e1]">${formatEventSummary(ev)}</span>
+        </div>
+      `;
+    }).join('');
+
+    setHtmlIfChanged(streamEl, newStreamHtml);
+  }
+}
+
+function formatEventSummary(ev) {
+  const p = ev.payload || {};
+  if (ev.topic === STREAM_TOPICS.CAMPAIGN_STARTED) {
+    return '— ' + p.houseName + ' entered ' + p.worldName + ' (' + p.seedCode + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_STARTED) {
+    return '— ' + p.unitName + ' marching to (' + p.targetX + ',' + p.targetY + ') [' + p.stepsCount + ' tiles]';
+  }
+  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_STEP) {
+    return '— ' + p.unitName + ' reached (' + p.x + ',' + p.y + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.UNIT_MARCH_COMPLETED) {
+    return '— ' + p.unitName + ' arrived at (' + p.x + ',' + p.y + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.CITY_FOUNDED) {
+    return '— Founded ' + p.cityName + ' at (' + p.x + ',' + p.y + ')!';
+  }
+  if (ev.topic === STREAM_TOPICS.BUILDING_QUEUED) {
+    return '— Queued ' + p.buildingName + ' Lv ' + p.targetLevel + ' (' + formatSimDuration(p.durationMs) + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.BUILDING_COMPLETED) {
+    return '— Completed ' + p.buildingName + ' Lv ' + p.level + ' in ' + p.cityName + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.HERO_RECRUITED) {
+    return '— Recruited ' + p.heroName + ' (' + p.classId + ')!';
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_TRAINING_STARTED) {
+    return '— Queued ' + (p.quantity || 1) + '× ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.level || 1) + ' at Barracks';
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_TRAINING_CANCELLED) {
+    return '— Cancelled ' + (p.cancelledCount || 0) + '× ' + (p.troopName || p.troopDefId) + ' recruitment';
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_TRAINED) {
+    return '— Trained ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.level || 1) + ' (' + (p.completedCount || 1) + '/' + (p.quantity || 1) + ') -> Barracks ×' + (p.groupCount || 1);
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_STARTED) {
+    return '— Queued upgrade: ' + (p.quantity || 1) + '× ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.fromLevel || 1) + '→' + (p.toLevel || 2);
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_CANCELLED) {
+    return '— Cancelled upgrade of ' + (p.cancelledCount || 0) + '× ' + (p.troopName || p.troopDefId) + ' (returned to Lv ' + (p.fromLevel || 1) + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.TROOP_UPGRADE_COMPLETED) {
+    return '— Upgraded ' + (p.troopName || p.troopDefId) + ' Lv ' + (p.fromLevel || 1) + '→' + (p.toLevel || 2) + ' (' + (p.completedCount || 1) + '/' + (p.quantity || 1) + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.TROOPS_DISBANDED) {
+    return '— Disbanded ' + (p.disbandedCount || 1) + '× ' + (p.troopDefId || 'troops') + (p.level ? (' Lv ' + p.level) : '') + ' from Barracks';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_DEPLOYED) {
+    return '— Deployed ' + p.armyName + ' (' + p.totalTroops + ' troops) from ' + p.homeCityName + ' -> (' + p.targetX + ',' + p.targetY + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_REDIRECTED) {
+    return '— Redirected ' + p.armyName + ' -> (' + p.targetX + ',' + p.targetY + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_STARTED) {
+    return '— ' + p.armyName + ' began ' + p.objectiveType + ' at (' + p.x + ',' + p.y + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_COMPLETED) {
+    return '— ' + p.armyName + ' completed ' + p.objectiveType + ' at (' + p.x + ',' + p.y + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_OBJECTIVE_FAILED) {
+    return '— ' + p.armyName + ' objective failed: ' + (p.reason || 'interrupted');
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_RETURNING) {
+    return '— ' + p.armyName + ' returning to ' + p.homeCityName + ' (' + p.stepsCount + ' hexes)';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_REINTEGRATED) {
+    return '— ' + p.armyName + ' returned ' + p.troopsReturned + ' troops to ' + p.homeCityName + ' Barracks';
+  }
+  if (ev.topic === STREAM_TOPICS.MILITARY_TARGET_DISCOVERED) {
+    return '— Discovered Military Threat: ' + p.targetName + ' (Power ' + p.enemyPower + ') at (' + p.x + ',' + p.y + ')!';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_STARTED) {
+    return '— ' + p.armyName + ' engaged ' + p.targetName + ' (' + (p.plannedRounds || 1) + ' rounds) at (' + p.x + ',' + p.y + ')!';
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_ROUND_RESOLVED) {
+    const fl = p.friendlyLosses > 0 ? ('-' + p.friendlyLosses + ' troops') : '0 troop losses';
+    const el = p.enemyPowerLost > 0 ? ('-' + p.enemyPowerLost + ' enemy threat') : '0 enemy losses';
+    return '— Round ' + p.round + '/' + (p.plannedRounds || p.round) + ' (' + p.targetName + '): ' + fl + ', ' + el;
+  }
+  if (ev.topic === STREAM_TOPICS.ARMY_COMBAT_RESOLVED) {
+    return '— ' + (p.victory ? 'VICTORY: ' : 'DEFEAT: ') + p.armyName + ' vs ' + p.targetName + ' (' + p.armyPower + ' vs ' + p.enemyPower + ', lost ' + p.totalLosses + ', ' + p.survivingTroops + ' survived)';
+  }
+  if (ev.topic === STREAM_TOPICS.MILITARY_TARGET_CLEARED) {
+    const unl = (p.unlockedLabels && p.unlockedLabels.length > 0) ? (' — Unlocked: ' + p.unlockedLabels.join(', ')) : '';
+    return '— Cleared ' + p.targetName + unl + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.DUNGEON_DISCOVERED) {
+    return '— Discovered Vault: ' + p.dungeonName + ' at (' + p.x + ',' + p.y + ')!';
+  }
+  if (ev.topic === STREAM_TOPICS.DUNGEON_ENTERED) {
+    return '— ' + p.unitName + ' breached ' + p.dungeonName + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.DUNGEON_RETURNED) {
+    if (p.outcome === 'defeated') {
+      return '— ' + p.unitName + ' rescued to ' + p.cityName + ' (+' + (p.salvagedGold || 0) + 'g salvage)';
+    }
+    return '— ' + p.unitName + ' extracted via ' + p.method + (p.surfacedAtEntrance ? ' (Surfaced at Dungeon Entrance)' : (p.returnMarchStarted ? ' (Marching Home)' : ' (At Surface)'));
+  }
+  if (ev.topic === STREAM_TOPICS.EXPEDITION_BANKED) {
+    return '— Banked +' + (p.gold || 0) + 'g, +' + (p.ore || 0) + ' Ore at ' + p.cityName + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.OVERWORLD_SKIRMISH) {
+    if (p.victory) {
+      return '— ' + p.unitName + ' defeated ' + p.hostileName + ' (+' + (p.rewardGold || 0) + 'g, +' + (p.rewardOre || 0) + ' Ore)';
+    }
+    return '— ' + p.unitName + ' retreated from ' + p.hostileName + ' to ' + p.retreatedToCity;
+  }
+  if (ev.topic === STREAM_TOPICS.CRAFTING_COMPLETED) {
+    return '— Crafted ' + (p.qty || 1) + 'x ' + p.itemName + ' at ' + p.facility + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.MARKET_TRADE) {
+    if (p.side === 'liquidate') return '— Liquidated ' + p.itemName + ' at Market (+' + p.goldDelta + 'g)';
+    return '— Market ' + p.side + ' ' + p.qty + ' ' + p.resourceId + ' (' + (p.goldDelta >= 0 ? ('+' + p.goldDelta) : p.goldDelta) + 'g)';
+  }
+  if (ev.topic === STREAM_TOPICS.ACADEMY_STUDY) {
+    return '— Arcane Academy Study Session granted +' + p.rpAwarded + ' General RP!';
+  }
+  if (ev.topic === STREAM_TOPICS.HERO_DISMISSED) {
+    return '— Dismissed ' + p.heroName + ' (gear secured in City Vault)';
+  }
+  if (ev.topic === STREAM_TOPICS.LEADER_CHANGED) {
+    return '— Designated ' + p.heroName + ' as Overall Leader 👑';
+  }
+  if (ev.topic === STREAM_TOPICS.TASK_COMPLETED) {
+    return '— Milestone Ready: ' + p.title;
+  }
+  if (ev.topic === STREAM_TOPICS.TASK_CLAIMED) {
+    return '— Claimed: ' + p.title + ' (' + p.rewardLabel + ')';
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_STARTED) {
+    return '— ' + (p.heroName || p.heroId) + ' enrolled in ' + (p.courseName || p.trainingDefinitionId) + (p.queuedAs === 'pending' ? ' (Queued)' : ' (Active)');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_COMPLETED) {
+    return '— ' + (p.heroName || p.heroId) + ' completed instruction: ' + (p.courseName || p.trainingDefinitionId) + (p.requiresQualification ? ' (Qualification ready!)' : '!');
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_CANCELLED) {
+    return '— Cancelled training ' + (p.courseName || p.trainingDefinitionId) + ' for ' + (p.heroName || p.heroId);
+  }
+  if (ev.topic === STREAM_TOPICS.TRAINING_MILESTONE) {
+    return '— ' + (p.heroName || p.heroId) + ' reached ' + (p.subjectName || p.subjectId) + ' Lv ' + (p.newLevel || 1) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.ABILITY_LEARNED) {
+    return '— ' + (p.heroName || p.heroId) + ' learned ' + (p.abilityName || p.abilityId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.PRACTICE_QUALIFICATION_PASSED) {
+    return '— ' + (p.heroName || p.heroId) + ' qualified in Practice Hall for ' + (p.courseName || p.courseId) + '!';
+  }
+  if (ev.topic === STREAM_TOPICS.STRATEGIC_ABILITY_EXECUTED) {
+    return '— ' + (p.heroName || p.unitName || 'Hero') + ' used ' + (p.abilityName || p.abilityId) + ' on Overworld';
+  }
+  if (ev.topic === STREAM_TOPICS.HERO_FIELD_PROGRESS) {
+    return '— ' + (p.heroName || p.heroId) + ' gained +' + (p.credit || 0) + ' ' + (p.subjectId || 'field') + ' progress';
+  }
+  if (ev.topic === STREAM_TOPICS.COMMAND_REJECTED) {
+    return '— [Blocked] ' + p.reason;
+  }
+  return '';
+}
+
+function renderDeployArmyModal(simHost) {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgDeployArmyModal');
+  const body = document.getElementById('wgDeployArmyBody');
+  if (!modal || !body) return;
+
+  const state = simHost && simHost.state;
+  const isOpen = Boolean(state && state._deployArmyModalOpen && state.world);
+  modal.classList.toggle('hidden', !isOpen);
+  if (!isOpen) return;
+
+  const world = state.world;
+  const city = getPrimaryCity(state);
+  if (!city) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  const ow = world.overworld;
+  const draft = state._deployArmyDraft || {};
+  const militaryTarget = draft.targetId ? getMilitaryTargetById(ow, draft.targetId) : null;
+  // PF-05: Explicit formation type ('army' | 'hero_party'), NEVER defaulting blindly to Hero Team
+  const formationType = militaryTarget ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
+  const heroParties = (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
+  const selectedHeroPartyId = draft.heroPartyId || (heroParties[0] ? heroParties[0].id : null);
+  const targetX = militaryTarget ? militaryTarget.x : (typeof draft.targetX === 'number' ? draft.targetX : Math.min((ow.width || 56) - 1, city.x + 1));
+  const targetY = militaryTarget ? militaryTarget.y : (typeof draft.targetY === 'number' ? draft.targetY : city.y);
+  const stayDeployed = Boolean(draft.stayDeployed);
+  const qtyByKey = draft.qtyByKey || {};
+
+  const inv = getCityTroopInventorySummary(world, city);
+  const availableRows = inv.byTypeAndLevel.filter(function(r) { return r.trained > 0; });
+
+  let totalSelected = 0;
+  const selectedEntries = [];
+  const rowsHtml = availableRows.length === 0
+    ? '<div class="text-xs text-[#8b949e] italic py-2">No trained troops available in ' + city.name + ' Barracks.</div>'
+    : availableRows.map(function(row) {
+        const key = row.troopDefId + ':' + row.level;
+        const curQty = Math.max(0, Math.min(row.trained, Math.floor(Number(qtyByKey[key] || 0))));
+        totalSelected += curQty;
+        if (curQty > 0) {
+          selectedEntries.push({ troopDefId: row.troopDefId, level: row.level, quantity: curQty });
+        }
+        return `
+          <div class="p-2 rounded bg-[#111722] border border-[#283347] space-y-1 text-xs font-mono">
+            <div class="flex items-center justify-between">
+              <span class="text-[#e6edf3] font-bold">${row.icon} ${row.name} <span class="text-[#fbbf24]">Lv ${row.level}</span></span>
+              <span class="text-[#34d399]">Available: ${row.trained}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <input type="range" min="0" max="${row.trained}" value="${curQty}" oninput="window.WargameApp.handleSetDeployTroopQty('${row.troopDefId}', ${row.level}, this.value)" class="flex-1 accent-[#f87171] cursor-pointer" />
+              <input type="number" min="0" max="${row.trained}" value="${curQty}" oninput="window.WargameApp.handleSetDeployTroopQty('${row.troopDefId}', ${row.level}, this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#283347] text-[#e6edf3] text-center" />
+            </div>
+          </div>
+        `;
+      }).join('');
+
+  const selectedPower = computeTroopListCombatPower(selectedEntries);
+  const blocksSummary = militaryTarget && Array.isArray(militaryTarget.blocksAccess)
+    ? militaryTarget.blocksAccess.map(function(b) { return b.label || b.targetRef; }).join(', ')
+    : '';
+  const formationTypeSwitcherHtml = !militaryTarget ? `
+      <div class="p-2 rounded bg-[#080b11] border border-[#283347] space-y-1.5 text-xs font-mono">
+        <div class="text-[10px] uppercase text-[#94a3b8] font-bold">Formation Type</div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button data-formation-type="army" onclick="window.WargameApp.handleSetDeployFormationType('army')" class="py-1.5 px-2 rounded font-bold text-[11px] cursor-pointer ${formationType === 'army' ? 'bg-[#f87171] text-[#080b11]' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232]'}">🛡️ Field Army (Barracks)</button>
+          <button data-formation-type="hero_party" onclick="window.WargameApp.handleSetDeployFormationType('hero_party')" ${heroParties.length === 0 ? 'disabled' : ''} class="py-1.5 px-2 rounded font-bold text-[11px] ${formationType === 'hero_party' ? 'bg-[#60a5fa] text-[#080b11] cursor-pointer' : (heroParties.length > 0 ? 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232] cursor-pointer' : 'bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed')}">⚔️ Hero Team (${heroParties.length})</button>
+        </div>
+      </div>
+  ` : '';
+
+  const targetHeaderHtml = militaryTarget ? `
+      <div class="p-2.5 rounded bg-[#450a0a]/40 border border-[#ef4444]/60 space-y-1 text-xs font-mono">
+        <div class="flex items-center justify-between">
+          <span class="text-[#fecaca] font-bold">⚔️ Target: ${militaryTarget.name} (${militaryTarget.x}, ${militaryTarget.y})</span>
+          <span class="text-[#f87171] font-bold">Threat Power: ${militaryTarget.enemyPower}</span>
+        </div>
+        ${blocksSummary ? `<div class="text-[11px] text-[#fbbf24]">Clearing Unlocks: <strong>${blocksSummary}</strong></div>` : ''}
+        <div class="text-[11px] ${selectedPower >= militaryTarget.enemyPower ? 'text-[#34d399]' : 'text-[#fbbf24]'}">
+          Army Power: <strong>${selectedPower}</strong> vs <strong>${militaryTarget.enemyPower}</strong>
+          (${totalSelected === 0 ? 'Select troops' : (selectedPower >= militaryTarget.enemyPower ? 'Favored — Victory Expected' : 'Understrength — Defeat Expected')})
+        </div>
+      </div>
+  ` : `
+      <div class="p-2.5 rounded bg-[#080b11] border border-[#283347] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+        <span class="text-[#cbd5e1] font-bold">Destination Hex:</span>
+        <div class="flex items-center gap-2">
+          <label class="text-[#8b949e]">X <input type="number" min="0" max="${(ow.width || 56) - 1}" value="${targetX}" oninput="window.WargameApp.handleSetDeployTargetCoord('x', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#111722] border border-[#283347] text-[#e6edf3] text-center" /></label>
+          <label class="text-[#8b949e]">Y <input type="number" min="0" max="${(ow.height || 40) - 1}" value="${targetY}" oninput="window.WargameApp.handleSetDeployTargetCoord('y', this.value)" class="w-14 px-1.5 py-0.5 rounded bg-[#111722] border border-[#283347] text-[#e6edf3] text-center" /></label>
+          <button data-action="pick-deploy-hex" onclick="window.WargameApp.handleStartPickDeployHex()" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/50 text-[10px] font-bold cursor-pointer">📍 Pick Tile</button>
+        </div>
+      </div>
+  `;
+
+  const heroTeamBodyHtml = `
+      <div class="space-y-1.5">
+        ${heroParties.length === 0
+          ? '<div class="text-xs text-[#8b949e] italic py-2">No active Hero Party available on the Overworld.</div>'
+          : heroParties.map(function(hp) {
+              const isSel = hp.id === selectedHeroPartyId;
+              return `
+                <button onclick="window.WargameApp.handleSelectDeployHeroParty('${hp.id}')" class="w-full p-2 rounded text-left text-xs font-mono flex items-center justify-between cursor-pointer ${isSel ? 'bg-[#1e3a8a]/50 border border-[#60a5fa] text-[#e6edf3]' : 'bg-[#111722] border border-[#283347] text-[#94a3b8]'}">
+                  <span class="font-bold">⚔️ ${hp.name}</span>
+                  <span>(${hp.x},${hp.y}) • HP ${hp.hp}/${hp.maxHp}</span>
+                </button>
+              `;
+            }).join('')}
+      </div>
+  `;
+
+  const canConfirm = formationType === 'hero_party' ? Boolean(selectedHeroPartyId) : (totalSelected > 0);
+
+  const html = `
+    <div class="flex items-center justify-between px-4 py-3 bg-[#080b11] border-b border-[#283347]">
+      <div>
+        <h2 class="text-sm font-bold ${formationType === 'hero_party' ? 'text-[#60a5fa]' : 'text-[#f87171]'}">${formationType === 'hero_party' ? '⚔️ Dispatch Hero Team' : ('🛡️ Deploy Field Army from ' + city.name)}</h2>
+        <div class="text-[11px] font-mono text-[#94a3b8]">${militaryTarget ? ('Assign Barracks troops to engage ' + militaryTarget.name) : 'Choose formation type, destination hex, and units'}</div>
+      </div>
+      <button onclick="window.WargameApp.handleCloseDeployArmyModal()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+    </div>
+    <div class="p-4 space-y-3 overflow-y-auto">
+      ${formationTypeSwitcherHtml}
+      ${targetHeaderHtml}
+      ${formationType === 'hero_party' ? heroTeamBodyHtml : `<div class="space-y-1.5">${rowsHtml}</div>`}
+      ${formationType === 'army' ? `
+        <label class="flex items-center gap-2 p-2.5 rounded bg-[#080b11] border border-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">
+          <input type="checkbox" ${stayDeployed ? 'checked' : ''} onchange="window.WargameApp.handleToggleDeployStayDeployed(this.checked)" class="accent-[#f87171]" />
+          <span>Stay deployed after completing objective (victory/patrol; unchecked = auto-return to ${city.name} Barracks)</span>
+        </label>
+      ` : ''}
+      <div class="flex items-center justify-between pt-1">
+        <span class="text-xs font-mono text-[#fbbf24]">${formationType === 'hero_party' ? ('Selected Team: <strong>' + (selectedHeroPartyId ? 'Hero Party' : 'None') + '</strong>') : ('Selected Force: <strong>' + totalSelected + ' Troops</strong> (Power ' + selectedPower + ')')}</span>
+        <button data-action="confirm-deploy-army" onclick="window.WargameApp.handleConfirmDeployArmy()" ${!canConfirm ? 'disabled' : ''} class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase ${canConfirm ? (formationType === 'hero_party' ? 'bg-[#60a5fa] hover:bg-[#3b82f6] text-[#080b11] cursor-pointer' : 'bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer') : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${militaryTarget ? '⚔️ Deploy & Engage' : (formationType === 'hero_party' ? '⚔️ March Hero Team' : '🛡️ Deploy Army')}</button>
+      </div>
+    </div>
+  `;
+  setHtmlIfChanged(body, html);
+}
+
+// =============================================================================
+// PF-04: Visibility-Respecting Overworld Map Hover Tooltips
+// =============================================================================
+function buildOverworldTileTooltipData(state, x, y) {
+  if (!state || !state.world || !state.world.overworld) return null;
+  const world = state.world;
+  const ow = world.overworld;
+  if (typeof x !== 'number' || typeof y !== 'number' || x < 0 || y < 0 || x >= ow.width || y >= ow.height) {
+    return null;
+  }
+
+  const isExplored = Boolean(ow.explored && ow.explored[y] && ow.explored[y][x]);
+  if (!isExplored) {
+    return {
+      explored: false,
+      x: x,
+      y: y,
+      title: 'Unexplored Frontier (' + x + ', ' + y + ')',
+      badge: 'Fog of War',
+      lines: ['Scout this area to reveal terrain, resources, and threats.']
+    };
+  }
+
+  const tId = ow.tiles[y][x];
+  const tDef = OVERWORLD_TERRAIN_DEFS[tId] || null;
+  const lines = [];
+  if (tDef) {
+    const marchSec = (typeof tDef.marchTimeMs === 'number' && isFinite(tDef.marchTimeMs))
+      ? ((tDef.marchTimeMs / 1000).toFixed(1) + 's/hex')
+      : 'Impassable';
+    lines.push('Terrain: ' + tDef.name + ' (' + marchSec + (tDef.buildable ? ', Buildable' : '') + ')');
+  }
+
+  // City at hex
+  const cities = Object.values(world.cities || {});
+  const cityHere = cities.find(function(c) { return c && c.x === x && c.y === y; });
+  if (cityHere) {
+    lines.push('City: 🏰 ' + cityHere.name + ' (Lv ' + (cityHere.level || 1) + ', ' + (cityHere.ownerPlayerId || 'player_1') + ')');
+  }
+
+  // Alive player unit/army at hex
+  const unitHere = (ow.units || []).find(function(u) { return u && u.alive && u.x === x && u.y === y; });
+  if (unitHere) {
+    if (unitHere.unitType === 'army') {
+      const cnt = getArmyTotalTroopCount(world, unitHere.id);
+      const pwr = computeArmyCombatPower(world, unitHere.id);
+      lines.push('Army: 🛡️ ' + unitHere.name + ' (' + cnt + ' troops, Pwr ' + pwr + ', ' + unitHere.status + ')');
+    } else {
+      lines.push('Unit: ' + (unitHere.unitType === 'hero_party' ? '⚔️ ' : '🚩 ') + unitHere.name + ' (HP ' + unitHere.hp + '/' + unitHere.maxHp + ', ' + unitHere.status + ')');
+    }
+  }
+
+  // Discovered military target at hex
+  const mtHere = getMilitaryTargetAtHex(ow, x, y);
+  if (mtHere && (mtHere.discovered || isExplored)) {
+    const isCleared = mtHere.status === MILITARY_TARGET_STATUS.CLEARED;
+    lines.push('Military Target: ' + (isCleared ? '✓ ' : '⚔️ ') + mtHere.name + (isCleared ? ' (Cleared)' : (' (Threat Power ' + mtHere.enemyPower + ')')));
+    if (!isCleared && Array.isArray(mtHere.blocksAccess) && mtHere.blocksAccess.length > 0) {
+      lines.push('Blocks: ' + mtHere.blocksAccess.map(function(b) { return b.label || b.targetRef; }).join(', '));
+    }
+  }
+
+  // Discovered POI at hex
+  const poiHere = (ow.pois || []).find(function(p) { return p && p.x === x && p.y === y; });
+  if (poiHere && (poiHere.discovered || isExplored)) {
+    if (poiHere.type === 'dungeon_entrance') {
+      const blk = getBlockingMilitaryTargetForAccess(ow, 'overworld_poi', poiHere.id);
+      lines.push('Dungeon: Ω ' + poiHere.name + ' (Lv ' + (poiHere.recommendedLevel || 1) + (blk ? (', 🔒 Blocked by ' + blk.name) : ', Accessible') + ')');
+    } else {
+      lines.push('Resource POI: ' + poiHere.name + (poiHere.depleted ? ' (Depleted)' : ' (Available)'));
+    }
+  }
+
+  // Wandering Hostile at hex (ONLY if alive AND within active vision of a friendly unit or city)
+  const hostileHere = (ow.hostiles || []).find(function(h) { return h && h.alive && h.x === x && h.y === y; });
+  if (hostileHere) {
+    let inActiveSight = false;
+    const units = ow.units || [];
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (u && u.alive && getHexDistance(x, y, u.x, u.y) <= (u.visionRadius || 4) + 1) {
+        inActiveSight = true;
+        break;
+      }
+    }
+    if (!inActiveSight) {
+      for (let i = 0; i < cities.length; i++) {
+        const c = cities[i];
+        if (c && getHexDistance(x, y, c.x, c.y) <= 5) {
+          inActiveSight = true;
+          break;
+        }
+      }
+    }
+    if (inActiveSight) {
+      lines.push('Adventure Hostile: ' + (hostileHere.icon || '☠') + ' ' + hostileHere.name + ' (Lv ' + (hostileHere.level || 1) + ', Power ' + (hostileHere.power || 18) + ')');
+    }
+  }
+
+  const title = cityHere
+    ? ('🏰 ' + cityHere.name)
+    : (mtHere
+      ? ((mtHere.status === MILITARY_TARGET_STATUS.CLEARED ? '✓ ' : '⚔️ ') + mtHere.name)
+      : (poiHere ? poiHere.name : (tDef ? tDef.name : 'Overworld Hex')));
+
+  return {
+    explored: true,
+    x: x,
+    y: y,
+    title: title + ' (' + x + ', ' + y + ')',
+    badge: mtHere ? (mtHere.status === MILITARY_TARGET_STATUS.CLEARED ? 'Cleared' : 'Military Threat') : (cityHere ? 'City' : (tDef ? tDef.name : '')),
+    lines: lines
+  };
+}
+
+function renderOverworldHoverTooltip(state, tile, screenPos) {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById('wgOverworldTooltip');
+  if (!el) return;
+  if (!tile || !state || !state.world || state.activeView !== WARGAME_VIEWS.OVERWORLD) {
+    el.classList.add('hidden');
+    return;
+  }
+  const data = buildOverworldTileTooltipData(state, tile.x, tile.y);
+  if (!data) {
+    el.classList.add('hidden');
+    return;
+  }
+  const linesHtml = data.lines.map(function(ln) {
+    return '<div class="text-[10px] text-[#cbd5e1] leading-snug">' + ln + '</div>';
+  }).join('');
+  setHtmlIfChanged(el, `
+    <div class="font-bold text-[#fbbf24] text-[11px] mb-0.5">${data.title}</div>
+    ${linesHtml}
+  `);
+  if (screenPos && typeof screenPos.sx === 'number' && typeof screenPos.sy === 'number') {
+    const leftPx = Math.min(430, Math.max(8, Math.round(screenPos.sx + 14)));
+    const topPx = Math.min(370, Math.max(8, Math.round(screenPos.sy + 14)));
+    el.style.left = leftPx + 'px';
+    el.style.top = topPx + 'px';
+  }
+  el.classList.remove('hidden');
+}
+
+// =============================================================================
+// CB-03 & CB-04: Victory/Defeat Outcome Banner (~2s) & Battle Results Popup
+// =============================================================================
+function renderBattleFeedbackOverlays(simHost) {
+  if (typeof document === 'undefined' || !simHost || !simHost.state) return;
+  const state = simHost.state;
+
+  // 1. CB-03: Prominent Victory / Defeat Outcome Banner
+  const bannerEl = document.getElementById('wgBattleOutcomeBanner');
+  if (bannerEl) {
+    const banner = state._battleOutcomeBanner || null;
+    if (!banner) {
+      bannerEl.classList.add('hidden');
+    } else {
+      const isWin = Boolean(banner.victory);
+      const bannerHtml = `
+        <div class="px-6 py-3 rounded-xl border-2 shadow-2xl text-center backdrop-blur-md ${isWin ? 'bg-[#064e3b]/95 border-[#34d399] text-[#ecfdf5]' : 'bg-[#450a0a]/95 border-[#ef4444] text-[#fef2f2]'}">
+          <div class="text-lg md:text-xl font-display font-extrabold tracking-widest uppercase ${isWin ? 'text-[#fbbf24]' : 'text-[#fca5a5]'}">${isWin ? '⚔️ VICTORY ⚔️' : '💀 DEFEAT 💀'}</div>
+          <div class="text-xs font-mono mt-0.5">${banner.armyName || 'Field Army'} vs ${banner.targetName || 'Hostile Force'}</div>
+          ${banner.summary ? `<div class="text-[11px] font-mono mt-1 text-[#fde68a]">${banner.summary}</div>` : ''}
+        </div>
+      `;
+      setHtmlIfChanged(bannerEl, bannerHtml);
+      bannerEl.classList.remove('hidden');
+    }
+  }
+
+  // 2. CB-04: Compact Battle Results Summary Popup
+  const modal = document.getElementById('wgBattleResultsModal');
+  const body = document.getElementById('wgBattleResultsBody');
+  if (!modal || !body) return;
+  const rpt = state._battleResultsPopup || null;
+  if (!rpt) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  const isWin = Boolean(rpt.victory);
+  const rewardsHtml = (isWin && Array.isArray(rpt.unlockedLabels) && rpt.unlockedLabels.length > 0)
+    ? `
+      <div class="p-2.5 rounded bg-[#064e3b]/35 border border-[#34d399]/50 text-xs font-mono text-[#6ee7b7]">
+        <div class="text-[10px] uppercase text-[#fbbf24] font-bold mb-0.5">Access Unlocked / Rewards</div>
+        <div>✓ ${rpt.unlockedLabels.join(', ')} — Now open for Hero Parties</div>
+      </div>
+    `
+    : (isWin
+      ? '<div class="p-2 rounded bg-[#111722] border border-[#283347] text-[11px] font-mono text-[#94a3b8]">Target permanently cleared.</div>'
+      : '<div class="p-2 rounded bg-[#450a0a]/30 border border-[#f87171]/40 text-[11px] font-mono text-[#fecaca]">Target remains active. Surviving troops are retreating to Barracks to regroup.</div>');
+
+  const html = `
+    <div class="px-4 py-3 border-b border-[#283347] flex items-center justify-between ${isWin ? 'bg-[#064e3b]/50' : 'bg-[#450a0a]/50'}">
+      <div>
+        <div class="text-base font-display font-bold uppercase tracking-wider ${isWin ? 'text-[#34d399]' : 'text-[#f87171]'}">${isWin ? '⚔️ Battle Victory' : '💀 Battle Defeat'}</div>
+        <div class="text-[11px] font-mono text-[#cbd5e1]">${rpt.targetName || 'Military Target'} (${rpt.x !== undefined ? rpt.x : '?'}, ${rpt.y !== undefined ? rpt.y : '?'}) • ${rpt.roundCount || 1} Round${(rpt.roundCount || 1) === 1 ? '' : 's'}</div>
+      </div>
+      <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">✕</button>
+    </div>
+    <div class="p-4 space-y-3 text-xs font-mono">
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="p-2.5 rounded bg-[#080b11] border border-[#38bdf8]/40 space-y-1">
+          <div class="text-[10px] uppercase text-[#38bdf8] font-bold">🛡️ ${rpt.armyName || 'Friendly Army'}</div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Starting:</span><span class="text-[#e6edf3]">${rpt.initialTroops || 0} (Pwr ${rpt.armyPower || 0})</span></div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Surviving:</span><span class="text-[#34d399] font-bold">${rpt.survivingTroops || 0}</span></div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Casualties:</span><span class="${(rpt.totalLosses || 0) > 0 ? 'text-[#f87171]' : 'text-[#94a3b8]'} font-bold">${rpt.totalLosses || 0}</span></div>
+        </div>
+        <div class="p-2.5 rounded bg-[#080b11] border border-[#ef4444]/40 space-y-1">
+          <div class="text-[10px] uppercase text-[#f87171] font-bold">⚔️ Enemy Force</div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Starting:</span><span class="text-[#e6edf3]">Pwr ${rpt.enemyInitialPower !== undefined ? rpt.enemyInitialPower : (rpt.enemyPower || 0)}</span></div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Surviving:</span><span class="text-[#fbbf24] font-bold">Pwr ${rpt.enemySurvivingPower !== undefined ? rpt.enemySurvivingPower : (isWin ? 0 : (rpt.enemyPower || 0))}</span></div>
+          <div class="flex justify-between"><span class="text-[#8b949e]">Losses:</span><span class="text-[#f87171] font-bold">${rpt.enemyLosses !== undefined ? rpt.enemyLosses : (isWin ? (rpt.enemyPower || 0) : 0)}</span></div>
+        </div>
+      </div>
+      ${rewardsHtml}
+      <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider cursor-pointer ${isWin ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]'}">Continue</button>
+    </div>
+  `;
+  setHtmlIfChanged(body, html);
+  modal.classList.remove('hidden');
+}
+
   // --- Module: src/engine/interactions.js ---
 // Unified Object Interaction & Traversal Pipeline (ADR-0010)
 // Evaluates requirements, deducts costs, applies atomic effects, and emits domain events.
@@ -44404,6 +46342,9 @@ function spawnEntity(type, subId = null, x = null, y = null, state = gameState, 
 
 
 
+
+
+
 const MAX_CONSOLE_OUTPUT_LINES = 80;
 const MAX_CONSOLE_HISTORY = 40;
 
@@ -44520,6 +46461,20 @@ function createDevConsoleController(options) {
 
   function getAppContext() {
     return opts.appContext || null;
+  }
+
+  let _fallbackRouter = null;
+  function getCommandRouter() {
+    if (opts.commandRouter) return opts.commandRouter;
+    if (!_fallbackRouter) {
+      _fallbackRouter = createAppCommandRouter({
+        simHost: getSimHost(),
+        appContext: getAppContext(),
+        dungeonState: getDungeonState(),
+        allowPrivilegedCommands: true
+      });
+    }
+    return _fallbackRouter;
   }
 
   function pushOutput(text, tone) {
@@ -44820,39 +46775,19 @@ function createDevConsoleController(options) {
   }
 
   function setupCityForgeWorkflow() {
-    const simHost = getSimHost();
-    const city = simHost && simHost.state ? getPrimaryCity(simHost.state) : null;
-    if (!city) {
-      return recordFeedback({ ok: false, text: 'Found a city first before setting up Blacksmith & Star-Forge.' }, 'Setup Forge');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.SETUP_FORGE_WORKFLOW,
+      payload: {}
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Found a city first before setting up Blacksmith & Star-Forge.' }, 'Setup Forge');
     }
-    if (!city.buildings) city.buildings = {};
-    if (!city.stockpile) city.stockpile = {};
-    const needed = ['quarry', 'smeltery', 'blacksmith', 'lapidary'];
-    const placed = [];
-    for (let i = 0; i < needed.length; i++) {
-      const bId = needed[i];
-      if ((city.buildings[bId] || 0) >= 1) continue;
-      city.buildings[bId] = 1;
-      if (Array.isArray(city.plots)) {
-        const hasPlot = city.plots.some(function(p) { return p && p.buildingId === bId; });
-        if (!hasPlot) {
-          const emptyPlot = city.plots.find(function(p) { return p && !p.buildingId && !p.underConstruction; });
-          if (emptyPlot) {
-            emptyPlot.buildingId = bId;
-            emptyPlot.level = 1;
-            emptyPlot.underConstruction = false;
-          }
-        }
-      }
-      placed.push(bId);
-    }
-    city.stockpile.ingots = Math.max(city.stockpile.ingots || 0, 20);
-    city.stockpile.gold = Math.max(city.stockpile.gold || 0, 200);
+    const d = out.data || {};
     notifyMutated();
     return recordFeedback({
       ok: true,
-      placed: placed,
-      text: 'Blacksmith & Star-Forge ready in ' + city.name + ' (Ingots: ' + city.stockpile.ingots + ', Gold: ' + city.stockpile.gold + '). Open City view and click the Blacksmith plot to forge!'
+      placed: d.placed || [],
+      text: 'Blacksmith & Star-Forge ready in ' + (d.cityName || 'City') + ' (Ingots: ' + (d.ingots || 0) + ', Gold: ' + (d.gold || 0) + '). Open City view and click the Blacksmith plot to forge!'
     }, 'Setup Forge');
   }
 
@@ -44862,24 +46797,27 @@ function createDevConsoleController(options) {
     if (!city || !city.stockpile) {
       return recordFeedback({ ok: false, text: 'No founded city available yet.' }, 'Resource');
     }
-    const validKeys = ['gold', 'wood', 'stone', 'food', 'water', 'ore', 'ingots'];
     const key = String(resourceKey || '').toLowerCase();
-    if (validKeys.indexOf(key) === -1) {
-      return recordFeedback({ ok: false, text: 'Unknown resource "' + resourceKey + '". Valid: ' + validKeys.join(', ') }, 'Resource');
-    }
     const prev = Number(city.stockpile[key] || 0);
-    const rawNext = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
-      ? Number(explicitValue)
-      : (prev + Number(delta || 0));
-    if (!isFinite(rawNext)) return recordFeedback({ ok: false, text: 'Invalid resource value.' }, 'Resource');
-    const nextVal = Math.max(0, Math.min(9999999, Math.round(rawNext)));
-    city.stockpile[key] = nextVal;
+    const effectiveDelta = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
+      ? (Number(explicitValue) - prev)
+      : Number(delta || 0);
+    if (!isFinite(effectiveDelta)) return recordFeedback({ ok: false, text: 'Invalid resource value.' }, 'Resource');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+      scope: { cityId: city.id },
+      payload: { resourceId: key, delta: effectiveDelta }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Resource adjustment rejected.' }, 'Resource');
+    }
+    const d = out.data || {};
     notifyMutated();
     return recordFeedback({
       ok: true,
       resource: key,
-      value: nextVal,
-      text: city.name + ' ' + key.toUpperCase() + ': ' + prev + ' -> ' + nextVal + '.'
+      value: d.value,
+      text: city.name + ' ' + key.toUpperCase() + ': ' + d.previous + ' -> ' + d.value + '.'
     }, 'Resource');
   }
 
@@ -44895,32 +46833,26 @@ function createDevConsoleController(options) {
       const cmdArgs = isSecuredFlag ? [id] : [id, 'unsecured'];
       return recordFeedback(commands.grant.run(cmdArgs), 'Grant Item');
     }
-    // Strategy context: grant gear directly into selected hero's bag so testing works in Overworld/City too
     const hero = resolveStrategyHero(getSimHost(), null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active strategy hero to receive item.' }, 'Grant Item');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM,
+      scope: { heroId: hero.id },
+      payload: { shopItemId: id, isSecured: isSecuredFlag }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Could not grant item.' }, 'Grant Item');
+    }
+    const d = out.data || {};
+    notifyMutated();
     if (tpl.type === 'consumable') {
-      const cKind = tpl.id === 'buy_recall' ? 'recalls' : 'potions';
-      const addRes = addHeroConsumable(hero, cKind, 1, { isSecured: isSecuredFlag });
-      if (!addRes || !addRes.ok) {
-        return recordFeedback({ ok: false, text: (addRes && addRes.reason) || 'Could not grant consumable.' }, 'Grant Item');
-      }
-      notifyMutated();
       return recordFeedback({ ok: true, text: 'Granted consumable "' + tpl.name + '"' + (isSecuredFlag ? '' : ' (Unsecured)') + ' to ' + hero.name + '.' }, 'Grant Item');
     }
-    const item = normalizeEquipmentItem(Object.assign({}, tpl, {
-      uid: nextItemUid('dev_grant'),
-      affixes: [],
-      sockets: [],
-      maxSockets: tpl.slot === 'pickaxe' ? 0 : 1,
-      isSecured: isSecuredFlag
-    }));
-    if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
-    hero.bagGear.push(item);
-    notifyMutated();
+    const item = d.item || tpl;
     return recordFeedback({
       ok: true,
       item: item,
-      text: 'Granted "' + item.name + '" [' + item.uid + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
+      text: 'Granted "' + item.name + '" [' + (item.uid || id) + ']' + (isSecuredFlag ? '' : ' (Unsecured)') + ' into ' + hero.name + '\'s pack.'
     }, 'Grant Item');
   }
 
@@ -45140,26 +47072,21 @@ function createDevConsoleController(options) {
   }
 
   function devAdvanceSimClock(seconds) {
-    const simHost = getSimHost();
-    const w = simHost && simHost.state ? simHost.state.world : null;
-    if (!simHost || !w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Step Clock');
     const sec = Number(seconds);
-    if (!isFinite(sec) || sec <= 0) {
-      return recordFeedback({ ok: false, text: 'Seconds must be a positive number.' }, 'Step Clock');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.STEP_CLOCK,
+      payload: { seconds: sec }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Seconds must be a positive number.' }, 'Step Clock');
     }
-    const targetSimMs = Math.round(sec * 1000);
-    const clock = w.clock;
-    const wasPaused = Boolean(clock && clock.paused);
-    if (wasPaused && clock) clock.paused = false;
-    const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-    simHost.stepClock(Math.max(1, Math.ceil(targetSimMs / mult)));
-    if (wasPaused && clock) clock.paused = true;
+    const simSec = Math.round(((out.data && out.data.simTimeMs) || 0) / 1000);
     notifyMutated();
     return recordFeedback({
       ok: true,
       advancedSec: sec,
-      simTimeSec: Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000),
-      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + Math.round(((w.clock && w.clock.simTimeMs) || 0) / 1000) + 's).'
+      simTimeSec: simSec,
+      text: 'Advanced authoritative sim clock by +' + sec + 's (SimTime: ' + simSec + 's).'
     }, 'Step Clock');
   }
 
@@ -45183,19 +47110,20 @@ function createDevConsoleController(options) {
     const simHost = getSimHost();
     const w = simHost && simHost.state ? simHost.state.world : null;
     if (!w) return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Campaign Phase');
-    const valid = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
-    const p = String(phase || '').trim().toLowerCase();
-    if (p === 'auto' || p === 'clear' || p === '') {
-      w.campaignPhaseOverride = null;
-      notifyMutated();
+    const raw = String(phase || '').trim().toLowerCase();
+    const normalizedPhase = (raw === 'clear' || raw === '') ? 'auto' : raw;
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.SET_PHASE,
+      payload: { phase: normalizedPhase }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || ('Invalid phase "' + phase + '".') }, 'Campaign Phase');
+    }
+    notifyMutated();
+    if (normalizedPhase === 'auto') {
       return recordFeedback({ ok: true, phase: getHeroCampaignPhase(w), text: 'Campaign phase reset to auto (' + getHeroCampaignPhase(w) + ').' }, 'Campaign Phase');
     }
-    if (valid.indexOf(p) === -1) {
-      return recordFeedback({ ok: false, text: 'Invalid phase "' + phase + '". Valid: ' + valid.join(', ') + ', auto' }, 'Campaign Phase');
-    }
-    w.campaignPhaseOverride = p;
-    notifyMutated();
-    return recordFeedback({ ok: true, phase: p, text: 'Campaign phase override set to "' + p + '".' }, 'Campaign Phase');
+    return recordFeedback({ ok: true, phase: normalizedPhase, text: 'Campaign phase override set to "' + normalizedPhase + '".' }, 'Campaign Phase');
   }
 
   function devCompleteQualification(heroIdArg, courseId) {
@@ -45261,48 +47189,46 @@ function createDevConsoleController(options) {
 
   function devGrantResearchPoints(currencyId, amount) {
     const simHost = getSimHost();
-    if (!simHost || !simHost.state || !simHost.state.world) {
-      return recordFeedback({ ok: false, text: 'No active campaign world.' }, 'Grant RP');
-    }
-    const cid = String(currencyId || '').trim();
-    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
-    if (!def || def.enabled === false || (def.category !== 'personal_research' && def.category !== 'guild_research' && def.category !== 'alliance_research')) {
-      return recordFeedback({ ok: false, text: 'Unknown RP pool "' + cid + '". Valid: rp_general, rp_adventurer, rp_warrior, rp_guild_adventurer, rp_guild_war, rp_guild_artisan, rp_alliance.' }, 'Grant RP');
-    }
-    const amt = Number(amount);
-    if (!isFinite(amt) || amt <= 0 || amt > 1000000) {
-      return recordFeedback({ ok: false, text: 'Grant amount must be a finite number > 0 and <= 1000000.' }, 'Grant RP');
-    }
-    const prog = ensureProgressionState(simHost.state.world);
-    const pid = getCanonicalPlayerId(simHost.state);
-    const scaledAmt = toScaledInt(amt, def.decimalPrecision);
-    if (scaledAmt <= 0) {
-      return recordFeedback({ ok: false, text: 'Grant amount is below minimum currency precision.' }, 'Grant RP');
-    }
-    const nowSimMs = (simHost.state.world.clock && simHost.state.world.clock.simTimeMs) || 0;
-    const txRes = recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: cid,
-      amountScaled: scaledAmt,
-      transactionType: TRANSACTION_TYPES.AWARD,
-      source: 'dev_console_grant',
-      referenceId: 'dev_rp_' + cid + '_' + nowSimMs,
-      nowMs: nowSimMs
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.GRANT_RP,
+      payload: { currencyId: String(currencyId || '').trim(), amount: Number(amount) }
     });
-    if (!txRes || !txRes.ok) {
-      return recordFeedback({ ok: false, text: 'RP grant failed: ' + ((txRes && txRes.reason) || 'rejected') }, 'Grant RP');
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'RP grant failed.' }, 'Grant RP');
     }
-    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid);
-    if (typeof simHost.save === 'function') simHost.save();
+    const d = out.data || {};
+    if (simHost && typeof simHost.save === 'function') simHost.save();
     notifyMutated();
     return recordFeedback({
       ok: true,
-      currencyId: cid,
-      granted: amt,
-      balance: bal.available,
-      text: 'Granted +' + formatRpDisplay(amt) + ' ' + def.name + ' (' + cid + '). New balance: ' + formatRpDisplay(bal.available) + '.'
+      currencyId: d.currencyId,
+      granted: d.amount,
+      balance: d.balance,
+      text: 'Granted +' + d.formattedAmount + ' ' + d.currencyName + ' (' + d.currencyId + '). New balance: ' + d.formattedBalance + '.'
     }, 'Grant RP');
+  }
+
+  function devRunScenario(presetId, params) {
+    const simHost = getSimHost();
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+      payload: { presetId: String(presetId || '').trim(), params: params || {} }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({
+        ok: false,
+        code: out ? out.code : 'EXECUTION_REJECTED',
+        text: (out && out.reason) || 'Scenario setup failed.'
+      }, 'Scenario');
+    }
+    const d = out.data || {};
+    if (simHost && typeof simHost.save === 'function') simHost.save();
+    notifyMutated();
+    return recordFeedback({
+      ok: true,
+      data: d,
+      text: d.summary || ('Scenario "' + presetId + '" applied.')
+    }, 'Scenario');
   }
 
   function devExitPracticeHall() {
@@ -45559,76 +47485,20 @@ function createDevConsoleController(options) {
         const rawCls = args[0] ? args[0].toLowerCase() : '';
         if (!rawCls) return { ok: false, text: 'Usage: recruit <classId> ["Hero Name"]' };
         const classId = normalizeHeroClassId(rawCls);
-        const res = simHost.dispatch({
-          type: COMMAND_TYPES.RECRUIT_HERO,
+        const out = getCommandRouter().dispatchAsDevOperator({
+          type: PRIVILEGED_COMMAND_TYPES.RECRUIT_HERO,
           payload: { classId: classId, heroName: args[1] || null }
         });
-        if ((!res || !res.ok) && CLASSES[classId] && ['bruiser', 'mage', 'acolyte', 'scout', 'adventurer'].indexOf(classId) !== -1 && simHost.state && simHost.state.world) {
-          // Safe Dev Console instant recruitment shortcut for entry-tier playtesting without altering city buildings
-          const w = simHost.state.world;
-          const city = getPrimaryCity(simHost.state);
-          const heroId = 'hero_' + classId + '_' + Date.now() + '_' + ((w.heroes && w.heroes.length) || 0);
-          const sCls = CLASSES[classId];
-          const startEq = {};
-          const eqKeys = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
-          for (let i = 0; i < eqKeys.length; i++) {
-            const k = eqKeys[i];
-            startEq[k] = sCls.starterGear[k] ? normalizeEquipmentItem(Object.assign(JSON.parse(JSON.stringify(sCls.starterGear[k])), { isSecured: true })) : null;
+        if (out && out.ok && out.data) {
+          if (out.data.instantDevRecruit) {
+            selectedHeroId = out.data.heroId;
+            notifyMutated();
+            return { ok: true, text: 'Recruited ' + (out.data.className || classId) + ' "' + out.data.heroName + '" via Dev Console shortcut.' };
           }
-          const newHero = {
-            id: heroId,
-            ownerPlayerId: (w.player && w.player.id) || 'player_1',
-            classId: classId,
-            name: args[1] || sCls.name,
-            level: 1,
-            xp: 0,
-            maxXp: 60,
-            statPoints: 0,
-            talentPoints: 0,
-            talentsAllocated: {},
-            bonusStats: normalizeHeroBonusStats(null),
-            knowledge: normalizeHeroKnowledge(null),
-            equipment: startEq,
-            bagGear: [],
-            canEnterDungeon: true,
-            statuses: []
-          };
-          normalizeActorAbilityState(newHero);
-          refreshHeroDerivedStats(newHero);
-          if (!Array.isArray(w.heroes)) w.heroes = [];
-          w.heroes.push(newHero);
-          if (w.overworld && Array.isArray(w.overworld.units)) {
-            const sx = city ? city.x : Math.floor((w.overworld.width || 40) / 2);
-            const sy = city ? city.y : Math.floor((w.overworld.height || 30) / 2);
-            const unitId = 'unit_' + classId + '_' + Date.now() + '_' + w.overworld.units.length;
-            w.overworld.units.push({
-              id: unitId,
-              unitType: 'hero_party',
-              leaderHeroId: heroId,
-              heroId: heroId,
-              heroClassId: classId,
-              name: newHero.name + ' (' + sCls.name + ')',
-              shortName: newHero.name,
-              x: sx,
-              y: sy,
-              hp: newHero.stats ? newHero.stats.maxHp : (sCls.hpBase || 100),
-              maxHp: newHero.stats ? newHero.stats.maxHp : (sCls.hpBase || 100),
-              vision: sCls.vision || 5,
-              visionRadius: sCls.vision || 5,
-              alive: true,
-              canEnterDungeon: true,
-              status: 'idle'
-            });
-            w.overworld.selectedUnitId = unitId;
-          }
-          selectedHeroId = heroId;
           notifyMutated();
-          return { ok: true, text: 'Recruited ' + sCls.name + ' "' + newHero.name + '" via Dev Console shortcut.' };
+          return { ok: true, text: 'Queued recruitment for ' + classId + (args[1] ? (' "' + args[1] + '"') : '') + '.' };
         }
-        if (!res || !res.ok) return { ok: false, text: 'Recruit failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
-        notifyMutated();
-        const q = res.data && res.data.queueItem ? res.data.queueItem : null;
-        return { ok: true, text: 'Queued recruitment for ' + (q ? (q.heroName + ' (' + q.className + ')') : classId) + '.' };
+        return { ok: false, text: 'Recruit failed: ' + ((out && out.reason) || 'rejected') };
       }
     },
     select: {
@@ -46091,6 +47961,34 @@ function createDevConsoleController(options) {
       run: function(args) {
         if (!args[0]) return { ok: false, text: 'Usage: phase <settler_pioneer|city_founded|frontier_expansion|endgame|auto>' };
         return devSetCampaignPhase(args[0]);
+      }
+    },
+    scenario: {
+      category: 'Console Utilities',
+      usage: 'scenario <list|run> [presetId]',
+      params: [
+        { name: 'action', required: true, desc: 'list (show available controlled scenario presets) or run (apply preset idempotently).' },
+        { name: 'presetId', required: false, desc: 'Preset ID (setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
+      ],
+      examples: ['scenario list', 'scenario run setup_training_guild', 'scenario run prepare_dungeon_entry', 'scenario run setup_research_ready'],
+      aliases: ['scenarios'],
+      contexts: ['strategy'],
+      desc: 'Inspect or execute repeat-safe controlled scenario presets through the privileged command boundary.',
+      run: function(args) {
+        const sub = args[0] ? String(args[0]).toLowerCase() : '';
+        if (sub === 'list' || !sub) {
+          const presets = listScenarioPresets();
+          const lines = ['Controlled Scenario Presets:'];
+          for (let i = 0; i < presets.length; i++) {
+            lines.push('  • ' + presets[i].id + ' — ' + presets[i].description);
+          }
+          return { ok: true, presets: presets, text: lines.join('\n') };
+        }
+        if (sub === 'run') {
+          if (!args[1]) return { ok: false, text: 'Usage: scenario run <presetId>' };
+          return devRunScenario(args[1], {});
+        }
+        return { ok: false, text: 'Usage: scenario list | scenario run <presetId>' };
       }
     }
   };
@@ -46651,6 +48549,7 @@ function createDevConsoleController(options) {
     devSetCampaignPhase: devSetCampaignPhase,
     devCompleteQualification: devCompleteQualification,
     devGrantResearchPoints: devGrantResearchPoints,
+    devRunScenario: devRunScenario,
     devEnterPracticeHall: devEnterPracticeHall,
     devResetPracticeHall: devResetPracticeHall,
     devExitPracticeHall: devExitPracticeHall,
@@ -49224,6 +51123,9 @@ function renderDungeonCanvas() {
 
   // --- Module: src/wargame/test/wargameSelfTest.js ---
 // Headless & In-Browser Verification Suite for the Standalone Macro Wargame & Real-Time Simulation Engine
+
+
+
 
 
 
@@ -58313,6 +60215,381 @@ function evaluateWargameSelfTests() {
       : 'Failed checks: ' + failed74.join(', ')
   });
 
+  // =========================================================================
+  // TEST 75: AT-F02.1 Common Command Contract, Request/Context Separation,
+  //          Forged Authority, Scope & Ownership Guards (Before/After State Parity)
+  // =========================================================================
+  const host75 = createWargameSimHost();
+  const dng75 = createDefaultGameState();
+  const appCtx75 = createAppContextController({ simHost: host75, dungeonState: dng75 });
+  const router75 = createAppCommandRouter({
+    simHost: host75,
+    appContext: appCtx75,
+    dungeonState: dng75,
+    allowPrivilegedCommands: true
+  });
+
+  // 1. Representative strategic path parity through common router (no blanket cityId on non-city cmds)
+  const start75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.START_NEW_CAMPAIGN,
+    payload: { houseName: 'House Contract', worldName: 'Seamvale', seedCode: 'ATF021-75', simSpeed: 1 },
+    idempotencyKey: 'idem_start_75'
+  });
+  const set75 = getSelectedOverworldUnit(host75.state);
+  const found75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.FOUND_CITY,
+    scope: { unitId: set75 ? set75.id : null },
+    payload: { unitId: set75 ? set75.id : null, cityName: 'Contracthold' }
+  });
+  const city75 = getPrimaryCity(host75.state);
+  const queue75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { plotIndex: 1, buildingId: 'hut' }
+  });
+  const stratPathOk75 = Boolean(
+    start75.ok && start75.domain === COMMAND_DOMAINS.STRATEGY && start75.commandId &&
+    found75.ok && city75 &&
+    queue75.ok && city75.buildQueue && city75.buildQueue.length === 1
+  );
+
+  // 2. Capture exact serialized state before rejection checks
+  const snap75 = JSON.stringify(host75.state);
+
+  const unk75 = router75.dispatchAsPlayer({ type: 'CMD_NONEXISTENT_999', payload: {} });
+  const mismatch75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    payload: { view: 'city' }
+  });
+  const forgedRole75 = router75.dispatchAsPlayer({
+    type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+    role: 'dev_operator',
+    allowPrivilegedCommands: true,
+    payload: { resourceId: 'gold', delta: 9999 }
+  });
+  const forgedActor75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    actor: { playerId: 'player_1', role: 'dev_operator' },
+    payload: { view: 'overworld' }
+  });
+  const badPayload75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    payload: 'not_an_object'
+  });
+  const badScope75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: 'city_does_not_exist' },
+    payload: { plotIndex: 2, buildingId: 'hut' }
+  });
+  const remoteNoActorCtx75 = createTrustedExecutionContext({ remoteHost: true, role: ACTOR_ROLES.PLAYER });
+  const remoteNoActor75 = router75.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, remoteNoActorCtx75);
+  const wrongOwnerCtx75 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const wrongOwnerCity75 = router75.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { plotIndex: 2, buildingId: 'hut' }
+  }, wrongOwnerCtx75);
+  const wrongOwnerPayloadCity75 = router75.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    payload: { cityId: city75 ? city75.id : null, plotIndex: 2, buildingId: 'hut' }
+  }, wrongOwnerCtx75);
+  const scopePayloadDisagree75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { cityId: 'city_other_999', plotIndex: 2, buildingId: 'hut' }
+  });
+  const wrongScopePlayer75 = router75.dispatch({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    scope: { playerId: 'player_1' },
+    payload: { view: 'overworld' }
+  }, wrongOwnerCtx75);
+
+  const zeroMutationOnReject75 = JSON.stringify(host75.state) === snap75;
+  const t75Checks = {
+    stratPathOk: stratPathOk75,
+    unknownRejected: !unk75.ok && unk75.code === COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE,
+    domainMismatchRejected: !mismatch75.ok && mismatch75.code === COMMAND_ERROR_CODES.DOMAIN_TYPE_MISMATCH,
+    forgedRoleRejected: !forgedRole75.ok && forgedRole75.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    forgedActorRejected: !forgedActor75.ok && forgedActor75.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    badPayloadRejected: !badPayload75.ok && badPayload75.code === COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+    badScopeRejected: !badScope75.ok && badScope75.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    remoteNoFallbackRejected: !remoteNoActor75.ok && remoteNoActor75.code === COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+    wrongOwnerCityRejected: !wrongOwnerCity75.ok && wrongOwnerCity75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    wrongOwnerPayloadCityRejected: !wrongOwnerPayloadCity75.ok && wrongOwnerPayloadCity75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    scopePayloadDisagreeRejected: !scopePayloadDisagree75.ok && scopePayloadDisagree75.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    wrongScopePlayerRejected: !wrongScopePlayer75.ok && wrongScopePlayer75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    zeroMutationOnReject: zeroMutationOnReject75
+  };
+  const failed75 = Object.keys(t75Checks).filter(function(k) { return !t75Checks[k]; });
+  const t75Pass = failed75.length === 0;
+  results.push({
+    name: '75. AT-F02.1: Common Command Contract, Request/Context Separation, Forged Authority, Scope & Ownership Guards',
+    pass: t75Pass,
+    detail: t75Pass
+      ? 'Unified envelope, trusted context derivation, forged-authority rejection, scope/ownership guards & zero-mutation verification passed'
+      : 'Failed checks: ' + failed75.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 76: AT-F02.1 Fail-Closed Privileged Boundary (Every Op Denied = Zero Mutation)
+  //          & Repeat-Safe Controlled Scenarios
+  // =========================================================================
+  const host76 = createWargameSimHost();
+  const dng76 = createDefaultGameState();
+  const appCtx76 = createAppContextController({ simHost: host76, dungeonState: dng76 });
+  const router76 = createAppCommandRouter({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    allowPrivilegedCommands: true
+  });
+  const lockedRouter76 = createAppCommandRouter({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    allowPrivilegedCommands: false
+  });
+  router76.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Priv', worldName: 'Gatekeep', seedCode: 'ATF021-76', simSpeed: 1 } });
+  const set76 = getSelectedOverworldUnit(host76.state);
+  router76.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set76.id, cityName: 'Auditkeep' } });
+  const city76 = getPrimaryCity(host76.state);
+
+  // 1. Exhaustively deny EVERY privileged operation under BOTH (a) player role and (b) dev_operator without host capability
+  const snap76BeforeDeny = JSON.stringify(host76.state);
+  const allPrivKeys76 = Object.keys(PRIVILEGED_COMMAND_TYPES);
+  let allPlayerDenied76 = true;
+  let allNoCapDenied76 = true;
+  for (let pi = 0; pi < allPrivKeys76.length; pi++) {
+    const pType = PRIVILEGED_COMMAND_TYPES[allPrivKeys76[pi]];
+    const rPlayer = router76.dispatchAsPlayer({ type: pType, payload: {} });
+    if (rPlayer.ok || rPlayer.code !== COMMAND_ERROR_CODES.PRIVILEGE_DENIED) {
+      allPlayerDenied76 = false;
+    }
+    const rNoCap = lockedRouter76.dispatchAsDevOperator({ type: pType, payload: {} });
+    if (rNoCap.ok || rNoCap.code !== COMMAND_ERROR_CODES.PRIVILEGE_DENIED) {
+      allNoCapDenied76 = false;
+    }
+  }
+  const zeroMutAfterDeny76 = JSON.stringify(host76.state) === snap76BeforeDeny;
+
+  // 2. Invalid target / payload pre-validation leaves zero partial state (including uninitialized progression)
+  const hadProgBefore76 = Boolean(host76.state.world.progression);
+  const badRes76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE, payload: { resourceId: 'unobtanium', delta: 50 } });
+  const badCur76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CURRENCY, payload: { currencyId: 'fake_coin', value: 10 } });
+  const badAddCur76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY, payload: { currencyId: 'fake_coin', delta: 10 } });
+  const badRp76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_RP, payload: { currencyId: 'fake_rp', amount: 10 } });
+  const badBld76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SETUP_BUILDING, payload: { buildingId: 'nonexistent_tower', level: 1 } });
+  const badCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, payload: { key: 'fake_cfg_key', value: 1 } });
+  const badScen76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'unknown_preset' } });
+  const badScenClass76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'setup_training_guild', params: { classId: 'invalid_class_999' } } });
+  const zeroMutAfterBadInput76 = JSON.stringify(host76.state) === snap76BeforeDeny && Boolean(host76.state.world.progression) === hadProgBefore76;
+
+  // 3. Authorized operations succeed and are audited
+  const authRes76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE, payload: { resourceId: 'wood', delta: 125 } });
+  const authRp76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_RP, payload: { currencyId: 'rp_general', amount: 5 } });
+  const authCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, payload: { key: 'research_queue_capacity', value: 2 } });
+  const authResetCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES, payload: {} });
+  const authPhase76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_PHASE, payload: { phase: 'frontier_expansion' } });
+  const authOpsOk76 = Boolean(
+    authRes76.ok && authRp76.ok && authCfg76.ok && authResetCfg76.ok && authPhase76.ok &&
+    host76.state.world.campaignPhaseOverride === 'frontier_expansion' &&
+    router76.getPrivilegedAuditLog().length > 0
+  );
+
+  // 4. Repeat-safe Controlled Scenarios via Dev Console (`scenario list` & `scenario run <id>` x2)
+  const dc76 = createDevConsoleController({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    commandRouter: router76
+  });
+  const listRes76 = dc76.execute('scenario list');
+  const scenTrain1 = dc76.execute('scenario run setup_training_guild');
+  const heroesAfterTrain1 = host76.state.world.heroes.length;
+  const goldAfterTrain1 = city76.stockpile.gold;
+  const guildLvAfterTrain1 = city76.buildings.fighters_guild || 0;
+  const scenTrain2 = dc76.execute('scenario run setup_training_guild');
+  const trainRepeatSafe76 = Boolean(
+    scenTrain1.ok && scenTrain2.ok &&
+    guildLvAfterTrain1 === 1 &&
+    host76.state.world.heroes.length === heroesAfterTrain1 &&
+    city76.stockpile.gold === goldAfterTrain1
+  );
+
+  const scenRes1 = dc76.execute('scenario run setup_research_ready');
+  const prog76 = ensureProgressionState(host76.state.world);
+  const rpAfterRes1 = getCurrencyBalance(prog76.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const goldAfterRes1 = city76.stockpile.gold;
+  const scenRes2 = dc76.execute('scenario run setup_research_ready');
+  const rpAfterRes2 = getCurrencyBalance(prog76.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const resRepeatSafe76 = Boolean(
+    scenRes1.ok && scenRes2.ok &&
+    rpAfterRes1 >= 10 && rpAfterRes2 === rpAfterRes1 &&
+    goldAfterRes1 >= 200 && city76.stockpile.gold === goldAfterRes1
+  );
+
+  // Also test prepare_dungeon_entry clearing a guarded dungeon POI (using exact 3-arg access query)
+  const guardedPoi76 = (host76.state.world.overworld.pois || []).find(function(x) { return x && x.type === 'dungeon_entrance'; });
+  let guardClearedOk76 = true;
+  if (guardedPoi76) {
+    if (!Array.isArray(host76.state.world.overworld.militaryTargets)) host76.state.world.overworld.militaryTargets = [];
+    const testGuardId76 = 'test_guard_poi_76';
+    host76.state.world.overworld.militaryTargets.push({
+      id: testGuardId76,
+      name: 'Test Gate Sentry',
+      status: 'active',
+      x: guardedPoi76.x,
+      y: guardedPoi76.y,
+      blocksAccess: [{ accessType: 'overworld_poi', targetRef: guardedPoi76.id }]
+    });
+    const scenDng1 = dc76.execute('scenario run prepare_dungeon_entry');
+    const guardAfter1 = host76.state.world.overworld.militaryTargets.find(function(m) { return m && m.id === testGuardId76; });
+    const heroesAfterDng1 = host76.state.world.heroes.length;
+    const scenDng2 = dc76.execute('scenario run prepare_dungeon_entry');
+    const selAfterDng2 = getSelectedOverworldUnit(host76.state);
+    guardClearedOk76 = Boolean(
+      scenDng1.ok && scenDng2.ok &&
+      scenDng1.data && Array.isArray(scenDng1.data.clearedBlockingGuardIds) &&
+      scenDng1.data.clearedBlockingGuardIds.indexOf(testGuardId76) !== -1 &&
+      guardAfter1 && guardAfter1.status === 'cleared' &&
+      scenDng2.data && Array.isArray(scenDng2.data.clearedBlockingGuardIds) &&
+      scenDng2.data.clearedBlockingGuardIds.length === 0 &&
+      host76.state.world.heroes.length === heroesAfterDng1 &&
+      selAfterDng2 && selAfterDng2.canEnterDungeon &&
+      scenDng2.data && scenDng2.data.poiId === guardedPoi76.id
+    );
+  }
+  const dngRepeatSafe76 = guardClearedOk76;
+
+  const t76Checks = {
+    allPlayerDenied: allPlayerDenied76,
+    allNoCapDenied: allNoCapDenied76,
+    zeroMutAfterDeny: zeroMutAfterDeny76,
+    badInputsRejected: !badRes76.ok && !badCur76.ok && !badAddCur76.ok && !badRp76.ok && !badBld76.ok && !badCfg76.ok && !badScen76.ok && !badScenClass76.ok,
+    zeroMutAfterBadInput: zeroMutAfterBadInput76,
+    authOpsOk: authOpsOk76,
+    scenarioListOk: listRes76.ok && listScenarioPresets().length === 3,
+    trainRepeatSafe: trainRepeatSafe76,
+    resRepeatSafe: resRepeatSafe76,
+    dngRepeatSafe: dngRepeatSafe76
+  };
+  const failed76 = Object.keys(t76Checks).filter(function(k) { return !t76Checks[k]; });
+  const t76Pass = failed76.length === 0;
+  results.push({
+    name: '76. AT-F02.1: Fail-Closed Privileged Boundary (All ' + allPrivKeys76.length + ' Ops Denied = Zero Mutation) & Repeat-Safe Scenarios',
+    pass: t76Pass,
+    detail: t76Pass
+      ? 'All ' + allPrivKeys76.length + ' privileged commands denied fail-closed with zero state mutation; pre-validation, guarded POI clearing, audit log & 3 repeat-safe scenarios verified'
+      : 'Failed checks: ' + failed76.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 77: AT-F02.1 Tactical Dungeon Command Seam Parity
+  //          (Move, Wait, Ability, Equip/Unequip, Tonic, Recall/Exit & Scope Guards)
+  // =========================================================================
+  const host77 = createWargameSimHost();
+  const dng77 = createDefaultGameState();
+  const appCtx77 = createAppContextController({ simHost: host77, dungeonState: dng77 });
+  const router77 = createAppCommandRouter({
+    simHost: host77,
+    appContext: appCtx77,
+    dungeonState: dng77,
+    allowPrivilegedCommands: true,
+    getDungeonHandlers: function() {
+      return {
+        move: function(dx, dy) {
+          dng77.turn = (dng77.turn || 0) + 1;
+          return { moved: true, dx: dx, dy: dy };
+        },
+        wait: function() {
+          dng77.turn = (dng77.turn || 0) + 1;
+        },
+        equipItem: function(itemUid) { return equipItem(itemUid, dng77); },
+        unequipItem: function(slot) { return unequipItem(slot, dng77); },
+        useAbility: function(abId) { return executeAbility(abId, null, dng77); },
+        useTonic: function() { return useHealingTonic(dng77); },
+        useRecall: function() {
+          const ok = consumeHeroConsumable(dng77.hero, 'recalls', 1);
+          if (!ok || !ok.ok) return { ok: false, reason: 'no_recall' };
+          return appCtx77.exitDungeon({ reason: 'recall_scroll', survived: true, extractedLoot: true, dungeonState: dng77 });
+        },
+        surfaceExit: function() { return appCtx77.exitDungeon({ reason: 'surface_exit', survived: true, dungeonState: dng77 }); }
+      };
+    }
+  });
+  router77.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Seam', worldName: 'Delvekeep', seedCode: 'ATF021-77', simSpeed: 1 } });
+  const set77 = getSelectedOverworldUnit(host77.state);
+  router77.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set77.id, cityName: 'Seamhold' } });
+
+  // 1. Dungeon command outside dungeon context fails closed with zero mutation
+  const snapOutDng77 = JSON.stringify(dng77);
+  const outCtxMove77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 1, dy: 0 } });
+  const outCtxOk77 = !outCtxMove77.ok && outCtxMove77.code === COMMAND_ERROR_CODES.INVALID_CONTEXT && JSON.stringify(dng77) === snapOutDng77;
+
+  // 2. Prepare & enter real dungeon
+  const prep77 = router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  const enter77 = appCtx77.enterDungeon({ unitId: prep77.data.unitId, poiId: prep77.data.poiId });
+
+  // Grant tonic & recall via privileged command in dungeon context
+  router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM, payload: { shopItemId: 'buy_heal' } });
+  router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM, payload: { shopItemId: 'buy_recall' } });
+
+  // Wrong hero scope & invalid move delta rejected with zero turn mutation
+  const turnBeforeBad77 = dng77.turn || 0;
+  const badHeroScope77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.WAIT, scope: { heroId: 'hero_wrong_999' }, payload: {} });
+  const badDelta77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 3, dy: 0 } });
+  const badDngGuardsOk77 = !badHeroScope77.ok && badHeroScope77.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !badDelta77.ok && badDelta77.code === COMMAND_ERROR_CODES.INVALID_PAYLOAD &&
+    (dng77.turn || 0) === turnBeforeBad77;
+
+  // Valid move & wait advance turn
+  const mv77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 1, dy: 0 } });
+  const wt77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.WAIT, payload: {} });
+  const moveWaitOk77 = mv77.ok && wt77.ok && (dng77.turn || 0) === turnBeforeBad77 + 2;
+
+  // Unequip & re-equip weapon preserving exact item UID and zero duplication
+  const origWepUid77 = dng77.hero && dng77.hero.equipment && dng77.hero.equipment.weapon ? dng77.hero.equipment.weapon.uid : null;
+  const uneq77 = origWepUid77 ? router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM, payload: { slot: 'weapon' } }) : { ok: false };
+  const inPackAfterUneq77 = Boolean(origWepUid77 && !dng77.hero.equipment.weapon && (dng77.hero.expeditionGear || []).some(function(g) { return g && g.uid === origWepUid77; }));
+  const eq77 = origWepUid77 ? router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.EQUIP_ITEM, payload: { itemUid: origWepUid77 } }) : { ok: false };
+  const equipRoundTripOk77 = Boolean(uneq77.ok && inPackAfterUneq77 && eq77.ok && dng77.hero.equipment.weapon && dng77.hero.equipment.weapon.uid === origWepUid77);
+
+  // Ability dispatch (battle_cry self-buff executes cleanly)
+  grantAbilityAccess(dng77.hero, 'battle_cry', 'learned');
+  const ab77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_ABILITY, payload: { abilityId: 'battle_cry' } });
+  const abOk77 = Boolean(ab77 && ab77.ok);
+
+  // Tonic heals damaged hero & consumes tonic
+  dng77.hero.hp = Math.max(1, Math.floor((dng77.hero.maxHp || 100) * 0.4));
+  const hpPreTonic77 = dng77.hero.hp;
+  const ton77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_TONIC, payload: {} });
+  const tonicOk77 = Boolean(ton77.ok && dng77.hero.hp > hpPreTonic77);
+
+  // Recall consumes scroll & returns cleanly to strategy context
+  const rec77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_RECALL, payload: {} });
+  const recallExitOk77 = Boolean(rec77.ok && appCtx77.getActiveContext() === APP_CONTEXTS.STRATEGY);
+
+  const t77Checks = {
+    outCtxBlocked: outCtxOk77,
+    enteredRealDungeon: Boolean(enter77 && enter77.ok),
+    badDngGuardsOk: badDngGuardsOk77,
+    moveWaitOk: moveWaitOk77,
+    equipRoundTripOk: equipRoundTripOk77,
+    abilityOk: abOk77,
+    tonicOk: tonicOk77,
+    recallExitOk: recallExitOk77
+  };
+  const failed77 = Object.keys(t77Checks).filter(function(k) { return !t77Checks[k]; });
+  const t77Pass = failed77.length === 0;
+  results.push({
+    name: '77. AT-F02.1: Tactical Dungeon Command Seam Parity (Move, Wait, Ability, Equip/Unequip, Tonic, Recall/Exit)',
+    pass: t77Pass,
+    detail: t77Pass
+      ? 'Dungeon context/scope guards, move/wait, ability, equip/unequip parity, tonic consumption & recall return verified'
+      : 'Failed checks: ' + failed77.join(', ')
+  });
+
   return results;
 }
 
@@ -59376,6 +61653,8 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
 
 
 
+
+
 const simHost = createWargameSimHost();
 simHost.attachDungeonState(gameState);
 
@@ -60007,12 +62286,10 @@ function wireIntegratedDungeonCallbacksOnce() {
         const gy = cam.camY + Math.floor(((e.clientY - rect.top) * scaleY) / TILE_SIZE);
         const manualAbId = getManualTargetingAbility();
         if (manualAbId) {
-          const castRes = executeAbility(manualAbId, { targetX: gx, targetY: gy }, gameState);
-          if (castRes && castRes.ok) {
-            setManualTargetingAbility(null);
-            setSkillHover(false);
-          }
-          syncIntegratedDungeonHud();
+          appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+            payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
+          });
           return;
         }
         // Ranged basic bow attack when clicking a visible living enemy within bow range
@@ -60029,8 +62306,7 @@ function wireIntegratedDungeonCallbacksOnce() {
         }
         // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
-          handlePlayerAction(dx, dy);
-          syncIntegratedDungeonHud();
+          handleDungeonMove(dx, dy);
         } else {
           startAutoWalkTo(gx, gy);
         }
@@ -60076,10 +62352,131 @@ const appContext = createAppContextController({
   }
 });
 
+const appCommandRouter = createAppCommandRouter({
+  simHost: simHost,
+  appContext: appContext,
+  dungeonState: gameState,
+  allowPrivilegedCommands: true,
+  getDungeonHandlers: function() {
+    return {
+      move: function(dx, dy) {
+        if (isAutoWalking()) cancelAutoWalk();
+        const r = handlePlayerAction(dx, dy);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      wait: function() {
+        waitTurn();
+        syncIntegratedDungeonHud();
+      },
+      useStairs: function() {
+        setManualTargetingAbility(null);
+        setSkillHover(false);
+        useStairsAtPlayer();
+        syncIntegratedDungeonHud();
+      },
+      spendStat: function(statKey) {
+        const h = gameState.hero;
+        if (!h || (h.statPoints || 0) <= 0) return false;
+        h.bonusStats = normalizeHeroBonusStats(h.bonusStats);
+        h.bonusStats[statKey] = (h.bonusStats[statKey] || 0) + 1;
+        h.statPoints -= 1;
+        recomputeHeroDerivedStats(false, gameState);
+        appendUnifiedDungeonLog('Allocated +1 ' + statKey.toUpperCase() + '!', 'good');
+        syncIntegratedDungeonHud();
+        return true;
+      },
+      equipItem: function(itemUid) {
+        const r = equipItem(itemUid, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      unequipItem: function(slot) {
+        const r = unequipItem(slot, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      autoEquip: function() {
+        const r = autoEquipBestGear(gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      dropItem: function(itemUid) {
+        const r = dropItem(itemUid, true, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      usePracticeTrialAbility: function() {
+        const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
+        if (!trialAbId) {
+          appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'no_trial_ability' };
+        }
+        const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
+        if (!rd.ready) {
+          appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: rd.reason || 'not_ready' };
+        }
+        return _wgExecuteDungeonAbilityCore(trialAbId);
+      },
+      useQuickSlot: function(slotIndex) {
+        const qSlots = getHeroQuickAccessBar(gameState);
+        const slot = qSlots[slotIndex];
+        if (!slot || slot.empty || !slot.id) {
+          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'empty_slot' };
+        }
+        if (!slot.granted) {
+          appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'not_granted' };
+        }
+        if (!slot.availableInContext) {
+          appendUnifiedDungeonLog(slot.name + ' cannot be used in Tactical Dungeon.', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'invalid_context' };
+        }
+        if (!slot.ready) {
+          const why = slot.silenced ? 'Silenced' : (slot.cooldownRemaining > 0 ? ('Cooldown ' + slot.cooldownRemaining + 't') : (slot.unavailableReason === 'requires_ranged_weapon' ? 'Requires Ranged Weapon' : 'Insufficient MP'));
+          appendUnifiedDungeonLog(slot.name + ' cannot be used (' + why + ').', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: slot.unavailableReason || 'unavailable' };
+        }
+        return _wgExecuteDungeonAbilityCore(slot.id);
+      },
+      useAbility: function(abilityId, targetOpts) {
+        return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+      },
+      useTonic: function() {
+        const r = useHealingTonic(gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      useRecall: function() {
+        return useRecallScroll(gameState);
+      },
+      surfaceExit: function() {
+        if (isPracticeSession(gameState)) {
+          return handleExitPracticeHall();
+        }
+        if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
+          extractToGuild('Dungeon Surface Exit', gameState);
+          return { ok: true, mode: 'extract_to_guild' };
+        }
+        return appContext.exitDungeon(null);
+      }
+    };
+  }
+});
+
 const devConsole = createDevConsoleController({
   simHost: simHost,
   dungeonState: gameState,
   appContext: appContext,
+  commandRouter: appCommandRouter,
   getContext: function() {
     return appContext.getActiveContext() === APP_CONTEXTS.DUNGEON ? 'dungeon' : 'strategy';
   },
@@ -60183,7 +62580,7 @@ function handleStartNewCampaignSubmit(e) {
   const simSpeed  = speedSelect ? parseFloat(speedSelect.value) || 1 : 1;
 
   simHost.resetAttachedDungeonState();
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.START_NEW_CAMPAIGN,
     payload: {
       houseName: houseName,
@@ -60223,7 +62620,7 @@ function handleResetToTitle() {
 }
 
 function handleSwitchView(viewName) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SWITCH_VIEW,
     payload: { view: viewName }
   });
@@ -60243,7 +62640,7 @@ function handleSwitchView(viewName) {
 }
 
 function handleSetSimSpeed(multiplier) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
     payload: { speedMultiplier: multiplier, paused: false }
   });
@@ -60252,7 +62649,7 @@ function handleSetSimSpeed(multiplier) {
 
 function handleTogglePauseClock() {
   const isPaused = simHost.state.world && simHost.state.world.clock && simHost.state.world.clock.paused;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
     payload: { paused: !isPaused }
   });
@@ -60260,8 +62657,10 @@ function handleTogglePauseClock() {
 }
 
 function handleStepOverworld(dx, dy) {
-  simHost.dispatch({
+  const selUnit = getSelectedOverworldUnit(simHost.state);
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.STEP_UNIT_ADJACENT,
+    scope: selUnit ? { unitId: selUnit.id } : {},
     payload: { dx: dx, dy: dy }
   });
   syncWargameUI(simHost);
@@ -60270,15 +62669,16 @@ function handleStepOverworld(dx, dy) {
 function handleFoundCity() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.FOUND_CITY,
+    scope: { unitId: selUnit.id },
     payload: { unitId: selUnit.id, cityName: 'Oakhaven Bastion' }
   });
   if (res && res.ok) {
     simHost.state.activeView = WARGAME_VIEWS.CITY;
+    simHost.state._dirty = true;
+    simHost.save();
   }
-  simHost.state._dirty = true;
-  simHost.save();
   syncWargameUI(simHost);
 }
 
@@ -60342,32 +62742,44 @@ function handleCancelMoveMode() {
 }
 
 function handleQueueBuilding(plotIndex, buildingId) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex, buildingId: buildingId }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
 function handleCancelBuilding(queueItemId) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { queueItemId: queueItemId }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
 function handleDemolishBuilding(plotIndex) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEMOLISH_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
@@ -61237,38 +63649,32 @@ function handleEnterDungeon(poiId) {
 }
 
 function handleDungeonMove(dx, dy) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  if (isAutoWalking()) cancelAutoWalk();
-  handlePlayerAction(dx, dy);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.MOVE,
+    payload: { dx: dx, dy: dy }
+  });
 }
 
 function handleDungeonWait() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  waitTurn();
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.WAIT,
+    payload: {}
+  });
 }
 
 function handleDungeonUseStairs() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  setManualTargetingAbility(null);
-  setSkillHover(false);
-  useStairsAtPlayer();
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_STAIRS,
+    payload: {}
+  });
 }
 
 function handleDungeonSpendStat(statKey) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return false;
-  const h = gameState.hero;
-  if ((h.statPoints || 0) <= 0) return false;
-  if (statKey !== 'str' && statKey !== 'dex' && statKey !== 'int' && statKey !== 'vit' && statKey !== 'spi') return false;
-  h.bonusStats = normalizeHeroBonusStats(h.bonusStats);
-  h.bonusStats[statKey] = (h.bonusStats[statKey] || 0) + 1;
-  h.statPoints -= 1;
-  recomputeHeroDerivedStats(false, gameState);
-  appendUnifiedDungeonLog('Allocated +1 ' + statKey.toUpperCase() + '!', 'good');
-  syncIntegratedDungeonHud();
-  return true;
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.SPEND_STAT,
+    payload: { statKey: statKey }
+  });
+  return Boolean(res && res.ok);
 }
 
 function handleToggleDungeonInventory(forceOpen) {
@@ -61278,27 +63684,31 @@ function handleToggleDungeonInventory(forceOpen) {
 }
 
 function handleDungeonEquipItem(itemUid) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  equipItem(itemUid, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.EQUIP_ITEM,
+    payload: { itemUid: itemUid }
+  });
 }
 
 function handleDungeonUnequipItem(slot) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  unequipItem(slot, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM,
+    payload: { slot: slot }
+  });
 }
 
 function handleDungeonAutoEquip() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  autoEquipBestGear(gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.AUTO_EQUIP,
+    payload: {}
+  });
 }
 
 function handleDungeonDropItem(itemUid) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  dropItem(itemUid, true, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.DROP_ITEM,
+    payload: { itemUid: itemUid }
+  });
 }
 
 function handleDungeonSkill() {
@@ -61307,21 +63717,11 @@ function handleDungeonSkill() {
 }
 
 function handleTriggerPracticeTrialAbility() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return { ok: false, reason: 'not_in_dungeon' };
-  if (!isPracticeSession(gameState) || !gameState.practiceSession) return { ok: false, reason: 'not_in_practice_hall' };
-  const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
-  if (!trialAbId) {
-    appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'no_trial_ability' };
-  }
-  const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
-  if (!rd.ready) {
-    appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: rd.reason || 'not_ready' };
-  }
-  return handleDungeonAbilityClick(trialAbId);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_PRACTICE_TRIAL_ABILITY,
+    payload: {}
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
 }
 
 function handleToggleDungeonSpellbook(forceOpen) {
@@ -61442,31 +63842,11 @@ function handleStrategicAbility(abilityId) {
 }
 
 function handleDungeonQuickSlot(slotIndex) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
-  const qSlots = getHeroQuickAccessBar(gameState);
-  const slot = qSlots[slotIndex];
-  if (!slot || slot.empty || !slot.id) {
-    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'empty_slot' };
-  }
-  if (!slot.granted) {
-    appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'not_granted' };
-  }
-  if (!slot.availableInContext) {
-    appendUnifiedDungeonLog(slot.name + ' cannot be used in Tactical Dungeon.', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'invalid_context' };
-  }
-  if (!slot.ready) {
-    const why = slot.silenced ? 'Silenced' : (slot.cooldownRemaining > 0 ? ('Cooldown ' + slot.cooldownRemaining + 't') : (slot.unavailableReason === 'requires_ranged_weapon' ? 'Requires Ranged Weapon' : 'Insufficient MP'));
-    appendUnifiedDungeonLog(slot.name + ' cannot be used (' + why + ').', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: slot.unavailableReason || 'unavailable' };
-  }
-  return handleDungeonAbilityClick(slot.id);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT,
+    payload: { slotIndex: slotIndex }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
 }
 
 function handleOverworldQuickSlot(slotIndex) {
@@ -61496,7 +63876,7 @@ function handleToggleBuildingCategory(categoryId) {
   syncWargameUI(simHost);
 }
 
-function handleDungeonAbilityClick(abilityId) {
+function _wgExecuteDungeonAbilityCore(abilityId, targetOpts) {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
   const bar = getHeroAbilityBarState(gameState);
   const entry = bar.find(function(a) { return a.id === abilityId; });
@@ -61511,9 +63891,8 @@ function handleDungeonAbilityClick(abilityId) {
     syncIntegratedDungeonHud();
     return { ok: false, reason: entry.unavailableReason || 'unavailable' };
   }
-  if (entry.requiresManualTarget) {
+  if (entry.requiresManualTarget && !targetOpts) {
     if (getManualTargetingAbility() === abilityId) {
-      // Second click cancels targeting
       setManualTargetingAbility(null);
       setSkillHover(false);
     } else {
@@ -61523,35 +63902,57 @@ function handleDungeonAbilityClick(abilityId) {
     syncIntegratedDungeonHud();
     return { ok: true, targeting: getManualTargetingAbility() };
   }
-  setManualTargetingAbility(null);
-  setSkillHover(false);
-  const res = executeAbility(abilityId, null, gameState);
+  const res = executeAbility(abilityId, targetOpts || null, gameState);
+  if (!targetOpts || (res && res.ok)) {
+    setManualTargetingAbility(null);
+    setSkillHover(false);
+  }
   syncIntegratedDungeonHud();
   return res;
 }
 
+function handleDungeonAbilityClick(abilityId) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
+  const bar = getHeroAbilityBarState(gameState);
+  const entry = bar.find(function(a) { return a.id === abilityId; });
+  // Pure UI targeting reticle toggle stays presentation-only (not an authoritative state mutation)
+  if (entry && entry.ready && entry.requiresManualTarget) {
+    if (getManualTargetingAbility() === abilityId) {
+      setManualTargetingAbility(null);
+      setSkillHover(false);
+    } else {
+      setManualTargetingAbility(abilityId);
+      setSkillHover(true, abilityId);
+    }
+    syncIntegratedDungeonHud();
+    return { ok: true, targeting: getManualTargetingAbility() };
+  }
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+    payload: { abilityId: abilityId }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
+}
+
 function handleDungeonTonic() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  useHealingTonic(gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_TONIC,
+    payload: {}
+  });
 }
 
 function handleDungeonRecall() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  useRecallScroll(gameState);
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_RECALL,
+    payload: {}
+  });
 }
 
 function handleDungeonSurfaceExit() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  if (isPracticeSession(gameState)) {
-    handleExitPracticeHall();
-    return;
-  }
-  if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
-    extractToGuild('Dungeon Surface Exit', gameState);
-    return;
-  }
-  appContext.exitDungeon(null);
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.SURFACE_EXIT,
+    payload: {}
+  });
 }
 
 function handleEnterTrainingPractice(heroId, courseId) {
@@ -61618,7 +64019,7 @@ function handleDevStepClock(sec) {
 }
 
 function handleDevSetCampaignPhase(phaseId) {
-  const res = handleDevSetCampaignPhaseAction(simHost, phaseId);
+  const res = handleDevSetCampaignPhaseAction(simHost, phaseId, appCommandRouter);
   syncWargameUI(simHost);
   return res;
 }
@@ -61880,13 +64281,15 @@ function setupWargameListeners() {
 
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
-        if (e.shiftKey) runCorridor(dx, dy);
-        else handlePlayerAction(dx, dy);
-        syncIntegratedDungeonHud();
+        if (e.shiftKey) {
+          runCorridor(dx, dy);
+          syncIntegratedDungeonHud();
+        } else {
+          handleDungeonMove(dx, dy);
+        }
       } else if (e.key === ' ') {
         e.preventDefault();
-        waitTurn();
-        syncIntegratedDungeonHud();
+        handleDungeonWait();
       } else if (e.key === 'q' || e.key === 'Q') {
         e.preventDefault();
         handleToggleDungeonSpellbook();
@@ -61908,8 +64311,7 @@ function setupWargameListeners() {
         handleDungeonRecall();
       } else if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
-        useStairsAtPlayer();
-        syncIntegratedDungeonHud();
+        handleDungeonUseStairs();
       } else if (e.key === 'i' || e.key === 'I' || e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         handleToggleDungeonInventory();
@@ -62180,15 +64582,17 @@ const WargameApp = {
   handleClearDevConsole: handleClearDevConsole,
   handleDevConsoleHelp: handleDevConsoleHelp,
   devConsole: devConsole,
-  handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val); },
-  handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta); },
-  handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta); },
-  handleDevSetConfig: function(key, val) { return handleDevSetConfigAction(simHost, key, val); },
-  handleDevResetConfigs: function() { return handleDevResetConfigsAction(simHost); },
-  handleDevTimeJump: function(sec) { return handleDevTimeJumpAction(simHost, sec); },
-  handleDevCompleteQueues: function() { return handleDevCompleteQueuesAction(simHost); },
+  dispatchPlayerCommand: function(req) { return appCommandRouter.dispatchAsPlayer(req); },
+  getCommandAuditLog: function() { return appCommandRouter.getPrivilegedAuditLog(); },
+  handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
+  handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
+  handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },
+  handleDevSetConfig: function(key, val) { return handleDevSetConfigAction(simHost, key, val, appCommandRouter); },
+  handleDevResetConfigs: function() { return handleDevResetConfigsAction(simHost, appCommandRouter); },
+  handleDevTimeJump: function(sec) { return handleDevTimeJumpAction(simHost, sec, appCommandRouter); },
+  handleDevCompleteQueues: function() { return handleDevCompleteQueuesAction(simHost, appCommandRouter); },
   handleDevSpawnCombatSite: function(opts) {
-    const res = handleDevSpawnCombatSiteAction(simHost, opts);
+    const res = handleDevSpawnCombatSiteAction(simHost, opts, appCommandRouter);
     syncWargameUI(simHost);
     return res;
   },

@@ -77,6 +77,8 @@ import {
 import { getSelectedOverworldUnit, getPrimaryCity } from './engine/state.js';
 import { evaluateWargameSelfTests } from './test/wargameSelfTest.js';
 import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js';
+import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
+import { createAppCommandRouter } from '../core/appCommandRouter.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
 import { TILE_SIZE, TILE_STAIRS_UP, TILE_STAIRS_DOWN, TILE_CHEST, TILE_SHRINE, TILE_TRAP_VISIBLE } from '../constants.js';
@@ -768,12 +770,10 @@ function wireIntegratedDungeonCallbacksOnce() {
         const gy = cam.camY + Math.floor(((e.clientY - rect.top) * scaleY) / TILE_SIZE);
         const manualAbId = getManualTargetingAbility();
         if (manualAbId) {
-          const castRes = executeAbility(manualAbId, { targetX: gx, targetY: gy }, gameState);
-          if (castRes && castRes.ok) {
-            setManualTargetingAbility(null);
-            setSkillHover(false);
-          }
-          syncIntegratedDungeonHud();
+          appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+            payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
+          });
           return;
         }
         // Ranged basic bow attack when clicking a visible living enemy within bow range
@@ -790,8 +790,7 @@ function wireIntegratedDungeonCallbacksOnce() {
         }
         // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
-          handlePlayerAction(dx, dy);
-          syncIntegratedDungeonHud();
+          handleDungeonMove(dx, dy);
         } else {
           startAutoWalkTo(gx, gy);
         }
@@ -837,10 +836,131 @@ export const appContext = createAppContextController({
   }
 });
 
+const appCommandRouter = createAppCommandRouter({
+  simHost: simHost,
+  appContext: appContext,
+  dungeonState: gameState,
+  allowPrivilegedCommands: true,
+  getDungeonHandlers: function() {
+    return {
+      move: function(dx, dy) {
+        if (isAutoWalking()) cancelAutoWalk();
+        const r = handlePlayerAction(dx, dy);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      wait: function() {
+        waitTurn();
+        syncIntegratedDungeonHud();
+      },
+      useStairs: function() {
+        setManualTargetingAbility(null);
+        setSkillHover(false);
+        useStairsAtPlayer();
+        syncIntegratedDungeonHud();
+      },
+      spendStat: function(statKey) {
+        const h = gameState.hero;
+        if (!h || (h.statPoints || 0) <= 0) return false;
+        h.bonusStats = normalizeHeroBonusStats(h.bonusStats);
+        h.bonusStats[statKey] = (h.bonusStats[statKey] || 0) + 1;
+        h.statPoints -= 1;
+        recomputeHeroDerivedStats(false, gameState);
+        appendUnifiedDungeonLog('Allocated +1 ' + statKey.toUpperCase() + '!', 'good');
+        syncIntegratedDungeonHud();
+        return true;
+      },
+      equipItem: function(itemUid) {
+        const r = equipItem(itemUid, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      unequipItem: function(slot) {
+        const r = unequipItem(slot, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      autoEquip: function() {
+        const r = autoEquipBestGear(gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      dropItem: function(itemUid) {
+        const r = dropItem(itemUid, true, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      usePracticeTrialAbility: function() {
+        const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
+        if (!trialAbId) {
+          appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'no_trial_ability' };
+        }
+        const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
+        if (!rd.ready) {
+          appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: rd.reason || 'not_ready' };
+        }
+        return _wgExecuteDungeonAbilityCore(trialAbId);
+      },
+      useQuickSlot: function(slotIndex) {
+        const qSlots = getHeroQuickAccessBar(gameState);
+        const slot = qSlots[slotIndex];
+        if (!slot || slot.empty || !slot.id) {
+          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'empty_slot' };
+        }
+        if (!slot.granted) {
+          appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'not_granted' };
+        }
+        if (!slot.availableInContext) {
+          appendUnifiedDungeonLog(slot.name + ' cannot be used in Tactical Dungeon.', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: 'invalid_context' };
+        }
+        if (!slot.ready) {
+          const why = slot.silenced ? 'Silenced' : (slot.cooldownRemaining > 0 ? ('Cooldown ' + slot.cooldownRemaining + 't') : (slot.unavailableReason === 'requires_ranged_weapon' ? 'Requires Ranged Weapon' : 'Insufficient MP'));
+          appendUnifiedDungeonLog(slot.name + ' cannot be used (' + why + ').', 'bad');
+          syncIntegratedDungeonHud();
+          return { ok: false, reason: slot.unavailableReason || 'unavailable' };
+        }
+        return _wgExecuteDungeonAbilityCore(slot.id);
+      },
+      useAbility: function(abilityId, targetOpts) {
+        return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+      },
+      useTonic: function() {
+        const r = useHealingTonic(gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      useRecall: function() {
+        return useRecallScroll(gameState);
+      },
+      surfaceExit: function() {
+        if (isPracticeSession(gameState)) {
+          return handleExitPracticeHall();
+        }
+        if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
+          extractToGuild('Dungeon Surface Exit', gameState);
+          return { ok: true, mode: 'extract_to_guild' };
+        }
+        return appContext.exitDungeon(null);
+      }
+    };
+  }
+});
+
 const devConsole = createDevConsoleController({
   simHost: simHost,
   dungeonState: gameState,
   appContext: appContext,
+  commandRouter: appCommandRouter,
   getContext: function() {
     return appContext.getActiveContext() === APP_CONTEXTS.DUNGEON ? 'dungeon' : 'strategy';
   },
@@ -944,7 +1064,7 @@ export function handleStartNewCampaignSubmit(e) {
   const simSpeed  = speedSelect ? parseFloat(speedSelect.value) || 1 : 1;
 
   simHost.resetAttachedDungeonState();
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.START_NEW_CAMPAIGN,
     payload: {
       houseName: houseName,
@@ -984,7 +1104,7 @@ export function handleResetToTitle() {
 }
 
 export function handleSwitchView(viewName) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SWITCH_VIEW,
     payload: { view: viewName }
   });
@@ -1004,7 +1124,7 @@ export function handleSwitchView(viewName) {
 }
 
 export function handleSetSimSpeed(multiplier) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
     payload: { speedMultiplier: multiplier, paused: false }
   });
@@ -1013,7 +1133,7 @@ export function handleSetSimSpeed(multiplier) {
 
 export function handleTogglePauseClock() {
   const isPaused = simHost.state.world && simHost.state.world.clock && simHost.state.world.clock.paused;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
     payload: { paused: !isPaused }
   });
@@ -1021,8 +1141,10 @@ export function handleTogglePauseClock() {
 }
 
 export function handleStepOverworld(dx, dy) {
-  simHost.dispatch({
+  const selUnit = getSelectedOverworldUnit(simHost.state);
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.STEP_UNIT_ADJACENT,
+    scope: selUnit ? { unitId: selUnit.id } : {},
     payload: { dx: dx, dy: dy }
   });
   syncWargameUI(simHost);
@@ -1031,15 +1153,16 @@ export function handleStepOverworld(dx, dy) {
 export function handleFoundCity() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.FOUND_CITY,
+    scope: { unitId: selUnit.id },
     payload: { unitId: selUnit.id, cityName: 'Oakhaven Bastion' }
   });
   if (res && res.ok) {
     simHost.state.activeView = WARGAME_VIEWS.CITY;
+    simHost.state._dirty = true;
+    simHost.save();
   }
-  simHost.state._dirty = true;
-  simHost.save();
   syncWargameUI(simHost);
 }
 
@@ -1103,32 +1226,44 @@ export function handleCancelMoveMode() {
 }
 
 export function handleQueueBuilding(plotIndex, buildingId) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex, buildingId: buildingId }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
 export function handleCancelBuilding(queueItemId) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { queueItemId: queueItemId }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
 export function handleDemolishBuilding(plotIndex) {
-  simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEMOLISH_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex }
   });
-  simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
 }
 
@@ -1998,38 +2133,32 @@ export function handleEnterDungeon(poiId) {
 }
 
 export function handleDungeonMove(dx, dy) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  if (isAutoWalking()) cancelAutoWalk();
-  handlePlayerAction(dx, dy);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.MOVE,
+    payload: { dx: dx, dy: dy }
+  });
 }
 
 export function handleDungeonWait() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  waitTurn();
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.WAIT,
+    payload: {}
+  });
 }
 
 export function handleDungeonUseStairs() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  setManualTargetingAbility(null);
-  setSkillHover(false);
-  useStairsAtPlayer();
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_STAIRS,
+    payload: {}
+  });
 }
 
 export function handleDungeonSpendStat(statKey) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return false;
-  const h = gameState.hero;
-  if ((h.statPoints || 0) <= 0) return false;
-  if (statKey !== 'str' && statKey !== 'dex' && statKey !== 'int' && statKey !== 'vit' && statKey !== 'spi') return false;
-  h.bonusStats = normalizeHeroBonusStats(h.bonusStats);
-  h.bonusStats[statKey] = (h.bonusStats[statKey] || 0) + 1;
-  h.statPoints -= 1;
-  recomputeHeroDerivedStats(false, gameState);
-  appendUnifiedDungeonLog('Allocated +1 ' + statKey.toUpperCase() + '!', 'good');
-  syncIntegratedDungeonHud();
-  return true;
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.SPEND_STAT,
+    payload: { statKey: statKey }
+  });
+  return Boolean(res && res.ok);
 }
 
 export function handleToggleDungeonInventory(forceOpen) {
@@ -2039,27 +2168,31 @@ export function handleToggleDungeonInventory(forceOpen) {
 }
 
 export function handleDungeonEquipItem(itemUid) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  equipItem(itemUid, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.EQUIP_ITEM,
+    payload: { itemUid: itemUid }
+  });
 }
 
 export function handleDungeonUnequipItem(slot) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  unequipItem(slot, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM,
+    payload: { slot: slot }
+  });
 }
 
 export function handleDungeonAutoEquip() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  autoEquipBestGear(gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.AUTO_EQUIP,
+    payload: {}
+  });
 }
 
 export function handleDungeonDropItem(itemUid) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  dropItem(itemUid, true, gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.DROP_ITEM,
+    payload: { itemUid: itemUid }
+  });
 }
 
 export function handleDungeonSkill() {
@@ -2068,21 +2201,11 @@ export function handleDungeonSkill() {
 }
 
 export function handleTriggerPracticeTrialAbility() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return { ok: false, reason: 'not_in_dungeon' };
-  if (!isPracticeSession(gameState) || !gameState.practiceSession) return { ok: false, reason: 'not_in_practice_hall' };
-  const trialAbId = gameState.practiceSession.abilityId || gameState.practiceSession.trialAbilityId || null;
-  if (!trialAbId) {
-    appendUnifiedDungeonLog('This qualification has no trial ability — follow the room objective.', 'info');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'no_trial_ability' };
-  }
-  const rd = evaluateAbilityReadiness(gameState.hero, trialAbId, { context: 'tactical_dungeon' });
-  if (!rd.ready) {
-    appendUnifiedDungeonLog((getAbilityDefinition(trialAbId) ? getAbilityDefinition(trialAbId).name : trialAbId) + ' not ready: ' + rd.detailText + '.', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: rd.reason || 'not_ready' };
-  }
-  return handleDungeonAbilityClick(trialAbId);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_PRACTICE_TRIAL_ABILITY,
+    payload: {}
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
 }
 
 export function handleToggleDungeonSpellbook(forceOpen) {
@@ -2203,31 +2326,11 @@ export function handleStrategicAbility(abilityId) {
 }
 
 export function handleDungeonQuickSlot(slotIndex) {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
-  const qSlots = getHeroQuickAccessBar(gameState);
-  const slot = qSlots[slotIndex];
-  if (!slot || slot.empty || !slot.id) {
-    appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'empty_slot' };
-  }
-  if (!slot.granted) {
-    appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'not_granted' };
-  }
-  if (!slot.availableInContext) {
-    appendUnifiedDungeonLog(slot.name + ' cannot be used in Tactical Dungeon.', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: 'invalid_context' };
-  }
-  if (!slot.ready) {
-    const why = slot.silenced ? 'Silenced' : (slot.cooldownRemaining > 0 ? ('Cooldown ' + slot.cooldownRemaining + 't') : (slot.unavailableReason === 'requires_ranged_weapon' ? 'Requires Ranged Weapon' : 'Insufficient MP'));
-    appendUnifiedDungeonLog(slot.name + ' cannot be used (' + why + ').', 'bad');
-    syncIntegratedDungeonHud();
-    return { ok: false, reason: slot.unavailableReason || 'unavailable' };
-  }
-  return handleDungeonAbilityClick(slot.id);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT,
+    payload: { slotIndex: slotIndex }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
 }
 
 export function handleOverworldQuickSlot(slotIndex) {
@@ -2257,7 +2360,7 @@ export function handleToggleBuildingCategory(categoryId) {
   syncWargameUI(simHost);
 }
 
-export function handleDungeonAbilityClick(abilityId) {
+function _wgExecuteDungeonAbilityCore(abilityId, targetOpts) {
   if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
   const bar = getHeroAbilityBarState(gameState);
   const entry = bar.find(function(a) { return a.id === abilityId; });
@@ -2272,9 +2375,8 @@ export function handleDungeonAbilityClick(abilityId) {
     syncIntegratedDungeonHud();
     return { ok: false, reason: entry.unavailableReason || 'unavailable' };
   }
-  if (entry.requiresManualTarget) {
+  if (entry.requiresManualTarget && !targetOpts) {
     if (getManualTargetingAbility() === abilityId) {
-      // Second click cancels targeting
       setManualTargetingAbility(null);
       setSkillHover(false);
     } else {
@@ -2284,35 +2386,57 @@ export function handleDungeonAbilityClick(abilityId) {
     syncIntegratedDungeonHud();
     return { ok: true, targeting: getManualTargetingAbility() };
   }
-  setManualTargetingAbility(null);
-  setSkillHover(false);
-  const res = executeAbility(abilityId, null, gameState);
+  const res = executeAbility(abilityId, targetOpts || null, gameState);
+  if (!targetOpts || (res && res.ok)) {
+    setManualTargetingAbility(null);
+    setSkillHover(false);
+  }
   syncIntegratedDungeonHud();
   return res;
 }
 
+export function handleDungeonAbilityClick(abilityId) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero) return { ok: false, reason: 'wrong_context' };
+  const bar = getHeroAbilityBarState(gameState);
+  const entry = bar.find(function(a) { return a.id === abilityId; });
+  // Pure UI targeting reticle toggle stays presentation-only (not an authoritative state mutation)
+  if (entry && entry.ready && entry.requiresManualTarget) {
+    if (getManualTargetingAbility() === abilityId) {
+      setManualTargetingAbility(null);
+      setSkillHover(false);
+    } else {
+      setManualTargetingAbility(abilityId);
+      setSkillHover(true, abilityId);
+    }
+    syncIntegratedDungeonHud();
+    return { ok: true, targeting: getManualTargetingAbility() };
+  }
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+    payload: { abilityId: abilityId }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
+}
+
 export function handleDungeonTonic() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  useHealingTonic(gameState);
-  syncIntegratedDungeonHud();
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_TONIC,
+    payload: {}
+  });
 }
 
 export function handleDungeonRecall() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  useRecallScroll(gameState);
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_RECALL,
+    payload: {}
+  });
 }
 
 export function handleDungeonSurfaceExit() {
-  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
-  if (isPracticeSession(gameState)) {
-    handleExitPracticeHall();
-    return;
-  }
-  if (gameState && gameState.hero && gameState.wargameSession && gameState.wargameSession.active && gameState.wargameSession.inProcess) {
-    extractToGuild('Dungeon Surface Exit', gameState);
-    return;
-  }
-  appContext.exitDungeon(null);
+  return appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.SURFACE_EXIT,
+    payload: {}
+  });
 }
 
 export function handleEnterTrainingPractice(heroId, courseId) {
@@ -2379,7 +2503,7 @@ export function handleDevStepClock(sec) {
 }
 
 export function handleDevSetCampaignPhase(phaseId) {
-  const res = handleDevSetCampaignPhaseAction(simHost, phaseId);
+  const res = handleDevSetCampaignPhaseAction(simHost, phaseId, appCommandRouter);
   syncWargameUI(simHost);
   return res;
 }
@@ -2641,13 +2765,15 @@ function setupWargameListeners() {
 
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
-        if (e.shiftKey) runCorridor(dx, dy);
-        else handlePlayerAction(dx, dy);
-        syncIntegratedDungeonHud();
+        if (e.shiftKey) {
+          runCorridor(dx, dy);
+          syncIntegratedDungeonHud();
+        } else {
+          handleDungeonMove(dx, dy);
+        }
       } else if (e.key === ' ') {
         e.preventDefault();
-        waitTurn();
-        syncIntegratedDungeonHud();
+        handleDungeonWait();
       } else if (e.key === 'q' || e.key === 'Q') {
         e.preventDefault();
         handleToggleDungeonSpellbook();
@@ -2669,8 +2795,7 @@ function setupWargameListeners() {
         handleDungeonRecall();
       } else if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
-        useStairsAtPlayer();
-        syncIntegratedDungeonHud();
+        handleDungeonUseStairs();
       } else if (e.key === 'i' || e.key === 'I' || e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         handleToggleDungeonInventory();
@@ -2941,15 +3066,17 @@ export const WargameApp = {
   handleClearDevConsole: handleClearDevConsole,
   handleDevConsoleHelp: handleDevConsoleHelp,
   devConsole: devConsole,
-  handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val); },
-  handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta); },
-  handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta); },
-  handleDevSetConfig: function(key, val) { return handleDevSetConfigAction(simHost, key, val); },
-  handleDevResetConfigs: function() { return handleDevResetConfigsAction(simHost); },
-  handleDevTimeJump: function(sec) { return handleDevTimeJumpAction(simHost, sec); },
-  handleDevCompleteQueues: function() { return handleDevCompleteQueuesAction(simHost); },
+  dispatchPlayerCommand: function(req) { return appCommandRouter.dispatchAsPlayer(req); },
+  getCommandAuditLog: function() { return appCommandRouter.getPrivilegedAuditLog(); },
+  handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
+  handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
+  handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },
+  handleDevSetConfig: function(key, val) { return handleDevSetConfigAction(simHost, key, val, appCommandRouter); },
+  handleDevResetConfigs: function() { return handleDevResetConfigsAction(simHost, appCommandRouter); },
+  handleDevTimeJump: function(sec) { return handleDevTimeJumpAction(simHost, sec, appCommandRouter); },
+  handleDevCompleteQueues: function() { return handleDevCompleteQueuesAction(simHost, appCommandRouter); },
   handleDevSpawnCombatSite: function(opts) {
-    const res = handleDevSpawnCombatSiteAction(simHost, opts);
+    const res = handleDevSpawnCombatSiteAction(simHost, opts, appCommandRouter);
     syncWargameUI(simHost);
     return res;
   },

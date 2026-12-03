@@ -47,6 +47,7 @@ Browsers scope `localStorage` strictly by **origin** (`scheme + host + port`):
 | **Legacy Chakra Parity** | `npm.cmd run test:ps:chakra` and `npm.cmd run test:wargame` | Verifies legacy PowerShell/`chakra.dll` execution path and `dist/*.js` bundles. |
 | **Playwright Real-Browser Suite (Vite Dev)** | `npm.cmd run test:e2e` | Launches isolated Vite dev server on `127.0.0.1:5173`, runs Chromium with `retries: 0`. |
 | **Playwright Real-Browser Suite (Production `dist-web/`)** | `npm.cmd run build` then `npm.cmd run test:e2e:prod` | Launches `vite preview` on `127.0.0.1:4173` against `dist-web/`. |
+| **Unified Full Verification Entry Point** | `npm.cmd run verify:all` | Runs `test:rules` → `build` → `test:e2e` (dev) → `test:e2e:prod` (`dist-web/`). |
 | **Single Spec / Headed Debugging** | `node ./node_modules/@playwright/test/cli.js test tests/e2e/campaign-city.spec.js --headed` | Useful for visually inspecting a single workflow during triage. |
 
 > **Zero-Masking Policy:** Keep `retries: 0` in `playwright.config.js`. Never mask intermittent failures with retries, `.skip()`, or weakened assertions—reproduce and document root causes.
@@ -59,6 +60,10 @@ Use existing legitimate Developer Console commands (opened via `#wgBtnDevConsole
 
 | Goal | Existing Dev Console Command(s) | Context |
 |---|---|---|
+| List Controlled Scenario Presets | `scenario list` | Strategy |
+| Training & Practice Hall Ready (Repeat-Safe) | `scenario run setup_training_guild` (Fighters Guild Lv1, min 200g/150w/150s, Trial Mage at city) | Strategy |
+| Dungeon Entry Ready (Repeat-Safe) | `scenario run prepare_dungeon_entry` (eligible hero party positioned at valid discovered entrance, blocking guard cleared only if needed, party selected) | Strategy |
+| Research Hub Ready (Repeat-Safe) | `scenario run setup_research_ready` (min 10 General RP, min 200 Gold) | Strategy |
 | Grant Research Points | `rp grant rp_general 10` (or `rp_adventurer`, `rp_warrior`) | Strategy |
 | Grant City Stockpiles | `resource gold 500`, `resource wood 300`, `resource stone 300` | Strategy |
 | Recruit Playtest Hero | `recruit bruiser "Aldric"`, `recruit mage "Trial Mage"`, `recruit scout "Kael"` | Strategy |
@@ -66,7 +71,10 @@ Use existing legitimate Developer Console commands (opened via `#wgBtnDevConsole
 | Grant Consumables / Gear | `grant buy_recall`, `grant buy_heal`, `grant buy_wep_1` | Strategy / Dungeon |
 | Enter / Exit Real Dungeon | `dungeon enter`, `dungeon exit` | Strategy / Dungeon |
 | Dungeon Tactical Helpers | `reveal`, `heal`, `spawn vault_crawler`, `floor 2` | Dungeon |
-| Inspect Authoritative State | `state`, `hero`, `heroes`, `rp list`, `training status` | Any |
+| Inspect Authoritative State & Command Boundary | `state`, `hero`, `heroes`, `rp list`, `training status` · Read-only browser check: `window.WargameApp.appCommandRouter.getPrivilegedAuditLog()` · Negative privilege test: `window.WargameApp.dispatchPlayerCommand({ type: 'PRIV_ADJUST_RESOURCE', payload: { resourceId: 'gold', delta: 100 } })` (must return `PRIVILEGE_DENIED` with zero state mutation) | Any |
+
+> **Zero Direct Browser State Setup Policy:** Always use `scenario run <presetId>` or existing Dev Console commands to establish browser test preconditions—never write direct `page.evaluate(...)` mutations to `WargameSimHost.state`. Reserve `page.evaluate(...)` for read-only invariant assertions and negative command-contract tests.
+> **Server Deployment Note:** Local Dev Console, Dev Portal, and `allowPrivilegedCommands: true` are strictly local prototype affordances. In real server deployment (AT-F04+), privileged operations MUST be excluded from ordinary player hosts and enforced via server-derived admin sessions/roles and environment gates.
 
 ### Reproducible Seeds & Nondeterminism Notes
 - Always pass an explicit campaign seed on the Title Screen (e.g., `STAR-7777` in `#wgInputSeedCode`) for repeatable overworld layouts.

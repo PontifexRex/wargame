@@ -1,40 +1,23 @@
+import fs from 'node:fs';
 import { test, expect, startNewCampaign, foundCity, runDevCommand, closeDevConsole } from './helpers/fixtures.js';
 
 test.describe('Workflow 4: Real Dungeon Adventure Round-Trip', () => {
-  test('enters real dungeon with eligible hero, performs tactical actions, returns to strategy, and preserves hero state across reload', async ({ page }) => {
+  test('uses controlled scenario setup to enter real dungeon via UI, performs tactical actions, returns to strategy, and preserves hero state across reload', async ({ page }) => {
+    fs.mkdirSync('test-results/at-f02-1', { recursive: true });
+
     await startNewCampaign(page, { houseName: 'House Delver', seedCode: 'STAR-7777' });
     await foundCity(page);
 
-    // Controlled setup via existing Dev Console command: recruit eligible Bruiser hero
-    await runDevCommand(page, 'recruit bruiser "Aldric"');
+    // Controlled scenario setup via Dev Console (zero direct page.evaluate state writes)
+    const scenFeedback = await runDevCommand(page, 'scenario run prepare_dungeon_entry');
+    expect(scenFeedback).toContain('prepare_dungeon_entry');
     await closeDevConsole(page);
 
-    // Switch to Overworld and position recruited hero party at the nearest dungeon entrance POI (clear any blocking guard for deterministic test access)
+    // Switch to Overworld and click the actual UI Enter Dungeon button
     await page.locator('#wgCityMapDock button', { hasText: /World/i }).click();
     await expect(page.locator('#wgPanelOverworld')).toBeVisible();
 
-    const targetPoiId = await page.evaluate(() => {
-      const w = window.WargameSimHost.state.world;
-      const ow = w.overworld;
-      const hero = w.heroes[0];
-      const unit = ow.units.find((u) => u && u.leaderHeroId === hero.id);
-      const poi = ow.pois.find((p) => p && p.type === 'dungeon_entrance');
-      if (Array.isArray(ow.militaryTargets)) {
-        ow.militaryTargets.forEach((mt) => { if (mt) mt.status = 'cleared'; });
-      }
-      if (unit && poi) {
-        unit.x = poi.x;
-        unit.y = poi.y;
-        ow.selectedUnitId = unit.id;
-        window.WargameApp.syncWargameUI();
-        return poi.id;
-      }
-      return null;
-    });
-    expect(targetPoiId).not.toBeNull();
-
-    // Enter real dungeon via actual UI Enter Dungeon button
-    const enterBtn = page.locator(`#wgSelectedUnitCard button[data-action="enter-dungeon"][data-poi-id="${targetPoiId}"]`);
+    const enterBtn = page.locator('#wgSelectedUnitCard button[data-action="enter-dungeon"]').first();
     await expect(enterBtn).toBeVisible();
     await enterBtn.click();
 
@@ -58,15 +41,16 @@ test.describe('Workflow 4: Real Dungeon Adventure Round-Trip', () => {
     const recallsBefore = recallMatchBefore ? parseInt(recallMatchBefore[1], 10) : 0;
     expect(recallsBefore).toBeGreaterThanOrEqual(1);
 
-    // Execute real tactical dungeon controls (move attempts + wait turn)
+    // Execute real tactical dungeon controls routed through dungeonCommandBus
     await page.locator('button[title="Move East [D]"]').click();
     await page.locator('button[title="Move South [S]"]').click();
     await page.locator('button[title="Wait Turn [Space]"]').click();
 
-    // Verify turn counter advanced and dungeon chronicle populated
     const turnText = (await page.locator('#wgDungeonTurnText').textContent()) || '';
     const turnNum = parseInt(turnText.replace(/[^0-9]/g, ''), 10) || 0;
     expect(turnNum).toBeGreaterThanOrEqual(1);
+
+    await page.screenshot({ path: 'test-results/at-f02-1/dungeon-roundtrip-active.png' });
 
     // Open and close Dungeon Inventory modal via real button to verify gear/pack projection
     await page.click('#wgBtnDungeonInventory');
@@ -81,7 +65,7 @@ test.describe('Workflow 4: Real Dungeon Adventure Round-Trip', () => {
     await expect(page.locator('#wgCampaignWorkspace')).toBeVisible();
     await expect(page.locator('#wgHeroesRosterList')).toContainText('Aldric');
 
-    // Verify hero state persisted cleanly and Recall Scroll was legitimately consumed
+    // Read-only invariant verification: hero state persisted & Recall Scroll legitimately consumed
     const afterReturn = await page.evaluate(() => {
       const h = window.WargameSimHost.state.world.heroes[0];
       return {

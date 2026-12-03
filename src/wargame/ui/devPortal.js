@@ -25,6 +25,16 @@ import { getPrimaryCity } from '../engine/state.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { MILITARY_TARGET_ARCHETYPES } from '../data/troops.js';
 import { spawnMilitaryCombatSite } from '../engine/pathfinding.js';
+import { PRIVILEGED_COMMAND_TYPES } from '../../core/commandContract.js';
+import { createAppCommandRouter } from '../../core/appCommandRouter.js';
+
+function _dpDispatchPrivileged(simHost, commandRouter, request) {
+  const router = commandRouter || createAppCommandRouter({
+    simHost: simHost,
+    allowPrivilegedCommands: true
+  });
+  return router.dispatchAsDevOperator(request);
+}
 
 export function renderDevPortalModal(simHost, forceRender) {
   const modal = document.getElementById('wgDevPortalModal');
@@ -218,10 +228,8 @@ export function handleCloseDevPortal(simHost) {
   renderDevPortalModal(simHost);
 }
 
-export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
+export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const pid = getCanonicalPlayerId(simHost.state);
   let targetVal = explicitValue;
   if (typeof targetVal !== 'number' && typeof document !== 'undefined') {
     const inp = document.getElementById('wgDevCurrInput_' + currencyId);
@@ -229,153 +237,134 @@ export function handleDevSetCurrencyAction(simHost, currencyId, explicitValue) {
   }
   if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
 
-  // City stockpile gold is sole gameplay treasury (TR-02 — zero dual gold ledger writes)
-  if (currencyId === 'gold') {
-    const city = getPrimaryCity(simHost.state);
-    if (city && city.stockpile) city.stockpile.gold = Math.floor(targetVal);
-    simHost.state._dirty = true;
-    simHost.save();
-    simHost.state._devPortalNeedsRender = true;
-    renderDevPortalModal(simHost, true);
-    return { ok: true, currencyId: 'gold', balance: city && city.stockpile ? city.stockpile.gold : Math.floor(targetVal) };
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_CURRENCY,
+    payload: { currencyId: currencyId, value: targetVal, source: 'dev_portal_set' }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
   }
-
-  const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
-  const delta = Math.round((targetVal - current) * 100000) / 100000;
-  if (Math.abs(delta) > 0) {
-    recordCurrencyTransaction(prog.currencyLedger, {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      currencyId: currencyId,
-      amount: delta,
-      transactionType: TRANSACTION_TYPES.ADJUSTMENT,
-      source: 'dev_portal_set',
-      nowMs: Date.now()
-    });
-  }
-  simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, currencyId: currencyId, balance: targetVal };
+  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : targetVal };
 }
 
-export function handleDevAddCurrencyAction(simHost, currencyId, delta) {
+export function handleDevAddCurrencyAction(simHost, currencyId, delta, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   if (currencyId === 'gold') {
-    return handleDevAddStockpileAction(simHost, 'gold', delta);
+    return handleDevAddStockpileAction(simHost, 'gold', delta, commandRouter);
   }
-  const prog = ensureProgressionState(simHost.state.world);
-  const pid = getCanonicalPlayerId(simHost.state);
-  const current = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, currencyId).available;
-  return handleDevSetCurrencyAction(simHost, currencyId, Math.max(0, current + Number(delta || 0)));
-}
-
-export function handleDevAddStockpileAction(simHost, resourceId, delta) {
-  const city = getPrimaryCity(simHost.state);
-  if (!city || !city.stockpile) return { ok: false };
-  city.stockpile[resourceId] = Math.max(0, Number(city.stockpile[resourceId] || 0) + Number(delta || 0));
-  simHost.state._dirty = true;
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY,
+    payload: { currencyId: currencyId, delta: Number(delta || 0), source: 'dev_portal_add' }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, resourceId: resourceId, value: city.stockpile[resourceId] };
+  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : 0 };
 }
 
-export function handleDevSetConfigAction(simHost, key, explicitValue) {
+export function handleDevAddStockpileAction(simHost, resourceId, delta, commandRouter) {
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+    payload: { resourceId: resourceId, delta: Number(delta || 0) }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
+  simHost.save();
+  simHost.state._devPortalNeedsRender = true;
+  renderDevPortalModal(simHost, true);
+  return { ok: true, resourceId: resourceId, value: out.data ? out.data.value : 0 };
+}
+
+export function handleDevSetConfigAction(simHost, key, explicitValue, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
   let val = explicitValue;
   if (typeof val !== 'number' && typeof document !== 'undefined') {
     const inp = document.getElementById('wgDevCfgInput_' + key);
     val = inp ? parseFloat(inp.value) : NaN;
   }
-  const res = setConfigValue(prog, key, val);
-  simHost.state._dirty = true;
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE,
+    payload: { key: key, value: val }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return res;
+  return out.data || { ok: true };
 }
 
-export function handleDevResetConfigsAction(simHost) {
+export function handleDevResetConfigsAction(simHost, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  resetAllConfigValues(prog);
-  simHost.state._dirty = true;
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES,
+    payload: {}
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
   return { ok: true };
 }
 
-export function handleDevTimeJumpAction(simHost, seconds) {
+export function handleDevTimeJumpAction(simHost, seconds, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const clock = simHost.state.world.clock;
-  const deltaMs = Math.max(1000, Math.round(Number(seconds || 600) * 1000));
-  const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
-  const baseRate = getConfigValue(prog, 'passive_rp_general_per_sec');
-
-  // Authoritative sim clock advancement via simHost.stepClock (never mutates simTimeMs directly!)
-  const wasPaused = Boolean(clock && clock.paused);
-  if (wasPaused && clock) clock.paused = false;
-  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-  const realStep = Math.max(1, Math.ceil(deltaMs / mult));
-  simHost.stepClock(realStep);
-  if (wasPaused && clock) clock.paused = true;
-
-  prog.lastAccrualAtMs = (prog.lastAccrualAtMs || 0);
-  processPassiveAccrual(prog, getCanonicalPlayerId(simHost.state), prog.lastAccrualAtMs + deltaMs, { baseRatePerSec: baseRate });
-  prog.lastWallClockAtMs = newWallMs;
-
-  simHost.state._dirty = true;
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.TIME_JUMP,
+    payload: { seconds: Number(seconds || 600) }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, jumpedSec: seconds, simTimeMs: clock ? clock.simTimeMs : 0 };
+  return { ok: true, jumpedSec: seconds, simTimeMs: out.data ? out.data.simTimeMs : 0 };
 }
 
-export function handleDevCompleteQueuesAction(simHost) {
+export function handleDevCompleteQueuesAction(simHost, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const prog = ensureProgressionState(simHost.state.world);
-  const clock = simHost.state.world.clock;
-  let maxRemMs = 0;
-  const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
-  for (let i = 0; i < rAct.length; i++) {
-    maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES,
+    payload: {}
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
   }
-  const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
-  for (let i = 0; i < tAct.length; i++) {
-    maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
-  }
-  const stepTargetMs = Math.max(1000, maxRemMs + 1000);
-  const wasPaused = Boolean(clock && clock.paused);
-  if (wasPaused && clock) clock.paused = false;
-  const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
-  simHost.stepClock(Math.max(1, Math.ceil(stepTargetMs / mult)));
-  if (wasPaused && clock) clock.paused = true;
-
-  simHost.state._dirty = true;
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, advancedMs: stepTargetMs };
+  return { ok: true, advancedMs: out.data ? out.data.advancedMs : 0 };
 }
 
-export function handleDevSetCampaignPhaseAction(simHost, phaseId) {
+export function handleDevSetCampaignPhaseAction(simHost, phaseId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
   const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
-  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : null;
-  simHost.state.world.campaignPhaseOverride = clean;
-  simHost.state._dirty = true;
+  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : 'auto';
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SET_PHASE,
+    payload: { phase: clean }
+  });
+  if (!out || !out.ok) {
+    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
+  }
   simHost.save();
   simHost.state._devPortalNeedsRender = true;
   renderDevPortalModal(simHost, true);
-  return { ok: true, campaignPhaseOverride: clean };
+  return { ok: true, campaignPhaseOverride: clean === 'auto' ? null : clean };
 }
 
-export function handleDevSpawnCombatSiteAction(simHost, explicitOptions) {
+export function handleDevSpawnCombatSiteAction(simHost, explicitOptions, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) {
     return { ok: false, reason: 'No active campaign world' };
   }
@@ -406,13 +395,16 @@ export function handleDevSpawnCombatSiteAction(simHost, explicitOptions) {
     }
   }
 
-  const res = spawnMilitaryCombatSite(simHost.state.world, opts);
+  const out = _dpDispatchPrivileged(simHost, commandRouter, {
+    type: PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE,
+    payload: opts
+  });
+  const res = (out && out.ok && out.data) ? out.data : { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'Invalid location' };
   if (res.ok && res.target) {
     const t = res.target;
     simHost.state._devCombatSiteFeedback = '✓ Spawned ' + t.name + ' (Power ' + t.enemyPower + ') at (' + t.x + ', ' + t.y + ')' +
       (t.discovered ? ' [Discovered]' : ' [Unexplored — scout to discover]') +
       (res.usedFallbackLocation ? ' (used nearest valid hex)' : '');
-    simHost.state._dirty = true;
     simHost.save();
   } else {
     simHost.state._devCombatSiteFeedback = '✕ Spawn failed: ' + ((res && res.reason) || 'Invalid location');

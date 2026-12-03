@@ -1,0 +1,383 @@
+// Common Application Command Contract (AT-F02.1)
+// Separates untrusted client requests from trusted host-derived execution context.
+// Shared across Strategic, Tactical Dungeon/Practice Hall, and Privileged Dev/Scenario domains.
+// Local architecture seam (not actual server security until AT-F04 backend authority).
+
+import { COMMAND_TYPES } from '../wargame/constants.js';
+import { CANONICAL_PLAYER_ID } from './canonicalIdentity.js';
+
+export const COMMAND_DOMAINS = {
+  STRATEGY: 'strategy',
+  DUNGEON: 'dungeon',
+  PRIVILEGED: 'privileged'
+};
+
+export const ACTOR_ROLES = {
+  PLAYER: 'player',
+  DEV_OPERATOR: 'dev_operator'
+};
+
+export const COMMAND_ERROR_CODES = {
+  OK: 'OK',
+  MALFORMED_REQUEST: 'MALFORMED_REQUEST',
+  UNKNOWN_COMMAND_TYPE: 'UNKNOWN_COMMAND_TYPE',
+  DOMAIN_TYPE_MISMATCH: 'DOMAIN_TYPE_MISMATCH',
+  FORGED_AUTHORITY_IN_REQUEST: 'FORGED_AUTHORITY_IN_REQUEST',
+  MISSING_TRUSTED_CONTEXT: 'MISSING_TRUSTED_CONTEXT',
+  PRIVILEGE_DENIED: 'PRIVILEGE_DENIED',
+  INVALID_CONTEXT: 'INVALID_CONTEXT',
+  INVALID_SCOPE: 'INVALID_SCOPE',
+  INVALID_PAYLOAD: 'INVALID_PAYLOAD',
+  OWNERSHIP_MISMATCH: 'OWNERSHIP_MISMATCH',
+  PRECONDITION_FAILED: 'PRECONDITION_FAILED',
+  HANDLER_UNAVAILABLE: 'HANDLER_UNAVAILABLE',
+  EXECUTION_REJECTED: 'EXECUTION_REJECTED'
+};
+
+export const DUNGEON_COMMAND_TYPES = {
+  MOVE: 'DNG_MOVE',
+  WAIT: 'DNG_WAIT',
+  USE_STAIRS: 'DNG_USE_STAIRS',
+  SPEND_STAT: 'DNG_SPEND_STAT',
+  EQUIP_ITEM: 'DNG_EQUIP_ITEM',
+  UNEQUIP_ITEM: 'DNG_UNEQUIP_ITEM',
+  AUTO_EQUIP: 'DNG_AUTO_EQUIP',
+  DROP_ITEM: 'DNG_DROP_ITEM',
+  USE_PRACTICE_TRIAL_ABILITY: 'DNG_USE_PRACTICE_TRIAL_ABILITY',
+  USE_QUICK_SLOT: 'DNG_USE_QUICK_SLOT',
+  USE_ABILITY: 'DNG_USE_ABILITY',
+  USE_TONIC: 'DNG_USE_TONIC',
+  USE_RECALL: 'DNG_USE_RECALL',
+  SURFACE_EXIT: 'DNG_SURFACE_EXIT'
+};
+
+export const PRIVILEGED_COMMAND_TYPES = {
+  ADJUST_RESOURCE: 'PRIV_ADJUST_RESOURCE',
+  SET_CURRENCY: 'PRIV_SET_CURRENCY',
+  ADD_CURRENCY: 'PRIV_ADD_CURRENCY',
+  GRANT_RP: 'PRIV_GRANT_RP',
+  SETUP_BUILDING: 'PRIV_SETUP_BUILDING',
+  SETUP_FORGE_WORKFLOW: 'PRIV_SETUP_FORGE_WORKFLOW',
+  RECRUIT_HERO: 'PRIV_RECRUIT_HERO',
+  POSITION_PARTY_AT_POI: 'PRIV_POSITION_PARTY_AT_POI',
+  CLEAR_BLOCKING_GUARDS: 'PRIV_CLEAR_BLOCKING_GUARDS',
+  SPAWN_COMBAT_SITE: 'PRIV_SPAWN_COMBAT_SITE',
+  STEP_CLOCK: 'PRIV_STEP_CLOCK',
+  TIME_JUMP: 'PRIV_TIME_JUMP',
+  COMPLETE_QUEUES: 'PRIV_COMPLETE_QUEUES',
+  GRANT_ITEM: 'PRIV_GRANT_ITEM',
+  SET_CONFIG_OVERRIDE: 'PRIV_SET_CONFIG_OVERRIDE',
+  RESET_CONFIG_OVERRIDES: 'PRIV_RESET_CONFIG_OVERRIDES',
+  SET_PHASE: 'PRIV_SET_PHASE',
+  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO'
+};
+
+const _ccStrategyTypeSet = new Set(Object.keys(COMMAND_TYPES).map(function(k) { return COMMAND_TYPES[k]; }));
+const _ccDungeonTypeSet = new Set(Object.keys(DUNGEON_COMMAND_TYPES).map(function(k) { return DUNGEON_COMMAND_TYPES[k]; }));
+const _ccPrivilegedTypeSet = new Set(Object.keys(PRIVILEGED_COMMAND_TYPES).map(function(k) { return PRIVILEGED_COMMAND_TYPES[k]; }));
+
+const _ccForbiddenRequestAuthorityKeys = [
+  'actor',
+  'role',
+  'actorRole',
+  'trustedContext',
+  'allowPrivilegedCommands',
+  'permissions',
+  'capabilities',
+  'isDevOperator',
+  'isAdmin'
+];
+
+let _ccNextCommandSeq = 1;
+
+function _ccIsPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+export function generateCommandId(prefix) {
+  const p = prefix || 'cmd';
+  const seq = _ccNextCommandSeq;
+  _ccNextCommandSeq += 1;
+  return p + '_' + seq;
+}
+
+export function resolveCommandDomain(commandType) {
+  if (typeof commandType !== 'string' || !commandType) return null;
+  if (_ccStrategyTypeSet.has(commandType)) return COMMAND_DOMAINS.STRATEGY;
+  if (_ccDungeonTypeSet.has(commandType)) return COMMAND_DOMAINS.DUNGEON;
+  if (_ccPrivilegedTypeSet.has(commandType)) return COMMAND_DOMAINS.PRIVILEGED;
+  return null;
+}
+
+export function createCommandOutcome(opts) {
+  const o = opts || {};
+  return {
+    ok: Boolean(o.ok),
+    code: o.code || (o.ok ? COMMAND_ERROR_CODES.OK : COMMAND_ERROR_CODES.EXECUTION_REJECTED),
+    reason: o.reason || (o.ok ? null : 'Command rejected'),
+    data: o.data !== undefined ? o.data : null,
+    commandId: o.commandId || null,
+    domain: o.domain || null,
+    events: Array.isArray(o.events) ? o.events : []
+  };
+}
+
+/**
+ * Constructs a host-owned trusted execution context.
+ * Explicit local-only single-player fallback is permitted ONLY when remoteHost !== true.
+ * Never silently falls back to a default actor on a remote host.
+ */
+export function createTrustedExecutionContext(options) {
+  const opts = options || {};
+  const isRemote = Boolean(opts.remoteHost);
+  const rawRole = opts.role || ACTOR_ROLES.PLAYER;
+  const validRole = (rawRole === ACTOR_ROLES.PLAYER || rawRole === ACTOR_ROLES.DEV_OPERATOR) ? rawRole : null;
+
+  let playerId = typeof opts.playerId === 'string' && opts.playerId.trim() ? opts.playerId.trim() : null;
+  let usedLocalFallback = false;
+
+  if (!playerId && !isRemote && opts.allowLocalSinglePlayerFallback !== false) {
+    playerId = CANONICAL_PLAYER_ID;
+    usedLocalFallback = true;
+  }
+
+  return {
+    actor: {
+      playerId: playerId,
+      role: validRole
+    },
+    campaignId: typeof opts.campaignId === 'string' && opts.campaignId.trim() ? opts.campaignId.trim() : null,
+    allowPrivilegedCommands: Boolean(opts.allowPrivilegedCommands),
+    remoteHost: isRemote,
+    localSinglePlayerFallback: usedLocalFallback
+  };
+}
+
+/**
+ * Validates and normalizes an untrusted request against a host-derived trusted context.
+ * Request fields NEVER establish actor identity, role, or privileged capability.
+ */
+export function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
+  if (!_ccIsPlainObject(untrustedRequest) || typeof untrustedRequest.type !== 'string' || !untrustedRequest.type.trim()) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MALFORMED_REQUEST,
+        reason: 'Command request must be an object with a non-empty string type.'
+      })
+    };
+  }
+
+  const commandId = (typeof untrustedRequest.commandId === 'string' && untrustedRequest.commandId.trim())
+    ? untrustedRequest.commandId.trim()
+    : generateCommandId('cmd');
+  const cmdType = untrustedRequest.type.trim();
+  const resolvedDomain = resolveCommandDomain(cmdType);
+
+  // Reject any attempt to supply authority/role/context fields inside the untrusted request
+  for (let i = 0; i < _ccForbiddenRequestAuthorityKeys.length; i++) {
+    const forbiddenKey = _ccForbiddenRequestAuthorityKeys[i];
+    if (Object.prototype.hasOwnProperty.call(untrustedRequest, forbiddenKey) && untrustedRequest[forbiddenKey] !== undefined) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+          reason: 'Untrusted request may not specify authority field "' + forbiddenKey + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
+  if (!resolvedDomain) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE,
+        reason: 'Unsupported command type: ' + cmdType,
+        commandId: commandId,
+        domain: null
+      })
+    };
+  }
+
+  if (untrustedRequest.domain !== undefined && untrustedRequest.domain !== null && untrustedRequest.domain !== resolvedDomain) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.DOMAIN_TYPE_MISMATCH,
+        reason: 'Requested domain "' + untrustedRequest.domain + '" does not match command type "' + cmdType + '" (expected "' + resolvedDomain + '").',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  // Validate trusted execution context
+  if (
+    !_ccIsPlainObject(trustedContext) ||
+    !_ccIsPlainObject(trustedContext.actor) ||
+    typeof trustedContext.actor.playerId !== 'string' ||
+    !trustedContext.actor.playerId.trim() ||
+    (trustedContext.actor.role !== ACTOR_ROLES.PLAYER && trustedContext.actor.role !== ACTOR_ROLES.DEV_OPERATOR)
+  ) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+        reason: 'Valid host-derived trusted execution context with authenticated actor is required.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  if (trustedContext.remoteHost && trustedContext.localSinglePlayerFallback) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+        reason: 'Local single-player actor fallback is forbidden on a remote host.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  // Validate payload & scope structure
+  if (untrustedRequest.payload !== undefined && !_ccIsPlainObject(untrustedRequest.payload)) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+        reason: 'Command payload must be a plain object when provided.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  if (untrustedRequest.scope !== undefined && !_ccIsPlainObject(untrustedRequest.scope)) {
+    return {
+      ok: false,
+      outcome: createCommandOutcome({
+        ok: false,
+        code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+        reason: 'Command scope must be a plain object when provided.',
+        commandId: commandId,
+        domain: resolvedDomain
+      })
+    };
+  }
+
+  const scope = untrustedRequest.scope ? Object.assign({}, untrustedRequest.scope) : {};
+  const payload = untrustedRequest.payload ? Object.assign({}, untrustedRequest.payload) : {};
+  const actor = {
+    playerId: trustedContext.actor.playerId.trim(),
+    role: trustedContext.actor.role
+  };
+
+  // Validate campaign scope if both are provided
+  if (scope.campaignId !== undefined && scope.campaignId !== null) {
+    if (typeof scope.campaignId !== 'string' || !scope.campaignId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'scope.campaignId must be a non-empty string when provided.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (trustedContext.campaignId && scope.campaignId !== trustedContext.campaignId) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'Campaign scope mismatch: expected "' + trustedContext.campaignId + '", got "' + scope.campaignId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
+  // Dual-gate check for privileged commands (fail closed)
+  if (resolvedDomain === COMMAND_DOMAINS.PRIVILEGED) {
+    if (actor.role !== ACTOR_ROLES.DEV_OPERATOR || trustedContext.allowPrivilegedCommands !== true) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+          reason: 'Privileged command "' + cmdType + '" requires trusted dev_operator role and host allowPrivilegedCommands capability.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
+  // Reject explicit cross-player scope spoofing for non-privileged calls
+  if (scope.playerId !== undefined && scope.playerId !== null) {
+    if (typeof scope.playerId !== 'string' || !scope.playerId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_SCOPE,
+          reason: 'scope.playerId must be a non-empty string when provided.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (scope.playerId !== actor.playerId && resolvedDomain !== COMMAND_DOMAINS.PRIVILEGED) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+          reason: 'Actor "' + actor.playerId + '" cannot execute command scoped to player "' + scope.playerId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
+  const idempotencyKey = (typeof untrustedRequest.idempotencyKey === 'string' && untrustedRequest.idempotencyKey.trim())
+    ? untrustedRequest.idempotencyKey.trim()
+    : null;
+
+  return {
+    ok: true,
+    normalized: {
+      commandId: commandId,
+      type: cmdType,
+      domain: resolvedDomain,
+      actor: actor,
+      scope: scope,
+      payload: payload,
+      idempotencyKey: idempotencyKey,
+      trustedContext: {
+        actor: actor,
+        campaignId: trustedContext.campaignId || null,
+        allowPrivilegedCommands: Boolean(trustedContext.allowPrivilegedCommands),
+        remoteHost: Boolean(trustedContext.remoteHost),
+        localSinglePlayerFallback: Boolean(trustedContext.localSinglePlayerFallback)
+      }
+    }
+  };
+}

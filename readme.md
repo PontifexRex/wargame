@@ -104,7 +104,13 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
    ```powershell
    npm.cmd run test:e2e        # Runs against Vite dev server (127.0.0.1:5173)
    npm.cmd run test:e2e:prod   # Runs against Vite production preview (127.0.0.1:4173 / dist-web/)
+   npm.cmd run verify:all      # Unified verification: test:rules -> build -> test:e2e -> test:e2e:prod
    ```
+
+### Common Command Boundary & Controlled Scenarios (AT-F02.1)
+- Strategic, tactical dungeon/Practice Hall, and privileged dev/scenario operations share a common command contract (`src/core/commandContract.js`, `src/core/appCommandRouter.js`, `src/engine/dungeonCommandBus.js`, `src/core/privilegedCommands.js`, `src/core/scenarioService.js`) that separates untrusted requests from trusted host-derived context.
+- Controlled repeat-safe scenario presets are exposed via the Developer Console (`scenario list`, `scenario run setup_training_guild`, `scenario run prepare_dungeon_entry`, `scenario run setup_research_ready`) so Playwright tests and manual playtests never mutate browser state directly.
+- **Important Security Boundary Notice:** Local prototype developer controls (`Dev Console`, `Dev Portal`, `allowPrivilegedCommands: true`) are strictly local development seams, **not** server security. Real server deployment (AT-F04+) must derive identity server-side, disable `allowPrivilegedCommands` on ordinary player endpoints, and exclude dev-only UI affordances from player-facing production builds.
 
 ### Test Artifacts & Playtesting Workflow
 - Generated artifacts (`dist-web/`, `test-results/`, `playwright-report/`, `node_modules/`) are excluded from Git via `.gitignore`.

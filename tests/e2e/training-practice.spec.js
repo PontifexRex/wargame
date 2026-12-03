@@ -1,32 +1,17 @@
+import fs from 'node:fs';
 import { test, expect, startNewCampaign, foundCity, runDevCommand, closeDevConsole } from './helpers/fixtures.js';
 
 test.describe('Workflow 3: Hero Training, Practice Hall Ability, Slot 1 Integrity & Reload Hygiene', () => {
-  test('enrolls Cleave training, launches Practice Hall, uses explicit Cleave control, keeps Slot 1 unchanged, and reloads cleanly', async ({ page }) => {
+  test('uses controlled scenario setup, enrolls Cleave training, launches Practice Hall, uses explicit Cleave control, keeps Slot 1 unchanged, and reloads cleanly', async ({ page }) => {
+    fs.mkdirSync('test-results/at-f02-1', { recursive: true });
+
     await startNewCampaign(page, { houseName: 'House Arena', seedCode: 'STAR-7777' });
     await foundCity(page);
 
-    // Provide resources and recruit a Mage hero via existing Dev Console commands
-    await runDevCommand(page, 'resource wood 300');
-    await runDevCommand(page, 'resource stone 300');
-    await runDevCommand(page, 'resource gold 500');
-    await runDevCommand(page, 'recruit mage "Trial Mage"');
+    // Controlled scenario setup via Dev Console (zero direct page.evaluate state writes)
+    const scenFeedback = await runDevCommand(page, 'scenario run setup_training_guild');
+    expect(scenFeedback).toContain('setup_training_guild');
     await closeDevConsole(page);
-
-    // Controlled precondition: ensure Fighters Guild Lv1 exists in the founded city (Dev Console has setup-forge, not yet setup-guilds)
-    await page.evaluate(() => {
-      const w = window.WargameSimHost.state.world;
-      const city = w.cities[w.activeCityId];
-      if (city) {
-        city.buildings.fighters_guild = 1;
-        const emptyPlot = (city.plots || []).find((p) => p && !p.buildingId);
-        if (emptyPlot) {
-          emptyPlot.buildingId = 'fighters_guild';
-          emptyPlot.level = 1;
-        }
-        window.WargameSimHost.save();
-        window.WargameApp.syncWargameUI();
-      }
-    });
 
     // Open Training Hub via header button
     await page.click('#wgBtnTrainingHub');
@@ -77,7 +62,7 @@ test.describe('Workflow 3: Hero Training, Practice Hall Ability, Slot 1 Integrit
     await expect(page.locator('#wgPracticeTrialDetails')).toContainText('Cleave');
     await expect(page.locator('#wgBtnDungeonSkill')).toContainText('[Q] Abilities');
 
-    // Record Quick Slot 1 before using trial Cleave
+    // Read-only invariant snapshot of Quick Slot 1 before using trial Cleave
     const slot1Before = await page.evaluate(() => {
       const h = window.WargameSimHost.state.world.heroes[0];
       const slots = (h && h.quickSlots && h.quickSlots.tactical_dungeon) || [];
@@ -96,6 +81,8 @@ test.describe('Workflow 3: Hero Training, Practice Hall Ability, Slot 1 Integrit
     // Verify Cleave actually struck Practice Dummies (visible banner progress & chronicle log) AND Slot 1 remained unchanged
     await expect(page.locator('#wgPracticeHallBanner')).toContainText(/\([1-4]\/4\)/);
     await expect(page.locator('#wgDungeonLog')).toContainText(/Cleave hit/i);
+    await page.screenshot({ path: 'test-results/at-f02-1/practice-hall-cleave.png' });
+
     const afterPractice = await page.evaluate(() => {
       const h = window.WargameSimHost.state.world.heroes[0];
       const slots = (h && h.quickSlots && h.quickSlots.tactical_dungeon) || [];

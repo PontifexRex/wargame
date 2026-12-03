@@ -1,0 +1,107 @@
+import fs from 'node:fs';
+import { test, expect, startNewCampaign, foundCity, runDevCommand, closeDevConsole } from './helpers/fixtures.js';
+
+test.describe('Workflow 5 (AT-F02.1): Command Boundary, Privileged Denial, Dev Portal & Repeat-Safe Scenarios', () => {
+  test('verifies scenario list/repeat-safety, Dev Portal privileged commands, and fail-closed player denial with zero state mutation', async ({ page }) => {
+    fs.mkdirSync('test-results/at-f02-1', { recursive: true });
+
+    await startNewCampaign(page, { houseName: 'House Authority', seedCode: 'STAR-7777' });
+    await foundCity(page);
+
+    // 1. Inspect scenario list and run setup_research_ready twice via Dev Console to verify repeat-safety
+    const listFb = await runDevCommand(page, 'scenario list');
+    expect(listFb).toContain('setup_training_guild');
+
+    const run1Fb = await runDevCommand(page, 'scenario run setup_research_ready');
+    expect(run1Fb).toContain('setup_research_ready');
+    const afterRun1 = await page.evaluate(() => {
+      const w = window.WargameSimHost.state.world;
+      const city = w.cities[w.activeCityId];
+      const txs = (w.progression && w.progression.currencyLedger && Array.isArray(w.progression.currencyLedger.transactions))
+        ? w.progression.currencyLedger.transactions
+        : [];
+      const scenTxCount = txs.filter((tx) => tx && tx.source === 'scenario_setup_research_ready').length;
+      return { gold: city.stockpile.gold, scenTxCount };
+    });
+    expect(afterRun1.gold).toBeGreaterThanOrEqual(200);
+    expect(afterRun1.scenTxCount).toBe(1);
+
+    const run2Fb = await runDevCommand(page, 'scenario run setup_research_ready');
+    expect(run2Fb).toContain('setup_research_ready');
+    const afterRun2 = await page.evaluate(() => {
+      const w = window.WargameSimHost.state.world;
+      const city = w.cities[w.activeCityId];
+      const txs = (w.progression && w.progression.currencyLedger && Array.isArray(w.progression.currencyLedger.transactions))
+        ? w.progression.currencyLedger.transactions
+        : [];
+      const scenTxCount = txs.filter((tx) => tx && tx.source === 'scenario_setup_research_ready').length;
+      return { gold: city.stockpile.gold, scenTxCount };
+    });
+    expect(afterRun2.gold).toBe(afterRun1.gold);
+    expect(afterRun2.scenTxCount).toBe(afterRun1.scenTxCount);
+    await closeDevConsole(page);
+
+    // 2. Exercise Dev Portal UI (+100 stockpile routed through PRIV_ADJUST_RESOURCE)
+    const woodBeforePortal = await page.evaluate(() => {
+      const w = window.WargameSimHost.state.world;
+      return w.cities[w.activeCityId].stockpile.wood;
+    });
+    await page.click('#wgBtnDevPortal');
+    await expect(page.locator('#wgDevPortalModal')).toBeVisible();
+    await page.screenshot({ path: 'test-results/at-f02-1/command-boundary-dev-portal.png' });
+
+    const addWoodBtn = page.locator('#wgDevPortalBody button[onclick*="handleDevAddStockpile(\'wood\', 100)"]').first();
+    await expect(addWoodBtn).toBeVisible();
+    await addWoodBtn.click();
+
+    const woodAfterPortal = await page.evaluate(() => {
+      const w = window.WargameSimHost.state.world;
+      return w.cities[w.activeCityId].stockpile.wood;
+    });
+    expect(woodAfterPortal).toBe(woodBeforePortal + 100);
+    await page.click('#wgDevPortalCloseBtn');
+    await expect(page.locator('#wgDevPortalModal')).toBeHidden();
+
+    // 3. Representative fail-closed denials through player command boundary with exact before/after state equality
+    const denialResults = await page.evaluate(() => {
+      const snapBefore = JSON.stringify(window.WargameSimHost.state);
+      const rPriv = window.WargameApp.dispatchPlayerCommand({
+        type: 'PRIV_ADJUST_RESOURCE',
+        payload: { resourceId: 'gold', delta: 5000 }
+      });
+      const rForged = window.WargameApp.dispatchPlayerCommand({
+        type: 'PRIV_GRANT_RP',
+        role: 'dev_operator',
+        allowPrivilegedCommands: true,
+        payload: { currencyId: 'rp_general', amount: 999 }
+      });
+      const rUnknown = window.WargameApp.dispatchPlayerCommand({
+        type: 'CMD_SPOOFED_UNKNOWN',
+        payload: {}
+      });
+      const rMismatch = window.WargameApp.dispatchPlayerCommand({
+        type: 'CMD_SWITCH_VIEW',
+        domain: 'privileged',
+        payload: { view: 'city' }
+      });
+      const snapAfter = JSON.stringify(window.WargameSimHost.state);
+      return {
+        rPriv,
+        rForged,
+        rUnknown,
+        rMismatch,
+        stateIdentical: snapBefore === snapAfter
+      };
+    });
+
+    expect(denialResults.rPriv.ok).toBe(false);
+    expect(denialResults.rPriv.code).toBe('PRIVILEGE_DENIED');
+    expect(denialResults.rForged.ok).toBe(false);
+    expect(denialResults.rForged.code).toBe('FORGED_AUTHORITY_IN_REQUEST');
+    expect(denialResults.rUnknown.ok).toBe(false);
+    expect(denialResults.rUnknown.code).toBe('UNKNOWN_COMMAND_TYPE');
+    expect(denialResults.rMismatch.ok).toBe(false);
+    expect(denialResults.rMismatch.code).toBe('DOMAIN_TYPE_MISMATCH');
+    expect(denialResults.stateIdentical).toBe(true);
+  });
+});

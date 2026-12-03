@@ -251,6 +251,16 @@ import { CLASS_DEFAULT_ABILITIES, CLASS_TRAINABLE_ABILITIES, CLASS_FULL_CATALOG_
 import { CLASS_CATALOG_BINDINGS } from '../../data/classes.js';
 import { OW_TERRAIN_FOREST } from '../data/terrain.js';
 import { applyOfflineSimulationCatchUp } from '../engine/commandBus.js';
+import {
+  COMMAND_DOMAINS,
+  ACTOR_ROLES,
+  COMMAND_ERROR_CODES,
+  DUNGEON_COMMAND_TYPES,
+  PRIVILEGED_COMMAND_TYPES,
+  createTrustedExecutionContext
+} from '../../core/commandContract.js';
+import { createAppCommandRouter } from '../../core/appCommandRouter.js';
+import { listScenarioPresets } from '../../core/scenarioService.js';
 export function evaluateWargameSelfTests() {
   const results = [];
 
@@ -9277,6 +9287,381 @@ export function evaluateWargameSelfTests() {
     detail: t74Pass
       ? 'Trial-only Abilities/QuickSlot provenance filtering, independent grant preservation, immediate in-room learned grant, detail card reuse & Abilities/Quick Slots labels verified'
       : 'Failed checks: ' + failed74.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 75: AT-F02.1 Common Command Contract, Request/Context Separation,
+  //          Forged Authority, Scope & Ownership Guards (Before/After State Parity)
+  // =========================================================================
+  const host75 = createWargameSimHost();
+  const dng75 = createDefaultGameState();
+  const appCtx75 = createAppContextController({ simHost: host75, dungeonState: dng75 });
+  const router75 = createAppCommandRouter({
+    simHost: host75,
+    appContext: appCtx75,
+    dungeonState: dng75,
+    allowPrivilegedCommands: true
+  });
+
+  // 1. Representative strategic path parity through common router (no blanket cityId on non-city cmds)
+  const start75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.START_NEW_CAMPAIGN,
+    payload: { houseName: 'House Contract', worldName: 'Seamvale', seedCode: 'ATF021-75', simSpeed: 1 },
+    idempotencyKey: 'idem_start_75'
+  });
+  const set75 = getSelectedOverworldUnit(host75.state);
+  const found75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.FOUND_CITY,
+    scope: { unitId: set75 ? set75.id : null },
+    payload: { unitId: set75 ? set75.id : null, cityName: 'Contracthold' }
+  });
+  const city75 = getPrimaryCity(host75.state);
+  const queue75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { plotIndex: 1, buildingId: 'hut' }
+  });
+  const stratPathOk75 = Boolean(
+    start75.ok && start75.domain === COMMAND_DOMAINS.STRATEGY && start75.commandId &&
+    found75.ok && city75 &&
+    queue75.ok && city75.buildQueue && city75.buildQueue.length === 1
+  );
+
+  // 2. Capture exact serialized state before rejection checks
+  const snap75 = JSON.stringify(host75.state);
+
+  const unk75 = router75.dispatchAsPlayer({ type: 'CMD_NONEXISTENT_999', payload: {} });
+  const mismatch75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    payload: { view: 'city' }
+  });
+  const forgedRole75 = router75.dispatchAsPlayer({
+    type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
+    role: 'dev_operator',
+    allowPrivilegedCommands: true,
+    payload: { resourceId: 'gold', delta: 9999 }
+  });
+  const forgedActor75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    actor: { playerId: 'player_1', role: 'dev_operator' },
+    payload: { view: 'overworld' }
+  });
+  const badPayload75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    payload: 'not_an_object'
+  });
+  const badScope75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: 'city_does_not_exist' },
+    payload: { plotIndex: 2, buildingId: 'hut' }
+  });
+  const remoteNoActorCtx75 = createTrustedExecutionContext({ remoteHost: true, role: ACTOR_ROLES.PLAYER });
+  const remoteNoActor75 = router75.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, remoteNoActorCtx75);
+  const wrongOwnerCtx75 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const wrongOwnerCity75 = router75.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { plotIndex: 2, buildingId: 'hut' }
+  }, wrongOwnerCtx75);
+  const wrongOwnerPayloadCity75 = router75.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    payload: { cityId: city75 ? city75.id : null, plotIndex: 2, buildingId: 'hut' }
+  }, wrongOwnerCtx75);
+  const scopePayloadDisagree75 = router75.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: city75 ? city75.id : null },
+    payload: { cityId: 'city_other_999', plotIndex: 2, buildingId: 'hut' }
+  });
+  const wrongScopePlayer75 = router75.dispatch({
+    type: COMMAND_TYPES.SWITCH_VIEW,
+    scope: { playerId: 'player_1' },
+    payload: { view: 'overworld' }
+  }, wrongOwnerCtx75);
+
+  const zeroMutationOnReject75 = JSON.stringify(host75.state) === snap75;
+  const t75Checks = {
+    stratPathOk: stratPathOk75,
+    unknownRejected: !unk75.ok && unk75.code === COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE,
+    domainMismatchRejected: !mismatch75.ok && mismatch75.code === COMMAND_ERROR_CODES.DOMAIN_TYPE_MISMATCH,
+    forgedRoleRejected: !forgedRole75.ok && forgedRole75.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    forgedActorRejected: !forgedActor75.ok && forgedActor75.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    badPayloadRejected: !badPayload75.ok && badPayload75.code === COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+    badScopeRejected: !badScope75.ok && badScope75.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    remoteNoFallbackRejected: !remoteNoActor75.ok && remoteNoActor75.code === COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+    wrongOwnerCityRejected: !wrongOwnerCity75.ok && wrongOwnerCity75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    wrongOwnerPayloadCityRejected: !wrongOwnerPayloadCity75.ok && wrongOwnerPayloadCity75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    scopePayloadDisagreeRejected: !scopePayloadDisagree75.ok && scopePayloadDisagree75.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    wrongScopePlayerRejected: !wrongScopePlayer75.ok && wrongScopePlayer75.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    zeroMutationOnReject: zeroMutationOnReject75
+  };
+  const failed75 = Object.keys(t75Checks).filter(function(k) { return !t75Checks[k]; });
+  const t75Pass = failed75.length === 0;
+  results.push({
+    name: '75. AT-F02.1: Common Command Contract, Request/Context Separation, Forged Authority, Scope & Ownership Guards',
+    pass: t75Pass,
+    detail: t75Pass
+      ? 'Unified envelope, trusted context derivation, forged-authority rejection, scope/ownership guards & zero-mutation verification passed'
+      : 'Failed checks: ' + failed75.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 76: AT-F02.1 Fail-Closed Privileged Boundary (Every Op Denied = Zero Mutation)
+  //          & Repeat-Safe Controlled Scenarios
+  // =========================================================================
+  const host76 = createWargameSimHost();
+  const dng76 = createDefaultGameState();
+  const appCtx76 = createAppContextController({ simHost: host76, dungeonState: dng76 });
+  const router76 = createAppCommandRouter({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    allowPrivilegedCommands: true
+  });
+  const lockedRouter76 = createAppCommandRouter({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    allowPrivilegedCommands: false
+  });
+  router76.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Priv', worldName: 'Gatekeep', seedCode: 'ATF021-76', simSpeed: 1 } });
+  const set76 = getSelectedOverworldUnit(host76.state);
+  router76.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set76.id, cityName: 'Auditkeep' } });
+  const city76 = getPrimaryCity(host76.state);
+
+  // 1. Exhaustively deny EVERY privileged operation under BOTH (a) player role and (b) dev_operator without host capability
+  const snap76BeforeDeny = JSON.stringify(host76.state);
+  const allPrivKeys76 = Object.keys(PRIVILEGED_COMMAND_TYPES);
+  let allPlayerDenied76 = true;
+  let allNoCapDenied76 = true;
+  for (let pi = 0; pi < allPrivKeys76.length; pi++) {
+    const pType = PRIVILEGED_COMMAND_TYPES[allPrivKeys76[pi]];
+    const rPlayer = router76.dispatchAsPlayer({ type: pType, payload: {} });
+    if (rPlayer.ok || rPlayer.code !== COMMAND_ERROR_CODES.PRIVILEGE_DENIED) {
+      allPlayerDenied76 = false;
+    }
+    const rNoCap = lockedRouter76.dispatchAsDevOperator({ type: pType, payload: {} });
+    if (rNoCap.ok || rNoCap.code !== COMMAND_ERROR_CODES.PRIVILEGE_DENIED) {
+      allNoCapDenied76 = false;
+    }
+  }
+  const zeroMutAfterDeny76 = JSON.stringify(host76.state) === snap76BeforeDeny;
+
+  // 2. Invalid target / payload pre-validation leaves zero partial state (including uninitialized progression)
+  const hadProgBefore76 = Boolean(host76.state.world.progression);
+  const badRes76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE, payload: { resourceId: 'unobtanium', delta: 50 } });
+  const badCur76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CURRENCY, payload: { currencyId: 'fake_coin', value: 10 } });
+  const badAddCur76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY, payload: { currencyId: 'fake_coin', delta: 10 } });
+  const badRp76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_RP, payload: { currencyId: 'fake_rp', amount: 10 } });
+  const badBld76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SETUP_BUILDING, payload: { buildingId: 'nonexistent_tower', level: 1 } });
+  const badCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, payload: { key: 'fake_cfg_key', value: 1 } });
+  const badScen76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'unknown_preset' } });
+  const badScenClass76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'setup_training_guild', params: { classId: 'invalid_class_999' } } });
+  const zeroMutAfterBadInput76 = JSON.stringify(host76.state) === snap76BeforeDeny && Boolean(host76.state.world.progression) === hadProgBefore76;
+
+  // 3. Authorized operations succeed and are audited
+  const authRes76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE, payload: { resourceId: 'wood', delta: 125 } });
+  const authRp76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_RP, payload: { currencyId: 'rp_general', amount: 5 } });
+  const authCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, payload: { key: 'research_queue_capacity', value: 2 } });
+  const authResetCfg76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES, payload: {} });
+  const authPhase76 = router76.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.SET_PHASE, payload: { phase: 'frontier_expansion' } });
+  const authOpsOk76 = Boolean(
+    authRes76.ok && authRp76.ok && authCfg76.ok && authResetCfg76.ok && authPhase76.ok &&
+    host76.state.world.campaignPhaseOverride === 'frontier_expansion' &&
+    router76.getPrivilegedAuditLog().length > 0
+  );
+
+  // 4. Repeat-safe Controlled Scenarios via Dev Console (`scenario list` & `scenario run <id>` x2)
+  const dc76 = createDevConsoleController({
+    simHost: host76,
+    appContext: appCtx76,
+    dungeonState: dng76,
+    commandRouter: router76
+  });
+  const listRes76 = dc76.execute('scenario list');
+  const scenTrain1 = dc76.execute('scenario run setup_training_guild');
+  const heroesAfterTrain1 = host76.state.world.heroes.length;
+  const goldAfterTrain1 = city76.stockpile.gold;
+  const guildLvAfterTrain1 = city76.buildings.fighters_guild || 0;
+  const scenTrain2 = dc76.execute('scenario run setup_training_guild');
+  const trainRepeatSafe76 = Boolean(
+    scenTrain1.ok && scenTrain2.ok &&
+    guildLvAfterTrain1 === 1 &&
+    host76.state.world.heroes.length === heroesAfterTrain1 &&
+    city76.stockpile.gold === goldAfterTrain1
+  );
+
+  const scenRes1 = dc76.execute('scenario run setup_research_ready');
+  const prog76 = ensureProgressionState(host76.state.world);
+  const rpAfterRes1 = getCurrencyBalance(prog76.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const goldAfterRes1 = city76.stockpile.gold;
+  const scenRes2 = dc76.execute('scenario run setup_research_ready');
+  const rpAfterRes2 = getCurrencyBalance(prog76.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const resRepeatSafe76 = Boolean(
+    scenRes1.ok && scenRes2.ok &&
+    rpAfterRes1 >= 10 && rpAfterRes2 === rpAfterRes1 &&
+    goldAfterRes1 >= 200 && city76.stockpile.gold === goldAfterRes1
+  );
+
+  // Also test prepare_dungeon_entry clearing a guarded dungeon POI (using exact 3-arg access query)
+  const guardedPoi76 = (host76.state.world.overworld.pois || []).find(function(x) { return x && x.type === 'dungeon_entrance'; });
+  let guardClearedOk76 = true;
+  if (guardedPoi76) {
+    if (!Array.isArray(host76.state.world.overworld.militaryTargets)) host76.state.world.overworld.militaryTargets = [];
+    const testGuardId76 = 'test_guard_poi_76';
+    host76.state.world.overworld.militaryTargets.push({
+      id: testGuardId76,
+      name: 'Test Gate Sentry',
+      status: 'active',
+      x: guardedPoi76.x,
+      y: guardedPoi76.y,
+      blocksAccess: [{ accessType: 'overworld_poi', targetRef: guardedPoi76.id }]
+    });
+    const scenDng1 = dc76.execute('scenario run prepare_dungeon_entry');
+    const guardAfter1 = host76.state.world.overworld.militaryTargets.find(function(m) { return m && m.id === testGuardId76; });
+    const heroesAfterDng1 = host76.state.world.heroes.length;
+    const scenDng2 = dc76.execute('scenario run prepare_dungeon_entry');
+    const selAfterDng2 = getSelectedOverworldUnit(host76.state);
+    guardClearedOk76 = Boolean(
+      scenDng1.ok && scenDng2.ok &&
+      scenDng1.data && Array.isArray(scenDng1.data.clearedBlockingGuardIds) &&
+      scenDng1.data.clearedBlockingGuardIds.indexOf(testGuardId76) !== -1 &&
+      guardAfter1 && guardAfter1.status === 'cleared' &&
+      scenDng2.data && Array.isArray(scenDng2.data.clearedBlockingGuardIds) &&
+      scenDng2.data.clearedBlockingGuardIds.length === 0 &&
+      host76.state.world.heroes.length === heroesAfterDng1 &&
+      selAfterDng2 && selAfterDng2.canEnterDungeon &&
+      scenDng2.data && scenDng2.data.poiId === guardedPoi76.id
+    );
+  }
+  const dngRepeatSafe76 = guardClearedOk76;
+
+  const t76Checks = {
+    allPlayerDenied: allPlayerDenied76,
+    allNoCapDenied: allNoCapDenied76,
+    zeroMutAfterDeny: zeroMutAfterDeny76,
+    badInputsRejected: !badRes76.ok && !badCur76.ok && !badAddCur76.ok && !badRp76.ok && !badBld76.ok && !badCfg76.ok && !badScen76.ok && !badScenClass76.ok,
+    zeroMutAfterBadInput: zeroMutAfterBadInput76,
+    authOpsOk: authOpsOk76,
+    scenarioListOk: listRes76.ok && listScenarioPresets().length === 3,
+    trainRepeatSafe: trainRepeatSafe76,
+    resRepeatSafe: resRepeatSafe76,
+    dngRepeatSafe: dngRepeatSafe76
+  };
+  const failed76 = Object.keys(t76Checks).filter(function(k) { return !t76Checks[k]; });
+  const t76Pass = failed76.length === 0;
+  results.push({
+    name: '76. AT-F02.1: Fail-Closed Privileged Boundary (All ' + allPrivKeys76.length + ' Ops Denied = Zero Mutation) & Repeat-Safe Scenarios',
+    pass: t76Pass,
+    detail: t76Pass
+      ? 'All ' + allPrivKeys76.length + ' privileged commands denied fail-closed with zero state mutation; pre-validation, guarded POI clearing, audit log & 3 repeat-safe scenarios verified'
+      : 'Failed checks: ' + failed76.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 77: AT-F02.1 Tactical Dungeon Command Seam Parity
+  //          (Move, Wait, Ability, Equip/Unequip, Tonic, Recall/Exit & Scope Guards)
+  // =========================================================================
+  const host77 = createWargameSimHost();
+  const dng77 = createDefaultGameState();
+  const appCtx77 = createAppContextController({ simHost: host77, dungeonState: dng77 });
+  const router77 = createAppCommandRouter({
+    simHost: host77,
+    appContext: appCtx77,
+    dungeonState: dng77,
+    allowPrivilegedCommands: true,
+    getDungeonHandlers: function() {
+      return {
+        move: function(dx, dy) {
+          dng77.turn = (dng77.turn || 0) + 1;
+          return { moved: true, dx: dx, dy: dy };
+        },
+        wait: function() {
+          dng77.turn = (dng77.turn || 0) + 1;
+        },
+        equipItem: function(itemUid) { return equipItem(itemUid, dng77); },
+        unequipItem: function(slot) { return unequipItem(slot, dng77); },
+        useAbility: function(abId) { return executeAbility(abId, null, dng77); },
+        useTonic: function() { return useHealingTonic(dng77); },
+        useRecall: function() {
+          const ok = consumeHeroConsumable(dng77.hero, 'recalls', 1);
+          if (!ok || !ok.ok) return { ok: false, reason: 'no_recall' };
+          return appCtx77.exitDungeon({ reason: 'recall_scroll', survived: true, extractedLoot: true, dungeonState: dng77 });
+        },
+        surfaceExit: function() { return appCtx77.exitDungeon({ reason: 'surface_exit', survived: true, dungeonState: dng77 }); }
+      };
+    }
+  });
+  router77.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Seam', worldName: 'Delvekeep', seedCode: 'ATF021-77', simSpeed: 1 } });
+  const set77 = getSelectedOverworldUnit(host77.state);
+  router77.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set77.id, cityName: 'Seamhold' } });
+
+  // 1. Dungeon command outside dungeon context fails closed with zero mutation
+  const snapOutDng77 = JSON.stringify(dng77);
+  const outCtxMove77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 1, dy: 0 } });
+  const outCtxOk77 = !outCtxMove77.ok && outCtxMove77.code === COMMAND_ERROR_CODES.INVALID_CONTEXT && JSON.stringify(dng77) === snapOutDng77;
+
+  // 2. Prepare & enter real dungeon
+  const prep77 = router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  const enter77 = appCtx77.enterDungeon({ unitId: prep77.data.unitId, poiId: prep77.data.poiId });
+
+  // Grant tonic & recall via privileged command in dungeon context
+  router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM, payload: { shopItemId: 'buy_heal' } });
+  router77.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.GRANT_ITEM, payload: { shopItemId: 'buy_recall' } });
+
+  // Wrong hero scope & invalid move delta rejected with zero turn mutation
+  const turnBeforeBad77 = dng77.turn || 0;
+  const badHeroScope77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.WAIT, scope: { heroId: 'hero_wrong_999' }, payload: {} });
+  const badDelta77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 3, dy: 0 } });
+  const badDngGuardsOk77 = !badHeroScope77.ok && badHeroScope77.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !badDelta77.ok && badDelta77.code === COMMAND_ERROR_CODES.INVALID_PAYLOAD &&
+    (dng77.turn || 0) === turnBeforeBad77;
+
+  // Valid move & wait advance turn
+  const mv77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.MOVE, payload: { dx: 1, dy: 0 } });
+  const wt77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.WAIT, payload: {} });
+  const moveWaitOk77 = mv77.ok && wt77.ok && (dng77.turn || 0) === turnBeforeBad77 + 2;
+
+  // Unequip & re-equip weapon preserving exact item UID and zero duplication
+  const origWepUid77 = dng77.hero && dng77.hero.equipment && dng77.hero.equipment.weapon ? dng77.hero.equipment.weapon.uid : null;
+  const uneq77 = origWepUid77 ? router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM, payload: { slot: 'weapon' } }) : { ok: false };
+  const inPackAfterUneq77 = Boolean(origWepUid77 && !dng77.hero.equipment.weapon && (dng77.hero.expeditionGear || []).some(function(g) { return g && g.uid === origWepUid77; }));
+  const eq77 = origWepUid77 ? router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.EQUIP_ITEM, payload: { itemUid: origWepUid77 } }) : { ok: false };
+  const equipRoundTripOk77 = Boolean(uneq77.ok && inPackAfterUneq77 && eq77.ok && dng77.hero.equipment.weapon && dng77.hero.equipment.weapon.uid === origWepUid77);
+
+  // Ability dispatch (battle_cry self-buff executes cleanly)
+  grantAbilityAccess(dng77.hero, 'battle_cry', 'learned');
+  const ab77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_ABILITY, payload: { abilityId: 'battle_cry' } });
+  const abOk77 = Boolean(ab77 && ab77.ok);
+
+  // Tonic heals damaged hero & consumes tonic
+  dng77.hero.hp = Math.max(1, Math.floor((dng77.hero.maxHp || 100) * 0.4));
+  const hpPreTonic77 = dng77.hero.hp;
+  const ton77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_TONIC, payload: {} });
+  const tonicOk77 = Boolean(ton77.ok && dng77.hero.hp > hpPreTonic77);
+
+  // Recall consumes scroll & returns cleanly to strategy context
+  const rec77 = router77.dispatchAsPlayer({ type: DUNGEON_COMMAND_TYPES.USE_RECALL, payload: {} });
+  const recallExitOk77 = Boolean(rec77.ok && appCtx77.getActiveContext() === APP_CONTEXTS.STRATEGY);
+
+  const t77Checks = {
+    outCtxBlocked: outCtxOk77,
+    enteredRealDungeon: Boolean(enter77 && enter77.ok),
+    badDngGuardsOk: badDngGuardsOk77,
+    moveWaitOk: moveWaitOk77,
+    equipRoundTripOk: equipRoundTripOk77,
+    abilityOk: abOk77,
+    tonicOk: tonicOk77,
+    recallExitOk: recallExitOk77
+  };
+  const failed77 = Object.keys(t77Checks).filter(function(k) { return !t77Checks[k]; });
+  const t77Pass = failed77.length === 0;
+  results.push({
+    name: '77. AT-F02.1: Tactical Dungeon Command Seam Parity (Move, Wait, Ability, Equip/Unequip, Tonic, Recall/Exit)',
+    pass: t77Pass,
+    detail: t77Pass
+      ? 'Dungeon context/scope guards, move/wait, ability, equip/unequip parity, tonic consumption & recall return verified'
+      : 'Failed checks: ' + failed77.join(', ')
   });
 
   return results;
