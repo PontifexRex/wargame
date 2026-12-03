@@ -55,17 +55,69 @@ To support multi-agent development and seamless context handoffs across chat ses
 - `docs/roadmap.md`: Strategic vision, design pillars, and upcoming milestone roadmap across Tracks B, C, and D.
 - `docs/adr/`: Architecture Decision Records (`ADR-0001` through `ADR-0006`).
 
-5. Local Verification & Release Tagging Workflow
+5. Local Development, Build & Verification Toolchain (AT-F01)
 
-Run the automated CLI verification suite and rebuild dist/bundle.js:
+### Prerequisites & Host Environment
+- **Node.js:** Supported LTS (`v24.x`, verified on `v24.22.3` with `npm 11.19.1`).
+- **PowerShell Execution Policy Note:** Do **not** alter Windows global PowerShell execution policy. Under default `Restricted` policy, invoke `npm.cmd` and `npx.cmd` (or `node`) instead of `npm.ps1`.
+- **Clean Reproducible Install:**
+  ```powershell
+  npm.cmd ci
+  npx.cmd playwright install chromium
+  ```
+  *(Playwright downloads Chromium into the user-local Playwright browser cache outside the repository.)*
 
-./scripts/test.ps1
+### Local Application URLs & Origin-Specific Save Behavior
+All development and preview servers bind strictly to `127.0.0.1` / `localhost` (never public network interfaces):
 
-Open index.html in a browser (or run ./scripts/serve.ps1) and click Verify Atlas in the top-right header to inspect all 17/17 diagnostic checks.
+| Mode | Command | Wargame Entrypoint | Standalone Roguelike Entrypoint |
+|---|---|---|---|
+| **Vite Dev (Modern — Local CSS & Local Fontsource Fonts)** | `npm.cmd run dev` | `http://127.0.0.1:5173/` or `/wargame.html` | `http://127.0.0.1:5173/index.html` |
+| **Vite Production Build (`dist-web/`)** | `npm.cmd run build` then `npm.cmd run preview` | `http://127.0.0.1:4173/` or `/wargame.html` | `http://127.0.0.1:4173/index.html` |
+| **Legacy Static Server (Retained Through Acceptance)** | `npm.cmd run serve:legacy` | `http://localhost:8080/` or `/wargame.html` | `http://localhost:8080/index.html` |
 
-Commit and tag the milestone:
+**Browser-Origin Save Isolation (`localStorage`):**
+- Browsers partition `localStorage` by **exact origin** (`scheme + host + port`). Saves created on `http://localhost:8080`, `http://127.0.0.1:5173`, `http://127.0.0.1:4173`, and `file://` are stored independently and do **not** overwrite or migrate one another.
+- Existing player/owner saves (`aethelgard_wargame_campaign_v1`, `aethelgard_save_v6`, `aethelgard_bridge_handoff_v1`) are never modified by automated test suites: Node rule runners use ephemeral in-memory storage, and Playwright tests run in fresh isolated browser contexts.
 
-git add .
-git commit -m "feat(atlas): implement multi-dungeon registry, exploration-scale maps, RLE & auto-walk (17/17 PASS)"
-git tag -a v0.4.5-atlas -m "Verified 17/17 self-tests passing"
-git push origin main --tags
+### Automated Verification Commands
+
+1. **Native Node Rule Suites (118 Named Self-Tests + Chaos Fuzzer + Headless UI Smoke + Static Gates):**
+   ```powershell
+   npm.cmd run test:rules
+   # Or individually:
+   npm.cmd run test:rules:roguelike
+   npm.cmd run test:rules:wargame
+   ```
+2. **Legacy Chakra Parity Suites (Retained Until Retirement Approval):**
+   ```powershell
+   npm.cmd run test:ps:chakra
+   npm.cmd run test:wargame
+   ```
+   *(Tracked legacy `dist/bundle.js` and `dist/wargame-bundle.js` remain separate from Vite's `dist-web/` production output.)*
+3. **Vite Production Build (`dist-web/`):**
+   ```powershell
+   npm.cmd run build
+   ```
+   Outputs player-facing assets only to `dist-web/`. Design docs (`Game Design/`), agent skills (`.agents/`), scripts, test suites, and environment files are excluded from `dist-web/` and blocked from dev/preview HTTP serving.
+4. **Playwright Real-Browser Regression Suite (Isolated Chromium, `retries: 0`):**
+   ```powershell
+   npm.cmd run test:e2e        # Runs against Vite dev server (127.0.0.1:5173)
+   npm.cmd run test:e2e:prod   # Runs against Vite production preview (127.0.0.1:4173 / dist-web/)
+   ```
+
+### Test Artifacts & Playtesting Workflow
+- Generated artifacts (`dist-web/`, `test-results/`, `playwright-report/`, `node_modules/`) are excluded from Git via `.gitignore`.
+- On failure, Playwright writes screenshots and interactive traces into `test-results/` and HTML summaries into `playwright-report/`.
+- See `.agents/skills/aethelgard-playtest/SKILL.md` for the reusable Aethelgard playtesting workflow, Dev Console setup recipes, stable selectors, canvas coordinate mapping, and human manual verification checklist. Future gameplay increments must evaluate updates to that skill, the Developer Console, and `tests/e2e/`.
+
+### Targeted Rollback Procedure
+Never use blanket `git checkout -- .`, `git reset`, or `git clean` when rolling back toolchain changes. To revert AT-F01 files selectively while preserving `Game Design/` and existing saves:
+1. Restore modified tracked files individually by path (`package.json`, `index.html`, `wargame.html`, `scripts/test.ps1`, `src/test/cliRunner.js`, `src/test/selfTest.js`, `src/wargame/test/wargameSelfTest.js`, `README.md`).
+2. Remove only the AT-F01 untracked files/directories (`.gitignore`, `package-lock.json`, `vite.config.js`, `tailwind.config.js`, `postcss.config.js`, `styles/tailwind.css`, `playwright.config.js`, `playwright.prod.config.js`, `src/test/nodeHarness.js`, `src/wargame/test/wargameCliRunner.js`, `tests/e2e/`, `.agents/skills/aethelgard-playtest/`, `node_modules/`, `dist-web/`, `test-results/`, `playwright-report/`).
+3. Legacy `scripts/serve.ps1`, `scripts/build.ps1`, `scripts/test.ps1`, `scripts/test-wargame.ps1`, and tracked `dist/*.js` remain operational throughout.
+
+### Known Limitations
+- Procedural dungeon generators still use `Math.random()` until deterministic RNG adapters are introduced (AT-F02); tests assert structural invariants and do not hide flakes via retries.
+- `index.html` contains a pre-existing mojibake character sequence on the legacy header World Map link (`parse5` emits a non-fatal control-character warning during `vite build`).
+- Automated browser tests validate wiring, invariants, zero external requests, and zero uncaught errors—not final art quality, typography aesthetics, or gameplay balance.

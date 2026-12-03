@@ -250,7 +250,7 @@ import { scheduleNextMarchStep } from '../engine/queues.js';
 import { CLASS_DEFAULT_ABILITIES, CLASS_TRAINABLE_ABILITIES, CLASS_FULL_CATALOG_ABILITIES } from '../../data/abilities.js';
 import { CLASS_CATALOG_BINDINGS } from '../../data/classes.js';
 import { OW_TERRAIN_FOREST } from '../data/terrain.js';
-
+import { applyOfflineSimulationCatchUp } from '../engine/commandBus.js';
 export function evaluateWargameSelfTests() {
   const results = [];
 

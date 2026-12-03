@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Aethelgard: The Starfall Vaults — v0.8.2 (Portal System &amp; Traversal Framework)</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script data-legacy-tailwind src="https://cdn.tailwindcss.com"></script>
+  <link data-legacy-fonts rel="preconnect" href="https://fonts.googleapis.com">
+  <link data-legacy-fonts rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link data-legacy-fonts href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles/main.css" />
 </head>
 <body class="min-h-screen flex flex-col bg-[#080b11] text-[#e6edf3]">
@@ -1434,7 +1434,7 @@
   </div>
 
   <!-- Modular ES6 Entrypoint (auto-falls back to compiled dist/bundle.js on file:// protocol) -->
-  <script>
+  <script data-legacy-entry>
     (function () {
       const s = document.createElement('script');
       if (window.location.protocol === 'file:') {

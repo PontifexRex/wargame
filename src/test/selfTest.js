@@ -8,6 +8,7 @@ import {
   SCHEMA_VERSION,
   TILE_WALL,
   TILE_FLOOR,
+  TILE_CHEST,
   TILE_STAIRS_UP,
   TILE_ORE_COPPER,
   TILE_ORE_IRON,
@@ -46,7 +47,8 @@ import {
   ensureDungeonFloorHydrated,
   ensureCodexState,
   getCodexMasteryMultiplier,
-  recordRelicUnlock
+  recordRelicUnlock,
+  recomputeHeroDerivedStats
 } from '../engine/state.js';
 import {
   generateFloor,

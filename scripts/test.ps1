@@ -2,7 +2,8 @@
 # Usage: ./scripts/test.ps1 [-Browser]
 
 param (
-    [switch]$Browser
+    [switch]$Browser,
+    [switch]$Chakra
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,7 +103,7 @@ if ($Browser) {
 }
 
 # Step 2: Execute Headless Automated Self-Test Suite + UI Smoke Pass
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+$nodeCmd = if ($Chakra) { $null } else { Get-Command node -ErrorAction SilentlyContinue }
 if ($nodeCmd) {
     & node (Join-Path $rootDir "src\test\cliRunner.js")
     exit $LASTEXITCODE
