@@ -80,9 +80,9 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
 - Browsers partition `localStorage` by **exact origin** (`scheme + host + port`). Saves created on `http://localhost:8080`, `http://127.0.0.1:5173`, `http://127.0.0.1:4173`, and `file://` are stored independently and do **not** overwrite or migrate one another.
 - Existing player/owner saves (`aethelgard_wargame_campaign_v1`, `aethelgard_save_v6`, `aethelgard_bridge_handoff_v1`) are never modified by automated test suites: Node rule runners use ephemeral in-memory storage, and Playwright tests run in fresh isolated browser contexts.
 
-### Automated Verification Commands
+### Automated Verification Commands & Milestone Receipts (AT-F02E)
 
-1. **Native Node Rule Suites (118 Named Self-Tests + Chaos Fuzzer + Headless UI Smoke + Static Gates):**
+1. **Native Node Rule Suites (121 Named Self-Tests + Chaos Fuzzer + Headless UI Smoke + Static Gates):**
    ```powershell
    npm.cmd run test:rules
    # Or individually:
@@ -91,21 +91,29 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
    ```
 2. **Legacy Chakra Parity Suites (Retained Until Retirement Approval):**
    ```powershell
+   npm.cmd run verify:parity   # Runs scripts/test.ps1 -Chakra + scripts/test-wargame.ps1 with receipt
+   # Or individually:
    npm.cmd run test:ps:chakra
    npm.cmd run test:wargame
    ```
-   *(Tracked legacy `dist/bundle.js` and `dist/wargame-bundle.js` remain separate from Vite's `dist-web/` production output.)*
+   *(Note: Legacy Chakra runners rebuild tracked `dist/bundle.js` and `dist/wargame-bundle.js`. Tracked legacy `dist/*.js` remain separate from Vite's `dist-web/` production output.)*
 3. **Vite Production Build (`dist-web/`):**
    ```powershell
    npm.cmd run build
    ```
    Outputs player-facing assets only to `dist-web/`. Design docs (`Game Design/`), agent skills (`.agents/`), scripts, test suites, and environment files are excluded from `dist-web/` and blocked from dev/preview HTTP serving.
-4. **Playwright Real-Browser Regression Suite (Isolated Chromium, `retries: 0`):**
+4. **Consolidated Verification & Automated Receipts (`scripts/verify.mjs`, `retries: 0`):**
    ```powershell
-   npm.cmd run test:e2e        # Runs against Vite dev server (127.0.0.1:5173)
-   npm.cmd run test:e2e:prod   # Runs against Vite production preview (127.0.0.1:4173 / dist-web/)
-   npm.cmd run verify:all      # Unified verification: test:rules -> build -> test:e2e -> test:e2e:prod
+   npm.cmd run verify:fast     # Fast inner loop: Native Node rules only (NOT full acceptance)
+   npm.cmd run verify:all      # Modern full gate: test:rules -> build -> test:e2e (dev) -> test:e2e:prod (dist-web/); does NOT rebuild dist/*.js
+   npm.cmd run verify:parity   # Explicit legacy Chakra parity (Windows PowerShell; rebuilds dist/*.js)
+   npm.cmd run verify:full     # Full milestone acceptance: verify:all + verify:parity
    ```
+   Each run writes a machine-readable JSON receipt (`test-results/receipts/latest-receipt.json`), concise Markdown summary (`test-results/receipts/latest-receipt.md`), and per-step logs (`test-results/receipts/logs/*.log`) strictly inside gitignored `test-results/`. Any missing prerequisite (e.g. missing `node_modules` or non-Windows host for Chakra) fails closed with a nonzero exit code and diagnostic message.
+
+### Project-Local Agent Skills
+- `.agents/skills/aethelgard-engineering/SKILL.md`: Engineering discipline, subtraction ladder, risk-based independent review policy, model budget guidance, and consolidated verification/receipt workflow.
+- `.agents/skills/aethelgard-playtest/SKILL.md`: Repeatable Playwright real-browser workflow, Dev Console scenario setup, stable selectors, canvas coordinate guidance, and manual playtesting checklist.
 
 ### Common Command Boundary & Controlled Scenarios (AT-F02.1)
 - Strategic, tactical dungeon/Practice Hall, and privileged dev/scenario operations share a common command contract (`src/core/commandContract.js`, `src/core/appCommandRouter.js`, `src/engine/dungeonCommandBus.js`, `src/core/privilegedCommands.js`, `src/core/scenarioService.js`) that separates untrusted requests from trusted host-derived context.

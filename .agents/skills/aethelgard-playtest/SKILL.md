@@ -43,11 +43,12 @@ Browsers scope `localStorage` strictly by **origin** (`scheme + host + port`):
 
 | Scope | Command | Notes |
 |---|---|---|
-| **Native Node Rule Suites (118 tests + fuzzer + UI smoke + static gates)** | `npm.cmd run test:rules` | Runs `src/test/cliRunner.js` (44 Roguelike) + `src/wargame/test/wargameCliRunner.js` (74 Wargame) in isolated in-memory storage. |
-| **Legacy Chakra Parity** | `npm.cmd run test:ps:chakra` and `npm.cmd run test:wargame` | Verifies legacy PowerShell/`chakra.dll` execution path and `dist/*.js` bundles. |
+| **Native Node Rule Suites (121 tests + fuzzer + UI smoke + static gates)** | `npm.cmd run test:rules` | Runs `src/test/cliRunner.js` (44 Roguelike) + `src/wargame/test/wargameCliRunner.js` (77 Wargame) in isolated in-memory storage. |
+| **Legacy Chakra Parity** | `npm.cmd run verify:parity` (or `test:ps:chakra` + `test:wargame`) | Verifies legacy PowerShell/`chakra.dll` execution path and rebuilds tracked `dist/*.js` bundles. |
 | **Playwright Real-Browser Suite (Vite Dev)** | `npm.cmd run test:e2e` | Launches isolated Vite dev server on `127.0.0.1:5173`, runs Chromium with `retries: 0`. |
 | **Playwright Real-Browser Suite (Production `dist-web/`)** | `npm.cmd run build` then `npm.cmd run test:e2e:prod` | Launches `vite preview` on `127.0.0.1:4173` against `dist-web/`. |
-| **Unified Full Verification Entry Point** | `npm.cmd run verify:all` | Runs `test:rules` → `build` → `test:e2e` (dev) → `test:e2e:prod` (`dist-web/`). |
+| **Unified Modern Verification + Receipt** | `npm.cmd run verify:all` | Runs `test:rules` → `build` → `test:e2e` (dev) → `test:e2e:prod` (`dist-web/`) and writes `test-results/receipts/latest-receipt.{json,md}`. |
+| **Full Milestone Acceptance (+ Legacy Parity)** | `npm.cmd run verify:full` | Runs `verify:all` + `verify:parity` and writes a combined milestone receipt. |
 | **Single Spec / Headed Debugging** | `node ./node_modules/@playwright/test/cli.js test tests/e2e/campaign-city.spec.js --headed` | Useful for visually inspecting a single workflow during triage. |
 
 > **Zero-Masking Policy:** Keep `retries: 0` in `playwright.config.js`. Never mask intermittent failures with retries, `.skip()`, or weakened assertions—reproduce and document root causes.
@@ -71,7 +72,7 @@ Use existing legitimate Developer Console commands (opened via `#wgBtnDevConsole
 | Grant Consumables / Gear | `grant buy_recall`, `grant buy_heal`, `grant buy_wep_1` | Strategy / Dungeon |
 | Enter / Exit Real Dungeon | `dungeon enter`, `dungeon exit` | Strategy / Dungeon |
 | Dungeon Tactical Helpers | `reveal`, `heal`, `spawn vault_crawler`, `floor 2` | Dungeon |
-| Inspect Authoritative State & Command Boundary | `state`, `hero`, `heroes`, `rp list`, `training status` · Read-only browser check: `window.WargameApp.appCommandRouter.getPrivilegedAuditLog()` · Negative privilege test: `window.WargameApp.dispatchPlayerCommand({ type: 'PRIV_ADJUST_RESOURCE', payload: { resourceId: 'gold', delta: 100 } })` (must return `PRIVILEGE_DENIED` with zero state mutation) | Any |
+| Inspect Authoritative State & Command Boundary | `state`, `hero`, `heroes`, `rp list`, `training status` · Read-only browser check: `window.WargameApp.getCommandAuditLog()` · Negative privilege test: `window.WargameApp.dispatchPlayerCommand({ type: 'PRIV_ADJUST_RESOURCE', payload: { resourceId: 'gold', delta: 100 } })` (must return `PRIVILEGE_DENIED` with zero state mutation) | Any |
 
 > **Zero Direct Browser State Setup Policy:** Always use `scenario run <presetId>` or existing Dev Console commands to establish browser test preconditions—never write direct `page.evaluate(...)` mutations to `WargameSimHost.state`. Reserve `page.evaluate(...)` for read-only invariant assertions and negative command-contract tests.
 > **Server Deployment Note:** Local Dev Console, Dev Portal, and `allowPrivilegedCommands: true` are strictly local prototype affordances. In real server deployment (AT-F04+), privileged operations MUST be excluded from ordinary player hosts and enforced via server-derived admin sessions/roles and environment gates.

@@ -16,7 +16,10 @@
     "test:rules": "npm run test:rules:roguelike && npm run test:rules:wargame",
     "test:e2e": "playwright test",
     "test:e2e:prod": "playwright test --config=playwright.prod.config.js",
-    "verify:all": "npm run test:rules && npm run build && npm run test:e2e && npm run test:e2e:prod",
+    "verify:fast": "node scripts/verify.mjs --mode fast",
+    "verify:all": "node scripts/verify.mjs --mode all",
+    "verify:parity": "node scripts/verify.mjs --mode parity",
+    "verify:full": "node scripts/verify.mjs --mode full",
     "test:ps": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1",
     "test:ps:chakra": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -Chakra",
     "test:wargame": "powershell -ExecutionPolicy Bypass -File scripts/test-wargame.ps1"
