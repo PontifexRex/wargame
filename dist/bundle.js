@@ -10409,21 +10409,23 @@ const RESEARCH_PROJECTS = {
 
 
 
-function rollSocketCountForRarity(rarityKey, slot) {
+function rollSocketCountForRarity(rarityKey, slot, rngNext) {
+  const rand = typeof rngNext === 'function' ? rngNext : Math.random;
   if (slot === 'pickaxe') return 0;
   if (rarityKey === 'relic') return 2;
-  if (rarityKey === 'epic') return Math.random() < 0.60 ? 2 : 1;
-  if (rarityKey === 'rare') return Math.random() < 0.25 ? 2 : 1;
+  if (rarityKey === 'epic') return rand() < 0.60 ? 2 : 1;
+  if (rarityKey === 'rare') return rand() < 0.25 ? 2 : 1;
   return 0;
 }
 
-function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot = null, rarityBonus = 0, forcedArchetypeId = null) {
+function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot = null, rarityBonus = 0, forcedArchetypeId = null, rngNext = null, idGen = null) {
+  const rand = typeof rngNext === 'function' ? rngNext : Math.random;
   const slots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
-  const slot = forcedSlot || slots[Math.floor(Math.random() * slots.length)];
+  const slot = forcedSlot || slots[Math.floor(rand() * slots.length)];
 
   let rarityKey = forcedRarity;
   if (!rarityKey) {
-    const roll = Math.random() + (depth * 0.04) + (rarityBonus || 0);
+    const roll = rand() + (depth * 0.04) + (rarityBonus || 0);
     if (roll > 1.22) rarityKey = 'relic';
     else if (roll > 0.94) rarityKey = 'epic';
     else if (roll > 0.64) rarityKey = 'rare';
@@ -10439,18 +10441,18 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     arch = archPool.find(function(a) { return a.id === forcedArchetypeId; }) || null;
   }
   if (!arch && archPool.length > 0) {
-    arch = archPool[Math.floor(Math.random() * archPool.length)];
+    arch = archPool[Math.floor(rand() * archPool.length)];
   }
   const baseTitle = arch ? arch.name : 'Relic Gear';
   const item = {
-    uid: nextItemUid('gear'),
+    uid: (idGen && typeof idGen.nextId === 'function') ? idGen.nextId('gear') : nextItemUid('gear'),
     archetypeId: arch ? arch.id : null,
     slot,
     rarity: rarityKey,
     name: baseTitle,
     value: Math.round((18 + depth * 6) * rDef.mult),
     affixes: [],
-    maxSockets: rollSocketCountForRarity(rarityKey, slot),
+    maxSockets: rollSocketCountForRarity(rarityKey, slot, rand),
     sockets: [],
     isSecured: false
   };
@@ -10499,8 +10501,8 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
   for (let i = 0; i < rDef.affixes && eligible.length > 0; i++) {
     const remaining = eligible.filter(a => !picked.some(p => p.id === a.id));
     if (remaining.length === 0) break;
-    const aff = remaining[Math.floor(Math.random() * remaining.length)];
-    const val = aff.min + Math.floor(Math.random() * (aff.max - aff.min + 1)) + Math.floor(depth * 0.4);
+    const aff = remaining[Math.floor(rand() * remaining.length)];
+    const val = aff.min + Math.floor(rand() * (aff.max - aff.min + 1)) + Math.floor(depth * 0.4);
     item[aff.stat] = (item[aff.stat] || 0) + val;
     picked.push({ id: aff.id, label: aff.label, stat: aff.stat, val });
   }

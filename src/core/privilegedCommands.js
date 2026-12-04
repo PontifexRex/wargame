@@ -10,11 +10,14 @@ import {
   PRIVILEGED_COMMAND_TYPES,
   createCommandOutcome
 } from './commandContract.js';
-import { getPrimaryCity, normalizePersistentHeroInstance } from '../wargame/engine/state.js';
+import { getPrimaryCity, normalizePersistentHeroInstance, refreshHeroDerivedStats } from '../wargame/engine/state.js';
 import { CITY_BUILDINGS_CATALOG } from '../wargame/data/buildings.js';
 import { COMMAND_TYPES } from '../wargame/constants.js';
 import { CLASSES, normalizeHeroClassId, isClassDungeonEligible } from '../data/classes.js';
 import { SHOP_ITEMS, normalizeEquipmentItem, addHeroConsumable } from '../data/items.js';
+import { getAbilityDefinition } from '../data/abilities.js';
+import { MONSTER_ARCHETYPES, BOSS_ARCHETYPES } from '../data/monsters.js';
+import { ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../engine/state.js';
 import { ensureProgressionState } from '../progression/progressionState.js';
 import {
   OWNER_TYPES,
@@ -25,9 +28,22 @@ import {
   recordCurrencyTransaction,
   formatRpDisplay
 } from '../progression/currencyService.js';
+import {
+  HERO_DEVELOPMENT_SUBJECTS,
+  normalizeHeroDevelopment,
+  grantHeroSubjectCredit,
+  setHeroSubjectLevel,
+  ensureQualificationRecord,
+  completeQualification
+} from '../progression/heroDevelopment.js';
 import { DEV_CONFIG_REGISTRY, setConfigValue, resetAllConfigValues } from '../progression/configRegistry.js';
 import { getCanonicalPlayerId } from './canonicalIdentity.js';
-import { normalizeActorAbilityState } from './abilityEngine.js';
+import {
+  normalizeActorAbilityState,
+  grantAbilityAccess,
+  revokeAbilityAccess,
+  resetActorAbilityCooldowns
+} from './abilityEngine.js';
 import { normalizeHeroBonusStats } from './heroStats.js';
 import { normalizeHeroKnowledge } from './knowledge.js';
 import { revealOverworldVision, spawnMilitaryCombatSite } from '../wargame/engine/pathfinding.js';
@@ -131,11 +147,17 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     ));
   }
 
-  if (!simHost || !simHost.state || !w) {
+  const dungeonOnlyCapable = (
+    t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION ||
+    t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS ||
+    t === PRIVILEGED_COMMAND_TYPES.MANAGE_HERO_ABILITY ||
+    t === PRIVILEGED_COMMAND_TYPES.DUNGEON_DEV_ACTION
+  );
+  if ((!simHost || !simHost.state || !w) && !(dungeonOnlyCapable && dungeonState && dungeonState.hero)) {
     return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.'));
   }
 
-  const pid = getCanonicalPlayerId(simHost.state);
+  const pid = (simHost && simHost.state) ? getCanonicalPlayerId(simHost.state) : 'player_1';
 
   // ---------------------------------------------------------------------------
   // 1. PRIV_ADJUST_RESOURCE
@@ -566,7 +588,10 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     const prog = ensureProgressionState(w);
     const clock = w.clock;
     const deltaMs = Math.max(1000, Math.round(sec * 1000));
-    const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
+    const wallNow = (simHost.runtime && simHost.runtime.clock && typeof simHost.runtime.clock.now === 'function')
+      ? simHost.runtime.clock.now()
+      : Date.now();
+    const newWallMs = (prog.lastWallClockAtMs || wallNow) + deltaMs;
     const wasPaused = Boolean(clock && clock.paused);
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
@@ -710,6 +735,349 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     }
     simHost.state._dirty = true;
     return finish(_privAccept(normalizedCmd, Object.assign({}, scenRes.data, { summary: scenRes.summary })));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 16. PRIV_ADJUST_HERO_PROGRESSION (attribute | xp | level | stat_points)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['attribute', 'xp', 'level', 'stat_points'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_ADJUST_HERO_PROGRESSION requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for progression adjustment.'));
+    }
+
+    if (op === 'attribute') {
+      const attr = typeof payload.attr === 'string' ? payload.attr.toLowerCase().trim() : '';
+      const validAttrs = ['str', 'dex', 'int', 'vit', 'spi'];
+      const val = Number(payload.value);
+      if (validAttrs.indexOf(attr) === -1 || !isFinite(val)) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid attribute or non-finite value.'));
+      }
+      hero.bonusStats = normalizeHeroBonusStats(hero.bonusStats);
+      const mode = payload.mode === 'set' ? 'set' : 'add';
+      const nextVal = mode === 'set' ? Math.max(-50, Math.min(500, val)) : Math.max(-50, Math.min(500, (hero.bonusStats[attr] || 0) + val));
+      hero.bonusStats[attr] = Math.round(nextVal * 100) / 100;
+      if (inDungeon) recomputeHeroDerivedStats(false, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, attr: attr, value: hero.bonusStats[attr] }));
+    }
+
+    if (op === 'stat_points') {
+      const val = Number(payload.value);
+      if (!isFinite(val) || Math.abs(val) > 500) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'stat_points value must be finite in [-500, 500].'));
+      }
+      const mode = payload.mode === 'set' ? 'set' : 'add';
+      hero.statPoints = mode === 'set' ? Math.max(0, Math.floor(val)) : Math.max(0, Math.floor((hero.statPoints || 0) + val));
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, statPoints: hero.statPoints }));
+    }
+
+    if (op === 'xp') {
+      const delta = Number(payload.amount);
+      if (!isFinite(delta) || Math.abs(delta) > 1000000) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'XP amount must be finite in [-1000000, 1000000].'));
+      }
+      hero.xp = Math.max(0, Math.floor((hero.xp || 0) + delta));
+      const maxXp = hero.maxXp || (60 * Math.max(1, hero.level || 1));
+      let leveled = 0;
+      while (hero.xp >= maxXp && (hero.level || 1) < 50 && leveled < 50) {
+        hero.xp -= maxXp;
+        hero.level = (hero.level || 1) + 1;
+        hero.statPoints = (hero.statPoints || 0) + 2;
+        hero.maxXp = Math.round(60 * Math.pow(1.35, hero.level - 1));
+        leveled += 1;
+      }
+      if (inDungeon) recomputeHeroDerivedStats(leveled > 0, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, level: hero.level, xp: hero.xp, leveled: leveled }));
+    }
+
+    if (op === 'level') {
+      const targetLvl = Math.floor(Number(payload.level));
+      if (!isFinite(targetLvl) || targetLvl < 1 || targetLvl > 50) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Target hero level must be an integer in [1, 50].'));
+      }
+      hero.level = targetLvl;
+      hero.maxXp = Math.round(60 * Math.pow(1.35, targetLvl - 1));
+      hero.xp = Math.min(hero.xp || 0, Math.max(0, hero.maxXp - 1));
+      if (inDungeon) recomputeHeroDerivedStats(true, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, level: hero.level }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 17. PRIV_ADJUST_HERO_VITALS (vitals | heal | god)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['vitals', 'heal', 'god'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_ADJUST_HERO_VITALS requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for vitals adjustment.'));
+    }
+
+    if (op === 'heal') {
+      const maxHp = (hero.stats && hero.stats.maxHp) || hero.maxHp || 100;
+      const maxMp = (hero.stats && hero.stats.maxMp) || hero.maxMp || 40;
+      hero.hp = maxHp;
+      hero.mp = maxMp;
+      hero.statuses = [];
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, hp: hero.hp, mp: hero.mp }));
+    }
+
+    if (op === 'god') {
+      const curGod = inDungeon ? Boolean(dungeonState.godMode) : Boolean(hero.godMode);
+      const nextGod = payload.enabled !== undefined ? Boolean(payload.enabled) : !curGod;
+      if (inDungeon) dungeonState.godMode = nextGod;
+      hero.godMode = nextGod;
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, godMode: nextGod }));
+    }
+
+    if (op === 'vitals') {
+      const hpVal = payload.hp !== undefined ? Number(payload.hp) : null;
+      const mpVal = payload.mp !== undefined ? Number(payload.mp) : null;
+      if ((hpVal !== null && (!isFinite(hpVal) || hpVal < 0)) || (mpVal !== null && (!isFinite(mpVal) || mpVal < 0))) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Vitals hp/mp must be non-negative finite numbers.'));
+      }
+      const maxHp = (hero.stats && hero.stats.maxHp) || hero.maxHp || 100;
+      const maxMp = (hero.stats && hero.stats.maxMp) || hero.maxMp || 40;
+      if (hpVal !== null) hero.hp = Math.min(maxHp, Math.max(0, Math.floor(hpVal)));
+      if (mpVal !== null) hero.mp = Math.min(maxMp, Math.max(0, Math.floor(mpVal)));
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, hp: hero.hp, mp: hero.mp }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 18. PRIV_SET_HERO_TRAINING_STATE (presence | subject_level | subject_credit | complete_qualification)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_HERO_TRAINING_STATE) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['presence', 'subject_level', 'subject_credit', 'complete_qualification'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_SET_HERO_TRAINING_STATE requires op in ' + allowedOps.join(', ')));
+    }
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = targetHeroId
+      ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+      : ((w.heroes && w.heroes[0]) || null);
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for training state update.'));
+    }
+
+    if (op === 'presence') {
+      const city = _privResolveCity(simHost, scope, payload);
+      if (!city) return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No city available to set hero presence.'));
+      const ow = w.overworld;
+      const unit = (ow && Array.isArray(ow.units)) ? ow.units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; }) : null;
+      if (!unit) return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active overworld party unit for hero.'));
+      if (payload.atCity) {
+        unit.x = city.x;
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      } else {
+        unit.x = Math.min((ow.width || 40) - 2, city.x + 2);
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, atCity: Boolean(payload.atCity), x: unit.x, y: unit.y }));
+    }
+
+    if (op === 'subject_level') {
+      const subId = typeof payload.subjectId === 'string' ? payload.subjectId.trim() : '';
+      const lv = Number(payload.level);
+      if (!subId || !HERO_DEVELOPMENT_SUBJECTS[subId] || !isFinite(lv) || lv < 0 || lv > 20) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid subjectId or level in [0, 20].'));
+      }
+      normalizeHeroDevelopment(hero);
+      const res = setHeroSubjectLevel(hero, subId, Math.floor(lv));
+      if (res && res.ok === false) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Subject level update rejected.'));
+      }
+      refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, subjectId: subId, level: Math.floor(lv) }));
+    }
+
+    if (op === 'subject_credit') {
+      const subId = typeof payload.subjectId === 'string' ? payload.subjectId.trim() : '';
+      const amt = Number(payload.amount);
+      if (!subId || !HERO_DEVELOPMENT_SUBJECTS[subId] || !isFinite(amt) || amt <= 0 || amt > 10000) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid subjectId or credit amount in (0, 10000].'));
+      }
+      normalizeHeroDevelopment(hero);
+      const res = grantHeroSubjectCredit(hero, subId, amt, 'dev_console');
+      refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, subjectId: subId, amount: amt, result: res }));
+    }
+
+    if (op === 'complete_qualification') {
+      const courseId = typeof payload.courseId === 'string' ? payload.courseId.trim() : '';
+      if (!courseId) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'complete_qualification requires non-empty courseId.'));
+      }
+      normalizeHeroDevelopment(hero);
+      ensureQualificationRecord(hero, courseId);
+      const res = completeQualification(hero, courseId, simTimeMs);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, courseId: courseId, result: res }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 19. PRIV_MANAGE_HERO_ABILITY (grant | revoke | reset_cooldowns)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.MANAGE_HERO_ABILITY) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['grant', 'revoke', 'reset_cooldowns'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_MANAGE_HERO_ABILITY requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for ability management.'));
+    }
+
+    if (op === 'reset_cooldowns') {
+      resetActorAbilityCooldowns(hero);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id }));
+    }
+
+    const abId = typeof payload.abilityId === 'string' ? payload.abilityId.trim() : '';
+    if (!abId || !getAbilityDefinition(abId)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown abilityId "' + abId + '".'));
+    }
+    normalizeActorAbilityState(hero);
+    const source = typeof payload.source === 'string' && payload.source.trim() ? payload.source.trim() : 'dev_grant';
+    if (op === 'grant') {
+      grantAbilityAccess(hero, abId, source);
+    } else {
+      revokeAbilityAccess(hero, abId, source);
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, abilityId: abId, source: source }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 20. PRIV_DUNGEON_DEV_ACTION (reveal | floor | spawn_monster)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.DUNGEON_DEV_ACTION) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['reveal', 'floor', 'spawn_monster'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_DUNGEON_DEV_ACTION requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero && dungeonState.dungeon);
+    if (!inDungeon) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_CONTEXT, 'PRIV_DUNGEON_DEV_ACTION requires active dungeon context.'));
+    }
+    const floor = ensureDungeonFloorHydrated(dungeonState.dungeon, dungeonState.dungeon.currentFloor || 1);
+    if (!floor || !Array.isArray(floor.tiles)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Active dungeon floor unavailable.'));
+    }
+
+    if (op === 'reveal') {
+      if (!Array.isArray(floor.explored)) {
+        floor.explored = floor.tiles.map(function(r) { return r.map(function() { return true; }); });
+      } else {
+        for (let ry = 0; ry < floor.explored.length; ry++) {
+          for (let rx = 0; rx < floor.explored[ry].length; rx++) {
+            floor.explored[ry][rx] = true;
+          }
+        }
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, floor: dungeonState.dungeon.currentFloor }));
+    }
+
+    if (op === 'floor') {
+      const targetFloor = Math.floor(Number(payload.floor));
+      if (!isFinite(targetFloor) || targetFloor < 1 || targetFloor > 50) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Target floor must be an integer in [1, 50].'));
+      }
+      dungeonState.dungeon.currentFloor = targetFloor;
+      ensureDungeonFloorHydrated(dungeonState.dungeon, targetFloor);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, floor: targetFloor }));
+    }
+
+    if (op === 'spawn_monster') {
+      const archId = typeof payload.archetypeId === 'string' ? payload.archetypeId.trim() : '';
+      const arch = (MONSTER_ARCHETYPES && MONSTER_ARCHETYPES[archId]) || (BOSS_ARCHETYPES && BOSS_ARCHETYPES[archId]) || null;
+      if (!arch) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown monster archetypeId "' + archId + '".'));
+      }
+      const hx = dungeonState.hero.x;
+      const hy = dungeonState.hero.y;
+      const offsets = [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0]];
+      let spot = null;
+      for (let oi = 0; oi < offsets.length; oi++) {
+        const tx = hx + offsets[oi][0];
+        const ty = hy + offsets[oi][1];
+        if (floor.tiles[ty] && floor.tiles[ty][tx] === 1) {
+          const occupied = (floor.monsters || []).some(function(m) { return m && !m._dead && m.x === tx && m.y === ty; });
+          if (!occupied) { spot = { x: tx, y: ty }; break; }
+        }
+      }
+      if (!spot) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No adjacent open floor tile near hero to spawn monster.'));
+      }
+      if (!Array.isArray(floor.monsters)) floor.monsters = [];
+      const spawned = {
+        id: 'priv_mon_' + (_privGrantItemSeq++),
+        archetypeId: archId,
+        name: arch.name || archId,
+        x: spot.x,
+        y: spot.y,
+        hp: arch.hp || 30,
+        maxHp: arch.hp || 30,
+        atk: arch.atk || 6,
+        def: arch.def || 2,
+        xp: arch.xp || 15,
+        isBoss: Boolean(BOSS_ARCHETYPES && BOSS_ARCHETYPES[archId])
+      };
+      floor.monsters.push(spawned);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, monster: spawned }));
+    }
   }
 
   return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE, 'Unhandled privileged command: ' + t));

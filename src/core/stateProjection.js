@@ -1,0 +1,465 @@
+// Read-Only Allowlisted State Projection Boundary (AT-F02.2 — AT-F03 & AT-F04 Foundation)
+// Produces fresh, JSON-serializable, visibility-filtered snapshots for renderers and remote queries.
+// INVARIANTS:
+//  - Zero live mutable object references (nested arrays/objects cloned cleanly)
+//  - Zero UI internals (_dirty, _dev*), trustedContext, audit logs, or secrets
+//  - Strict 3-tier visibility: unexplored vs explored (static terrain/discovered POI) vs currently visible (live actors/hostiles)
+//  - Never exposes live enemy/hostile positions, hidden traps, or undiscovered POIs on merely explored tiles
+//  - Fails closed on unauthorized city/dungeon/campaign/remote queries
+
+import { COMMAND_ERROR_CODES } from './commandContract.js';
+import { APP_CONTEXTS } from './appContext.js';
+import { getHexDistance } from '../wargame/engine/hexSpatial.js';
+import { resolveAuthoritativeCity } from '../wargame/engine/state.js';
+import { ensureDungeonFloorHydrated } from '../engine/state.js';
+import { hasLineOfSight } from '../engine/combat.js';
+import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
+import { isPracticeSession } from '../engine/practiceHall.js';
+
+function _spFail(code, reason) {
+  return { ok: false, code: code, reason: reason, data: null };
+}
+
+function _spValidateQueryContext(trustedContext, world) {
+  if (!trustedContext || typeof trustedContext !== 'object' || !trustedContext.actor || !trustedContext.actor.playerId) {
+    return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Projection query requires trusted execution context with actor.playerId.' };
+  }
+  const actorId = trustedContext.actor.playerId;
+  if (trustedContext.remoteHost === true) {
+    if (typeof trustedContext.accountId !== 'string' || !trustedContext.accountId.trim()) {
+      return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Remote projection query requires trusted accountId.' };
+    }
+    if (typeof trustedContext.campaignId !== 'string' || !trustedContext.campaignId.trim()) {
+      return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Remote projection query requires trusted campaignId.' };
+    }
+    if (!Array.isArray(trustedContext.memberships) || trustedContext.memberships.indexOf(actorId) === -1) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Remote actor "' + actorId + '" lacks verified campaign membership.' };
+    }
+    if (world && (!world.campaignId || trustedContext.campaignId !== world.campaignId)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Trusted campaignId does not match active world campaign.' };
+    }
+  }
+  return { ok: true, actorId: actorId };
+}
+
+function _spBuildOverworldCurrentVisibilitySet(world, actorId) {
+  const visSet = {};
+  if (!world || !world.overworld) return visSet;
+  const ow = world.overworld;
+  const w = ow.width || (Array.isArray(ow.tiles) && ow.tiles[0] ? ow.tiles[0].length : 0);
+  const h = ow.height || (Array.isArray(ow.tiles) ? ow.tiles.length : 0);
+
+  function markRadius(cx, cy, rad) {
+    const r = Math.max(0, Math.floor(rad || 0));
+    const minY = Math.max(0, cy - r);
+    const maxY = Math.min(h - 1, cy + r);
+    const minX = Math.max(0, cx - r);
+    const maxX = Math.min(w - 1, cx + r);
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (getHexDistance(cx, cy, x, y) <= r) {
+          visSet[x + ',' + y] = true;
+        }
+      }
+    }
+  }
+
+  const units = Array.isArray(ow.units) ? ow.units : [];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u || !u.alive) continue;
+    const uOwner = u.ownerPlayerId || u.ownerId || null;
+    if (uOwner !== actorId) continue;
+    markRadius(u.x, u.y, u.visionRadius || u.vision || 5);
+  }
+
+  const cities = world.cities || {};
+  const cityIds = Object.keys(cities);
+  for (let i = 0; i < cityIds.length; i++) {
+    const c = cities[cityIds[i]];
+    if (!c) continue;
+    const cOwner = c.ownerPlayerId || c.ownerId || null;
+    if (cOwner !== actorId) continue;
+    markRadius(c.x, c.y, 4);
+  }
+
+  return visSet;
+}
+
+export function projectOverworldView(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world || !world.overworld) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active overworld state available.');
+  }
+
+  // Binding Correction C: Current overworld `explored` grid is global (non-per-player).
+  // Fail closed on remote hosts rather than leaking global explored fog across players.
+  if (trustedContext.remoteHost === true) {
+    return _spFail(
+      COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      'Remote overworld projection denied: per-player fog-of-war storage is required before remote exposure (AT-F04).'
+    );
+  }
+
+  const actorId = ctxCheck.actorId;
+  const ow = world.overworld;
+  const width = ow.width || (Array.isArray(ow.tiles) && ow.tiles[0] ? ow.tiles[0].length : 0);
+  const height = ow.height || (Array.isArray(ow.tiles) ? ow.tiles.length : 0);
+  const currentVis = _spBuildOverworldCurrentVisibilitySet(world, actorId);
+
+  const tilesOut = [];
+  for (let y = 0; y < height; y++) {
+    const row = [];
+    const expRow = (ow.explored && ow.explored[y]) ? ow.explored[y] : [];
+    const tRow = (ow.tiles && ow.tiles[y]) ? ow.tiles[y] : [];
+    for (let x = 0; x < width; x++) {
+      const isVis = Boolean(currentVis[x + ',' + y]);
+      const isExp = isVis || Boolean(expRow[x]);
+      row.push({
+        x: x,
+        y: y,
+        visibility: isVis ? 'visible' : (isExp ? 'explored' : 'unexplored'),
+        terrainId: isExp ? (tRow[x] !== undefined ? tRow[x] : null) : null
+      });
+    }
+    tilesOut.push(row);
+  }
+
+  // Static discovered POIs only (never undiscovered POIs)
+  const poisOut = [];
+  const pois = Array.isArray(ow.pois) ? ow.pois : [];
+  for (let i = 0; i < pois.length; i++) {
+    const p = pois[i];
+    if (!p || !p.discovered) continue;
+    const isVis = Boolean(currentVis[p.x + ',' + p.y]);
+    const isExp = isVis || Boolean(ow.explored && ow.explored[p.y] && ow.explored[p.y][p.x]);
+    if (!isExp) continue;
+    poisOut.push({
+      id: p.id,
+      type: p.type,
+      name: p.name || p.id,
+      x: p.x,
+      y: p.y,
+      visibility: isVis ? 'visible' : 'explored',
+      dungeonId: p.dungeonId || null,
+      profileId: p.profileId || null
+    });
+  }
+
+  // Cities: full summary for owned cities; strictly public static exterior for non-owned explored/visible cities
+  const citiesOut = [];
+  const cityKeys = Object.keys(world.cities || {});
+  for (let i = 0; i < cityKeys.length; i++) {
+    const c = world.cities[cityKeys[i]];
+    if (!c) continue;
+    const cOwner = c.ownerPlayerId || c.ownerId || null;
+    const isOwned = cOwner === actorId;
+    const isVis = Boolean(currentVis[c.x + ',' + c.y]);
+    const isExp = isVis || Boolean(ow.explored && ow.explored[c.y] && ow.explored[c.y][c.x]);
+    if (!isOwned && !isExp) continue;
+    const entry = {
+      id: c.id,
+      name: c.name,
+      x: c.x,
+      y: c.y,
+      level: c.level || 1,
+      ownerPlayerId: cOwner,
+      isOwned: isOwned,
+      visibility: isVis ? 'visible' : 'explored'
+    };
+    if (isOwned) {
+      entry.stockpile = JSON.parse(JSON.stringify(c.stockpile || {}));
+      entry.buildQueueCount = Array.isArray(c.buildQueue) ? c.buildQueue.length : 0;
+    }
+    citiesOut.push(entry);
+  }
+
+  // Friendly & rival units: own units always visible; non-owned units ONLY if on currently visible tile (never private cargo)
+  const unitsOut = [];
+  const units = Array.isArray(ow.units) ? ow.units : [];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u || !u.alive) continue;
+    const uOwner = u.ownerPlayerId || u.ownerId || null;
+    const isOwned = uOwner === actorId;
+    const isVis = Boolean(currentVis[u.x + ',' + u.y]);
+    if (!isOwned && !isVis) continue;
+    const uEntry = {
+      id: u.id,
+      unitType: u.unitType || u.type || 'unit',
+      name: u.name || u.id,
+      x: u.x,
+      y: u.y,
+      status: u.status || 'idle',
+      ownerPlayerId: uOwner,
+      isOwned: isOwned,
+      heroClassId: u.heroClassId || null
+    };
+    if (isOwned) {
+      uEntry.leaderHeroId = u.leaderHeroId || null;
+      uEntry.canEnterDungeon = Boolean(u.canEnterDungeon);
+      uEntry.hp = typeof u.hp === 'number' ? u.hp : null;
+      uEntry.maxHp = typeof u.maxHp === 'number' ? u.maxHp : null;
+    }
+    unitsOut.push(uEntry);
+  }
+
+  // Live hostiles & military targets: STRICTLY currently visible tiles only (never leaked on merely explored tiles!)
+  const hostilesOut = [];
+  const hostiles = Array.isArray(ow.hostiles) ? ow.hostiles : [];
+  for (let i = 0; i < hostiles.length; i++) {
+    const h = hostiles[i];
+    if (!h || h.alive === false || h.defeated) continue;
+    if (!currentVis[h.x + ',' + h.y]) continue;
+    hostilesOut.push({
+      id: h.id,
+      name: h.name || h.id,
+      archetypeId: h.archetypeId || null,
+      x: h.x,
+      y: h.y,
+      power: typeof h.power === 'number' ? h.power : null
+    });
+  }
+
+  const militaryTargetsOut = [];
+  const mTargets = Array.isArray(ow.militaryTargets) ? ow.militaryTargets : [];
+  for (let i = 0; i < mTargets.length; i++) {
+    const mt = mTargets[i];
+    if (!mt || mt.status === 'cleared') continue;
+    if (!currentVis[mt.x + ',' + mt.y]) continue;
+    militaryTargetsOut.push({
+      id: mt.id,
+      name: mt.name || mt.id,
+      archetypeId: mt.archetypeId || null,
+      x: mt.x,
+      y: mt.y,
+      status: mt.status || 'active',
+      enemyPower: typeof mt.enemyPower === 'number' ? mt.enemyPower : null
+    });
+  }
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: actorId,
+      simTimeMs: (world.clock && world.clock.simTimeMs) || 0,
+      width: width,
+      height: height,
+      tiles: tilesOut,
+      pois: poisOut,
+      cities: citiesOut,
+      units: unitsOut,
+      hostiles: hostilesOut,
+      militaryTargets: militaryTargetsOut
+    }
+  };
+}
+
+export function projectCityView(simHostState, cityId, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+
+  const resolved = resolveAuthoritativeCity(simHostState, cityId, ctxCheck.actorId, {
+    remoteHost: Boolean(trustedContext.remoteHost),
+    allowLocalPrimaryFallback: !trustedContext.remoteHost
+  });
+  if (!resolved.ok) {
+    return _spFail(resolved.code, resolved.reason);
+  }
+
+  const c = resolved.city;
+  const simNow = (world.clock && world.clock.simTimeMs) || 0;
+  const plotsOut = (Array.isArray(c.plots) ? c.plots : []).map(function(pl, idx) {
+    const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
+    let stateStr = 'empty';
+    if (pl.underConstruction) stateStr = 'under_construction';
+    else if (pl.demolishing) stateStr = 'demolishing';
+    else if (pl.relocating) stateStr = 'relocating';
+    else if (pl.buildingId) stateStr = 'built';
+    return {
+      plotIndex: pIdx,
+      x: pIdx % 8,
+      y: Math.floor(pIdx / 8),
+      buildingId: pl.buildingId || null,
+      level: pl.level || 0,
+      state: stateStr
+    };
+  });
+
+  const queueOut = (Array.isArray(c.buildQueue) ? c.buildQueue : []).map(function(q) {
+    const dueMs = typeof q.dueSimTimeMs === 'number'
+      ? q.dueSimTimeMs
+      : (typeof q.completesAtSimMs === 'number' ? q.completesAtSimMs : null);
+    const remaining = dueMs !== null
+      ? Math.max(0, dueMs - simNow)
+      : (typeof q.remainingMs === 'number' ? Math.max(0, q.remainingMs) : 0);
+    return {
+      queueItemId: q.queueItemId || null,
+      buildingId: q.buildingId || null,
+      plotIndex: typeof q.plotIndex === 'number' ? q.plotIndex : null,
+      targetLevel: q.targetLevel || 1,
+      status: q.status || 'queued',
+      remainingMs: remaining
+    };
+  });
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: ctxCheck.actorId,
+      simTimeMs: simNow,
+      city: {
+        id: c.id,
+        name: c.name,
+        ownerPlayerId: c.ownerPlayerId || c.ownerId || null,
+        x: c.x,
+        y: c.y,
+        level: c.level || 1,
+        stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
+        provisions: JSON.parse(JSON.stringify(c.provisions || {})),
+        plots: plotsOut,
+        buildQueue: queueOut
+      }
+    }
+  };
+}
+
+export function projectDungeonView(dungeonState, appContext, trustedContext) {
+  const sessionWorld = (dungeonState && dungeonState.wargameSession && dungeonState.wargameSession.campaignId)
+    ? { campaignId: dungeonState.wargameSession.campaignId }
+    : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, sessionWorld);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+
+  if (!appContext || typeof appContext.getActiveContext !== 'function' || appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) {
+    return _spFail(COMMAND_ERROR_CODES.INVALID_CONTEXT, 'Dungeon projection requires active dungeon context.');
+  }
+  if (!dungeonState || !dungeonState.hero || !dungeonState.dungeon) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active dungeon state available.');
+  }
+
+  const hero = dungeonState.hero;
+  const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+  if (heroOwner && heroOwner !== ctxCheck.actorId) {
+    return _spFail(COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Actor "' + ctxCheck.actorId + '" does not own active dungeon hero.');
+  }
+  if (trustedContext.remoteHost === true && !heroOwner) {
+    return _spFail(COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Remote dungeon projection denied: active hero lacks explicit ownerPlayerId.');
+  }
+
+  const floorNum = dungeonState.dungeon.currentFloor || 1;
+  const floor = ensureDungeonFloorHydrated(dungeonState.dungeon, floorNum);
+  if (!floor || !Array.isArray(floor.tiles)) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Dungeon floor is unavailable.');
+  }
+
+  const fh = floor.tiles.length;
+  const fw = floor.tiles[0] ? floor.tiles[0].length : 0;
+  const visionRadius = 7;
+  const visMap = {};
+
+  const tilesOut = [];
+  for (let y = 0; y < fh; y++) {
+    const row = [];
+    const tRow = floor.tiles[y] || [];
+    const eRow = (floor.explored && floor.explored[y]) ? floor.explored[y] : [];
+    for (let x = 0; x < fw; x++) {
+      const dist = Math.hypot(x - hero.x, y - hero.y);
+      const isVis = dist <= visionRadius && hasLineOfSight(floor, hero.x, hero.y, x, y);
+      if (isVis) visMap[x + ',' + y] = true;
+      const isExp = isVis || Boolean(eRow[x]);
+      let rawTile = isExp ? tRow[x] : null;
+      // Strict hidden-trap redaction: TILE_TRAP_HIDDEN is always projected as TILE_FLOOR
+      if (rawTile === TILE_TRAP_HIDDEN) {
+        rawTile = TILE_FLOOR;
+      }
+      row.push({
+        x: x,
+        y: y,
+        visibility: isVis ? 'visible' : (isExp ? 'explored' : 'unexplored'),
+        tileType: rawTile
+      });
+    }
+    tilesOut.push(row);
+  }
+
+  // Live monsters: STRICTLY currently visible tiles only
+  const monstersOut = [];
+  const monsters = Array.isArray(floor.monsters) ? floor.monsters : [];
+  for (let i = 0; i < monsters.length; i++) {
+    const m = monsters[i];
+    if (!m || m._dead || (m.hp || 0) <= 0) continue;
+    if (!visMap[m.x + ',' + m.y]) continue;
+    monstersOut.push({
+      id: m.id,
+      archetypeId: m.archetypeId || m.type || null,
+      name: m.name || m.id,
+      x: m.x,
+      y: m.y,
+      hp: m.hp,
+      maxHp: m.maxHp || m.hp,
+      isBoss: Boolean(m.isBoss),
+      isElite: Boolean(m.isElite)
+    });
+  }
+
+  // Explored/visible static objects (excluding hidden traps)
+  const objectsOut = [];
+  const objects = Array.isArray(floor.objects) ? floor.objects : [];
+  for (let i = 0; i < objects.length; i++) {
+    const o = objects[i];
+    if (!o || o.hidden) continue;
+    const isVis = Boolean(visMap[o.x + ',' + o.y]);
+    const isExp = isVis || Boolean(floor.explored && floor.explored[o.y] && floor.explored[o.y][o.x]);
+    if (!isExp) continue;
+    objectsOut.push({
+      id: o.id || null,
+      type: o.type || null,
+      x: o.x,
+      y: o.y,
+      state: (o.state && typeof o.state === 'object') ? JSON.parse(JSON.stringify(o.state)) : (o.state !== undefined ? o.state : null),
+      visibility: isVis ? 'visible' : 'explored'
+    });
+  }
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      actorPlayerId: ctxCheck.actorId,
+      isPracticeHall: Boolean(isPracticeSession(dungeonState)),
+      dungeonId: dungeonState.activeDungeonId || null,
+      floorNumber: floorNum,
+      turn: dungeonState.turn || 0,
+      width: fw,
+      height: fh,
+      hero: {
+        id: hero.id || null,
+        name: hero.name || 'Hero',
+        classId: hero.classId || null,
+        ownerPlayerId: heroOwner,
+        x: hero.x,
+        y: hero.y,
+        hp: hero.hp,
+        maxHp: hero.maxHp,
+        mp: hero.mp,
+        maxMp: hero.maxMp,
+        level: hero.level || 1,
+        statuses: JSON.parse(JSON.stringify(hero.statuses || []))
+      },
+      tiles: tilesOut,
+      monsters: monstersOut,
+      objects: objectsOut
+    }
+  };
+}

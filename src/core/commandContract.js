@@ -46,6 +46,8 @@ export const DUNGEON_COMMAND_TYPES = {
   USE_PRACTICE_TRIAL_ABILITY: 'DNG_USE_PRACTICE_TRIAL_ABILITY',
   USE_QUICK_SLOT: 'DNG_USE_QUICK_SLOT',
   USE_ABILITY: 'DNG_USE_ABILITY',
+  RANGED_ATTACK: 'DNG_RANGED_ATTACK',
+  RUN_CORRIDOR: 'DNG_RUN_CORRIDOR',
   USE_TONIC: 'DNG_USE_TONIC',
   USE_RECALL: 'DNG_USE_RECALL',
   SURFACE_EXIT: 'DNG_SURFACE_EXIT'
@@ -69,8 +71,64 @@ export const PRIVILEGED_COMMAND_TYPES = {
   SET_CONFIG_OVERRIDE: 'PRIV_SET_CONFIG_OVERRIDE',
   RESET_CONFIG_OVERRIDES: 'PRIV_RESET_CONFIG_OVERRIDES',
   SET_PHASE: 'PRIV_SET_PHASE',
-  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO'
+  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO',
+  ADJUST_HERO_PROGRESSION: 'PRIV_ADJUST_HERO_PROGRESSION',
+  ADJUST_HERO_VITALS: 'PRIV_ADJUST_HERO_VITALS',
+  SET_HERO_TRAINING_STATE: 'PRIV_SET_HERO_TRAINING_STATE',
+  MANAGE_HERO_ABILITY: 'PRIV_MANAGE_HERO_ABILITY',
+  DUNGEON_DEV_ACTION: 'PRIV_DUNGEON_DEV_ACTION'
 };
+
+// City-scoped strategic commands requiring authoritative owned city resolution
+export const CITY_SCOPED_STRATEGY_COMMANDS = new Set([
+  COMMAND_TYPES.SELECT_CITY_PLOT,
+  COMMAND_TYPES.QUEUE_BUILDING,
+  COMMAND_TYPES.CANCEL_BUILDING,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.RECRUIT_HERO,
+  COMMAND_TYPES.CANCEL_RECRUITMENT,
+  COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.DISBAND_TROOPS,
+  COMMAND_TYPES.DEPLOY_FIELD_ARMY,
+  COMMAND_TYPES.SMELT_INGOTS,
+  COMMAND_TYPES.BREW_PROVISION,
+  COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+  COMMAND_TYPES.FORGE_EQUIPMENT,
+  COMMAND_TYPES.TEMPER_EQUIPMENT,
+  COMMAND_TYPES.MARKET_TRADE,
+  COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
+  COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE,
+  COMMAND_TYPES.START_RESEARCH,
+  COMMAND_TYPES.CANCEL_RESEARCH,
+  COMMAND_TYPES.START_HERO_TRAINING,
+  COMMAND_TYPES.CANCEL_HERO_TRAINING
+]);
+
+// Allowlist of strategic commands verified safe for remote multi-player/multi-city execution (AT-F02.2).
+// Shared-queue research/training commands & global SWITCH_VIEW remain local-only until per-player progression queues land in AT-F04.
+export const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
+  COMMAND_TYPES.SELECT_CITY_PLOT,
+  COMMAND_TYPES.QUEUE_BUILDING,
+  COMMAND_TYPES.CANCEL_BUILDING,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.SMELT_INGOTS,
+  COMMAND_TYPES.BREW_PROVISION,
+  COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+  COMMAND_TYPES.FORGE_EQUIPMENT,
+  COMMAND_TYPES.TEMPER_EQUIPMENT,
+  COMMAND_TYPES.MARKET_TRADE,
+  COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.DISBAND_TROOPS,
+  COMMAND_TYPES.EQUIP_HERO_ITEM,
+  COMMAND_TYPES.UNEQUIP_HERO_ITEM,
+  COMMAND_TYPES.AUTO_EQUIP_HERO,
+  COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
+  COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE
+]);
 
 const _ccStrategyTypeSet = new Set(Object.keys(COMMAND_TYPES).map(function(k) { return COMMAND_TYPES[k]; }));
 const _ccDungeonTypeSet = new Set(Object.keys(DUNGEON_COMMAND_TYPES).map(function(k) { return DUNGEON_COMMAND_TYPES[k]; }));
@@ -78,6 +136,9 @@ const _ccPrivilegedTypeSet = new Set(Object.keys(PRIVILEGED_COMMAND_TYPES).map(f
 
 const _ccForbiddenRequestAuthorityKeys = [
   'actor',
+  'accountId',
+  'memberships',
+  '_auth',
   'role',
   'actorRole',
   'trustedContext',
@@ -141,12 +202,22 @@ export function createTrustedExecutionContext(options) {
     usedLocalFallback = true;
   }
 
+  const accountId = (typeof opts.accountId === 'string' && opts.accountId.trim())
+    ? opts.accountId.trim()
+    : (!isRemote && opts.allowLocalSinglePlayerFallback !== false ? 'acct_local' : null);
+
+  const memberships = Array.isArray(opts.memberships)
+    ? opts.memberships.filter(function(m) { return typeof m === 'string' && m.trim().length > 0; })
+    : (!isRemote && playerId ? [playerId] : null);
+
   return {
+    accountId: accountId,
     actor: {
       playerId: playerId,
       role: validRole
     },
     campaignId: typeof opts.campaignId === 'string' && opts.campaignId.trim() ? opts.campaignId.trim() : null,
+    memberships: memberships,
     allowPrivilegedCommands: Boolean(opts.allowPrivilegedCommands),
     remoteHost: isRemote,
     localSinglePlayerFallback: usedLocalFallback
@@ -313,6 +384,47 @@ export function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
     }
   }
 
+  // Binding Correction A: Remote host requires distinct non-empty accountId, campaignId,
+  // and positive verified campaign membership (never optional when absent).
+  if (trustedContext.remoteHost === true) {
+    if (typeof trustedContext.accountId !== 'string' || !trustedContext.accountId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+          reason: 'Remote execution requires trusted host-resolved accountId.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (typeof trustedContext.campaignId !== 'string' || !trustedContext.campaignId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+          reason: 'Remote execution requires trusted host-resolved campaignId.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (!Array.isArray(trustedContext.memberships) || trustedContext.memberships.indexOf(actor.playerId) === -1) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+          reason: 'Remote actor "' + actor.playerId + '" lacks verified membership in campaign "' + trustedContext.campaignId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
   // Dual-gate check for privileged commands (fail closed)
   if (resolvedDomain === COMMAND_DOMAINS.PRIVILEGED) {
     if (actor.role !== ACTOR_ROLES.DEV_OPERATOR || trustedContext.allowPrivilegedCommands !== true) {
@@ -372,8 +484,10 @@ export function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
       payload: payload,
       idempotencyKey: idempotencyKey,
       trustedContext: {
+        accountId: trustedContext.accountId || null,
         actor: actor,
         campaignId: trustedContext.campaignId || null,
+        memberships: Array.isArray(trustedContext.memberships) ? trustedContext.memberships.slice() : null,
         allowPrivilegedCommands: Boolean(trustedContext.allowPrivilegedCommands),
         remoteHost: Boolean(trustedContext.remoteHost),
         localSinglePlayerFallback: Boolean(trustedContext.localSinglePlayerFallback)

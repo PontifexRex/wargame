@@ -181,7 +181,7 @@ export function createDevConsoleController(options) {
     if (!_fallbackRouter) {
       _fallbackRouter = createAppCommandRouter({
         simHost: getSimHost(),
-        appContext: getAppContext(),
+        appContext: getAppContext() || { getActiveContext: getContext },
         dungeonState: getDungeonState(),
         allowPrivilegedCommands: true
       });
@@ -411,11 +411,16 @@ export function createDevConsoleController(options) {
     const hero = resolveActiveHero(null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active hero.' }, 'Stat Points');
     const prev = hero.statPoints || 0;
-    const rawNext = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
-      ? Number(explicitValue)
-      : (prev + Number(delta || 0));
-    if (!isFinite(rawNext)) return recordFeedback({ ok: false, text: 'Invalid stat points value.' }, 'Stat Points');
-    hero.statPoints = Math.max(0, Math.min(500, Math.round(rawNext)));
+    const isExplicit = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '');
+    const val = isExplicit ? Number(explicitValue) : Number(delta || 0);
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION,
+      scope: hero.id ? { heroId: hero.id } : {},
+      payload: { op: 'stat_points', mode: isExplicit ? 'set' : 'add', value: val }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Invalid stat points value.' }, 'Stat Points');
+    }
     notifyMutated();
     return recordFeedback({
       ok: true,
@@ -428,13 +433,17 @@ export function createDevConsoleController(options) {
     if (getContext() !== 'dungeon') {
       return recordFeedback({ ok: false, text: 'God Mode toggle is available while inside a Dungeon.' }, 'God Mode');
     }
-    const res = toggleGodMode(getDungeonState());
-    if (!res || !res.ok) return recordFeedback({ ok: false, text: 'Failed to toggle God Mode.' }, 'God Mode');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS,
+      payload: { op: 'god' }
+    });
+    if (!out || !out.ok) return recordFeedback({ ok: false, text: (out && out.reason) || 'Failed to toggle God Mode.' }, 'God Mode');
+    const godVal = Boolean(out.data && out.data.godMode);
     notifyMutated();
     return recordFeedback({
       ok: true,
-      godMode: res.godMode,
-      text: 'God Mode ' + (res.godMode ? 'ACTIVATED' : 'DEACTIVATED') + '.'
+      godMode: godVal,
+      text: 'God Mode ' + (godVal ? 'ACTIVATED' : 'DEACTIVATED') + '.'
     }, 'God Mode');
   }
 
@@ -716,11 +725,13 @@ export function createDevConsoleController(options) {
     if (!simHost || !hero || !courseId) {
       return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Start Training');
     }
-    const res = simHost.dispatch({
+    const city = getPrimaryCity(simHost.state);
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.START_HERO_TRAINING,
+      scope: Object.assign({}, city ? { cityId: city.id } : {}, { heroId: hero.id }),
       payload: { heroId: hero.id, trainingDefinitionId: courseId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       data: res && res.data,
@@ -736,11 +747,13 @@ export function createDevConsoleController(options) {
     if (!simHost || !hero || !courseId) {
       return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Cancel Training');
     }
-    const res = simHost.dispatch({
+    const city = getPrimaryCity(simHost.state);
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+      scope: Object.assign({}, city ? { cityId: city.id } : {}, { heroId: hero.id }),
       payload: { heroId: hero.id, trainingDefinitionId: courseId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -754,11 +767,11 @@ export function createDevConsoleController(options) {
     if (!simHost || !queueEntryId) {
       return recordFeedback({ ok: false, text: 'Provide queueEntryId to remove.' }, 'Remove Queued');
     }
-    const res = simHost.dispatch({
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
       payload: { queueEntryId: queueEntryId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -770,11 +783,11 @@ export function createDevConsoleController(options) {
   function devReorderTraining(fromIdx, toIdx) {
     const simHost = getSimHost();
     if (!simHost) return recordFeedback({ ok: false, text: 'No simHost available.' }, 'Reorder Training');
-    const res = simHost.dispatch({
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
       payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -1256,8 +1269,9 @@ export function createDevConsoleController(options) {
         if (args[1] !== 'confirm') {
           return { ok: false, text: 'Destructive action: run "retire ' + heroId + ' confirm" to permanently retire this hero.' };
         }
-        const res = simHost.dispatch({
+        const res = getCommandRouter().dispatchAsPlayer({
           type: COMMAND_TYPES.DISMISS_HERO,
+          scope: { heroId: heroId },
           payload: { heroId: heroId, confirmCancelTraining: true }
         });
         if (!res || !res.ok) return { ok: false, text: 'Retire failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
@@ -1305,11 +1319,13 @@ export function createDevConsoleController(options) {
       contexts: ['dungeon'],
       desc: 'Restore full HP/MP and cleanse negative statuses in Dungeon.',
       run: function() {
-        const dng = getDungeonState();
-        const res = fullHeal(dng);
-        if (!res || !res.ok) return { ok: false, text: 'Heal failed (no active dungeon hero).' };
+        const out = getCommandRouter().dispatchAsDevOperator({
+          type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS,
+          payload: { op: 'heal' }
+        });
+        if (!out || !out.ok) return { ok: false, text: (out && out.reason) || 'Heal failed (no active dungeon hero).' };
         notifyMutated();
-        return { ok: true, text: 'Restored full HP (' + res.hp + ') & MP (' + res.mp + ').' };
+        return { ok: true, text: 'Restored full HP (' + (out.data ? out.data.hp : 0) + ') & MP (' + (out.data ? out.data.mp : 0) + ').' };
       }
     },
     god: {
@@ -1541,8 +1557,9 @@ export function createDevConsoleController(options) {
         const simHost = getSimHost();
         const h = resolveStrategyHero(simHost, null);
         if (!h) return { ok: false, text: 'No active strategy hero.' };
-        const resS = simHost.dispatch({
+        const resS = getCommandRouter().dispatchAsPlayer({
           type: COMMAND_TYPES.EQUIP_HERO_ITEM,
+          scope: { heroId: h.id },
           payload: { heroId: h.id, itemUid: uid }
         });
         if (!resS || !resS.ok) return { ok: false, text: 'Equip failed: ' + ((resS && (resS.reason || resS.error)) || 'rejected') };

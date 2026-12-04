@@ -103,5 +103,33 @@ test.describe('Workflow 5 (AT-F02.1): Command Boundary, Privileged Denial, Dev P
     expect(denialResults.rMismatch.ok).toBe(false);
     expect(denialResults.rMismatch.code).toBe('DOMAIN_TYPE_MISMATCH');
     expect(denialResults.stateIdentical).toBe(true);
+
+    // 4. AT-F02.2: Read-only projection invariants, immutability, feature flags & no raw router leak
+    const projAndFlags = await page.evaluate(() => {
+      const cityProj = window.WargameApp.getViewProjection('city');
+      const owProj = window.WargameApp.getViewProjection('overworld');
+      const flags = window.WargameApp.getFeatureFlags();
+      const goldBeforeMut = window.WargameSimHost.state.world.cities[window.WargameSimHost.state.world.activeCityId].stockpile.gold;
+      if (cityProj && cityProj.ok && cityProj.data && cityProj.data.city && cityProj.data.city.stockpile) {
+        cityProj.data.city.stockpile.gold = 9999999;
+      }
+      const goldAfterMut = window.WargameSimHost.state.world.cities[window.WargameSimHost.state.world.activeCityId].stockpile.gold;
+      return {
+        cityOk: Boolean(cityProj && cityProj.ok && cityProj.data && cityProj.data.city && Array.isArray(cityProj.data.city.plots)),
+        owOk: Boolean(owProj && owProj.ok && owProj.data && Array.isArray(owProj.data.tiles)),
+        mutatedLive: goldAfterMut !== goldBeforeMut,
+        hasRawRouter: window.WargameApp.appCommandRouter !== undefined,
+        hasDispatchCmd: window.WargameApp.dispatchCommand !== undefined,
+        flagsHasDevTools: typeof flags.dev_tools_enabled === 'boolean',
+        flagsNoFogBypass: flags.projection_strict_fog === undefined
+      };
+    });
+    expect(projAndFlags.cityOk).toBe(true);
+    expect(projAndFlags.owOk).toBe(true);
+    expect(projAndFlags.mutatedLive).toBe(false);
+    expect(projAndFlags.hasRawRouter).toBe(false);
+    expect(projAndFlags.hasDispatchCmd).toBe(false);
+    expect(projAndFlags.flagsHasDevTools).toBe(true);
+    expect(projAndFlags.flagsNoFogBypass).toBe(true);
   });
 });

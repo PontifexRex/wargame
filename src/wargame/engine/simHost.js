@@ -14,11 +14,14 @@ import {
 import { dispatchWargameCommand, advanceSimulationClock, applyOfflineSimulationCatchUp } from './commandBus.js';
 import { evaluateTaskDAG } from './taskEngine.js';
 import { createDefaultGameState, hydrateDungeonWorldSnapshot } from '../../engine/state.js';
+import { createHostRuntime } from '../../core/hostRuntime.js';
 
-export function createWargameSimHost(initialState = null) {
+export function createWargameSimHost(initialState = null, options = null) {
+  const opts = options || {};
+  const runtime = opts.runtime || createHostRuntime(opts);
   const state = initialState || createTitleScreenState();
   const scheduler = createSimulationScheduler();
-  const eventStream = createWorldEventStream(500);
+  const eventStream = createWorldEventStream(500, { clockNow: runtime.clock.now });
   let attachedDungeonState = null;
 
   function attachDungeonState(dungeonStateRef) {
@@ -33,15 +36,18 @@ export function createWargameSimHost(initialState = null) {
   }
 
   function dispatch(commandEnvelope) {
-    return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream);
+    return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime);
   }
 
-  function stepClock(deltaRealMs, opts) {
-    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts);
+  function stepClock(deltaRealMs, stepOpts) {
+    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, stepOpts);
   }
 
   function save() {
-    return saveWargameState(state, scheduler, attachedDungeonState);
+    return saveWargameState(state, scheduler, attachedDungeonState, {
+      storage: runtime.storage,
+      nowMs: runtime.clock.now()
+    });
   }
 
   function surfaceUnitsOnWorld(worldObj) {
@@ -70,7 +76,7 @@ export function createWargameSimHost(initialState = null) {
 
   function load() {
     // Phase 1: Stage & validate campaign state without mutating live state or scheduler
-    const loaded = loadWargameState(null, { deferSchedulerHydrate: true });
+    const loaded = loadWargameState(null, { deferSchedulerHydrate: true, storage: runtime.storage });
     if (!loaded) return false;
 
     // Phase 2: Stage dungeon-world hydration into an isolated sandbox before committing
@@ -125,7 +131,7 @@ export function createWargameSimHost(initialState = null) {
       }
 
       // Chronological, monotonic, bounded offline catch-up on authoritative sim clock (TR-02 §2.2)
-      applyOfflineSimulationCatchUp(state, scheduler, eventStream, Date.now());
+      applyOfflineSimulationCatchUp(state, scheduler, eventStream, runtime.clock.now());
 
       evaluateTaskDAG(state, eventStream);
       return true;
@@ -146,13 +152,14 @@ export function createWargameSimHost(initialState = null) {
     state: state,
     scheduler: scheduler,
     eventStream: eventStream,
+    runtime: runtime,
     attachDungeonState: attachDungeonState,
     resetAttachedDungeonState: resetAttachedDungeonState,
     dispatch: dispatch,
     stepClock: stepClock,
     save: save,
     load: load,
-    hasSavedCampaign: hasSavedWargameCampaign,
-    peekSavedSummary: peekSavedCampaignSummary
+    hasSavedCampaign: function() { return hasSavedWargameCampaign({ storage: runtime.storage }); },
+    peekSavedSummary: function() { return peekSavedCampaignSummary({ storage: runtime.storage }); }
   };
 }

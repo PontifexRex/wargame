@@ -1,7 +1,9 @@
 // WorldEventStream — Replayable Ring-Buffer Event Stream & Pub/Sub Dispatcher
 // Designed for real-time strategy event streaming, late-joining client replay, and reactive Task DAG evaluation.
 
-export function createWorldEventStream(maxBufferSize = 500) {
+export function createWorldEventStream(maxBufferSize = 500, options = null) {
+  const opts = options || {};
+  const clockNow = typeof opts.clockNow === 'function' ? opts.clockNow : function() { return Date.now(); };
   let nextSeqId = 1;
   const ringBuffer = [];
   const topicListeners = {};
@@ -11,7 +13,7 @@ export function createWorldEventStream(maxBufferSize = 500) {
     const eventEnvelope = {
       seqId: nextSeqId++,
       topic: String(topic),
-      timestamp: Date.now(),
+      timestamp: clockNow(),
       simTimeMs: typeof simTimeMs === 'number' ? simTimeMs : 0,
       payload: payload || {}
     };

@@ -6,6 +6,8 @@ import {
   COMMAND_DOMAINS,
   ACTOR_ROLES,
   COMMAND_ERROR_CODES,
+  CITY_SCOPED_STRATEGY_COMMANDS,
+  REMOTE_SAFE_STRATEGY_COMMANDS,
   createCommandOutcome,
   createTrustedExecutionContext,
   normalizeAndValidateCommand
@@ -13,6 +15,7 @@ import {
 import { dispatchDungeonCommand } from '../engine/dungeonCommandBus.js';
 import { dispatchPrivilegedCommand, recordPrivilegedAuditEntry, getPrivilegedAuditLog } from './privilegedCommands.js';
 import { getCanonicalPlayerId } from './canonicalIdentity.js';
+import { resolveAuthoritativeCity } from '../wargame/engine/state.js';
 
 function _acrResolveTargetRef(scopeVal, payloadVal, fieldName) {
   const hasScope = scopeVal !== undefined && scopeVal !== null;
@@ -32,20 +35,44 @@ function _acrResolveTargetRef(scopeVal, payloadVal, fieldName) {
 function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
   const scope = normalizedCmd.scope || {};
   const payload = normalizedCmd.payload || {};
+  const ctx = normalizedCmd.trustedContext || {};
   const actorId = normalizedCmd.actor.playerId;
+  const isRemote = Boolean(ctx.remoteHost);
   const w = simHost && simHost.state ? simHost.state.world : null;
+
+  // Remote campaign verification (fail closed if world campaign mismatches trusted context)
+  if (isRemote && w) {
+    if (!w.campaignId || !ctx.campaignId || ctx.campaignId !== w.campaignId) {
+      return {
+        ok: false,
+        code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+        reason: 'Trusted campaignId "' + String(ctx.campaignId || '') + '" does not match active world campaign "' + String(w.campaignId || '') + '".'
+      };
+    }
+  }
+
+  // Remote safe-command allowlist (fail closed for unverified multi-player paths until AT-F04)
+  if (isRemote && !REMOTE_SAFE_STRATEGY_COMMANDS.has(normalizedCmd.type)) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+      reason: 'Command "' + normalizedCmd.type + '" is not enabled for remote multi-player execution yet (AT-F04).'
+    };
+  }
 
   const cityRef = _acrResolveTargetRef(scope.cityId, payload.cityId, 'cityId');
   if (!cityRef.ok) return cityRef;
-  if (cityRef.id) {
-    if (!w || !w.cities || !w.cities[cityRef.id]) {
-      return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped city "' + cityRef.id + '" does not exist.' };
+  let resolvedCityId = null;
+  const requiresCity = CITY_SCOPED_STRATEGY_COMMANDS.has(normalizedCmd.type);
+  if (cityRef.id || (requiresCity && w)) {
+    const cityRes = resolveAuthoritativeCity(simHost.state, cityRef.id, actorId, {
+      remoteHost: isRemote,
+      allowLocalPrimaryFallback: !isRemote
+    });
+    if (!cityRes.ok) {
+      return { ok: false, code: cityRes.code, reason: cityRes.reason };
     }
-    const city = w.cities[cityRef.id];
-    const cityOwner = city.ownerPlayerId || city.ownerId || (w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
-    if (cityOwner !== actorId) {
-      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own city "' + cityRef.id + '".' };
-    }
+    resolvedCityId = cityRes.city.id;
   }
 
   const heroRef = _acrResolveTargetRef(scope.heroId, payload.heroId, 'heroId');
@@ -56,7 +83,11 @@ function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
     if (!hero) {
       return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped hero "' + heroRef.id + '" does not exist.' };
     }
-    const heroOwner = hero.ownerPlayerId || hero.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    const explicitHeroOwner = hero.ownerPlayerId !== undefined ? hero.ownerPlayerId : hero.ownerId;
+    if (explicitHeroOwner === null || (isRemote && !explicitHeroOwner)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Hero "' + heroRef.id + '" lacks valid player ownership.' };
+    }
+    const heroOwner = explicitHeroOwner || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
     if (heroOwner !== actorId) {
       return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own hero "' + heroRef.id + '".' };
     }
@@ -70,13 +101,17 @@ function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
     if (!unit) {
       return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped unit "' + unitRef.id + '" does not exist.' };
     }
-    const unitOwner = unit.ownerPlayerId || unit.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (isRemote && !explicitUnitOwner)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Unit "' + unitRef.id + '" lacks valid player ownership.' };
+    }
+    const unitOwner = explicitUnitOwner || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
     if (unitOwner !== actorId) {
       return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own unit "' + unitRef.id + '".' };
     }
   }
 
-  return { ok: true };
+  return { ok: true, resolvedCityId: resolvedCityId };
 }
 
 export function createAppCommandRouter(options) {
@@ -160,12 +195,21 @@ export function createAppCommandRouter(options) {
           domain: COMMAND_DOMAINS.STRATEGY
         });
       }
+      const execPayload = (scopeCheck.resolvedCityId && !cmd.payload.cityId)
+        ? Object.assign({}, cmd.payload, { cityId: scopeCheck.resolvedCityId })
+        : cmd.payload;
       const res = simHost.dispatch({
         type: cmd.type,
-        payload: cmd.payload,
+        payload: execPayload,
         commandId: cmd.commandId,
         scope: cmd.scope,
-        idempotencyKey: cmd.idempotencyKey
+        idempotencyKey: cmd.idempotencyKey,
+        _auth: {
+          actorPlayerId: cmd.actor.playerId,
+          accountId: cmd.trustedContext ? cmd.trustedContext.accountId : null,
+          resolvedCityId: scopeCheck.resolvedCityId || null,
+          remoteHost: Boolean(cmd.trustedContext && cmd.trustedContext.remoteHost)
+        }
       });
       if (!res || !res.ok) {
         return createCommandOutcome({

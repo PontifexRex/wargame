@@ -171,14 +171,27 @@ import {
 import { normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
 
-export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) {
+export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime = null) {
   if (!commandEnvelope || !commandEnvelope.type) {
     return { ok: false, reason: 'Malformed command envelope' };
   }
 
   const cmdType = commandEnvelope.type;
   const payload = commandEnvelope.payload || {};
+  const auth = (commandEnvelope._auth && typeof commandEnvelope._auth === 'object') ? commandEnvelope._auth : null;
+  if (runtime && runtime.remoteHost === true && (!auth || !auth.actorPlayerId)) {
+    return { ok: false, reason: 'Remote host execution requires router-derived _auth context' };
+  }
+  const execPlayerId = (auth && auth.actorPlayerId) || getCanonicalPlayerId(state);
+  const execCityId = (auth && auth.resolvedCityId) || (typeof payload.cityId === 'string' && payload.cityId.trim() ? payload.cityId.trim() : null);
   const simTimeMs = (state && state.world && state.world.clock) ? state.world.clock.simTimeMs : 0;
+
+  function resolveExecCity() {
+    if (!state || !state.world || !state.world.cities) return null;
+    if (execCityId) return state.world.cities[execCityId] || null;
+    if (auth && auth.remoteHost === true) return null;
+    return getPrimaryCity(state);
+  }
 
   function reject(reason) {
     if (eventStream) {
@@ -399,14 +412,16 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     unit.marchPlan = null;
 
     const existingCitiesCount = Object.keys(world.cities || {}).length;
-    const cityId = 'city_' + (existingCitiesCount + 1);
+    const cityId = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('city', world.cities || {})
+      : ('city_' + (existingCitiesCount + 1));
     const cityName = String(payload.cityName || (existingCitiesCount === 0 ? 'Oakhaven Bastion' : 'Bastion ' + (existingCitiesCount + 1))).trim();
 
     // Transfer pioneer realm stockpile into the founded city + grant founding bonus
     const baseStock = world.realmStockpile || { wood: 50, stone: 50, food: 100, gold: 50 };
     const newCity = {
       id: cityId,
-      ownerPlayerId: getCanonicalPlayerId(state),
+      ownerPlayerId: execPlayerId,
       name: cityName,
       x: unit.x,
       y: unit.y,
@@ -1030,11 +1045,11 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.TRAIN_TROOPS) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) {
       return reject('You must found a Bastion City before training military troops');
     }
-    if (city.ownerPlayerId && city.ownerPlayerId !== getCanonicalPlayerId(state)) {
+    if (city.ownerPlayerId && city.ownerPlayerId !== execPlayerId) {
       return reject('You do not control this city');
     }
 
@@ -1138,11 +1153,11 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.UPGRADE_TROOPS) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) {
       return reject('You must found a Bastion City before upgrading military troops');
     }
-    const ownerId = getCanonicalPlayerId(state);
+    const ownerId = execPlayerId;
     if (city.ownerPlayerId && city.ownerPlayerId !== ownerId) {
       return reject('You do not control this city');
     }
@@ -1327,11 +1342,12 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!Array.isArray(world.troopGroups)) {
       return reject('No Barracks troop groups exist');
     }
-    const ownerId = getCanonicalPlayerId(state);
+    const ownerId = execPlayerId;
+    const targetCity = resolveExecCity();
 
     // Support disbanding by (troopDefId, level, quantity) across multiple groups OR by explicit troopGroupId
     if (payload.troopDefId && payload.level !== undefined) {
-      const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+      const city = targetCity;
       if (!city) return reject('City not found');
       const lvl = Math.floor(Number(payload.level || 1));
       const available = getCityTroopCountAtLevel(world, city.id, payload.troopDefId, lvl);
@@ -1365,6 +1381,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const group = world.troopGroups[gIdx];
     if (group.ownerPlayerId && group.ownerPlayerId !== ownerId) {
       return reject('You do not own this troop group');
+    }
+    if (targetCity && group.locationId && group.locationId !== targetCity.id) {
+      return reject('Troop group does not belong to the targeted city');
     }
     if (group.locationType !== TROOP_LOCATION_TYPES.BARRACKS) {
       return reject('Only Barracks troops can be disbanded from the Barracks');
@@ -1996,7 +2015,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B4. CITY VAULT STORAGE CONTAINER (Deposit, Withdraw, Dump Bag — ADR-0012)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
@@ -2026,7 +2045,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
@@ -2042,7 +2061,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
@@ -2088,7 +2107,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B5. TIER 2 CITY INDUSTRY (Smeltery Ingots & Apothecary Provisions — Inc 9.6)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.SMELT_INGOTS) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const smelteryLvl = (city.buildings && city.buildings.smeltery) || 0;
     if (smelteryLvl < 1) return reject('Construct a Dwarven Smeltery before smelting ingots');
@@ -2117,7 +2136,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.BREW_PROVISION) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const apothLvl = (city.buildings && city.buildings.apothecary) || 0;
     if (apothLvl < 1) return reject('Construct an Alchemist Apothecary before brewing provisions');
@@ -2259,7 +2278,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B6. CITY BLACKSMITH (Star-Forge) & LAPIDARY WORKSHOP (Inc 9.7)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.FORGE_EQUIPMENT) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Construct a Blacksmith & Star-Forge before forging equipment');
@@ -2277,8 +2296,15 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     city.stockpile.ingots -= recipe.ingotCost;
     city.stockpile.gold -= recipe.goldCost;
 
+    const existingForgeUids = {};
+    for (let fi = 0; fi < city.storage.items.length; fi++) {
+      if (city.storage.items[fi] && city.storage.items[fi].uid) existingForgeUids[city.storage.items[fi].uid] = true;
+    }
+    const forgedUid = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('forge_' + slot, existingForgeUids)
+      : ('forge_' + slot + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000));
     const forged = normalizeEquipmentItem({
-      uid: 'forge_' + slot + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
+      uid: forgedUid,
       slot: recipe.slot,
       name: recipe.name,
       rarity: recipe.rarity,
@@ -2309,7 +2335,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.TEMPER_EQUIPMENT) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Requires Blacksmith & Star-Forge');
@@ -2477,7 +2503,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B7. ARCANE ACADEMY & MARKET TRADE POST (Inc 9.8 — Consumes Track F Engines)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.MARKET_TRADE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const mktLvl = (city.buildings && city.buildings.market_post) || 0;
     if (mktLvl < 1) return reject('Construct a Market & Trade Post before trading resources');
@@ -2488,7 +2514,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     const side = payload.side === 'buy' ? 'buy' : 'sell';
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
 
     if (side === 'sell') {
       const payRes = executeAtomicPayment(prog.currencyLedger, [
@@ -3132,10 +3158,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.START_RESEARCH) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('Establish a Bastion City before conducting Personal Research');
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
     const researchItemId = String(payload.researchItemId || '');
     const itemDef = PROTOTYPE_RESEARCH_ITEMS[researchItemId] || null;
     if (!itemDef) return reject('Unknown research project: ' + researchItemId);
@@ -3189,7 +3215,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_RESEARCH) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
     const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
     const res = cancelResearchItem(prog, String(payload.researchItemId || ''), {
@@ -3217,7 +3243,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.START_HERO_TRAINING) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('Establish a Bastion City before enrolling a Hero in formal training');
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
     if (!hero) return reject('Hero not found');
@@ -3237,7 +3263,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
     const acadEffects = getCityAcademyBenefitEffects(city);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
@@ -3317,7 +3343,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_HERO_TRAINING || cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
     const heroId = payload.heroId ? String(payload.heroId) : null;
     const courseId = payload.trainingDefinitionId || payload.courseId || null;

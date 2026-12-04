@@ -14,6 +14,7 @@
 // =============================================================================
 
 import { ensureProgressionState } from '../../progression/progressionState.js';
+import { createAppCommandRouter } from '../../core/appCommandRouter.js';
 import {
   OWNER_TYPES,
   DEFAULT_CURRENCY_DEFINITIONS,
@@ -1191,93 +1192,109 @@ export function handleArmCancelActiveTrainingAction(simHost, queueEntryId) {
   renderTrainingModal(simHost);
 }
 
-export function handleStartResearchAction(simHost, itemId) {
+function _puiDispatchPlayer(simHost, commandRouter, request) {
+  const router = commandRouter || createAppCommandRouter({
+    simHost: simHost,
+    allowPrivilegedCommands: false
+  });
+  return router.dispatchAsPlayer(request);
+}
+
+export function handleStartResearchAction(simHost, itemId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.START_RESEARCH,
+    scope: city ? { cityId: city.id } : {},
     payload: { researchItemId: itemId }
   });
   simHost.state._researchFeedbackMsg = res && res.ok
     ? ('Started research (' + ((res.data && res.data.queuedAs) || 'active') + ').')
     : ((res && (res.reason || res.error)) || 'Could not start research');
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderResearchModal(simHost);
   return res;
 }
 
-export function handlePauseResearchAction(simHost, itemId) {
+export function handlePauseResearchAction(simHost, itemId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.PAUSE_RESEARCH,
     payload: { researchItemId: itemId }
   });
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderResearchModal(simHost);
   return res;
 }
 
-export function handleResumeResearchAction(simHost, itemId) {
+export function handleResumeResearchAction(simHost, itemId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.RESUME_RESEARCH,
     payload: { researchItemId: itemId }
   });
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderResearchModal(simHost);
   return res;
 }
 
-export function handleCancelResearchAction(simHost, itemId) {
+export function handleCancelResearchAction(simHost, itemId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.CANCEL_RESEARCH,
+    scope: city ? { cityId: city.id } : {},
     payload: { researchItemId: itemId }
   });
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderResearchModal(simHost);
   return res;
 }
 
-export function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
+export function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.START_HERO_TRAINING,
+    scope: Object.assign({}, city ? { cityId: city.id } : {}, heroId ? { heroId: heroId } : {}),
     payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
   });
   simHost.state._trainingFeedbackMsg = res && res.ok
     ? ('Enrolled course (' + ((res.data && res.data.queuedAs) || 'active') + ').')
     : ((res && (res.reason || res.error)) || 'Could not enroll course');
   simHost.state._trainingArmedCancelEntryId = null;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderTrainingModal(simHost);
   return res;
 }
 
-export function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
+export function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+    scope: Object.assign({}, city ? { cityId: city.id } : {}, heroId ? { heroId: heroId } : {}),
     payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
   });
   simHost.state._trainingArmedCancelEntryId = null;
   simHost.state._trainingFeedbackMsg = res && res.ok
     ? 'Cancelled active training course (0% refund; unfinished instruction forfeited).'
     : ((res && (res.reason || res.error)) || 'Could not cancel training');
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderTrainingModal(simHost);
   return res;
 }
 
-export function handleRemovePendingHeroTrainingAction(simHost, queueEntryId) {
+export function handleRemovePendingHeroTrainingAction(simHost, queueEntryId, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
     payload: { queueEntryId: queueEntryId }
   });
   simHost.state._trainingFeedbackMsg = res && res.ok
     ? 'Removed queued training entry (no gold was spent).'
     : ((res && (res.reason || res.error)) || 'Could not remove queued training');
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderTrainingModal(simHost);
   return res;
 }
@@ -1387,13 +1404,13 @@ export function handleReturnFromPrerequisiteAction(simHost) {
   return { ok: true, modal: nav.modal };
 }
 
-export function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx) {
+export function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, commandRouter) {
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
     type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
     payload: { fromIdx: fromIdx, toIdx: toIdx }
   });
-  simHost.save();
+  if (res && res.ok) simHost.save();
   renderTrainingModal(simHost);
   return res;
 }

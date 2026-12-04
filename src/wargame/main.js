@@ -79,6 +79,8 @@ import { evaluateWargameSelfTests } from './test/wargameSelfTest.js';
 import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js';
 import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
 import { createAppCommandRouter } from '../core/appCommandRouter.js';
+import { createFeatureFlagStore } from '../core/featureFlags.js';
+import { projectOverworldView, projectCityView, projectDungeonView } from '../core/stateProjection.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
 import { TILE_SIZE, TILE_STAIRS_UP, TILE_STAIRS_DOWN, TILE_CHEST, TILE_SHRINE, TILE_TRAP_VISIBLE } from '../constants.js';
@@ -784,9 +786,11 @@ function wireIntegratedDungeonCallbacksOnce() {
           return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
         });
         if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
-          const shotRes = rangedBasicAttack(clickedMon, gameState);
-          syncIntegratedDungeonHud();
-          if (shotRes && shotRes.ok) return;
+          const shotOut = appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
+            payload: { targetX: gx, targetY: gy }
+          });
+          if (shotOut && shotOut.ok) return;
         }
         // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
@@ -835,6 +839,8 @@ export const appContext = createAppContextController({
     }
   }
 });
+
+const featureFlags = createFeatureFlagStore({ remoteHost: false });
 
 const appCommandRouter = createAppCommandRouter({
   simHost: simHost,
@@ -933,6 +939,23 @@ const appCommandRouter = createAppCommandRouter({
       },
       useAbility: function(abilityId, targetOpts) {
         return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+      },
+      rangedAttack: function(targetX, targetY) {
+        const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
+        if (!floor) return { ok: false, reason: 'no_floor' };
+        const mon = (floor.monsters || []).find(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === targetX && m.y === targetY;
+        });
+        if (!mon) return { ok: false, reason: 'no_target' };
+        const r = rangedBasicAttack(mon, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      runCorridor: function(dx, dy) {
+        if (isAutoWalking()) cancelAutoWalk();
+        const r = runCorridor(dx, dy);
+        syncIntegratedDungeonHud();
+        return r;
       },
       useTonic: function() {
         const r = useHealingTonic(gameState);
@@ -1167,7 +1190,7 @@ export function handleFoundCity() {
 }
 
 export function handleRespawnSettler() {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RESPAWN_SETTLER
   });
   simHost.state._dirty = true;
@@ -1178,7 +1201,7 @@ export function handleRespawnSettler() {
 export function handleCancelMarch() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_UNIT_MARCH,
     payload: { unitId: selUnit.id }
   });
@@ -1188,7 +1211,7 @@ export function handleCancelMarch() {
 }
 
 export function handleSelectCityPlot(plotIndex) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SELECT_CITY_PLOT,
     payload: { plotIndex: plotIndex }
   });
@@ -1204,7 +1227,7 @@ export function handleClosePlotPopup() {
 }
 
 export function handleMoveBuilding(fromPlotIndex, toPlotIndex) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MOVE_BUILDING,
     payload: { fromPlotIndex: fromPlotIndex, toPlotIndex: toPlotIndex }
   });
@@ -1268,7 +1291,7 @@ export function handleDemolishBuilding(plotIndex) {
 }
 
 export function handleCancelRecruitment(queueItemId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_RECRUITMENT,
     payload: { queueItemId: queueItemId }
   });
@@ -1278,7 +1301,7 @@ export function handleCancelRecruitment(queueItemId) {
 }
 
 export function handleRecruitHero(classId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RECRUIT_HERO,
     payload: { classId: classId }
   });
@@ -1378,7 +1401,7 @@ export function handleTrainTroops(troopDefId, quantity, level) {
     const stored = simHost.state && simHost.state._recruitLevelByTroop && simHost.state._recruitLevelByTroop[troopDefId];
     lvl = (typeof stored === 'number' && stored >= 1 && stored <= maxLvl) ? stored : maxLvl;
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRAIN_TROOPS,
     payload: { troopDefId: troopDefId, quantity: qty, level: lvl }
   });
@@ -1398,7 +1421,7 @@ export function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
   if (qty === undefined || qty === null) {
     qty = (simHost.state && simHost.state._upgradeQtyByKey && simHost.state._upgradeQtyByKey[key]) || 1;
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.UPGRADE_TROOPS,
     payload: { troopDefId: troopDefId, fromLevel: fromLevel, toLevel: toLevel, quantity: qty }
   });
@@ -1409,7 +1432,7 @@ export function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
 }
 
 export function handleDisbandTroopsByLevel(troopDefId, level, quantity) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISBAND_TROOPS,
     payload: { troopDefId: troopDefId, level: level, quantity: quantity }
   });
@@ -1479,7 +1502,7 @@ export function handleSetDiscoveryFilter(category) {
 export function handleLocateOverworldHex(x, y, targetId) {
   if (!simHost.state || !simHost.state.world || !simHost.state.world.overworld) return;
   if (simHost.state.activeView !== WARGAME_VIEWS.OVERWORLD) {
-    simHost.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: WARGAME_VIEWS.OVERWORLD } });
+    appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: WARGAME_VIEWS.OVERWORLD } });
   }
   centerOverworldOnOffset(x, y);
   if (targetId) {
@@ -1519,7 +1542,7 @@ export function handleCloseMilitaryTargetInspector() {
 
 export function handleAssignArmyToTarget(armyId, targetId) {
   if (!simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.REDIRECT_ARMY,
     payload: { armyId: armyId, targetId: targetId }
   });
@@ -1569,7 +1592,7 @@ export function handleConfirmDeployArmy() {
   const formationType = draft.targetId ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
 
   if (formationType === 'hero_party') {
-    const resHero = simHost.dispatch({
+    const resHero = appCommandRouter.dispatchAsPlayer({
       type: COMMAND_TYPES.ORDER_UNIT_MARCH,
       payload: {
         unitId: draft.heroPartyId,
@@ -1595,7 +1618,7 @@ export function handleConfirmDeployArmy() {
     const parts = keys[i].split(':');
     troops.push({ troopDefId: parts[0], level: parseInt(parts[1], 10) || 1, quantity: qty });
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPLOY_ARMY,
     payload: {
       homeCityId: city ? city.id : null,
@@ -1628,7 +1651,7 @@ export function handleSelectOverworldUnit(unitId) {
 }
 
 export function handleReturnArmyHome(armyId) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RETURN_ARMY_HOME,
     payload: { armyId: armyId }
   });
@@ -1639,7 +1662,7 @@ export function handleReturnArmyHome(armyId) {
 }
 
 export function handleSetArmyReturnPolicy(armyId, stayDeployed) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_ARMY_RETURN_POLICY,
     payload: { armyId: armyId, stayDeployed: Boolean(stayDeployed) }
   });
@@ -1650,7 +1673,7 @@ export function handleSetArmyReturnPolicy(armyId, stayDeployed) {
 }
 
 export function handleCancelTroopTraining(queueItemId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_TROOP_TRAINING,
     payload: { queueItemId: queueItemId }
   });
@@ -1660,7 +1683,7 @@ export function handleCancelTroopTraining(queueItemId) {
 }
 
 export function handleDisbandTroops(troopGroupId, quantity) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISBAND_TROOPS,
     payload: { troopGroupId: troopGroupId, quantity: quantity }
   });
@@ -1670,7 +1693,7 @@ export function handleDisbandTroops(troopGroupId, quantity) {
 }
 
 export function handleClaimTask(taskId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CLAIM_TASK_REWARD,
     payload: { taskId: taskId }
   });
@@ -1710,7 +1733,7 @@ export function handleToggleRetireHeroConfirm() {
 }
 
 export function handleEquipHeroItem(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.EQUIP_HERO_ITEM,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -1720,7 +1743,7 @@ export function handleEquipHeroItem(heroId, itemUid) {
 }
 
 export function handleUnequipHeroItem(heroId, slot) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.UNEQUIP_HERO_ITEM,
     payload: { heroId: heroId, slot: slot }
   });
@@ -1732,7 +1755,7 @@ export function handleUnequipHeroItem(heroId, slot) {
 export function handleAutoEquipHero() {
   const heroId = simHost.state && simHost.state._openHeroSheetId;
   if (!heroId) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.AUTO_EQUIP_HERO,
     payload: { heroId: heroId }
   });
@@ -1742,7 +1765,7 @@ export function handleAutoEquipHero() {
 }
 
 export function handleDepositToCityStorage(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -1752,7 +1775,7 @@ export function handleDepositToCityStorage(heroId, itemUid) {
 }
 
 export function handleWithdrawFromCityStorage(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -1764,7 +1787,7 @@ export function handleWithdrawFromCityStorage(heroId, itemUid) {
 export function handleDumpHeroBagToCity() {
   const heroId = simHost.state && simHost.state._openHeroSheetId;
   if (!heroId) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY,
     payload: { heroId: heroId }
   });
@@ -1774,7 +1797,7 @@ export function handleDumpHeroBagToCity() {
 }
 
 export function handleSetOverallLeader(heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_OVERALL_LEADER,
     payload: { heroId: heroId }
   });
@@ -1784,7 +1807,7 @@ export function handleSetOverallLeader(heroId) {
 }
 
 export function handleDismissHero(heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISMISS_HERO,
     payload: {
       heroId: heroId,
@@ -1890,7 +1913,7 @@ export function handleCloseFacilityModal() {
 }
 
 export function handleSmeltIngots(batches) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SMELT_INGOTS,
     payload: { batches: batches || 1 }
   });
@@ -1900,7 +1923,7 @@ export function handleSmeltIngots(batches) {
 }
 
 export function handleBrewProvision(kind) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.BREW_PROVISION,
     payload: { kind: kind || 'potions' }
   });
@@ -1914,7 +1937,7 @@ export function handleBrewProvision(kind) {
 
 export function handleTransferCityProvision(heroId, kind, quantity, direction) {
   const qty = Number(quantity);
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
     payload: {
       heroId: heroId,
@@ -1955,7 +1978,7 @@ export function handleSelectTemperOwner(ownerKey) {
 }
 
 export function handleForgeEquipment(slot) {
-  const res = simHost.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
+  const res = appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Forged ' + res.data.item.name + ' -> delivered to City Vault Storage (open Hero Sheet -> Take -> Equip).' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not forge item.' };
@@ -1965,7 +1988,7 @@ export function handleForgeEquipment(slot) {
 }
 
 export function handleTemperEquipment(itemUid, source, heroId) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TEMPER_EQUIPMENT,
     payload: {
       itemUid: itemUid,
@@ -1982,28 +2005,28 @@ export function handleTemperEquipment(itemUid, source, heroId) {
 }
 
 export function handlePunchSocket(itemUid) {
-  simHost.dispatch({ type: COMMAND_TYPES.PUNCH_SOCKET, payload: { itemUid: itemUid } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.PUNCH_SOCKET, payload: { itemUid: itemUid } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 export function handleSocketCityGem(itemUid, gemId) {
-  simHost.dispatch({ type: COMMAND_TYPES.SOCKET_CITY_GEM, payload: { itemUid: itemUid, gemId: gemId || 'ruby' } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.SOCKET_CITY_GEM, payload: { itemUid: itemUid, gemId: gemId || 'ruby' } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 export function handleUnsocketCityGem(itemUid) {
-  simHost.dispatch({ type: COMMAND_TYPES.UNSOCKET_CITY_GEM, payload: { itemUid: itemUid } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.UNSOCKET_CITY_GEM, payload: { itemUid: itemUid } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 export function handleAssignHeroToParty(partyId, heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ASSIGN_HERO_TO_PARTY,
     payload: { partyId: partyId, heroId: heroId }
   });
@@ -2027,7 +2050,7 @@ export function handleSelectPartyByHero(heroId) {
 export function handleMarchToDungeon(poiId) {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARCH_TO_DUNGEON,
     payload: { unitId: selUnit.id, poiId: poiId }
   });
@@ -2040,7 +2063,7 @@ export function handleReturnToCity() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   const city = getPrimaryCity(simHost.state);
   if (!selUnit || !city) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ORDER_UNIT_MARCH,
     payload: {
       unitId: selUnit.id,
@@ -2056,7 +2079,7 @@ export function handleReturnToCity() {
 }
 
 export function handleExitDungeonToSurface(unitId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.EXIT_DUNGEON_TO_SURFACE,
     payload: { unitId: unitId || null }
   });
@@ -2066,7 +2089,7 @@ export function handleExitDungeonToSurface(unitId) {
 }
 
 export function handleMarketTrade(resourceId, side) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_TRADE,
     payload: { resourceId: resourceId, side: side }
   });
@@ -2076,7 +2099,7 @@ export function handleMarketTrade(resourceId, side) {
 }
 
 export function handleMarketLiquidateItem(itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
     payload: { itemUid: itemUid }
   });
@@ -2086,7 +2109,7 @@ export function handleMarketLiquidateItem(itemUid) {
 }
 
 export function handleAcademyStudySession() {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ACADEMY_STUDY_SESSION,
     payload: {}
   });
@@ -2606,12 +2629,12 @@ function setupWargameListeners() {
         simHost.state._selectedMilitaryTargetId = null;
         if (selUnit && selUnit.alive) {
           if (selUnit.unitType === 'army') {
-            simHost.dispatch({
+            appCommandRouter.dispatchAsPlayer({
               type: COMMAND_TYPES.REDIRECT_ARMY,
               payload: { armyId: selUnit.id, targetX: off.x, targetY: off.y }
             });
           } else {
-            simHost.dispatch({
+            appCommandRouter.dispatchAsPlayer({
               type: COMMAND_TYPES.ORDER_UNIT_MARCH,
               payload: { unitId: selUnit.id, targetX: off.x, targetY: off.y }
             });
@@ -2766,8 +2789,10 @@ function setupWargameListeners() {
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
         if (e.shiftKey) {
-          runCorridor(dx, dy);
-          syncIntegratedDungeonHud();
+          appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.RUN_CORRIDOR,
+            payload: { dx: dx, dy: dy }
+          });
         } else {
           handleDungeonMove(dx, dy);
         }
@@ -3040,15 +3065,15 @@ export const WargameApp = {
   handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
   handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
   handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
-  handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId); },
-  handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId); },
-  handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId); },
-  handleCancelResearch: function(itemId) { return handleCancelResearchAction(simHost, itemId); },
+  handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId, appCommandRouter); },
+  handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId, appCommandRouter); },
+  handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId, appCommandRouter); },
+  handleCancelResearch: function(itemId) { return handleCancelResearchAction(simHost, itemId, appCommandRouter); },
   handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
-  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid); },
-  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid); },
-  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId); },
-  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx); },
+  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
+  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
+  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId, appCommandRouter); },
+  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, appCommandRouter); },
   handleEnterTrainingPractice: handleEnterTrainingPractice,
   handleTriggerPracticeTrialAbility: handleTriggerPracticeTrialAbility,
   handleResetPracticeHall: handleResetPracticeHall,
@@ -3068,6 +3093,14 @@ export const WargameApp = {
   devConsole: devConsole,
   dispatchPlayerCommand: function(req) { return appCommandRouter.dispatchAsPlayer(req); },
   getCommandAuditLog: function() { return appCommandRouter.getPrivilegedAuditLog(); },
+  getViewProjection: function(kind, cityId) {
+    const ctx = appCommandRouter.buildPlayerContext();
+    if (kind === 'overworld') return projectOverworldView(simHost.state, ctx);
+    if (kind === 'city') return projectCityView(simHost.state, cityId || null, ctx);
+    if (kind === 'dungeon') return projectDungeonView(gameState, appContext, ctx);
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, dungeon.', data: null };
+  },
+  getFeatureFlags: function() { return featureFlags.getSnapshot(); },
   handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
   handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
   handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },

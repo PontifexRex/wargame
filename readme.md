@@ -82,7 +82,7 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
 
 ### Automated Verification Commands & Milestone Receipts (AT-F02E)
 
-1. **Native Node Rule Suites (121 Named Self-Tests + Chaos Fuzzer + Headless UI Smoke + Static Gates):**
+1. **Native Node Rule Suites (124 Named Self-Tests + Chaos Fuzzer + Headless UI Smoke + Static Gates):**
    ```powershell
    npm.cmd run test:rules
    # Or individually:
@@ -115,10 +115,11 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
 - `.agents/skills/aethelgard-engineering/SKILL.md`: Engineering discipline, subtraction ladder, risk-based independent review policy, model budget guidance, and consolidated verification/receipt workflow.
 - `.agents/skills/aethelgard-playtest/SKILL.md`: Repeatable Playwright real-browser workflow, Dev Console scenario setup, stable selectors, canvas coordinate guidance, and manual playtesting checklist.
 
-### Common Command Boundary & Controlled Scenarios (AT-F02.1)
-- Strategic, tactical dungeon/Practice Hall, and privileged dev/scenario operations share a common command contract (`src/core/commandContract.js`, `src/core/appCommandRouter.js`, `src/engine/dungeonCommandBus.js`, `src/core/privilegedCommands.js`, `src/core/scenarioService.js`) that separates untrusted requests from trusted host-derived context.
+### Common Command Boundary, Authority & State Seams (AT-F02.1 / AT-F02.2)
+- Strategic, tactical dungeon/Practice Hall, and privileged dev/scenario operations share a common command contract (`src/core/commandContract.js`, `src/core/appCommandRouter.js`, `src/engine/dungeonCommandBus.js`, `src/core/privilegedCommands.js`, `src/core/scenarioService.js`) that separates untrusted requests from trusted host-derived context (`accountId`, `actor`, `campaignId`, verified `memberships`).
+- Authoritative runtime seams (`src/core/hostRuntime.js` — injectable clock/RNG/IDs/storage), read-only allowlisted visibility projections (`src/core/stateProjection.js` — overworld/city/dungeon), and lightweight host capability flags (`src/core/featureFlags.js`) decouple simulation from browser globals and prepare AT-F03/AT-F04. Standalone `index.html` remains an isolated local-only legacy entrypoint.
 - Controlled repeat-safe scenario presets are exposed via the Developer Console (`scenario list`, `scenario run setup_training_guild`, `scenario run prepare_dungeon_entry`, `scenario run setup_research_ready`) so Playwright tests and manual playtests never mutate browser state directly.
-- **Important Security Boundary Notice:** Local prototype developer controls (`Dev Console`, `Dev Portal`, `allowPrivilegedCommands: true`) are strictly local development seams, **not** server security. Real server deployment (AT-F04+) must derive identity server-side, disable `allowPrivilegedCommands` on ordinary player endpoints, and exclude dev-only UI affordances from player-facing production builds.
+- **Important Security Boundary Notice:** Local prototype developer controls (`Dev Console`, `Dev Portal`, `allowPrivilegedCommands: true`, `dev_tools_enabled`) are strictly local development seams, **not** server security. Real server deployment (AT-F04+) must derive identity server-side, disable `allowPrivilegedCommands` on ordinary player endpoints, add per-player fog storage/event filtering, and exclude dev-only UI affordances from player-facing production builds.
 
 ### Test Artifacts & Playtesting Workflow
 - Generated artifacts (`dist-web/`, `test-results/`, `playwright-report/`, `node_modules/`) are excluded from Git via `.gitignore`.

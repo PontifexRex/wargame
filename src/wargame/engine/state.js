@@ -190,6 +190,50 @@ export function getPrimaryCity(state) {
   return keys.length > 0 ? state.world.cities[keys[0]] : null;
 }
 
+/**
+ * Authoritative city resolver (AT-F02.2 Binding Correction A):
+ * - Explicit requestedCityId resolves ONLY that exact city and verifies ownership (never falls back to activeCityId).
+ * - Missing requestedCityId fails closed on remoteHost === true.
+ * - Local single-player fallback resolves primary city ONLY when owned by actorPlayerId.
+ */
+export function resolveAuthoritativeCity(state, requestedCityId, actorPlayerId, options) {
+  const opts = options || {};
+  const isRemote = Boolean(opts.remoteHost);
+  const allowLocalFallback = !isRemote && opts.allowLocalPrimaryFallback !== false;
+  const w = state && state.world ? state.world : null;
+  if (!w || !w.cities || typeof w.cities !== 'object') {
+    return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No cities exist in active campaign world.', city: null };
+  }
+
+  let city = null;
+  if (requestedCityId !== undefined && requestedCityId !== null && String(requestedCityId).trim() !== '') {
+    const cid = String(requestedCityId).trim();
+    city = w.cities[cid] || null;
+    if (!city) {
+      return { ok: false, code: 'INVALID_SCOPE', reason: 'Target city "' + cid + '" does not exist.', city: null };
+    }
+  } else {
+    if (isRemote || !allowLocalFallback) {
+      return { ok: false, code: 'INVALID_SCOPE', reason: 'Explicit cityId is required for city-scoped remote execution.', city: null };
+    }
+    city = getPrimaryCity(state);
+    if (!city) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No founded city available.', city: null };
+    }
+  }
+
+  const explicitOwner = city.ownerPlayerId !== undefined ? city.ownerPlayerId : city.ownerId;
+  if (explicitOwner === null || (isRemote && !explicitOwner)) {
+    return { ok: false, code: 'OWNERSHIP_MISMATCH', reason: 'City "' + city.id + '" lacks valid player ownership.', city: null };
+  }
+  const effectiveOwner = explicitOwner || (w.player && w.player.id) || getCanonicalPlayerId(state);
+  if (actorPlayerId && effectiveOwner !== actorPlayerId) {
+    return { ok: false, code: 'OWNERSHIP_MISMATCH', reason: 'Actor "' + actorPlayerId + '" does not own city "' + city.id + '".', city: null };
+  }
+
+  return { ok: true, code: 'OK', city: city };
+}
+
 export function getSelectedOverworldUnit(state) {
   if (!state || !state.world || !state.world.overworld) return null;
   const ow = state.world.overworld;
@@ -268,9 +312,21 @@ export function computeCityPopulation(city, world = null) {
   return { current: currentPop, max: maxPop, starving: false, growthProgress: 0 };
 }
 
-export function hasSavedWargameCampaign() {
-  if (typeof localStorage === 'undefined') return false;
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+function _wgResolveStorage(options) {
+  if (options && options.storage && typeof options.storage.getItem === 'function' && typeof options.storage.setItem === 'function') {
+    return options.storage;
+  }
+  if (options && Object.prototype.hasOwnProperty.call(options, 'storage') && options.storage === null) {
+    return null;
+  }
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+export function hasSavedWargameCampaign(options) {
+  const stor = _wgResolveStorage(options);
+  if (!stor) return false;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return false;
   try {
     const parsed = JSON.parse(raw);
@@ -280,9 +336,10 @@ export function hasSavedWargameCampaign() {
   }
 }
 
-export function peekSavedCampaignSummary() {
-  if (typeof localStorage === 'undefined') return null;
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+export function peekSavedCampaignSummary(options) {
+  const stor = _wgResolveStorage(options);
+  if (!stor) return null;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -1177,13 +1234,14 @@ export function reconcileLoadedWorldIntegrity(parsed) {
   return cleanJobs;
 }
 
-export function saveWargameState(state, scheduler = null, dungeonState = null) {
-  if (typeof localStorage === 'undefined' || !state || !state.world) return false;
+export function saveWargameState(state, scheduler = null, dungeonState = null, options = null) {
+  const stor = _wgResolveStorage(options);
+  if (!stor || !state || !state.world) return false;
   try {
     const payload = buildSerializableWargameState(state);
     if (!payload || !payload.world) return false;
     const jobs = scheduler ? scheduler.serializeJobs() : (Array.isArray(state.world.scheduledJobs) ? state.world.scheduledJobs : []);
-    const nowTs = Date.now();
+    const nowTs = (options && typeof options.nowMs === 'number' && isFinite(options.nowMs)) ? options.nowMs : Date.now();
     // Stage updated metadata on payload without corrupting last valid save if serialization or storage throws
     const worldCopy = Object.assign({}, payload.world, {
       scheduledJobs: jobs,
@@ -1198,7 +1256,7 @@ export function saveWargameState(state, scheduler = null, dungeonState = null) {
     }
     payload.world = worldCopy;
     const serialized = JSON.stringify(payload);
-    localStorage.setItem(WARGAME_STORAGE_KEY, serialized);
+    stor.setItem(WARGAME_STORAGE_KEY, serialized);
     state.world.scheduledJobs = jobs;
     state.world.clock.lastRealTimestamp = nowTs;
     if (worldCopy.dungeonWorld) {
@@ -1211,9 +1269,10 @@ export function saveWargameState(state, scheduler = null, dungeonState = null) {
 }
 
 export function loadWargameState(scheduler = null, options = null) {
-  if (typeof localStorage === 'undefined') return null;
   const opts = options || {};
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+  const stor = _wgResolveStorage(opts);
+  if (!stor) return null;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);

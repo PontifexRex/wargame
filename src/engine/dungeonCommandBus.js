@@ -47,6 +47,23 @@ export function dispatchDungeonCommand(normalizedCmd, deps) {
     return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active dungeon hero state available.');
   }
 
+  // Enforce active dungeon hero ownership (Critical Finding #3)
+  const ctx = normalizedCmd.trustedContext || {};
+  const isRemote = Boolean(ctx.remoteHost);
+  const actorId = normalizedCmd.actor && normalizedCmd.actor.playerId;
+  const explicitHeroOwner = dungeonState.hero.ownerPlayerId !== undefined
+    ? dungeonState.hero.ownerPlayerId
+    : dungeonState.hero.ownerId;
+  if (explicitHeroOwner === null || (isRemote && !explicitHeroOwner)) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Active dungeon hero lacks valid player ownership.');
+  }
+  if (explicitHeroOwner && actorId && explicitHeroOwner !== actorId) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Actor "' + actorId + '" does not own active dungeon hero.');
+  }
+  if (isRemote && dungeonState.wargameSession && dungeonState.wargameSession.campaignId && ctx.campaignId !== dungeonState.wargameSession.campaignId) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Trusted campaignId does not match active dungeon session.');
+  }
+
   // Validate explicit scope targets if provided
   if (scope.heroId && dungeonState.hero.id && scope.heroId !== dungeonState.hero.id) {
     return _dcbReject(
@@ -211,6 +228,35 @@ export function dispatchDungeonCommand(normalizedCmd, deps) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Ability execution rejected.');
     }
     return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.RANGED_ATTACK) {
+    const tx = Number(payload.targetX);
+    const ty = Number(payload.targetY);
+    if (!Number.isInteger(tx) || !Number.isInteger(ty)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_RANGED_ATTACK requires integer targetX and targetY.');
+    }
+    if (typeof handlers.rangedAttack !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon ranged attack handler unavailable.');
+    }
+    const res = handlers.rangedAttack(tx, ty);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Ranged attack rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.RUN_CORRIDOR) {
+    const dx = Number(payload.dx);
+    const dy = Number(payload.dy);
+    if (!Number.isInteger(dx) || !Number.isInteger(dy) || Math.abs(dx) + Math.abs(dy) !== 1) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_RUN_CORRIDOR requires cardinal step delta (|dx|+|dy|===1).');
+    }
+    if (typeof handlers.runCorridor !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon corridor run handler unavailable.');
+    }
+    const res = handlers.runCorridor(dx, dy);
+    return _dcbAccept(normalizedCmd, { dx: dx, dy: dy, result: res !== undefined ? res : null });
   }
 
   if (t === DUNGEON_COMMAND_TYPES.USE_TONIC) {

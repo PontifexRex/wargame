@@ -41,10 +41,28 @@ test.describe('Workflow 4: Real Dungeon Adventure Round-Trip', () => {
     const recallsBefore = recallMatchBefore ? parseInt(recallMatchBefore[1], 10) : 0;
     expect(recallsBefore).toBeGreaterThanOrEqual(1);
 
-    // Execute real tactical dungeon controls routed through dungeonCommandBus
+    // Execute real tactical dungeon controls routed through dungeonCommandBus (incl. Shift+D corridor run)
     await page.locator('button[title="Move East [D]"]').click();
     await page.locator('button[title="Move South [S]"]').click();
     await page.locator('button[title="Wait Turn [Space]"]').click();
+    await page.keyboard.press('Shift+KeyD');
+
+    // AT-F02.2: Verify read-only dungeon projection inside active dungeon & immutability
+    const dngProjCheck = await page.evaluate(() => {
+      const p = window.WargameApp.getViewProjection('dungeon');
+      const liveName = window.WargameApp.appContext ? window.WargameSimHost.state.world.heroes[0].name : null;
+      if (p && p.ok && p.data && p.data.hero) {
+        p.data.hero.name = 'TAMPERED_HERO';
+      }
+      return {
+        ok: Boolean(p && p.ok && p.data && p.data.hero && Array.isArray(p.data.tiles)),
+        isPracticeHall: Boolean(p && p.data && p.data.isPracticeHall),
+        liveUnchanged: window.WargameSimHost.state.world.heroes[0].name === liveName
+      };
+    });
+    expect(dngProjCheck.ok).toBe(true);
+    expect(dngProjCheck.isPracticeHall).toBe(false);
+    expect(dngProjCheck.liveUnchanged).toBe(true);
 
     const turnText = (await page.locator('#wgDungeonTurnText').textContent()) || '';
     const turnNum = parseInt(turnText.replace(/[^0-9]/g, ''), 10) || 0;

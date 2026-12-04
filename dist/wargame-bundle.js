@@ -209,7 +209,9 @@ const COMMAND_TYPES = {
 // WorldEventStream — Replayable Ring-Buffer Event Stream & Pub/Sub Dispatcher
 // Designed for real-time strategy event streaming, late-joining client replay, and reactive Task DAG evaluation.
 
-function createWorldEventStream(maxBufferSize = 500) {
+function createWorldEventStream(maxBufferSize = 500, options = null) {
+  const opts = options || {};
+  const clockNow = typeof opts.clockNow === 'function' ? opts.clockNow : function() { return Date.now(); };
   let nextSeqId = 1;
   const ringBuffer = [];
   const topicListeners = {};
@@ -219,7 +221,7 @@ function createWorldEventStream(maxBufferSize = 500) {
     const eventEnvelope = {
       seqId: nextSeqId++,
       topic: String(topic),
-      timestamp: Date.now(),
+      timestamp: clockNow(),
       simTimeMs: typeof simTimeMs === 'number' ? simTimeMs : 0,
       payload: payload || {}
     };
@@ -15910,6 +15912,50 @@ function getPrimaryCity(state) {
   return keys.length > 0 ? state.world.cities[keys[0]] : null;
 }
 
+/**
+ * Authoritative city resolver (AT-F02.2 Binding Correction A):
+ * - Explicit requestedCityId resolves ONLY that exact city and verifies ownership (never falls back to activeCityId).
+ * - Missing requestedCityId fails closed on remoteHost === true.
+ * - Local single-player fallback resolves primary city ONLY when owned by actorPlayerId.
+ */
+function resolveAuthoritativeCity(state, requestedCityId, actorPlayerId, options) {
+  const opts = options || {};
+  const isRemote = Boolean(opts.remoteHost);
+  const allowLocalFallback = !isRemote && opts.allowLocalPrimaryFallback !== false;
+  const w = state && state.world ? state.world : null;
+  if (!w || !w.cities || typeof w.cities !== 'object') {
+    return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No cities exist in active campaign world.', city: null };
+  }
+
+  let city = null;
+  if (requestedCityId !== undefined && requestedCityId !== null && String(requestedCityId).trim() !== '') {
+    const cid = String(requestedCityId).trim();
+    city = w.cities[cid] || null;
+    if (!city) {
+      return { ok: false, code: 'INVALID_SCOPE', reason: 'Target city "' + cid + '" does not exist.', city: null };
+    }
+  } else {
+    if (isRemote || !allowLocalFallback) {
+      return { ok: false, code: 'INVALID_SCOPE', reason: 'Explicit cityId is required for city-scoped remote execution.', city: null };
+    }
+    city = getPrimaryCity(state);
+    if (!city) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No founded city available.', city: null };
+    }
+  }
+
+  const explicitOwner = city.ownerPlayerId !== undefined ? city.ownerPlayerId : city.ownerId;
+  if (explicitOwner === null || (isRemote && !explicitOwner)) {
+    return { ok: false, code: 'OWNERSHIP_MISMATCH', reason: 'City "' + city.id + '" lacks valid player ownership.', city: null };
+  }
+  const effectiveOwner = explicitOwner || (w.player && w.player.id) || getCanonicalPlayerId(state);
+  if (actorPlayerId && effectiveOwner !== actorPlayerId) {
+    return { ok: false, code: 'OWNERSHIP_MISMATCH', reason: 'Actor "' + actorPlayerId + '" does not own city "' + city.id + '".', city: null };
+  }
+
+  return { ok: true, code: 'OK', city: city };
+}
+
 function getSelectedOverworldUnit(state) {
   if (!state || !state.world || !state.world.overworld) return null;
   const ow = state.world.overworld;
@@ -15988,9 +16034,21 @@ function computeCityPopulation(city, world = null) {
   return { current: currentPop, max: maxPop, starving: false, growthProgress: 0 };
 }
 
-function hasSavedWargameCampaign() {
-  if (typeof localStorage === 'undefined') return false;
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+function _wgResolveStorage(options) {
+  if (options && options.storage && typeof options.storage.getItem === 'function' && typeof options.storage.setItem === 'function') {
+    return options.storage;
+  }
+  if (options && Object.prototype.hasOwnProperty.call(options, 'storage') && options.storage === null) {
+    return null;
+  }
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+function hasSavedWargameCampaign(options) {
+  const stor = _wgResolveStorage(options);
+  if (!stor) return false;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return false;
   try {
     const parsed = JSON.parse(raw);
@@ -16000,9 +16058,10 @@ function hasSavedWargameCampaign() {
   }
 }
 
-function peekSavedCampaignSummary() {
-  if (typeof localStorage === 'undefined') return null;
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+function peekSavedCampaignSummary(options) {
+  const stor = _wgResolveStorage(options);
+  if (!stor) return null;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -16897,13 +16956,14 @@ function reconcileLoadedWorldIntegrity(parsed) {
   return cleanJobs;
 }
 
-function saveWargameState(state, scheduler = null, dungeonState = null) {
-  if (typeof localStorage === 'undefined' || !state || !state.world) return false;
+function saveWargameState(state, scheduler = null, dungeonState = null, options = null) {
+  const stor = _wgResolveStorage(options);
+  if (!stor || !state || !state.world) return false;
   try {
     const payload = buildSerializableWargameState(state);
     if (!payload || !payload.world) return false;
     const jobs = scheduler ? scheduler.serializeJobs() : (Array.isArray(state.world.scheduledJobs) ? state.world.scheduledJobs : []);
-    const nowTs = Date.now();
+    const nowTs = (options && typeof options.nowMs === 'number' && isFinite(options.nowMs)) ? options.nowMs : Date.now();
     // Stage updated metadata on payload without corrupting last valid save if serialization or storage throws
     const worldCopy = Object.assign({}, payload.world, {
       scheduledJobs: jobs,
@@ -16918,7 +16978,7 @@ function saveWargameState(state, scheduler = null, dungeonState = null) {
     }
     payload.world = worldCopy;
     const serialized = JSON.stringify(payload);
-    localStorage.setItem(WARGAME_STORAGE_KEY, serialized);
+    stor.setItem(WARGAME_STORAGE_KEY, serialized);
     state.world.scheduledJobs = jobs;
     state.world.clock.lastRealTimestamp = nowTs;
     if (worldCopy.dungeonWorld) {
@@ -16931,9 +16991,10 @@ function saveWargameState(state, scheduler = null, dungeonState = null) {
 }
 
 function loadWargameState(scheduler = null, options = null) {
-  if (typeof localStorage === 'undefined') return null;
   const opts = options || {};
-  const raw = localStorage.getItem(WARGAME_STORAGE_KEY);
+  const stor = _wgResolveStorage(opts);
+  if (!stor) return null;
+  const raw = stor.getItem(WARGAME_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -22437,14 +22498,27 @@ function consumeBridgeHandoff(expectedDirection) {
 
 
 
-function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) {
+function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime = null) {
   if (!commandEnvelope || !commandEnvelope.type) {
     return { ok: false, reason: 'Malformed command envelope' };
   }
 
   const cmdType = commandEnvelope.type;
   const payload = commandEnvelope.payload || {};
+  const auth = (commandEnvelope._auth && typeof commandEnvelope._auth === 'object') ? commandEnvelope._auth : null;
+  if (runtime && runtime.remoteHost === true && (!auth || !auth.actorPlayerId)) {
+    return { ok: false, reason: 'Remote host execution requires router-derived _auth context' };
+  }
+  const execPlayerId = (auth && auth.actorPlayerId) || getCanonicalPlayerId(state);
+  const execCityId = (auth && auth.resolvedCityId) || (typeof payload.cityId === 'string' && payload.cityId.trim() ? payload.cityId.trim() : null);
   const simTimeMs = (state && state.world && state.world.clock) ? state.world.clock.simTimeMs : 0;
+
+  function resolveExecCity() {
+    if (!state || !state.world || !state.world.cities) return null;
+    if (execCityId) return state.world.cities[execCityId] || null;
+    if (auth && auth.remoteHost === true) return null;
+    return getPrimaryCity(state);
+  }
 
   function reject(reason) {
     if (eventStream) {
@@ -22665,14 +22739,16 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     unit.marchPlan = null;
 
     const existingCitiesCount = Object.keys(world.cities || {}).length;
-    const cityId = 'city_' + (existingCitiesCount + 1);
+    const cityId = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('city', world.cities || {})
+      : ('city_' + (existingCitiesCount + 1));
     const cityName = String(payload.cityName || (existingCitiesCount === 0 ? 'Oakhaven Bastion' : 'Bastion ' + (existingCitiesCount + 1))).trim();
 
     // Transfer pioneer realm stockpile into the founded city + grant founding bonus
     const baseStock = world.realmStockpile || { wood: 50, stone: 50, food: 100, gold: 50 };
     const newCity = {
       id: cityId,
-      ownerPlayerId: getCanonicalPlayerId(state),
+      ownerPlayerId: execPlayerId,
       name: cityName,
       x: unit.x,
       y: unit.y,
@@ -23296,11 +23372,11 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.TRAIN_TROOPS) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) {
       return reject('You must found a Bastion City before training military troops');
     }
-    if (city.ownerPlayerId && city.ownerPlayerId !== getCanonicalPlayerId(state)) {
+    if (city.ownerPlayerId && city.ownerPlayerId !== execPlayerId) {
       return reject('You do not control this city');
     }
 
@@ -23404,11 +23480,11 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.UPGRADE_TROOPS) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) {
       return reject('You must found a Bastion City before upgrading military troops');
     }
-    const ownerId = getCanonicalPlayerId(state);
+    const ownerId = execPlayerId;
     if (city.ownerPlayerId && city.ownerPlayerId !== ownerId) {
       return reject('You do not control this city');
     }
@@ -23593,11 +23669,12 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     if (!Array.isArray(world.troopGroups)) {
       return reject('No Barracks troop groups exist');
     }
-    const ownerId = getCanonicalPlayerId(state);
+    const ownerId = execPlayerId;
+    const targetCity = resolveExecCity();
 
     // Support disbanding by (troopDefId, level, quantity) across multiple groups OR by explicit troopGroupId
     if (payload.troopDefId && payload.level !== undefined) {
-      const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+      const city = targetCity;
       if (!city) return reject('City not found');
       const lvl = Math.floor(Number(payload.level || 1));
       const available = getCityTroopCountAtLevel(world, city.id, payload.troopDefId, lvl);
@@ -23631,6 +23708,9 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     const group = world.troopGroups[gIdx];
     if (group.ownerPlayerId && group.ownerPlayerId !== ownerId) {
       return reject('You do not own this troop group');
+    }
+    if (targetCity && group.locationId && group.locationId !== targetCity.id) {
+      return reject('Troop group does not belong to the targeted city');
     }
     if (group.locationType !== TROOP_LOCATION_TYPES.BARRACKS) {
       return reject('Only Barracks troops can be disbanded from the Barracks');
@@ -24262,7 +24342,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   // 9B4. CITY VAULT STORAGE CONTAINER (Deposit, Withdraw, Dump Bag — ADR-0012)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
@@ -24292,7 +24372,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
@@ -24308,7 +24388,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
@@ -24354,7 +24434,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   // 9B5. TIER 2 CITY INDUSTRY (Smeltery Ingots & Apothecary Provisions — Inc 9.6)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.SMELT_INGOTS) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const smelteryLvl = (city.buildings && city.buildings.smeltery) || 0;
     if (smelteryLvl < 1) return reject('Construct a Dwarven Smeltery before smelting ingots');
@@ -24383,7 +24463,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.BREW_PROVISION) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const apothLvl = (city.buildings && city.buildings.apothecary) || 0;
     if (apothLvl < 1) return reject('Construct an Alchemist Apothecary before brewing provisions');
@@ -24525,7 +24605,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   // 9B6. CITY BLACKSMITH (Star-Forge) & LAPIDARY WORKSHOP (Inc 9.7)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.FORGE_EQUIPMENT) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Construct a Blacksmith & Star-Forge before forging equipment');
@@ -24543,8 +24623,15 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     city.stockpile.ingots -= recipe.ingotCost;
     city.stockpile.gold -= recipe.goldCost;
 
+    const existingForgeUids = {};
+    for (let fi = 0; fi < city.storage.items.length; fi++) {
+      if (city.storage.items[fi] && city.storage.items[fi].uid) existingForgeUids[city.storage.items[fi].uid] = true;
+    }
+    const forgedUid = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('forge_' + slot, existingForgeUids)
+      : ('forge_' + slot + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000));
     const forged = normalizeEquipmentItem({
-      uid: 'forge_' + slot + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
+      uid: forgedUid,
       slot: recipe.slot,
       name: recipe.name,
       rarity: recipe.rarity,
@@ -24575,7 +24662,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.TEMPER_EQUIPMENT) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Requires Blacksmith & Star-Forge');
@@ -24743,7 +24830,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   // 9B7. ARCANE ACADEMY & MARKET TRADE POST (Inc 9.8 — Consumes Track F Engines)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.MARKET_TRADE) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('No City founded');
     const mktLvl = (city.buildings && city.buildings.market_post) || 0;
     if (mktLvl < 1) return reject('Construct a Market & Trade Post before trading resources');
@@ -24754,7 +24841,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
 
     const side = payload.side === 'buy' ? 'buy' : 'sell';
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
 
     if (side === 'sell') {
       const payRes = executeAtomicPayment(prog.currencyLedger, [
@@ -25398,10 +25485,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.START_RESEARCH) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('Establish a Bastion City before conducting Personal Research');
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
     const researchItemId = String(payload.researchItemId || '');
     const itemDef = PROTOTYPE_RESEARCH_ITEMS[researchItemId] || null;
     if (!itemDef) return reject('Unknown research project: ' + researchItemId);
@@ -25455,7 +25542,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_RESEARCH) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
     const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
     const res = cancelResearchItem(prog, String(payload.researchItemId || ''), {
@@ -25483,7 +25570,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.START_HERO_TRAINING) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     if (!city) return reject('Establish a Bastion City before enrolling a Hero in formal training');
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
     if (!hero) return reject('Hero not found');
@@ -25503,7 +25590,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
     }
 
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
     const acadEffects = getCityAcademyBenefitEffects(city);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
@@ -25583,7 +25670,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream) 
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_HERO_TRAINING || cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
-    const city = getPrimaryCity(state);
+    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
     const heroId = payload.heroId ? String(payload.heroId) : null;
     const courseId = payload.trainingDefinitionId || payload.courseId || null;
@@ -26255,6 +26342,125 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
   return jobsExecuted;
 }
 
+  // --- Module: src/core/hostRuntime.js ---
+// Injectable Host Runtime Seam (AT-F02.2 — Clock, RNG, IDs, Storage)
+// Decouples authoritative simulation & persistence from browser globals (Date.now, Math.random, localStorage)
+// while preserving exact default browser behavior for local single-player play.
+
+
+function createMemoryStorage(initialEntries) {
+  const store = {};
+  if (initialEntries && typeof initialEntries === 'object') {
+    const ks = Object.keys(initialEntries);
+    for (let i = 0; i < ks.length; i++) {
+      store[ks[i]] = String(initialEntries[ks[i]]);
+    }
+  }
+  return {
+    getItem: function(key) {
+      const k = String(key);
+      return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null;
+    },
+    setItem: function(key, value) {
+      store[String(key)] = String(value);
+    },
+    removeItem: function(key) {
+      delete store[String(key)];
+    },
+    clear: function() {
+      const ks = Object.keys(store);
+      for (let i = 0; i < ks.length; i++) delete store[ks[i]];
+    },
+    keys: function() {
+      return Object.keys(store);
+    }
+  };
+}
+
+function createBrowserStorageAdapter() {
+  if (typeof localStorage === 'undefined') return null;
+  return {
+    getItem: function(key) {
+      return localStorage.getItem(key);
+    },
+    setItem: function(key, value) {
+      localStorage.setItem(key, value);
+    },
+    removeItem: function(key) {
+      localStorage.removeItem(key);
+    }
+  };
+}
+
+function _hrHasId(existingIds, candidate) {
+  if (!existingIds) return false;
+  if (typeof existingIds.has === 'function') return existingIds.has(candidate);
+  if (Array.isArray(existingIds)) return existingIds.indexOf(candidate) !== -1;
+  if (typeof existingIds === 'object') return Object.prototype.hasOwnProperty.call(existingIds, candidate);
+  return false;
+}
+
+function createHostRuntime(options) {
+  const opts = options || {};
+  const remoteHost = Boolean(opts.remoteHost);
+
+  const clockNow = (opts.clock && typeof opts.clock.now === 'function')
+    ? opts.clock.now
+    : function defaultClockNow() { return Date.now(); };
+
+  let rngNext = null;
+  if (opts.rng && typeof opts.rng.next === 'function') {
+    rngNext = opts.rng.next;
+  } else if (opts.seed !== undefined && opts.seed !== null) {
+    const numSeed = typeof opts.seed === 'number'
+      ? opts.seed
+      : hashSeedString(String(opts.seed), 777);
+    rngNext = createSeededRng(numSeed);
+  } else {
+    rngNext = function defaultRngNext() { return Math.random(); };
+  }
+
+  const idCounters = {};
+  const idNext = (opts.idGen && typeof opts.idGen.nextId === 'function')
+    ? opts.idGen.nextId
+    : function defaultNextId(prefix, existingIds) {
+        const cleanPrefix = (typeof prefix === 'string' && prefix.trim()) ? prefix.trim() : 'id';
+        if (typeof idCounters[cleanPrefix] !== 'number') {
+          idCounters[cleanPrefix] = 1;
+        }
+        let candidate = cleanPrefix + '_' + idCounters[cleanPrefix];
+        idCounters[cleanPrefix] += 1;
+        let guard = 0;
+        while (_hrHasId(existingIds, candidate) && guard < 100000) {
+          candidate = cleanPrefix + '_' + idCounters[cleanPrefix];
+          idCounters[cleanPrefix] += 1;
+          guard += 1;
+        }
+        return candidate;
+      };
+
+  let storageAdapter = null;
+  if (opts.storage && typeof opts.storage.getItem === 'function' && typeof opts.storage.setItem === 'function') {
+    storageAdapter = opts.storage;
+  } else if (!remoteHost) {
+    storageAdapter = createBrowserStorageAdapter();
+  }
+
+  return {
+    remoteHost: remoteHost,
+    clock: {
+      now: clockNow
+    },
+    rng: {
+      next: rngNext
+    },
+    idGen: {
+      nextId: idNext
+    },
+    storage: storageAdapter
+  };
+}
+
   // --- Module: src/wargame/engine/simHost.js ---
 // Authoritative Wargame Simulation Host (SimHost)
 // Encapsulates State Store, Min-Heap Priority Queue Scheduler, Replayable WorldEventStream & CommandBus.
@@ -26266,10 +26472,13 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
 
 
 
-function createWargameSimHost(initialState = null) {
+
+function createWargameSimHost(initialState = null, options = null) {
+  const opts = options || {};
+  const runtime = opts.runtime || createHostRuntime(opts);
   const state = initialState || createTitleScreenState();
   const scheduler = createSimulationScheduler();
-  const eventStream = createWorldEventStream(500);
+  const eventStream = createWorldEventStream(500, { clockNow: runtime.clock.now });
   let attachedDungeonState = null;
 
   function attachDungeonState(dungeonStateRef) {
@@ -26284,15 +26493,18 @@ function createWargameSimHost(initialState = null) {
   }
 
   function dispatch(commandEnvelope) {
-    return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream);
+    return dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime);
   }
 
-  function stepClock(deltaRealMs, opts) {
-    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts);
+  function stepClock(deltaRealMs, stepOpts) {
+    return advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, stepOpts);
   }
 
   function save() {
-    return saveWargameState(state, scheduler, attachedDungeonState);
+    return saveWargameState(state, scheduler, attachedDungeonState, {
+      storage: runtime.storage,
+      nowMs: runtime.clock.now()
+    });
   }
 
   function surfaceUnitsOnWorld(worldObj) {
@@ -26321,7 +26533,7 @@ function createWargameSimHost(initialState = null) {
 
   function load() {
     // Phase 1: Stage & validate campaign state without mutating live state or scheduler
-    const loaded = loadWargameState(null, { deferSchedulerHydrate: true });
+    const loaded = loadWargameState(null, { deferSchedulerHydrate: true, storage: runtime.storage });
     if (!loaded) return false;
 
     // Phase 2: Stage dungeon-world hydration into an isolated sandbox before committing
@@ -26376,7 +26588,7 @@ function createWargameSimHost(initialState = null) {
       }
 
       // Chronological, monotonic, bounded offline catch-up on authoritative sim clock (TR-02 §2.2)
-      applyOfflineSimulationCatchUp(state, scheduler, eventStream, Date.now());
+      applyOfflineSimulationCatchUp(state, scheduler, eventStream, runtime.clock.now());
 
       evaluateTaskDAG(state, eventStream);
       return true;
@@ -26397,14 +26609,15 @@ function createWargameSimHost(initialState = null) {
     state: state,
     scheduler: scheduler,
     eventStream: eventStream,
+    runtime: runtime,
     attachDungeonState: attachDungeonState,
     resetAttachedDungeonState: resetAttachedDungeonState,
     dispatch: dispatch,
     stepClock: stepClock,
     save: save,
     load: load,
-    hasSavedCampaign: hasSavedWargameCampaign,
-    peekSavedSummary: peekSavedCampaignSummary
+    hasSavedCampaign: function() { return hasSavedWargameCampaign({ storage: runtime.storage }); },
+    peekSavedSummary: function() { return peekSavedCampaignSummary({ storage: runtime.storage }); }
   };
 }
 
@@ -28495,1861 +28708,6 @@ function renderHeroSpellbookHtml(hero, opts) {
   );
 }
 
-  // --- Module: src/ui/shared/assetRegistry.js ---
-// =============================================================================
-// SHARED SEMANTIC ASSET REGISTRY (Stage E.5 â€” Golden Slice / ADR-0013)
-// Resolves all Tier 1-3 visual assets strictly by semantic ID via assets/manifest.json,
-// with graceful procedural fallback and zero-CORS file:// support.
-// =============================================================================
-
-const ASSET_ID_REGEX = /^[a-z]+_[a-z]+_[a-z0-9_]+_[a-z0-9_]+_[a-z0-9_]+$/;
-
-// Facility buildingId -> Canonical Tier 1 Interior Asset ID mapping
-const FACILITY_INTERIOR_ASSET_MAP = {
-  guild_hall: 'city_interior_adventurers_guild_default_static',
-  adventurers_guild: 'city_interior_adventurers_guild_default_static',
-  fighters_guild: 'city_interior_fighters_guild_default_static',
-  thieves_guild: 'city_interior_thieves_guild_default_static',
-  mages_guild: 'city_interior_mages_guild_default_static',
-  rangers_lodge: 'city_interior_rangers_lodge_default_static',
-  temple_chapterhouse: 'city_interior_temple_chapterhouse_default_static',
-  garrison: 'city_interior_garrison_default_static',
-  smeltery: 'city_interior_smeltery_default_static',
-  apothecary: 'city_interior_apothecary_default_static',
-  blacksmith: 'city_interior_blacksmith_default_static',
-  lapidary: 'city_interior_lapidary_default_static',
-  warehouse: 'city_interior_warehouse_default_static'
-};
-
-// Embedded manifest mirror for instant file:// & headless execution (synced with assets/manifest.json)
-const DEFAULT_ASSET_MANIFEST = {
-  schemaVersion: '1.0.0',
-  project: 'Aethelgard: The Starfall Vaults',
-  artBibleRef: 'docs/art_bible.md',
-  pipelineRef: 'docs/asset_pipeline.md',
-  cdnBaseUrl: '',
-  assets: {
-    char_portrait_adventurer_default_idle: {
-      id: 'char_portrait_adventurer_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/tier1/portraits/char_portrait_adventurer_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_fighter_default_idle: {
-      id: 'char_portrait_fighter_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'production',
-      src: 'assets/runtime/tier1/portraits/char_portrait_fighter_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_thief_default_idle: {
-      id: 'char_portrait_thief_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'production',
-      src: 'assets/runtime/tier1/portraits/char_portrait_thief_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_mage_default_idle: {
-      id: 'char_portrait_mage_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/tier1/portraits/char_portrait_mage_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_ranger_default_idle: {
-      id: 'char_portrait_ranger_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'production',
-      src: 'assets/runtime/tier1/portraits/char_portrait_ranger_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_cleric_default_idle: {
-      id: 'char_portrait_cleric_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/tier1/portraits/char_portrait_cleric_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    char_portrait_paladin_default_idle: {
-      id: 'char_portrait_paladin_default_idle',
-      tier: 1,
-      domain: 'char',
-      category: 'portrait',
-      status: 'production',
-      src: 'assets/runtime/tier1/portraits/char_portrait_paladin_default_idle.jpg',
-      atlasFrame: null,
-      width: 512,
-      height: 512,
-      anchor: [0.5, 0.5],
-      fallback: 'procedural_class_badge'
-    },
-    city_interior_adventurers_guild_default_static: {
-      id: 'city_interior_adventurers_guild_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_adventurers_guild_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_fighters_guild_default_static: {
-      id: 'city_interior_fighters_guild_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_fighters_guild_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_thieves_guild_default_static: {
-      id: 'city_interior_thieves_guild_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_thieves_guild_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_mages_guild_default_static: {
-      id: 'city_interior_mages_guild_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_mages_guild_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_rangers_lodge_default_static: {
-      id: 'city_interior_rangers_lodge_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_rangers_lodge_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_temple_chapterhouse_default_static: {
-      id: 'city_interior_temple_chapterhouse_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_temple_chapterhouse_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_garrison_default_static: {
-      id: 'city_interior_garrison_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_garrison_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_smeltery_default_static: {
-      id: 'city_interior_smeltery_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_smeltery_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_apothecary_default_static: {
-      id: 'city_interior_apothecary_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_apothecary_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_blacksmith_default_static: {
-      id: 'city_interior_blacksmith_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_blacksmith_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_lapidary_default_static: {
-      id: 'city_interior_lapidary_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_lapidary_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    city_interior_warehouse_default_static: {
-      id: 'city_interior_warehouse_default_static',
-      tier: 1,
-      domain: 'city',
-      category: 'interior',
-      status: 'production',
-      src: 'assets/runtime/tier1/interiors/city_interior_warehouse_default_static.jpg',
-      atlasFrame: null,
-      width: 1280,
-      height: 400,
-      anchor: [0.5, 0.5],
-      fallback: 'css_gradient_banner'
-    },
-    dng_container_chest_gilded_closed: {
-      id: 'dng_container_chest_gilded_closed',
-      tier: 2,
-      domain: 'dng',
-      category: 'container',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
-      atlasFrame: 'dng_container_chest_gilded_closed',
-      width: 128,
-      height: 128,
-      anchor: [0.5, 0.85],
-      fallback: 'drawGildedChestProp'
-    },
-    dng_container_chest_gilded_open: {
-      id: 'dng_container_chest_gilded_open',
-      tier: 2,
-      domain: 'dng',
-      category: 'container',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
-      atlasFrame: 'dng_container_chest_gilded_open',
-      width: 128,
-      height: 128,
-      anchor: [0.5, 0.85],
-      fallback: 'drawGildedChestProp'
-    },
-    dng_prop_oil_barrel_default_intact: {
-      id: 'dng_prop_oil_barrel_default_intact',
-      tier: 2,
-      domain: 'dng',
-      category: 'prop',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
-      atlasFrame: 'dng_prop_oil_barrel_default_intact',
-      width: 128,
-      height: 128,
-      anchor: [0.5, 0.85],
-      fallback: 'drawWorldObject'
-    },
-    dng_tile_wall_catacombs_ashlar_static: {
-      id: 'dng_tile_wall_catacombs_ashlar_static',
-      tier: 2,
-      domain: 'dng',
-      category: 'tile',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/atlases/dungeon_catacombs_kit.webp',
-      atlasFrame: 'dng_tile_wall_catacombs_ashlar_static',
-      width: 128,
-      height: 128,
-      anchor: [0.5, 0.5],
-      fallback: 'drawAshlarWall'
-    },
-    ow_poi_dungeon_starfall_idle: {
-      id: 'ow_poi_dungeon_starfall_idle',
-      tier: 3,
-      domain: 'ow',
-      category: 'poi',
-      status: 'procedural_fallback',
-      src: 'assets/runtime/atlases/overworld_cartography.webp',
-      atlasFrame: 'ow_poi_dungeon_starfall_idle',
-      width: 128,
-      height: 128,
-      anchor: [0.5, 0.85],
-      fallback: 'drawOverworldPoi'
-    }
-  }
-};
-
-let activeManifest = DEFAULT_ASSET_MANIFEST;
-const imageCache = {};
-
-function validateAssetManifest(manifestObj) {
-  const errors = [];
-  if (!manifestObj || typeof manifestObj !== 'object') {
-    return { valid: false, errors: ['Manifest must be an object'], total: 0, productionCount: 0 };
-  }
-  if (!manifestObj.schemaVersion) {
-    errors.push('Missing schemaVersion');
-  }
-  const assets = manifestObj.assets;
-  if (!assets || typeof assets !== 'object') {
-    return { valid: false, errors: ['Missing assets map'], total: 0, productionCount: 0 };
-  }
-
-  const keys = Object.keys(assets);
-  let productionCount = 0;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    const entry = assets[key];
-    if (!ASSET_ID_REGEX.test(key)) {
-      errors.push('Invalid canonical asset ID: ' + key);
-    }
-    if (!entry || entry.id !== key) {
-      errors.push('Entry id mismatch for key: ' + key);
-      continue;
-    }
-    if (entry.tier !== 1 && entry.tier !== 2 && entry.tier !== 3) {
-      errors.push('Invalid tier for ' + key);
-    }
-    if (!entry.src || typeof entry.src !== 'string') {
-      errors.push('Missing src for ' + key);
-    }
-    if (entry.status === 'production') {
-      productionCount++;
-    }
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors: errors,
-    total: keys.length,
-    productionCount: productionCount
-  };
-}
-
-function getAssetRegistry() {
-  return activeManifest;
-}
-
-function resolveAsset(assetId) {
-  if (!assetId || !activeManifest || !activeManifest.assets) return null;
-  const entry = activeManifest.assets[assetId];
-  if (!entry) return null;
-  const base = activeManifest.cdnBaseUrl || '';
-  return {
-    id: entry.id,
-    tier: entry.tier,
-    domain: entry.domain,
-    category: entry.category,
-    status: entry.status,
-    src: base ? (base + entry.src) : entry.src,
-    atlasFrame: entry.atlasFrame || null,
-    width: entry.width || 0,
-    height: entry.height || 0,
-    anchor: entry.anchor || [0.5, 0.5],
-    fallback: entry.fallback || null,
-    isProduction: entry.status === 'production'
-  };
-}
-
-function getProductionImageSrc(assetId) {
-  const resolved = resolveAsset(assetId);
-  if (!resolved || !resolved.isProduction) return null;
-  return resolved.src;
-}
-
-function getFacilityInteriorAssetId(buildingId) {
-  if (!buildingId) return null;
-  return FACILITY_INTERIOR_ASSET_MAP[buildingId] || null;
-}
-
-function getHeroPortraitAssetId(classId) {
-  if (!classId) return null;
-  const key = String(classId).toLowerCase();
-  const assetKey = key === 'bruiser' ? 'fighter' : (key === 'acolyte' ? 'cleric' : (key === 'scout' ? 'ranger' : key));
-  return 'char_portrait_' + assetKey + '_default_idle';
-}
-
-function getCachedImage(assetId, onLoad) {
-  const src = getProductionImageSrc(assetId);
-  if (!src) return null;
-  if (typeof Image === 'undefined') return null;
-
-  if (imageCache[assetId]) {
-    const existing = imageCache[assetId];
-    return existing.loaded ? existing.img : null;
-  }
-
-  const img = new Image();
-  const rec = { img: img, loaded: false, failed: false };
-  imageCache[assetId] = rec;
-
-  img.onload = function() {
-    rec.loaded = true;
-    if (typeof onLoad === 'function') onLoad(img, assetId);
-  };
-  img.onerror = function() {
-    rec.failed = true;
-  };
-  img.src = src;
-  return null;
-}
-
-function getAssetRegistryStats() {
-  const check = validateAssetManifest(activeManifest);
-  return {
-    schemaVersion: activeManifest.schemaVersion,
-    totalAssets: check.total,
-    productionAssets: check.productionCount,
-    fallbackAssets: check.total - check.productionCount,
-    valid: check.valid
-  };
-}
-
-  // --- Module: src/wargame/ui/progressionUi.js ---
-// =============================================================================
-// SEPARATE RESEARCH & HERO DEVELOPMENT TRAINING SCREENS (TR-02 Read-Only UI)
-// 100% Read-Only Renderers (zero render-time state mutations or ledger writes):
-//   - Dedicated Research Screen (#wgResearchModal): Overview -> Node Graph & Detail
-//   - Dedicated Hero Development Training Hub (#wgTrainingModal):
-//     * Guild/domain & category filters + Eligible-only toggle + Clear Filter pill
-//     * Hero switcher with In City / Away / Training status & Perm vs. Eff stats
-//     * Single combined player queue (Active X/1, Pending Y/5) with blocked-head
-//       reason banner, reorder (↑/↓), free pending remove, and inline 2-step
-//       active cancel warning (0% refund, unfinished instruction lost)
-//     * All 5 guilds, 21 trainable class abilities, Resilient Grit, disciplines &
-//       9 broad Lore courses + Practice Hall qualification launch CTA
-//   - All state mutations dispatch strictly through simHost.dispatch(COMMAND_TYPES.*)
-// =============================================================================
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-function _puiGetPlayerId(simHost) {
-  return getCanonicalPlayerId(simHost ? simHost.state : null);
-}
-
-// Floor to tenths (e.g. 12.49 -> "12.4", 0.09 -> "0.0") per UI Design System §7.2
-function formatRpTenths(val) {
-  const num = Number(val || 0);
-  const floored = Math.floor((num + 1e-9) * 10) / 10;
-  return floored.toFixed(1);
-}
-
-// Render open/filled pips (e.g. ● ○ ○) for multi-level items
-function renderLevelPipsHtml(currentLevel, maxLevel) {
-  const maxL = Math.max(1, Number(maxLevel || 1));
-  const curL = Math.max(0, Math.min(maxL, Number(currentLevel || 0)));
-  const pips = [];
-  for (let i = 1; i <= maxL; i++) {
-    const filled = i <= curL;
-    pips.push(filled
-      ? '<span class="inline-block w-2 h-2 rounded-full bg-[#fbbf24] shadow-[0_0_6px_rgba(251,191,36,0.8)]"></span>'
-      : '<span class="inline-block w-2 h-2 rounded-full border border-[#64748b] bg-[#080b11]"></span>');
-  }
-  return '<span class="inline-flex items-center gap-1" title="Level ' + curL + ' / ' + maxL + '">' + pips.join('') + '</span>';
-}
-
-function _puiFormatDurationShort(sec) {
-  const s = Math.max(0, Math.round(Number(sec || 0)));
-  if (s < 60) return s + 's';
-  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h + 'h ' + m + 'm';
-}
-
-function _puiComputeEffectiveRates(prog, city, pid) {
-  const acadEffects = getCityAcademyBenefitEffects(city);
-  const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
-  const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
-  const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
-  const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
-
-  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
-  const effectiveGenRate = Math.round((baseGenRate * (1 + genAdditive)) * 10000000) / 10000000;
-  const baseAdvAction = getConfigValue(prog, 'activity_rp_dungeon_move');
-  const baseWarKill = getConfigValue(prog, 'activity_rp_monster_defeat');
-  const baseWarAction = getConfigValue(prog, 'activity_rp_warrior_action');
-  const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
-  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
-
-  return {
-    baseGenRate: baseGenRate,
-    genAdditive: genAdditive,
-    effectiveGenRate: effectiveGenRate,
-    baseAdvAction: baseAdvAction,
-    baseWarKill: baseWarKill,
-    baseWarAction: baseWarAction,
-    researchSpeedBonus: ((1 + speedAdditive) * globalResMult) - 1,
-    trainingSpeedBonus: ((1 + trainSpeedAdditive) * globalTrainMult) - 1
-  };
-}
-
-// Explicit wall-clock General RP accrual helper (called by live loop/tests — NEVER by UI render!)
-function tickWorldProgression(simHost, explicitWallNowMs) {
-  if (!simHost || !simHost.state || !simHost.state.world) return;
-  const world = simHost.state.world;
-  const prog = ensureProgressionState(world);
-  const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : Date.now();
-  const pid = _puiGetPlayerId(simHost);
-  const city = getPrimaryCity(simHost.state);
-  const rates = _puiComputeEffectiveRates(prog, city, pid);
-
-  if (typeof prog.lastWallClockAtMs !== 'number') prog.lastWallClockAtMs = wallNowMs;
-  const wallDeltaMs = Math.max(0, wallNowMs - prog.lastWallClockAtMs);
-  if (wallDeltaMs >= 1000) {
-    const prevAccrual = typeof prog.lastAccrualAtMs === 'number' ? prog.lastAccrualAtMs : 0;
-    processPassiveAccrual(prog, pid, prevAccrual + wallDeltaMs, {
-      baseRatePerSec: rates.baseGenRate,
-      generationModifiers: { additiveBonus: rates.genAdditive }
-    });
-    prog.lastWallClockAtMs = wallNowMs;
-  }
-}
-
-function _puiComputeResearchTreePct(tree, lookup) {
-  const ids = Array.isArray(tree.itemIds) ? tree.itemIds : [];
-  if (ids.length === 0) return 0;
-  let totalMax = 0;
-  let totalCur = 0;
-  for (let i = 0; i < ids.length; i++) {
-    const def = PROTOTYPE_RESEARCH_ITEMS[ids[i]];
-    if (!def || def.hiddenInUi === true) continue;
-    totalMax += (def.levelLimit || 1);
-    const inst = lookup[ids[i]];
-    totalCur += inst ? Math.min(def.levelLimit || 1, inst.currentLevel || 0) : 0;
-  }
-  return totalMax > 0 ? Math.floor((totalCur / totalMax) * 100) : 0;
-}
-
-// Format a cost row as "Gold 700/50" — city.stockpile.gold is SOLE treasury for gold!
-function buildCostComparisonRowHtml(cost, prog, city, pid) {
-  let label = '';
-  let owned = 0;
-  const need = Number(cost.amount || 0);
-
-  if (cost.kind === 'stockpile' || cost.currencyId === 'gold') {
-    const resKey = cost.kind === 'stockpile' ? cost.resourceId : 'gold';
-    label = resKey === 'gold' ? 'City Gold' : String(resKey || '').toUpperCase();
-    owned = city && city.stockpile ? Number(city.stockpile[resKey] || 0) : 0;
-  } else {
-    const cDef = DEFAULT_CURRENCY_DEFINITIONS[cost.currencyId];
-    label = cDef ? cDef.name : cost.currencyId;
-    owned = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cost.currencyId).available;
-  }
-
-  const affordable = owned + 1e-9 >= need;
-  const isRp = cost.kind !== 'stockpile' && cost.currencyId !== 'gold';
-  const ownedText = isRp ? formatRpDisplay(owned) : String(Math.floor(owned));
-  const needText = isRp ? formatRpDisplay(need) : String(Math.floor(need));
-  const colorCls = affordable ? 'text-[#34d399]' : 'text-[#f87171]';
-  const icon = affordable ? '✓' : '✕';
-
-  return `<div class="flex items-center justify-between text-xs font-mono ${colorCls}"><span>${icon} ${label}</span><strong>${ownedText}/${needText}</strong></div>`;
-}
-
-// Shared navigable prerequisite renderer for both Research and Training screens.
-// Only turns actual navigable research/training/qualification prerequisites into links;
-// attribute, level, class, building, presence, and currency requirements stay plain text.
-function _puiBuildUnmetConditionsHtml(unmetList) {
-  if (!Array.isArray(unmetList) || unmetList.length === 0) return '';
-  const allTraining = getAllTrainingDefinitions();
-  const rows = unmetList.map(function(u) {
-    if (!u) return '';
-    const reasonText = u.reason || u.type || 'Requirement not met';
-    if (u.type === 'research_level' && (u.researchItemId || u.research_item_id)) {
-      const rId = u.researchItemId || u.research_item_id;
-      const rDef = PROTOTYPE_RESEARCH_ITEMS[rId];
-      if (rDef && rDef.hiddenInUi !== true) {
-        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('research', '${rId}')" class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24]/35 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Research</button></div>`;
-      }
-    }
-    if ((u.type === 'qualification_completed' || u.type === 'training_level') && (u.courseId || u.trainingDefinitionId)) {
-      const cId = u.courseId || u.trainingDefinitionId;
-      const cDef = allTraining[cId];
-      if (cDef && cDef.hiddenInUi !== true && cDef.deprecated !== true) {
-        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('training', '${cId}')" class="px-1.5 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Course</button></div>`;
-      }
-    }
-    return `<div class="py-0.5">✕ ${reasonText}</div>`;
-  }).join('');
-  return `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${rows}</div>`;
-}
-
-function _puiRenderResearchQueueBoxHtml(rq) {
-  const activeQHtml = rq.activeItems.length > 0
-    ? rq.activeItems.map(function(e) {
-        const itemDef = PROTOTYPE_RESEARCH_ITEMS[e.researchItemId];
-        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
-        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
-        const toggleBtn = e.status === 'paused'
-          ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
-          : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
-        return `
-          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span class="font-bold text-[#fbbf24]">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span></span>
-              <div class="flex items-center gap-1.5 font-mono">
-                <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
-                ${toggleBtn}
-                <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer" title="Cancel Research">✕</button>
-              </div>
-            </div>
-            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#fbbf24]" style="width:${pct}%"></div></div>
-          </div>
-        `;
-      }).join('')
-    : `<div class="text-xs text-[#64748b] italic py-1">Research queue is idle (0/${rq.capacity || 1}).</div>`;
-
-  const pendingHtml = rq.pendingItems.length > 0
-    ? `<div class="space-y-1 pt-1">${rq.pendingItems.map(function(p, idx) {
-        const pDef = PROTOTYPE_RESEARCH_ITEMS[p.researchItemId];
-        const isBlk = p.status === 'blocked';
-        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
-      }).join('')}</div>`
-    : '';
-
-  return `
-    <div class="space-y-1.5">
-      <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Queue (${rq.activeItems.length}/${rq.capacity || 1}${rq.pendingItems.length > 0 ? (' • Pending ' + rq.pendingItems.length) : ''})</div>
-      ${activeQHtml}
-      ${pendingHtml}
-    </div>
-  `;
-}
-
-function _puiBuildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
-  const COL_W = 210;
-  const ROW_H = 104;
-  const NODE_W = 166;
-  const NODE_H = 74;
-  const PAD_X = 24;
-  const PAD_Y = 24;
-
-  let maxCol = 0;
-  let maxRow = 0;
-  const posById = {};
-
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    const col = (n.nodePos && typeof n.nodePos.col === 'number') ? n.nodePos.col : i;
-    const row = (n.nodePos && typeof n.nodePos.row === 'number') ? n.nodePos.row : 0;
-    if (col > maxCol) maxCol = col;
-    if (row > maxRow) maxRow = row;
-    posById[n.id] = { x: PAD_X + col * COL_W, y: PAD_Y + row * ROW_H };
-  }
-
-  const canvasW = Math.max(640, PAD_X * 2 + (maxCol + 1) * COL_W);
-  const canvasH = Math.max(240, PAD_Y * 2 + (maxRow + 1) * ROW_H);
-
-  const edgeLines = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const child = nodes[i];
-    const parents = Array.isArray(child.parentIds) ? child.parentIds : [];
-    const cPos = posById[child.id];
-    for (let p = 0; p < parents.length; p++) {
-      const pPos = posById[parents[p]];
-      if (!pPos || !cPos) continue;
-      const x1 = pPos.x + NODE_W;
-      const y1 = pPos.y + Math.floor(NODE_H / 2);
-      const x2 = cPos.x;
-      const y2 = cPos.y + Math.floor(NODE_H / 2);
-      const midX = Math.floor((x1 + x2) / 2);
-      const isLit = child.isUnlockedOrDone;
-      const stroke = isLit ? '#fbbf24' : '#334155';
-      const strokeW = isLit ? '2.5' : '1.75';
-      edgeLines.push(`<path d="M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="${strokeW}" stroke-opacity="${isLit ? '0.9' : '0.65'}" />`);
-    }
-  }
-
-  const nodeCards = nodes.map(function(n) {
-    const pos = posById[n.id];
-    const isSel = n.id === selectedId;
-    let borderCls = 'border-[#334155] bg-[#0f1520]';
-    let statusBadge = '<span class="text-[8px] font-mono text-[#64748b]">LOCKED</span>';
-    if (n.isActive) {
-      borderCls = 'border-[#fbbf24] bg-[#1a1625] shadow-[0_0_16px_rgba(251,191,36,0.45)]';
-      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">✨ ' + (n.activePct || 0) + '%</span>';
-    } else if (n.isBlocked) {
-      borderCls = 'border-[#f59e0b]/70 bg-amber-950/30';
-      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">⚠ BLOCKED</span>';
-    } else if (n.isQueued) {
-      borderCls = 'border-[#a855f7]/70 bg-[#150f22]';
-      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#c084fc]">QUEUED</span>';
-    } else if (n.isMaxed) {
-      borderCls = 'border-[#34d399]/70 bg-[#0d1f1c]';
-      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#34d399]">DONE ✓</span>';
-    } else if (n.canStart) {
-      borderCls = 'border-[#38bdf8]/60 bg-[#101a2a]';
-      statusBadge = '<span class="text-[8px] font-mono text-[#38bdf8]">READY</span>';
-    } else {
-      borderCls = 'border-[#1e293b] bg-[#090d14] opacity-75';
-    }
-    if (isSel) borderCls += ' ring-2 ring-[#fbbf24]';
-
-    return `
-      <button data-node-id="${n.id}" onclick="window.WargameApp.${onClickHandlerName}('${n.id}')" style="left:${pos.x}px; top:${pos.y}px; width:${NODE_W}px; height:${NODE_H}px;" class="absolute p-2 rounded-lg border ${borderCls} text-left flex flex-col justify-between cursor-pointer transition hover:brightness-110">
-        <div class="flex items-center justify-between gap-1">
-          ${renderLevelPipsHtml(n.currentLevel, n.maxLevel)}
-          ${statusBadge}
-        </div>
-        <div class="flex items-center gap-1.5 min-w-0">
-          <span class="text-base leading-none shrink-0">${n.icon || '📘'}</span>
-          <span class="text-[11px] font-bold text-[#e6edf3] leading-tight line-clamp-2">${n.name}</span>
-        </div>
-      </button>
-    `;
-  }).join('');
-
-  return `
-    <div class="w-full overflow-auto rounded-lg bg-[#05080f] border border-[#1e293b] max-h-[340px]">
-      <div class="relative" style="width:${canvasW}px; height:${canvasH}px;">
-        <svg class="absolute inset-0 pointer-events-none" width="${canvasW}" height="${canvasH}">
-          ${edgeLines.join('')}
-        </svg>
-        ${nodeCards}
-      </div>
-    </div>
-  `;
-}
-
-// =============================================================================
-// 1. DEDICATED RESEARCH SCREEN (#wgResearchModal) — 100% READ-ONLY
-// =============================================================================
-function renderResearchModal(simHost) {
-  const modal = document.getElementById('wgResearchModal');
-  if (!modal) return;
-  const state = simHost ? simHost.state : null;
-  if (!state || !state.world || !state._researchModalOpen) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  modal.classList.remove('hidden');
-  const bodyEl = document.getElementById('wgResearchBody');
-  if (!bodyEl) return;
-
-  const world = state.world;
-  const prog = world.progression || ensureProgressionState(world);
-  const pid = _puiGetPlayerId(simHost);
-  const city = getPrimaryCity(state);
-  const rates = _puiComputeEffectiveRates(prog, city, pid);
-  const lookup = buildOwnerProgressLookup(prog, OWNER_TYPES.PLAYER, pid);
-  const bannerSrc = getProductionImageSrc('city_interior_mages_guild_default_static');
-  const selectedTreeId = state._researchSelectedTreeId || null;
-  const errBanner = state._researchFeedbackMsg
-    ? `<div class="px-3 py-1.5 rounded bg-[#1a1426] border border-[#fbbf24]/50 text-xs font-mono text-[#fbbf24]">${state._researchFeedbackMsg}</div>`
-    : '';
-
-  const headerHtml = `
-    <div class="relative h-32 sm:h-36 w-full overflow-hidden border-b border-[#fbbf24]/40 bg-[#080b11] shrink-0">
-      ${bannerSrc ? `<img src="${bannerSrc}" alt="Arcane Library & Laboratory" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
-      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/25 to-[#080b11]/95"></div>
-      <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2 flex-wrap">
-            ${selectedTreeId ? `<button onclick="window.WargameApp.handleBackToResearchOverview()" class="px-2.5 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] text-xs font-mono font-bold cursor-pointer transition">← Overview</button>` : ''}
-            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
-            <div class="px-3 py-1 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40">
-              <h2 class="font-display text-sm sm:text-base font-bold text-[#fbbf24]">📚 ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId] ? PROTOTYPE_RESEARCH_TREES[selectedTreeId].name : 'Grand Archive of Research'}</h2>
-            </div>
-          </div>
-          <div class="flex items-center gap-2">
-            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
-            <button id="wgResearchCloseBtn" onclick="window.WargameApp.handleCloseResearchHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
-          </div>
-        </div>
-        <div class="text-[11px] text-[#cbd5e1] drop-shadow">
-          ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId]
-            ? PROTOTYPE_RESEARCH_TREES[selectedTreeId].shortDescription
-            : 'Select an active Research Tree to chart connected doctrines and unlock new capabilities.'}
-        </div>
-      </div>
-    </div>
-  `;
-
-  if (!selectedTreeId || !PROTOTYPE_RESEARCH_TREES[selectedTreeId]) {
-    const rpDefs = Object.values(DEFAULT_CURRENCY_DEFINITIONS).filter(function(c) {
-      return c.enabled !== false && (
-        c.category === 'personal_research' ||
-        c.category === 'guild_research' ||
-        c.category === 'alliance_research'
-      );
-    });
-
-    const rpListHtml = rpDefs.map(function(cDef) {
-      const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cDef.currencyId).available;
-      let rateLabel = 'Org activity (inactive)';
-      let rateColor = 'text-[#64748b]';
-      let tooltip = cDef.description || cDef.name;
-      if (cDef.currencyId === 'rp_general') {
-        rateLabel = '+' + rates.effectiveGenRate.toFixed(5) + '/sec';
-        rateColor = 'text-[#34d399]';
-        tooltip = 'Passive sim-clock accrual: Base ' + rates.baseGenRate.toFixed(5) + '/sec • Modifiers: +' + Math.round(rates.genAdditive * 100) + '%';
-      } else if (cDef.currencyId === 'rp_adventurer') {
-        rateLabel = '+' + rates.baseAdvAction.toFixed(4) + '/action';
-        rateColor = 'text-[#38bdf8]';
-      } else if (cDef.currencyId === 'rp_warrior') {
-        rateLabel = '+' + rates.baseWarKill.toFixed(4) + '/kill';
-        rateColor = 'text-[#f87171]';
-      }
-      return `
-        <div title="${tooltip}" class="px-2.5 py-1.5 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#e6edf3] truncate">${cDef.icon || '📘'} ${cDef.name.replace(' Research Points', ' RP')}</span>
-          <div class="flex items-center gap-2 shrink-0">
-            <span class="text-[10px] ${rateColor}">${rateLabel}</span>
-            <strong class="text-[#fbbf24]">${formatRpDisplay(bal)}</strong>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    const rq = prog.researchQueue;
-    const queueBoxHtml = _puiRenderResearchQueueBoxHtml(rq);
-
-    const activeTrees = Object.values(PROTOTYPE_RESEARCH_TREES).filter(function(tr) {
-      return _puiComputeResearchTreePct(tr, lookup) < 100 && !isTreeCompleted(prog, tr.treeId, pid);
-    });
-
-    const treesGridHtml = activeTrees.length > 0
-      ? activeTrees.map(function(tr) {
-          const pct = _puiComputeResearchTreePct(tr, lookup);
-          const hasActiveInTree = rq.activeItems.some(function(a) {
-            return (tr.itemIds || []).indexOf(a.researchItemId) !== -1;
-          });
-          const cardCls = hasActiveInTree
-            ? 'border-[#fbbf24] bg-gradient-to-b from-[#1d1829] to-[#0d111a] shadow-[0_0_20px_rgba(251,191,36,0.3)]'
-            : 'border-[#283347] hover:border-[#fbbf24]/60 bg-[#0f1520] hover:bg-[#161e2e]';
-          return `
-            <button onclick="window.WargameApp.handleSelectResearchTree('${tr.treeId}')" class="p-4 rounded-xl border ${cardCls} text-center flex flex-col items-center justify-between gap-2.5 cursor-pointer transition group">
-              <div class="relative">
-                <div class="w-14 h-14 rounded-2xl bg-[#080b11] border ${hasActiveInTree ? 'border-[#fbbf24]' : 'border-[#334155]'} flex items-center justify-center text-3xl shadow-inner group-hover:scale-105 transition">
-                  ${tr.icon || '📘'}
-                </div>
-                ${hasActiveInTree ? '<span class="absolute -top-1.5 -right-2 text-sm animate-pulse" title="Active Research in Progress">✨</span>' : ''}
-              </div>
-              <div class="space-y-0.5">
-                <div class="font-display text-xs sm:text-sm font-bold text-[#e6edf3]">${tr.name}</div>
-                <div class="text-[10px] font-mono ${hasActiveInTree ? 'text-[#fbbf24]' : 'text-[#94a3b8]'}">${pct}% Complete</div>
-              </div>
-              <div class="w-full h-1.5 bg-[#080b11] rounded-full overflow-hidden">
-                <div class="h-full ${hasActiveInTree ? 'bg-[#fbbf24]' : 'bg-[#38bdf8]'}" style="width:${pct}%"></div>
-              </div>
-            </button>
-          `;
-        }).join('')
-      : `<div class="col-span-full p-6 text-center text-xs text-[#34d399]">All available Research Trees are 100% mastered!</div>`;
-
-    bodyEl.innerHTML = `
-      ${headerHtml}
-      <div class="p-4 space-y-4 overflow-y-auto">
-        ${errBanner}
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div class="lg:col-span-4 space-y-3">
-            <div class="space-y-1.5">
-              <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Research Points • City Gold: <span class="text-[#fbbf24]">${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span></div>
-              <div class="space-y-1">${rpListHtml}</div>
-            </div>
-            ${queueBoxHtml}
-          </div>
-          <div class="lg:col-span-8 space-y-2">
-            <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Trees</div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">${treesGridHtml}</div>
-          </div>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  // VIEW 2: TREE NODE GRAPH & SELECTED ITEM DETAIL (hide deprecated display-only nodes!)
-  const tree = PROTOTYPE_RESEARCH_TREES[selectedTreeId];
-  const visibleItemIds = (Array.isArray(tree.itemIds) ? tree.itemIds : []).filter(function(id) {
-    const def = PROTOTYPE_RESEARCH_ITEMS[id];
-    return Boolean(def && def.hiddenInUi !== true);
-  });
-  let selItemId = state._researchSelectedItemId;
-  if (!selItemId || visibleItemIds.indexOf(selItemId) === -1) {
-    selItemId = visibleItemIds[0] || null;
-  }
-
-  const rq = prog.researchQueue || { capacity: 1, activeItems: [], pendingItems: [] };
-  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
-  const graphNodes = visibleItemIds.map(function(id, idx) {
-    const def = PROTOTYPE_RESEARCH_ITEMS[id];
-    const inst = lookup[id];
-    const curLv = inst ? (inst.currentLevel || 0) : 0;
-    const maxLv = def.levelLimit || 1;
-    const activeRec = rq.activeItems.find(function(a) { return a.researchItemId === id; }) || null;
-    const pendingRec = rq.pendingItems.find(function(p) { return p.researchItemId === id; }) || null;
-    const isActive = Boolean(activeRec);
-    const isQueued = Boolean(pendingRec);
-    const isBlocked = Boolean(pendingRec && pendingRec.status === 'blocked');
-    const activePct = activeRec ? Math.min(100, Math.round((activeRec.elapsedMs / Math.max(1, activeRec.effectiveDurationMs)) * 100)) : 0;
-    const nextLv = curLv + 1;
-    const elig = curLv < maxLv
-      ? evaluateResearchEligibility(def, nextLv, {
-          ownerId: pid,
-          ownerType: OWNER_TYPES.PLAYER,
-          ledger: prog.currencyLedger,
-          researchProgress: lookup,
-          city: city,
-          heroLevel: maxHeroLvl,
-          alignment: prog.alignment,
-          discoveries: prog.discoveries
-        })
-      : { canStart: false };
-    return {
-      id: id,
-      name: def.name,
-      icon: def.icon,
-      nodePos: def.nodePos || { col: idx % 4, row: Math.floor(idx / 4) },
-      parentIds: (Array.isArray(def.parentIds) ? def.parentIds : []).filter(function(pid2) { return visibleItemIds.indexOf(pid2) !== -1; }),
-      currentLevel: curLv,
-      maxLevel: maxLv,
-      isActive: isActive,
-      activePct: activePct,
-      isQueued: isQueued,
-      isBlocked: isBlocked,
-      isMaxed: curLv >= maxLv,
-      canStart: elig.canStart,
-      isUnlockedOrDone: curLv > 0 || isActive || isQueued || elig.canStart
-    };
-  });
-
-  const graphHtml = _puiBuildScrollableNodeGraphHtml(graphNodes, selItemId, 'handleSelectResearchNode');
-  const selItem = selItemId ? PROTOTYPE_RESEARCH_ITEMS[selItemId] : null;
-  const selInst = selItemId ? lookup[selItemId] : null;
-  const curLv = selInst ? (selInst.currentLevel || 0) : 0;
-  const nextLv = curLv + 1;
-  const selActiveRec = selItemId ? (rq.activeItems.find(function(a) { return a.researchItemId === selItemId; }) || null) : null;
-  const selPendingRec = selItemId ? (rq.pendingItems.find(function(p) { return p.researchItemId === selItemId; }) || null) : null;
-  const lvlDef = selItem && Array.isArray(selItem.levelDefinitions)
-    ? selItem.levelDefinitions.find(function(l) { return l.level === nextLv; })
-    : null;
-  const elig = (selItem && lvlDef)
-    ? evaluateResearchEligibility(selItem, nextLv, {
-        ownerId: pid,
-        ownerType: OWNER_TYPES.PLAYER,
-        ledger: prog.currencyLedger,
-        researchProgress: lookup,
-        city: city,
-        heroLevel: maxHeroLvl,
-        alignment: prog.alignment,
-        discoveries: prog.discoveries
-      })
-    : { canStart: false, unmetConditions: [] };
-
-  const costRowsHtml = lvlDef && Array.isArray(lvlDef.costs)
-    ? lvlDef.costs.map(function(c) { return buildCostComparisonRowHtml(c, prog, city, pid); }).join('')
-    : '<div class="text-xs text-[#34d399] font-mono">✓ Maximum Level Mastered</div>';
-
-  const unmetHtml = (elig.unmetConditions && elig.unmetConditions.length > 0 && !selActiveRec && !selPendingRec)
-    ? _puiBuildUnmetConditionsHtml(elig.unmetConditions)
-    : (lvlDef && !selActiveRec && !selPendingRec ? '<div class="text-[11px] text-[#34d399] font-mono">✓ Prerequisites Met</div>' : '');
-
-  const benefitsHtml = lvlDef && Array.isArray(lvlDef.benefits)
-    ? lvlDef.benefits.map(function(b) {
-        return '<div class="text-[11px] text-[#cbd5e1] font-mono">• ' + b.effectType.replace(/_/g, ' ') + ': <span class="text-[#fbbf24]">' + b.target + ' (' + b.value + ')</span></div>';
-      }).join('')
-    : '';
-
-  let researchCtaHtml = '';
-  if (!lvlDef) {
-    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Mastered</button>`;
-  } else if (selActiveRec) {
-    const aPct = Math.min(100, Math.round((selActiveRec.elapsedMs / Math.max(1, selActiveRec.effectiveDurationMs)) * 100));
-    const aRem = Math.max(0, Math.ceil((selActiveRec.effectiveDurationMs - selActiveRec.elapsedMs) / 1000));
-    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#1a1625] text-[#fbbf24] border border-[#fbbf24]/50 cursor-not-allowed">✨ In Progress (${aPct}% • ${_puiFormatDurationShort(aRem)})</button>`;
-  } else if (selPendingRec) {
-    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#150f22] text-[#c084fc] border border-[#a855f7]/50 cursor-not-allowed">${selPendingRec.status === 'blocked' ? '⚠ Queued (Blocked)' : '🕒 Already Queued'}</button>`;
-  } else {
-    const canStartNow = Boolean(elig.canStart);
-    const willQueueRes = rq.activeItems.length >= (rq.capacity || 1);
-    researchCtaHtml = `<button onclick="window.WargameApp.handleStartResearch('${selItem.researchItemId}')" ${!canStartNow ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canStartNow ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canStartNow ? (willQueueRes ? ('+ Queue Research (Lv ' + nextLv + ')') : ('Start Research (Lv ' + nextLv + ')')) : 'Locked / Insufficient Resources'}</button>`;
-  }
-
-  bodyEl.innerHTML = `
-    ${headerHtml}
-    <div class="p-4 space-y-3 overflow-y-auto">
-      ${errBanner}
-      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b]">
-        ${_puiRenderResearchQueueBoxHtml(rq)}
-      </div>
-      ${graphHtml}
-      ${selItem ? `
-        <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#fbbf24]/40 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-          <div class="md:col-span-7 space-y-1.5">
-            <div class="flex items-center gap-2">
-              <span class="text-xl">${selItem.icon || '📘'}</span>
-              <div>
-                <div class="font-display text-sm font-bold text-[#fbbf24]">${selItem.name}</div>
-                <div class="flex items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
-                  ${renderLevelPipsHtml(curLv, selItem.levelLimit)}
-                  <span>Level ${curLv} / ${selItem.levelLimit}</span>
-                  ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
-                </div>
-              </div>
-            </div>
-            <p class="text-xs text-[#e6edf3]">${selItem.description}</p>
-            ${benefitsHtml}
-            ${unmetHtml}
-          </div>
-          <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
-            <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Required Resources (Have / Need)</div>
-            <div class="space-y-1">${costRowsHtml}</div>
-            ${researchCtaHtml}
-          </div>
-        </div>
-      ` : ''}
-    </div>
-  `;
-}
-
-// =============================================================================
-// 2. HERO DEVELOPMENT TRAINING HUB (#wgTrainingModal) — 100% READ-ONLY (TR-02)
-// =============================================================================
-const _puiGuildFilterTabs = [
-  { id: 'all', label: 'All Guilds', icon: '🏛️' },
-  { id: 'fighters', label: 'Fighters', icon: '⚔️', facilityId: 'fighters_guild' },
-  { id: 'mages', label: 'Mages', icon: '✨', facilityId: 'mages_guild' },
-  { id: 'temple', label: 'Temple', icon: '⛪', facilityId: 'temple_chapterhouse' },
-  { id: 'rangers', label: 'Rangers', icon: '🏹', facilityId: 'rangers_lodge' },
-  { id: 'adventurers', label: 'Adventurers', icon: '🧭', facilityId: 'guild_hall' }
-];
-
-const _puiCategoryFilterTabs = [
-  { id: 'all', label: 'All' },
-  { id: 'capability', label: 'Abilities' },
-  { id: 'discipline', label: 'Disciplines' },
-  { id: 'study', label: 'Study' },
-  { id: 'lore', label: 'Lore' },
-  { id: 'eligible', label: 'Eligible Only' }
-];
-
-function _puiMatchesDomainFilter(course, domainFilter) {
-  if (!domainFilter || domainFilter === 'all') return true;
-  if (course.domain === domainFilter) return true;
-  if (domainFilter === 'fighters' && (course.guildId === 'guild_fighters' || course.guildId === 'fighters_guild' || course.domain === 'martial')) return true;
-  if (domainFilter === 'adventurers' && (course.guildId === 'guild_adventurers' || course.guildId === 'guild_hall' || course.domain === 'adventuring')) return true;
-  if (domainFilter === 'mages' && course.guildId === 'mages_guild') return true;
-  if (domainFilter === 'temple' && course.guildId === 'temple_chapterhouse') return true;
-  if (domainFilter === 'rangers' && course.guildId === 'rangers_lodge') return true;
-  return false;
-}
-
-function renderTrainingModal(simHost) {
-  const modal = document.getElementById('wgTrainingModal');
-  if (!modal) return;
-  const state = simHost ? simHost.state : null;
-  if (!state || !state.world || !state._trainingModalOpen) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  modal.classList.remove('hidden');
-  const bodyEl = document.getElementById('wgTrainingBody');
-  if (!bodyEl) return;
-
-  const world = state.world;
-  const prog = world.progression || ensureProgressionState(world);
-  const pid = _puiGetPlayerId(simHost);
-  const city = getPrimaryCity(state);
-  const heroes = Array.isArray(world.heroes) ? world.heroes : [];
-  const heroById = {};
-  for (let i = 0; i < heroes.length; i++) {
-    if (heroes[i]) heroById[heroes[i].id] = heroes[i];
-  }
-
-  let selHeroId = state._trainingSelectedHeroId || (heroes[0] ? heroes[0].id : null);
-  if (selHeroId && !heroById[selHeroId]) {
-    selHeroId = heroes[0] ? heroes[0].id : null;
-  }
-  const selHero = selHeroId ? heroById[selHeroId] : null;
-  const domainFilter = state._trainingDomainFilter || 'all';
-  const catFilter = state._trainingCategoryFilter || 'all';
-  const sourceFacilityId = state._trainingSourceFacilityId || null;
-  const armedCancelEntryId = state._trainingArmedCancelEntryId || null;
-  const pendingCap = getConfigValue(prog, 'training_pending_capacity') || 5;
-  const bannerSrc = getProductionImageSrc('city_interior_fighters_guild_default_static');
-  const campaignPhase = getHeroCampaignPhase(world);
-
-  const headerHtml = `
-    <div class="relative h-28 sm:h-32 w-full overflow-hidden border-b border-[#34d399]/40 bg-[#080b11] shrink-0">
-      ${bannerSrc ? `<img src="${bannerSrc}" alt="Guild Training Grounds" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
-      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/60 via-[#080b11]/35 to-[#080b11]/95"></div>
-      <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2 flex-wrap">
-            <div class="px-3 py-1 rounded-lg bg-[#080b11]/80 backdrop-blur-md border border-[#34d399]/40">
-              <h2 class="font-display text-sm sm:text-base font-bold text-[#34d399]">🎯 Hero Development &amp; Guild Training</h2>
-            </div>
-            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
-            ${sourceFacilityId ? `<button onclick="window.WargameApp.handleClearTrainingSourceFilter()" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono cursor-pointer">Filtered: ${sourceFacilityId.replace(/_/g, ' ')} ✕ Show All</button>` : ''}
-          </div>
-          <div class="flex items-center gap-2">
-            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
-            <button id="wgTrainingCloseBtn" onclick="window.WargameApp.handleCloseTrainingHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
-          </div>
-        </div>
-        <div class="text-[11px] text-[#cbd5e1] drop-shadow">
-          Single combined sequential queue across your roster • Pay on course start • Qualify in Guild Practice Hall to permanently learn new abilities.
-        </div>
-      </div>
-    </div>
-  `;
-
-  if (!selHero) {
-    bodyEl.innerHTML = `
-      ${headerHtml}
-      <div class="p-6 text-center text-xs text-[#94a3b8]">
-        Recruit at least one Hero at a City Guild Hall before enrolling in formal Hero Training.
-      </div>
-    `;
-    return;
-  }
-
-  const allCatalog = getAllTrainingDefinitions();
-  const tq = prog.trainingQueue || { capacity: 1, activeItems: [], pendingItems: [] };
-  const heroSummary = getSubjectTrainingSummary(prog, SUBJECT_TYPES.HERO, selHero.id);
-  const heroAtCity = Boolean(city && isHeroPresentAtCity(world, city, selHero));
-  const heroLock = selHero.development && selHero.development.activityLock ? selHero.development.activityLock : null;
-  const pendingQuals = getHeroPendingQualifications(selHero);
-
-  const feedbackBanner = state._trainingFeedbackMsg
-    ? `<div class="px-3 py-1.5 rounded bg-[#0d1f1c] border border-[#34d399]/50 text-xs font-mono text-[#34d399]">${state._trainingFeedbackMsg}</div>`
-    : '';
-
-  // Hero Selector Bar with Presence Pill & Perm vs. Eff summary
-  const permD = selHero.permanentDerived || selHero.stats || {};
-  const effD = selHero.stats || {};
-  const heroBarHtml = `
-    <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0a0f18] border border-[#1e293b]">
-      <div class="flex flex-wrap items-center gap-1.5">
-        ${heroes.map(function(h) {
-          const isSel = h.id === selHero.id;
-          const hAtCity = Boolean(city && isHeroPresentAtCity(world, city, h));
-          const hLocked = Boolean(h.development && h.development.activityLock);
-          const badge = hLocked
-            ? '<span class="px-1 rounded bg-[#38bdf8]/20 text-[#38bdf8] text-[9px]">TRAINING</span>'
-            : (hAtCity
-              ? '<span class="px-1 rounded bg-[#34d399]/20 text-[#34d399] text-[9px]">IN CITY</span>'
-              : '<span class="px-1 rounded bg-[#f59e0b]/20 text-[#fbbf24] text-[9px]">AWAY</span>');
-          return `<button onclick="window.WargameApp.handleSelectTrainingHero('${h.id}')" class="px-2.5 py-1 rounded-lg text-xs font-mono cursor-pointer flex items-center gap-1.5 ${isSel ? 'bg-[#173029] text-[#34d399] border border-[#34d399] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]'}">${h.name} <span class="text-[9px] uppercase text-[#94a3b8]">${h.classId}</span> ${badge}</button>`;
-        }).join('')}
-      </div>
-      <div class="text-[11px] font-mono text-[#cbd5e1] flex flex-wrap items-center gap-2">
-        <span title="Permanent baseline vs. Effective with equipment &amp; contextual disciplines">ATK <span class="text-[#94a3b8]">${permD.atk || 0}</span>/<strong class="text-[#34d399]">${effD.atk || 0}</strong></span>
-        <span>DEF <span class="text-[#94a3b8]">${permD.def || 0}</span>/<strong class="text-[#34d399]">${effD.def || 0}</strong></span>
-        <span>MAG <span class="text-[#94a3b8]">${permD.magicPower || 0}</span>/<strong class="text-[#c084fc]">${effD.magicPower || 0}</strong></span>
-        <span>HP <strong class="text-[#34d399]">${effD.maxHp || 100}</strong></span>
-      </div>
-    </div>
-  `;
-
-  // Pending Qualification Callout Bar (for selected hero)
-  const pendingQualHtml = pendingQuals.length > 0
-    ? `<div class="p-2.5 rounded-lg bg-[#0b1f1a] border border-[#34d399]/60 flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs font-mono text-[#34d399]">
-          <strong>🎓 Ready for Qualification (${pendingQuals.length}):</strong>
-          ${pendingQuals.map(function(q) {
-            return '<span class="ml-1.5">' + (q.courseName || q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')</span>';
-          }).join(' • ')}
-        </div>
-        <div class="flex flex-wrap gap-1.5">
-          ${pendingQuals.map(function(q) {
-            if (q.mode === 'overworld_activity' || q.objectiveType === 'assigned_activity') {
-              return `<span class="px-2 py-1 rounded bg-[#162234] text-[#38bdf8] text-[10px] font-mono border border-[#38bdf8]/40">🗺 Field Activity (${q.progress || 0}/${q.target || 1})</span>`;
-            }
-            return `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${q.courseId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[11px] font-mono font-bold ${heroAtCity && !heroLock ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${q.courseName || q.courseId})</button>`;
-          }).join('')}
-        </div>
-      </div>`
-    : '';
-
-  // Single Combined Player Queue Panel (Active + Pending across ALL heroes)
-  const activeQueueHtml = tq.activeItems.length > 0
-    ? tq.activeItems.map(function(e) {
-        const cDef = allCatalog[e.trainingDefinitionId];
-        const hObj = heroById[e.subjectId];
-        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
-        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
-        const isArmed = armedCancelEntryId === e.queueEntryId;
-        const cancelControls = isArmed
-          ? `<span class="text-[10px] text-[#f87171] font-bold">0% refund • progress lost!</span>
-             <button onclick="window.WargameApp.handleCancelHeroTraining('${e.subjectId}', '${e.trainingDefinitionId}')" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer">Confirm Cancel</button>
-             <button onclick="window.WargameApp.handleArmCancelActiveTraining(null)" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] text-[10px] cursor-pointer">Keep</button>`
-          : `<button onclick="window.WargameApp.handleArmCancelActiveTraining('${e.queueEntryId}')" class="px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/40 text-[10px] cursor-pointer">✕ Cancel (No Refund)</button>`;
-        return `
-          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#34d399]/60 space-y-1.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span class="font-bold text-[#34d399]">✨ ${cDef ? cDef.name : e.trainingDefinitionId} <span class="text-[#e6edf3] font-mono text-[11px]">— ${hObj ? hObj.name : e.subjectId} (Lv ${e.targetLevel})</span></span>
-              <div class="flex flex-wrap items-center gap-1.5 font-mono">
-                <span class="text-[11px] text-[#fbbf24]">⏱ ${_puiFormatDurationShort(remSec)} (${pct}%)</span>
-                ${cancelControls}
-              </div>
-            </div>
-            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#34d399]" style="width:${pct}%"></div></div>
-          </div>
-        `;
-      }).join('')
-    : `<div class="text-xs text-[#64748b] italic py-1">Active instruction slot is free (0/${tq.capacity || 1}).</div>`;
-
-  const pendingQueueHtml = tq.pendingItems.length > 0
-    ? `<div class="space-y-1 pt-1">
-        ${tq.pendingItems.map(function(p, idx) {
-          const cDef = allCatalog[p.trainingDefinitionId];
-          const hObj = heroById[p.subjectId];
-          const isBlocked = p.status === 'blocked';
-          return `
-            <div class="px-2.5 py-1.5 rounded border ${isBlocked ? 'bg-amber-950/35 border-[#f59e0b]/60' : 'bg-[#0b101b] border-[#1e293b]'} flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-              <div class="min-w-0">
-                <span class="text-[#94a3b8]">#${idx + 1}</span>
-                <strong class="text-[#e6edf3] ml-1">${cDef ? cDef.name : p.trainingDefinitionId}</strong>
-                <span class="text-[#38bdf8] ml-1">(${hObj ? hObj.name : p.subjectId})</span>
-                ${isBlocked ? `<div class="text-[10px] text-[#fbbf24] mt-0.5">⚠ BLOCKED: ${p.blockedReason || 'Waiting for gold, hero presence, or prerequisites'}</div>` : '<span class="text-[10px] text-[#64748b] ml-1.5">Pay on start</span>'}
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.max(0, idx - 1)})" ${idx === 0 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↑</button>
-                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.min(tq.pendingItems.length - 1, idx + 1)})" ${idx === tq.pendingItems.length - 1 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↓</button>
-                <button onclick="window.WargameApp.handleRemovePendingHeroTraining('${p.queueEntryId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer" title="Remove free">✕</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>`
-    : '';
-
-  // Filter Courses (hide deprecated display-only nodes!)
-  const eligCtxBase = {
-    hero: selHero,
-    heroLevel: selHero.level || 1,
-    heroClassId: selHero.classId,
-    heroPresentAtCity: heroAtCity,
-    heroBusy: Boolean(heroLock),
-    city: city,
-    buildings: city ? (city.buildings || {}) : {},
-    campaignPhase: campaignPhase
-  };
-
-  const allCourseList = Object.values(allCatalog).filter(function(c) {
-    return c && c.hiddenInUi !== true && c.deprecated !== true;
-  });
-
-  const evaluatedCourses = allCourseList.map(function(c) {
-    const rec = heroSummary.find(function(s) { return s.trainingDefinitionId === c.trainingDefinitionId; });
-    const curLv = rec ? (rec.currentLevel || 0) : 0;
-    const maxLv = Array.isArray(c.levels) ? c.levels.length : 1;
-    const abId = c.abilityGrant || c.abilityId || null;
-    const abSources = abId ? getGrantedAbilitySources(selHero, abId) : [];
-    const alreadyLearned = Boolean(abId && abSources.some(function(src) {
-      return src === 'learned' || src === 'class' || src === 'innate';
-    }));
-    const qualRec = (selHero.development && selHero.development.qualifications && selHero.development.qualifications[c.trainingDefinitionId]) || null;
-    const qualPending = Boolean(qualRec && qualRec.courseCompleted && !qualRec.qualified);
-    const isActive = tq.activeItems.some(function(a) { return a.subjectId === selHero.id && a.trainingDefinitionId === c.trainingDefinitionId; });
-    const isPending = tq.pendingItems.some(function(p) { return p.subjectId === selHero.id && p.trainingDefinitionId === c.trainingDefinitionId; });
-    const elig = evaluateTrainingEligibility(prog, {
-      ownerId: pid,
-      subjectType: SUBJECT_TYPES.HERO,
-      subjectId: selHero.id,
-      trainingDefinitionId: c.trainingDefinitionId,
-      subjectAvailable: heroAtCity,
-      eligibilityCtx: eligCtxBase,
-      trainingCatalog: allCatalog
-    });
-    const kind = c.courseKind || c.category || (abId ? 'capability' : 'discipline');
-    return {
-      def: c,
-      curLv: curLv,
-      maxLv: maxLv,
-      abId: abId,
-      kind: kind,
-      alreadyLearned: alreadyLearned,
-      qualRec: qualRec,
-      qualPending: qualPending,
-      isActive: isActive,
-      isPending: isPending,
-      elig: elig
-    };
-  });
-
-  const filteredCourses = evaluatedCourses.filter(function(entry) {
-    if (!_puiMatchesDomainFilter(entry.def, domainFilter)) return false;
-    if (catFilter === 'eligible') return entry.elig.canStart && !entry.alreadyLearned && !entry.qualPending;
-    if (catFilter !== 'all' && entry.kind !== catFilter) return false;
-    return true;
-  });
-
-  let selCourseId = state._trainingSelectedItemId;
-  if (!selCourseId || !filteredCourses.some(function(e) { return e.def.trainingDefinitionId === selCourseId; })) {
-    selCourseId = filteredCourses.length > 0 ? filteredCourses[0].def.trainingDefinitionId : null;
-  }
-  const selEntry = selCourseId
-    ? (filteredCourses.find(function(e) { return e.def.trainingDefinitionId === selCourseId; }) || null)
-    : null;
-
-  const filterBarHtml = `
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap gap-1">
-        ${_puiGuildFilterTabs.map(function(tab) {
-          const active = domainFilter === tab.id;
-          return `<button onclick="window.WargameApp.handleSetTrainingFilter('domain', '${tab.id}')" class="px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${active ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:border-[#34d399]/50'}">${tab.icon} ${tab.label}</button>`;
-        }).join('')}
-      </div>
-      <div class="flex flex-wrap gap-1">
-        ${_puiCategoryFilterTabs.map(function(tab) {
-          const active = catFilter === tab.id;
-          return `<button onclick="window.WargameApp.handleSetTrainingFilter('category', '${tab.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer ${active ? 'bg-[#38bdf8] text-[#080b11] font-bold' : 'bg-[#0b101b] text-[#94a3b8] border border-[#1e293b]'}">${tab.label}</button>`;
-        }).join('')}
-      </div>
-    </div>
-  `;
-
-  const courseGridHtml = filteredCourses.length > 0
-    ? filteredCourses.map(function(entry) {
-        const c = entry.def;
-        const isSel = c.trainingDefinitionId === selCourseId;
-        let statusTag = '<span class="text-[9px] text-[#64748b]">LOCKED</span>';
-        let cardBorder = 'border-[#1e293b] bg-[#0a0f18] opacity-80';
-        if (entry.alreadyLearned || (entry.curLv >= entry.maxLv && !entry.qualPending)) {
-          statusTag = '<span class="text-[9px] text-[#34d399] font-bold">LEARNED ✓</span>';
-          cardBorder = 'border-[#34d399]/60 bg-[#0c1d18]';
-        } else if (entry.qualPending) {
-          statusTag = '<span class="text-[9px] text-[#fbbf24] font-bold">QUALIFY (' + (entry.qualRec.progress || 0) + '/' + (entry.qualRec.target || 1) + ')</span>';
-          cardBorder = 'border-[#fbbf24] bg-[#1b160b]';
-        } else if (entry.isActive) {
-          statusTag = '<span class="text-[9px] text-[#38bdf8] font-bold">IN TRAINING</span>';
-          cardBorder = 'border-[#38bdf8] bg-[#0c1926]';
-        } else if (entry.isPending) {
-          statusTag = '<span class="text-[9px] text-[#c084fc] font-bold">QUEUED</span>';
-          cardBorder = 'border-[#a855f7]/60 bg-[#150f22]';
-        } else if (entry.elig.canStart) {
-          statusTag = '<span class="text-[9px] text-[#38bdf8]">AVAILABLE</span>';
-          cardBorder = 'border-[#38bdf8]/45 bg-[#0f1726]';
-        }
-        if (isSel) cardBorder += ' ring-2 ring-[#34d399]';
-        const nextLvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === (entry.curLv + 1); }) : null;
-        const goldCost = nextLvlDef && Array.isArray(nextLvlDef.costs) && nextLvlDef.costs[0] ? nextLvlDef.costs[0].amount : 0;
-        return `
-          <button data-course-id="${c.trainingDefinitionId}" onclick="window.WargameApp.handleSelectTrainingNode('${c.trainingDefinitionId}')" class="p-2.5 rounded-lg border ${cardBorder} text-left flex flex-col justify-between gap-1.5 cursor-pointer hover:brightness-110 transition">
-            <div class="flex items-center justify-between gap-1">
-              <span class="text-[9px] font-mono uppercase text-[#94a3b8]">${entry.kind}</span>
-              ${statusTag}
-            </div>
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span class="text-base shrink-0">${c.icon || '🎯'}</span>
-              <span class="text-xs font-bold text-[#e6edf3] truncate">${c.name}</span>
-            </div>
-            <div class="flex items-center justify-between text-[10px] font-mono text-[#94a3b8]">
-              <span>${entry.maxLv > 1 ? ('Lv ' + entry.curLv + '/' + entry.maxLv) : (c.qualification ? 'Practice Trial' : 'Direct')}</span>
-              <span class="text-[#fbbf24]">${goldCost > 0 ? (goldCost + 'g') : '—'}</span>
-            </div>
-          </button>
-        `;
-      }).join('')
-    : '<div class="col-span-full p-4 text-center text-xs text-[#64748b] italic">No courses match the active filters.</div>';
-
-  // Docked Detail Panel
-  let detailHtml = '';
-  if (selEntry) {
-    const c = selEntry.def;
-    const nextLv = selEntry.curLv + 1;
-    const lvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === nextLv; }) : null;
-    const costRows = lvlDef && Array.isArray(lvlDef.costs)
-      ? lvlDef.costs.map(function(cost) { return buildCostComparisonRowHtml(cost, prog, city, pid); }).join('')
-      : '<div class="text-xs text-[#34d399] font-mono">✓ Completed</div>';
-    const unmetHtml = (selEntry.elig.unmetConditions && selEntry.elig.unmetConditions.length > 0 && !selEntry.alreadyLearned && !selEntry.qualPending)
-      ? _puiBuildUnmetConditionsHtml(selEntry.elig.unmetConditions)
-      : '';
-    const subjInfoHtml = (c.subjectId && HERO_DEVELOPMENT_SUBJECTS[c.subjectId])
-      ? (function() {
-          const sDef = HERO_DEVELOPMENT_SUBJECTS[c.subjectId];
-          const sEntry = (selHero.development && selHero.development.subjects && selHero.development.subjects[c.subjectId]) || { level: 0, credit: 0 };
-          const cap = getEffectiveSubjectCap(c.subjectId, campaignPhase);
-          const thresh = getSubjectThresholdForNextLevel(c.subjectId, sEntry.level || 0);
-          return `<div class="text-[11px] font-mono text-[#38bdf8]">Subject: <strong>${sDef.name}</strong> Lv ${sEntry.level || 0}/${cap} (Phase Cap: ${campaignPhase}) • Progress: ${Math.floor(sEntry.credit || 0)}/${thresh}</div>`;
-        })()
-      : '';
-
-    let ctaHtml = '';
-    if (selEntry.alreadyLearned || (selEntry.curLv >= selEntry.maxLv && !selEntry.qualPending)) {
-      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Learned / Mastered</button>`;
-    } else if (selEntry.qualPending) {
-      if (selEntry.qualRec && (selEntry.qualRec.mode === 'overworld_activity' || selEntry.qualRec.objectiveType === 'assigned_activity')) {
-        ctaHtml = `<div class="p-2 rounded bg-[#0c1926] border border-[#38bdf8]/50 text-[11px] font-mono text-[#38bdf8]">🗺 Assigned Field Objective: ${selEntry.qualRec.objectiveLabel || 'Complete Overworld activity'} (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</div>`;
-      } else {
-        ctaHtml = `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${c.trainingDefinitionId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${heroAtCity && !heroLock ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</button>`;
-      }
-    } else if (selEntry.isActive || selEntry.isPending) {
-      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#162033] text-[#38bdf8] cursor-default">${selEntry.isActive ? '✨ Currently In Training' : '🕒 Queued in Training Queue'}</button>`;
-    } else {
-      const willQueue = tq.activeItems.length >= (tq.capacity || 1) || Boolean(heroLock);
-      const canClick = selEntry.elig.canStart && heroAtCity;
-      ctaHtml = `<button onclick="window.WargameApp.handleStartHeroTraining('${selHero.id}', '${c.trainingDefinitionId}')" ${!canClick ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canClick ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canClick ? (willQueue ? ('+ Queue Course (Lv ' + nextLv + ')') : ('Start Course (Lv ' + nextLv + ')')) : (!heroAtCity ? 'Hero Must Return to City' : 'Locked')}</button>`;
-    }
-
-    detailHtml = `
-      <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#34d399]/45 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-        <div class="md:col-span-7 space-y-1.5">
-          <div class="flex items-center gap-2">
-            <span class="text-xl">${c.icon || '🎯'}</span>
-            <div>
-              <div class="font-display text-sm font-bold text-[#34d399]">${c.name}</div>
-              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
-                ${renderLevelPipsHtml(selEntry.curLv, selEntry.maxLv)}
-                <span>Rank ${selEntry.curLv}/${selEntry.maxLv}</span>
-                ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
-                ${c.qualification ? '<span>• 🎓 Practice Hall Qualification</span>' : '<span>• ✓ Direct Completion</span>'}
-              </div>
-            </div>
-          </div>
-          <p class="text-xs text-[#e6edf3]">${c.description}</p>
-          ${c.qualification ? `<div class="text-[11px] font-mono text-[#fbbf24]">Qualification: ${c.qualification.label || 'Practice drill'}</div>` : ''}
-          ${subjInfoHtml}
-          ${unmetHtml}
-        </div>
-        <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
-          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Cost on Start (Have / Need)</div>
-          <div class="space-y-1">${costRows}</div>
-          ${ctaHtml}
-        </div>
-      </div>
-    `;
-  }
-
-  bodyEl.innerHTML = `
-    ${headerHtml}
-    <div class="p-4 space-y-3 overflow-y-auto">
-      ${feedbackBanner}
-      ${heroBarHtml}
-      ${pendingQualHtml}
-      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b] space-y-1.5">
-        <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider font-bold">
-          <span class="text-[#34d399]">Combined Hero Development Queue — Active ${tq.activeItems.length}/${tq.capacity || 1} • Pending ${tq.pendingItems.length}/${pendingCap}</span>
-          <span class="text-[#64748b]">No pause • Active cancel = 0% refund</span>
-        </div>
-        ${activeQueueHtml}
-        ${pendingQueueHtml}
-      </div>
-      ${filterBarHtml}
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-[260px] overflow-y-auto pr-1">
-        ${courseGridHtml}
-      </div>
-      ${detailHtml}
-    </div>
-  `;
-}
-
-function renderProgressionModals(simHost) {
-  renderResearchModal(simHost);
-  renderTrainingModal(simHost);
-}
-
-// =============================================================================
-// 3. UI ACTION HANDLERS (ALL MUTATIONS DISPATCH THROUGH simHost.dispatch!)
-// =============================================================================
-function handleOpenResearchHub(simHost, treeId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return;
-  simHost.state._trainingModalOpen = false;
-  simHost.state._researchModalOpen = true;
-  simHost.state._researchSelectedTreeId = treeId || null;
-  simHost.state._researchFeedbackMsg = null;
-  renderProgressionModals(simHost);
-}
-
-function handleCloseResearchHub(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._researchModalOpen = false;
-  renderResearchModal(simHost);
-}
-
-function handleSelectResearchTree(simHost, treeId) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._researchSelectedTreeId = treeId;
-  simHost.state._researchSelectedItemId = null;
-  renderResearchModal(simHost);
-}
-
-function handleBackToResearchOverview(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._researchSelectedTreeId = null;
-  renderResearchModal(simHost);
-}
-
-function handleSelectResearchNode(simHost, itemId) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._researchSelectedItemId = itemId;
-  renderResearchModal(simHost);
-}
-
-function handleOpenTrainingHub(simHost, optsOrTreeId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return;
-  simHost.state._researchModalOpen = false;
-  simHost.state._trainingModalOpen = true;
-  simHost.state._trainingFeedbackMsg = null;
-  simHost.state._trainingArmedCancelEntryId = null;
-  if (optsOrTreeId && typeof optsOrTreeId === 'object') {
-    if (optsOrTreeId.domain) simHost.state._trainingDomainFilter = optsOrTreeId.domain;
-    if (optsOrTreeId.sourceFacilityId !== undefined) simHost.state._trainingSourceFacilityId = optsOrTreeId.sourceFacilityId;
-    if (optsOrTreeId.heroId) simHost.state._trainingSelectedHeroId = optsOrTreeId.heroId;
-    if (optsOrTreeId.courseId) simHost.state._trainingSelectedItemId = optsOrTreeId.courseId;
-  } else if (typeof optsOrTreeId === 'string' && optsOrTreeId) {
-    // Map legacy treeId or domain string cleanly
-    if (optsOrTreeId === 'tr_tree_fighters' || optsOrTreeId === 'tr_tree_martial') simHost.state._trainingDomainFilter = 'fighters';
-    else if (optsOrTreeId === 'tr_tree_mages') simHost.state._trainingDomainFilter = 'mages';
-    else if (optsOrTreeId === 'tr_tree_temple') simHost.state._trainingDomainFilter = 'temple';
-    else if (optsOrTreeId === 'tr_tree_rangers') simHost.state._trainingDomainFilter = 'rangers';
-    else if (optsOrTreeId === 'tr_tree_adventurers' || optsOrTreeId === 'tr_tree_delving') simHost.state._trainingDomainFilter = 'adventurers';
-    else simHost.state._trainingDomainFilter = optsOrTreeId;
-    simHost.state._trainingSourceFacilityId = null;
-  }
-  renderProgressionModals(simHost);
-}
-
-function handleCloseTrainingHub(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingModalOpen = false;
-  simHost.state._trainingArmedCancelEntryId = null;
-  renderTrainingModal(simHost);
-}
-
-function handleSelectTrainingTree(simHost, treeId) {
-  if (!simHost || !simHost.state) return;
-  handleOpenTrainingHub(simHost, treeId);
-}
-
-function handleBackToTrainingOverview(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingDomainFilter = 'all';
-  simHost.state._trainingSourceFacilityId = null;
-  renderTrainingModal(simHost);
-}
-
-function handleSelectTrainingNode(simHost, trainingDefId) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingSelectedItemId = trainingDefId;
-  renderTrainingModal(simHost);
-}
-
-function handleSelectTrainingHeroAction(simHost, heroId) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingSelectedHeroId = heroId;
-  simHost.state._trainingArmedCancelEntryId = null;
-  renderTrainingModal(simHost);
-}
-
-function handleSetTrainingFilterAction(simHost, kind, value) {
-  if (!simHost || !simHost.state) return;
-  if (kind === 'domain') {
-    simHost.state._trainingDomainFilter = value || 'all';
-    if (value === 'all') simHost.state._trainingSourceFacilityId = null;
-  } else if (kind === 'category') {
-    simHost.state._trainingCategoryFilter = value || 'all';
-  }
-  renderTrainingModal(simHost);
-}
-
-function handleClearTrainingSourceFilterAction(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingDomainFilter = 'all';
-  simHost.state._trainingCategoryFilter = 'all';
-  simHost.state._trainingSourceFacilityId = null;
-  renderTrainingModal(simHost);
-}
-
-function handleArmCancelActiveTrainingAction(simHost, queueEntryId) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._trainingArmedCancelEntryId = queueEntryId || null;
-  renderTrainingModal(simHost);
-}
-
-function handleStartResearchAction(simHost, itemId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.START_RESEARCH,
-    payload: { researchItemId: itemId }
-  });
-  simHost.state._researchFeedbackMsg = res && res.ok
-    ? ('Started research (' + ((res.data && res.data.queuedAs) || 'active') + ').')
-    : ((res && (res.reason || res.error)) || 'Could not start research');
-  simHost.save();
-  renderResearchModal(simHost);
-  return res;
-}
-
-function handlePauseResearchAction(simHost, itemId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.PAUSE_RESEARCH,
-    payload: { researchItemId: itemId }
-  });
-  simHost.save();
-  renderResearchModal(simHost);
-  return res;
-}
-
-function handleResumeResearchAction(simHost, itemId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.RESUME_RESEARCH,
-    payload: { researchItemId: itemId }
-  });
-  simHost.save();
-  renderResearchModal(simHost);
-  return res;
-}
-
-function handleCancelResearchAction(simHost, itemId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.CANCEL_RESEARCH,
-    payload: { researchItemId: itemId }
-  });
-  simHost.save();
-  renderResearchModal(simHost);
-  return res;
-}
-
-function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.START_HERO_TRAINING,
-    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
-  });
-  simHost.state._trainingFeedbackMsg = res && res.ok
-    ? ('Enrolled course (' + ((res.data && res.data.queuedAs) || 'active') + ').')
-    : ((res && (res.reason || res.error)) || 'Could not enroll course');
-  simHost.state._trainingArmedCancelEntryId = null;
-  simHost.save();
-  renderTrainingModal(simHost);
-  return res;
-}
-
-function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
-    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
-  });
-  simHost.state._trainingArmedCancelEntryId = null;
-  simHost.state._trainingFeedbackMsg = res && res.ok
-    ? 'Cancelled active training course (0% refund; unfinished instruction forfeited).'
-    : ((res && (res.reason || res.error)) || 'Could not cancel training');
-  simHost.save();
-  renderTrainingModal(simHost);
-  return res;
-}
-
-function handleRemovePendingHeroTrainingAction(simHost, queueEntryId) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
-    payload: { queueEntryId: queueEntryId }
-  });
-  simHost.state._trainingFeedbackMsg = res && res.ok
-    ? 'Removed queued training entry (no gold was spent).'
-    : ((res && (res.reason || res.error)) || 'Could not remove queued training');
-  simHost.save();
-  renderTrainingModal(simHost);
-  return res;
-}
-
-function handleNavigateToPrerequisiteAction(simHost, targetKind, targetId) {
-  if (!simHost || !simHost.state || !targetId) return { ok: false };
-  const st = simHost.state;
-  // Save current screen context as return breadcrumb
-  if (st._trainingModalOpen) {
-    st._progressionReturnNav = {
-      modal: 'training',
-      label: 'Training',
-      domainFilter: st._trainingDomainFilter || 'all',
-      categoryFilter: st._trainingCategoryFilter || 'all',
-      sourceFacilityId: st._trainingSourceFacilityId || null,
-      selectedItemId: st._trainingSelectedItemId || null,
-      selectedHeroId: st._trainingSelectedHeroId || null
-    };
-  } else if (st._researchModalOpen) {
-    const prevTree = st._researchSelectedTreeId ? PROTOTYPE_RESEARCH_TREES[st._researchSelectedTreeId] : null;
-    st._progressionReturnNav = {
-      modal: 'research',
-      label: prevTree ? prevTree.name : 'Research',
-      selectedTreeId: st._researchSelectedTreeId || null,
-      selectedItemId: st._researchSelectedItemId || null
-    };
-  }
-
-  if (targetKind === 'research') {
-    const rDef = PROTOTYPE_RESEARCH_ITEMS[targetId];
-    if (!rDef || rDef.hiddenInUi === true) return { ok: false, reason: 'unknown_research_item' };
-    let targetTreeId = rDef.treeId || null;
-    if (!targetTreeId) {
-      const trees = Object.values(PROTOTYPE_RESEARCH_TREES);
-      for (let i = 0; i < trees.length; i++) {
-        if (Array.isArray(trees[i].itemIds) && trees[i].itemIds.indexOf(targetId) !== -1) {
-          targetTreeId = trees[i].treeId;
-          break;
-        }
-      }
-    }
-    st._trainingModalOpen = false;
-    st._researchModalOpen = true;
-    st._researchSelectedTreeId = targetTreeId;
-    st._researchSelectedItemId = targetId;
-    renderProgressionModals(simHost);
-    if (typeof document !== 'undefined' && document.querySelector) {
-      const el = document.querySelector('#wgResearchBody [data-node-id="' + targetId + '"]');
-      if (el && typeof el.scrollIntoView === 'function') {
-        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
-      }
-    }
-    return { ok: true, modal: 'research', treeId: targetTreeId, itemId: targetId };
-  }
-
-  if (targetKind === 'training') {
-    const allTr = getAllTrainingDefinitions();
-    const cDef = allTr[targetId];
-    if (!cDef || cDef.hiddenInUi === true || cDef.deprecated === true) return { ok: false, reason: 'unknown_training_course' };
-    st._researchModalOpen = false;
-    st._trainingModalOpen = true;
-    // Update filters so target course is guaranteed visible!
-    if (st._trainingDomainFilter && st._trainingDomainFilter !== 'all' && !_puiMatchesDomainFilter(cDef, st._trainingDomainFilter)) {
-      st._trainingDomainFilter = 'all';
-      st._trainingSourceFacilityId = null;
-    }
-    if (st._trainingCategoryFilter && st._trainingCategoryFilter !== 'all') {
-      const kind = cDef.courseKind || cDef.category || ((cDef.abilityGrant || cDef.abilityId) ? 'capability' : 'discipline');
-      if (st._trainingCategoryFilter !== kind) {
-        st._trainingCategoryFilter = 'all';
-      }
-    }
-    st._trainingSelectedItemId = targetId;
-    renderProgressionModals(simHost);
-    if (typeof document !== 'undefined' && document.querySelector) {
-      const el = document.querySelector('#wgTrainingBody [data-course-id="' + targetId + '"]');
-      if (el && typeof el.scrollIntoView === 'function') {
-        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
-      }
-    }
-    return { ok: true, modal: 'training', courseId: targetId };
-  }
-
-  return { ok: false, reason: 'unsupported_prerequisite_target' };
-}
-
-function handleReturnFromPrerequisiteAction(simHost) {
-  if (!simHost || !simHost.state || !simHost.state._progressionReturnNav) return { ok: false };
-  const st = simHost.state;
-  const nav = st._progressionReturnNav;
-  st._progressionReturnNav = null;
-  if (nav.modal === 'training') {
-    st._researchModalOpen = false;
-    st._trainingModalOpen = true;
-    st._trainingDomainFilter = nav.domainFilter || 'all';
-    st._trainingCategoryFilter = nav.categoryFilter || 'all';
-    st._trainingSourceFacilityId = nav.sourceFacilityId || null;
-    st._trainingSelectedItemId = nav.selectedItemId || null;
-    if (nav.selectedHeroId) st._trainingSelectedHeroId = nav.selectedHeroId;
-  } else {
-    st._trainingModalOpen = false;
-    st._researchModalOpen = true;
-    st._researchSelectedTreeId = nav.selectedTreeId || null;
-    st._researchSelectedItemId = nav.selectedItemId || null;
-  }
-  renderProgressionModals(simHost);
-  return { ok: true, modal: nav.modal };
-}
-
-function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
-    type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
-    payload: { fromIdx: fromIdx, toIdx: toIdx }
-  });
-  simHost.save();
-  renderTrainingModal(simHost);
-  return res;
-}
-
   // --- Module: src/core/commandContract.js ---
 // Common Application Command Contract (AT-F02.1)
 // Separates untrusted client requests from trusted host-derived execution context.
@@ -30398,6 +28756,8 @@ const DUNGEON_COMMAND_TYPES = {
   USE_PRACTICE_TRIAL_ABILITY: 'DNG_USE_PRACTICE_TRIAL_ABILITY',
   USE_QUICK_SLOT: 'DNG_USE_QUICK_SLOT',
   USE_ABILITY: 'DNG_USE_ABILITY',
+  RANGED_ATTACK: 'DNG_RANGED_ATTACK',
+  RUN_CORRIDOR: 'DNG_RUN_CORRIDOR',
   USE_TONIC: 'DNG_USE_TONIC',
   USE_RECALL: 'DNG_USE_RECALL',
   SURFACE_EXIT: 'DNG_SURFACE_EXIT'
@@ -30421,8 +28781,64 @@ const PRIVILEGED_COMMAND_TYPES = {
   SET_CONFIG_OVERRIDE: 'PRIV_SET_CONFIG_OVERRIDE',
   RESET_CONFIG_OVERRIDES: 'PRIV_RESET_CONFIG_OVERRIDES',
   SET_PHASE: 'PRIV_SET_PHASE',
-  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO'
+  APPLY_SCENARIO: 'PRIV_APPLY_SCENARIO',
+  ADJUST_HERO_PROGRESSION: 'PRIV_ADJUST_HERO_PROGRESSION',
+  ADJUST_HERO_VITALS: 'PRIV_ADJUST_HERO_VITALS',
+  SET_HERO_TRAINING_STATE: 'PRIV_SET_HERO_TRAINING_STATE',
+  MANAGE_HERO_ABILITY: 'PRIV_MANAGE_HERO_ABILITY',
+  DUNGEON_DEV_ACTION: 'PRIV_DUNGEON_DEV_ACTION'
 };
+
+// City-scoped strategic commands requiring authoritative owned city resolution
+const CITY_SCOPED_STRATEGY_COMMANDS = new Set([
+  COMMAND_TYPES.SELECT_CITY_PLOT,
+  COMMAND_TYPES.QUEUE_BUILDING,
+  COMMAND_TYPES.CANCEL_BUILDING,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.RECRUIT_HERO,
+  COMMAND_TYPES.CANCEL_RECRUITMENT,
+  COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.DISBAND_TROOPS,
+  COMMAND_TYPES.DEPLOY_FIELD_ARMY,
+  COMMAND_TYPES.SMELT_INGOTS,
+  COMMAND_TYPES.BREW_PROVISION,
+  COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+  COMMAND_TYPES.FORGE_EQUIPMENT,
+  COMMAND_TYPES.TEMPER_EQUIPMENT,
+  COMMAND_TYPES.MARKET_TRADE,
+  COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
+  COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE,
+  COMMAND_TYPES.START_RESEARCH,
+  COMMAND_TYPES.CANCEL_RESEARCH,
+  COMMAND_TYPES.START_HERO_TRAINING,
+  COMMAND_TYPES.CANCEL_HERO_TRAINING
+]);
+
+// Allowlist of strategic commands verified safe for remote multi-player/multi-city execution (AT-F02.2).
+// Shared-queue research/training commands & global SWITCH_VIEW remain local-only until per-player progression queues land in AT-F04.
+const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
+  COMMAND_TYPES.SELECT_CITY_PLOT,
+  COMMAND_TYPES.QUEUE_BUILDING,
+  COMMAND_TYPES.CANCEL_BUILDING,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.SMELT_INGOTS,
+  COMMAND_TYPES.BREW_PROVISION,
+  COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+  COMMAND_TYPES.FORGE_EQUIPMENT,
+  COMMAND_TYPES.TEMPER_EQUIPMENT,
+  COMMAND_TYPES.MARKET_TRADE,
+  COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.DISBAND_TROOPS,
+  COMMAND_TYPES.EQUIP_HERO_ITEM,
+  COMMAND_TYPES.UNEQUIP_HERO_ITEM,
+  COMMAND_TYPES.AUTO_EQUIP_HERO,
+  COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
+  COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE
+]);
 
 const _ccStrategyTypeSet = new Set(Object.keys(COMMAND_TYPES).map(function(k) { return COMMAND_TYPES[k]; }));
 const _ccDungeonTypeSet = new Set(Object.keys(DUNGEON_COMMAND_TYPES).map(function(k) { return DUNGEON_COMMAND_TYPES[k]; }));
@@ -30430,6 +28846,9 @@ const _ccPrivilegedTypeSet = new Set(Object.keys(PRIVILEGED_COMMAND_TYPES).map(f
 
 const _ccForbiddenRequestAuthorityKeys = [
   'actor',
+  'accountId',
+  'memberships',
+  '_auth',
   'role',
   'actorRole',
   'trustedContext',
@@ -30493,12 +28912,22 @@ function createTrustedExecutionContext(options) {
     usedLocalFallback = true;
   }
 
+  const accountId = (typeof opts.accountId === 'string' && opts.accountId.trim())
+    ? opts.accountId.trim()
+    : (!isRemote && opts.allowLocalSinglePlayerFallback !== false ? 'acct_local' : null);
+
+  const memberships = Array.isArray(opts.memberships)
+    ? opts.memberships.filter(function(m) { return typeof m === 'string' && m.trim().length > 0; })
+    : (!isRemote && playerId ? [playerId] : null);
+
   return {
+    accountId: accountId,
     actor: {
       playerId: playerId,
       role: validRole
     },
     campaignId: typeof opts.campaignId === 'string' && opts.campaignId.trim() ? opts.campaignId.trim() : null,
+    memberships: memberships,
     allowPrivilegedCommands: Boolean(opts.allowPrivilegedCommands),
     remoteHost: isRemote,
     localSinglePlayerFallback: usedLocalFallback
@@ -30665,6 +29094,47 @@ function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
     }
   }
 
+  // Binding Correction A: Remote host requires distinct non-empty accountId, campaignId,
+  // and positive verified campaign membership (never optional when absent).
+  if (trustedContext.remoteHost === true) {
+    if (typeof trustedContext.accountId !== 'string' || !trustedContext.accountId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+          reason: 'Remote execution requires trusted host-resolved accountId.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (typeof trustedContext.campaignId !== 'string' || !trustedContext.campaignId.trim()) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+          reason: 'Remote execution requires trusted host-resolved campaignId.',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+    if (!Array.isArray(trustedContext.memberships) || trustedContext.memberships.indexOf(actor.playerId) === -1) {
+      return {
+        ok: false,
+        outcome: createCommandOutcome({
+          ok: false,
+          code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+          reason: 'Remote actor "' + actor.playerId + '" lacks verified membership in campaign "' + trustedContext.campaignId + '".',
+          commandId: commandId,
+          domain: resolvedDomain
+        })
+      };
+    }
+  }
+
   // Dual-gate check for privileged commands (fail closed)
   if (resolvedDomain === COMMAND_DOMAINS.PRIVILEGED) {
     if (actor.role !== ACTOR_ROLES.DEV_OPERATOR || trustedContext.allowPrivilegedCommands !== true) {
@@ -30724,8 +29194,10 @@ function normalizeAndValidateCommand(untrustedRequest, trustedContext) {
       payload: payload,
       idempotencyKey: idempotencyKey,
       trustedContext: {
+        accountId: trustedContext.accountId || null,
         actor: actor,
         campaignId: trustedContext.campaignId || null,
+        memberships: Array.isArray(trustedContext.memberships) ? trustedContext.memberships.slice() : null,
         allowPrivilegedCommands: Boolean(trustedContext.allowPrivilegedCommands),
         remoteHost: Boolean(trustedContext.remoteHost),
         localSinglePlayerFallback: Boolean(trustedContext.localSinglePlayerFallback)
@@ -30843,21 +29315,23 @@ const RESEARCH_PROJECTS = {
 
 
 
-function rollSocketCountForRarity(rarityKey, slot) {
+function rollSocketCountForRarity(rarityKey, slot, rngNext) {
+  const rand = typeof rngNext === 'function' ? rngNext : Math.random;
   if (slot === 'pickaxe') return 0;
   if (rarityKey === 'relic') return 2;
-  if (rarityKey === 'epic') return Math.random() < 0.60 ? 2 : 1;
-  if (rarityKey === 'rare') return Math.random() < 0.25 ? 2 : 1;
+  if (rarityKey === 'epic') return rand() < 0.60 ? 2 : 1;
+  if (rarityKey === 'rare') return rand() < 0.25 ? 2 : 1;
   return 0;
 }
 
-function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot = null, rarityBonus = 0, forcedArchetypeId = null) {
+function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot = null, rarityBonus = 0, forcedArchetypeId = null, rngNext = null, idGen = null) {
+  const rand = typeof rngNext === 'function' ? rngNext : Math.random;
   const slots = ['weapon', 'armor', 'helm', 'boots', 'accessory'];
-  const slot = forcedSlot || slots[Math.floor(Math.random() * slots.length)];
+  const slot = forcedSlot || slots[Math.floor(rand() * slots.length)];
 
   let rarityKey = forcedRarity;
   if (!rarityKey) {
-    const roll = Math.random() + (depth * 0.04) + (rarityBonus || 0);
+    const roll = rand() + (depth * 0.04) + (rarityBonus || 0);
     if (roll > 1.22) rarityKey = 'relic';
     else if (roll > 0.94) rarityKey = 'epic';
     else if (roll > 0.64) rarityKey = 'rare';
@@ -30873,18 +29347,18 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
     arch = archPool.find(function(a) { return a.id === forcedArchetypeId; }) || null;
   }
   if (!arch && archPool.length > 0) {
-    arch = archPool[Math.floor(Math.random() * archPool.length)];
+    arch = archPool[Math.floor(rand() * archPool.length)];
   }
   const baseTitle = arch ? arch.name : 'Relic Gear';
   const item = {
-    uid: nextItemUid('gear'),
+    uid: (idGen && typeof idGen.nextId === 'function') ? idGen.nextId('gear') : nextItemUid('gear'),
     archetypeId: arch ? arch.id : null,
     slot,
     rarity: rarityKey,
     name: baseTitle,
     value: Math.round((18 + depth * 6) * rDef.mult),
     affixes: [],
-    maxSockets: rollSocketCountForRarity(rarityKey, slot),
+    maxSockets: rollSocketCountForRarity(rarityKey, slot, rand),
     sockets: [],
     isSecured: false
   };
@@ -30933,8 +29407,8 @@ function generateProceduralEquipment(depth = 1, forcedRarity = null, forcedSlot 
   for (let i = 0; i < rDef.affixes && eligible.length > 0; i++) {
     const remaining = eligible.filter(a => !picked.some(p => p.id === a.id));
     if (remaining.length === 0) break;
-    const aff = remaining[Math.floor(Math.random() * remaining.length)];
-    const val = aff.min + Math.floor(Math.random() * (aff.max - aff.min + 1)) + Math.floor(depth * 0.4);
+    const aff = remaining[Math.floor(rand() * remaining.length)];
+    const val = aff.min + Math.floor(rand() * (aff.max - aff.min + 1)) + Math.floor(depth * 0.4);
     item[aff.stat] = (item[aff.stat] || 0) + val;
     picked.push({ id: aff.id, label: aff.label, stat: aff.stat, val });
   }
@@ -35690,6 +34164,23 @@ function dispatchDungeonCommand(normalizedCmd, deps) {
     return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active dungeon hero state available.');
   }
 
+  // Enforce active dungeon hero ownership (Critical Finding #3)
+  const ctx = normalizedCmd.trustedContext || {};
+  const isRemote = Boolean(ctx.remoteHost);
+  const actorId = normalizedCmd.actor && normalizedCmd.actor.playerId;
+  const explicitHeroOwner = dungeonState.hero.ownerPlayerId !== undefined
+    ? dungeonState.hero.ownerPlayerId
+    : dungeonState.hero.ownerId;
+  if (explicitHeroOwner === null || (isRemote && !explicitHeroOwner)) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Active dungeon hero lacks valid player ownership.');
+  }
+  if (explicitHeroOwner && actorId && explicitHeroOwner !== actorId) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Actor "' + actorId + '" does not own active dungeon hero.');
+  }
+  if (isRemote && dungeonState.wargameSession && dungeonState.wargameSession.campaignId && ctx.campaignId !== dungeonState.wargameSession.campaignId) {
+    return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Trusted campaignId does not match active dungeon session.');
+  }
+
   // Validate explicit scope targets if provided
   if (scope.heroId && dungeonState.hero.id && scope.heroId !== dungeonState.hero.id) {
     return _dcbReject(
@@ -35854,6 +34345,35 @@ function dispatchDungeonCommand(normalizedCmd, deps) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Ability execution rejected.');
     }
     return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.RANGED_ATTACK) {
+    const tx = Number(payload.targetX);
+    const ty = Number(payload.targetY);
+    if (!Number.isInteger(tx) || !Number.isInteger(ty)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_RANGED_ATTACK requires integer targetX and targetY.');
+    }
+    if (typeof handlers.rangedAttack !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon ranged attack handler unavailable.');
+    }
+    const res = handlers.rangedAttack(tx, ty);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Ranged attack rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.RUN_CORRIDOR) {
+    const dx = Number(payload.dx);
+    const dy = Number(payload.dy);
+    if (!Number.isInteger(dx) || !Number.isInteger(dy) || Math.abs(dx) + Math.abs(dy) !== 1) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_RUN_CORRIDOR requires cardinal step delta (|dx|+|dy|===1).');
+    }
+    if (typeof handlers.runCorridor !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon corridor run handler unavailable.');
+    }
+    const res = handlers.runCorridor(dx, dy);
+    return _dcbAccept(normalizedCmd, { dx: dx, dy: dy, result: res !== undefined ? res : null });
   }
 
   if (t === DUNGEON_COMMAND_TYPES.USE_TONIC) {
@@ -36300,6 +34820,10 @@ function applyScenarioPreset(presetId, params, runtime) {
 
 
 
+
+
+
+
 const _privAllowedResourceKeys = ['gold', 'wood', 'stone', 'food', 'water', 'ore', 'ingots'];
 const _privAllowedPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame', 'auto'];
 const _privAuditMaxEntries = 100;
@@ -36397,11 +34921,17 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     ));
   }
 
-  if (!simHost || !simHost.state || !w) {
+  const dungeonOnlyCapable = (
+    t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION ||
+    t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS ||
+    t === PRIVILEGED_COMMAND_TYPES.MANAGE_HERO_ABILITY ||
+    t === PRIVILEGED_COMMAND_TYPES.DUNGEON_DEV_ACTION
+  );
+  if ((!simHost || !simHost.state || !w) && !(dungeonOnlyCapable && dungeonState && dungeonState.hero)) {
     return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.'));
   }
 
-  const pid = getCanonicalPlayerId(simHost.state);
+  const pid = (simHost && simHost.state) ? getCanonicalPlayerId(simHost.state) : 'player_1';
 
   // ---------------------------------------------------------------------------
   // 1. PRIV_ADJUST_RESOURCE
@@ -36832,7 +35362,10 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     const prog = ensureProgressionState(w);
     const clock = w.clock;
     const deltaMs = Math.max(1000, Math.round(sec * 1000));
-    const newWallMs = (prog.lastWallClockAtMs || Date.now()) + deltaMs;
+    const wallNow = (simHost.runtime && simHost.runtime.clock && typeof simHost.runtime.clock.now === 'function')
+      ? simHost.runtime.clock.now()
+      : Date.now();
+    const newWallMs = (prog.lastWallClockAtMs || wallNow) + deltaMs;
     const wasPaused = Boolean(clock && clock.paused);
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
@@ -36978,6 +35511,349 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     return finish(_privAccept(normalizedCmd, Object.assign({}, scenRes.data, { summary: scenRes.summary })));
   }
 
+  // ---------------------------------------------------------------------------
+  // 16. PRIV_ADJUST_HERO_PROGRESSION (attribute | xp | level | stat_points)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['attribute', 'xp', 'level', 'stat_points'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_ADJUST_HERO_PROGRESSION requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for progression adjustment.'));
+    }
+
+    if (op === 'attribute') {
+      const attr = typeof payload.attr === 'string' ? payload.attr.toLowerCase().trim() : '';
+      const validAttrs = ['str', 'dex', 'int', 'vit', 'spi'];
+      const val = Number(payload.value);
+      if (validAttrs.indexOf(attr) === -1 || !isFinite(val)) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid attribute or non-finite value.'));
+      }
+      hero.bonusStats = normalizeHeroBonusStats(hero.bonusStats);
+      const mode = payload.mode === 'set' ? 'set' : 'add';
+      const nextVal = mode === 'set' ? Math.max(-50, Math.min(500, val)) : Math.max(-50, Math.min(500, (hero.bonusStats[attr] || 0) + val));
+      hero.bonusStats[attr] = Math.round(nextVal * 100) / 100;
+      if (inDungeon) recomputeHeroDerivedStats(false, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, attr: attr, value: hero.bonusStats[attr] }));
+    }
+
+    if (op === 'stat_points') {
+      const val = Number(payload.value);
+      if (!isFinite(val) || Math.abs(val) > 500) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'stat_points value must be finite in [-500, 500].'));
+      }
+      const mode = payload.mode === 'set' ? 'set' : 'add';
+      hero.statPoints = mode === 'set' ? Math.max(0, Math.floor(val)) : Math.max(0, Math.floor((hero.statPoints || 0) + val));
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, statPoints: hero.statPoints }));
+    }
+
+    if (op === 'xp') {
+      const delta = Number(payload.amount);
+      if (!isFinite(delta) || Math.abs(delta) > 1000000) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'XP amount must be finite in [-1000000, 1000000].'));
+      }
+      hero.xp = Math.max(0, Math.floor((hero.xp || 0) + delta));
+      const maxXp = hero.maxXp || (60 * Math.max(1, hero.level || 1));
+      let leveled = 0;
+      while (hero.xp >= maxXp && (hero.level || 1) < 50 && leveled < 50) {
+        hero.xp -= maxXp;
+        hero.level = (hero.level || 1) + 1;
+        hero.statPoints = (hero.statPoints || 0) + 2;
+        hero.maxXp = Math.round(60 * Math.pow(1.35, hero.level - 1));
+        leveled += 1;
+      }
+      if (inDungeon) recomputeHeroDerivedStats(leveled > 0, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, level: hero.level, xp: hero.xp, leveled: leveled }));
+    }
+
+    if (op === 'level') {
+      const targetLvl = Math.floor(Number(payload.level));
+      if (!isFinite(targetLvl) || targetLvl < 1 || targetLvl > 50) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Target hero level must be an integer in [1, 50].'));
+      }
+      hero.level = targetLvl;
+      hero.maxXp = Math.round(60 * Math.pow(1.35, targetLvl - 1));
+      hero.xp = Math.min(hero.xp || 0, Math.max(0, hero.maxXp - 1));
+      if (inDungeon) recomputeHeroDerivedStats(true, dungeonState);
+      else refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, level: hero.level }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 17. PRIV_ADJUST_HERO_VITALS (vitals | heal | god)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['vitals', 'heal', 'god'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_ADJUST_HERO_VITALS requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for vitals adjustment.'));
+    }
+
+    if (op === 'heal') {
+      const maxHp = (hero.stats && hero.stats.maxHp) || hero.maxHp || 100;
+      const maxMp = (hero.stats && hero.stats.maxMp) || hero.maxMp || 40;
+      hero.hp = maxHp;
+      hero.mp = maxMp;
+      hero.statuses = [];
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, hp: hero.hp, mp: hero.mp }));
+    }
+
+    if (op === 'god') {
+      const curGod = inDungeon ? Boolean(dungeonState.godMode) : Boolean(hero.godMode);
+      const nextGod = payload.enabled !== undefined ? Boolean(payload.enabled) : !curGod;
+      if (inDungeon) dungeonState.godMode = nextGod;
+      hero.godMode = nextGod;
+      if (simHost && simHost.state) simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, godMode: nextGod }));
+    }
+
+    if (op === 'vitals') {
+      const hpVal = payload.hp !== undefined ? Number(payload.hp) : null;
+      const mpVal = payload.mp !== undefined ? Number(payload.mp) : null;
+      if ((hpVal !== null && (!isFinite(hpVal) || hpVal < 0)) || (mpVal !== null && (!isFinite(mpVal) || mpVal < 0))) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Vitals hp/mp must be non-negative finite numbers.'));
+      }
+      const maxHp = (hero.stats && hero.stats.maxHp) || hero.maxHp || 100;
+      const maxMp = (hero.stats && hero.stats.maxMp) || hero.maxMp || 40;
+      if (hpVal !== null) hero.hp = Math.min(maxHp, Math.max(0, Math.floor(hpVal)));
+      if (mpVal !== null) hero.mp = Math.min(maxMp, Math.max(0, Math.floor(mpVal)));
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, hp: hero.hp, mp: hero.mp }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 18. PRIV_SET_HERO_TRAINING_STATE (presence | subject_level | subject_credit | complete_qualification)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_HERO_TRAINING_STATE) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['presence', 'subject_level', 'subject_credit', 'complete_qualification'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_SET_HERO_TRAINING_STATE requires op in ' + allowedOps.join(', ')));
+    }
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = targetHeroId
+      ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+      : ((w.heroes && w.heroes[0]) || null);
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for training state update.'));
+    }
+
+    if (op === 'presence') {
+      const city = _privResolveCity(simHost, scope, payload);
+      if (!city) return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No city available to set hero presence.'));
+      const ow = w.overworld;
+      const unit = (ow && Array.isArray(ow.units)) ? ow.units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; }) : null;
+      if (!unit) return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active overworld party unit for hero.'));
+      if (payload.atCity) {
+        unit.x = city.x;
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      } else {
+        unit.x = Math.min((ow.width || 40) - 2, city.x + 2);
+        unit.y = city.y;
+        unit.status = 'idle';
+        unit.marchPlan = null;
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, atCity: Boolean(payload.atCity), x: unit.x, y: unit.y }));
+    }
+
+    if (op === 'subject_level') {
+      const subId = typeof payload.subjectId === 'string' ? payload.subjectId.trim() : '';
+      const lv = Number(payload.level);
+      if (!subId || !HERO_DEVELOPMENT_SUBJECTS[subId] || !isFinite(lv) || lv < 0 || lv > 20) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid subjectId or level in [0, 20].'));
+      }
+      normalizeHeroDevelopment(hero);
+      const res = setHeroSubjectLevel(hero, subId, Math.floor(lv));
+      if (res && res.ok === false) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Subject level update rejected.'));
+      }
+      refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, subjectId: subId, level: Math.floor(lv) }));
+    }
+
+    if (op === 'subject_credit') {
+      const subId = typeof payload.subjectId === 'string' ? payload.subjectId.trim() : '';
+      const amt = Number(payload.amount);
+      if (!subId || !HERO_DEVELOPMENT_SUBJECTS[subId] || !isFinite(amt) || amt <= 0 || amt > 10000) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Invalid subjectId or credit amount in (0, 10000].'));
+      }
+      normalizeHeroDevelopment(hero);
+      const res = grantHeroSubjectCredit(hero, subId, amt, 'dev_console');
+      refreshHeroDerivedStats(hero, w.progression);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, subjectId: subId, amount: amt, result: res }));
+    }
+
+    if (op === 'complete_qualification') {
+      const courseId = typeof payload.courseId === 'string' ? payload.courseId.trim() : '';
+      if (!courseId) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'complete_qualification requires non-empty courseId.'));
+      }
+      normalizeHeroDevelopment(hero);
+      ensureQualificationRecord(hero, courseId);
+      const res = completeQualification(hero, courseId, simTimeMs);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, courseId: courseId, result: res }));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 19. PRIV_MANAGE_HERO_ABILITY (grant | revoke | reset_cooldowns)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.MANAGE_HERO_ABILITY) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['grant', 'revoke', 'reset_cooldowns'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_MANAGE_HERO_ABILITY requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero);
+    const targetHeroId = (scope && scope.heroId) || payload.heroId || null;
+    const hero = inDungeon
+      ? dungeonState.hero
+      : (targetHeroId
+          ? ((w.heroes || []).find(function(h) { return h && h.id === targetHeroId; }) || null)
+          : ((w.heroes && w.heroes[0]) || null));
+    if (!hero) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target hero not found for ability management.'));
+    }
+
+    if (op === 'reset_cooldowns') {
+      resetActorAbilityCooldowns(hero);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id }));
+    }
+
+    const abId = typeof payload.abilityId === 'string' ? payload.abilityId.trim() : '';
+    if (!abId || !getAbilityDefinition(abId)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown abilityId "' + abId + '".'));
+    }
+    normalizeActorAbilityState(hero);
+    const source = typeof payload.source === 'string' && payload.source.trim() ? payload.source.trim() : 'dev_grant';
+    if (op === 'grant') {
+      grantAbilityAccess(hero, abId, source);
+    } else {
+      revokeAbilityAccess(hero, abId, source);
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, { op: op, heroId: hero.id, abilityId: abId, source: source }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 20. PRIV_DUNGEON_DEV_ACTION (reveal | floor | spawn_monster)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.DUNGEON_DEV_ACTION) {
+    const op = typeof payload.op === 'string' ? payload.op.trim() : '';
+    const allowedOps = ['reveal', 'floor', 'spawn_monster'];
+    if (allowedOps.indexOf(op) === -1) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_DUNGEON_DEV_ACTION requires op in ' + allowedOps.join(', ')));
+    }
+    const inDungeon = Boolean(appContext && appContext.getActiveContext() === 'dungeon' && dungeonState && dungeonState.hero && dungeonState.dungeon);
+    if (!inDungeon) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_CONTEXT, 'PRIV_DUNGEON_DEV_ACTION requires active dungeon context.'));
+    }
+    const floor = ensureDungeonFloorHydrated(dungeonState.dungeon, dungeonState.dungeon.currentFloor || 1);
+    if (!floor || !Array.isArray(floor.tiles)) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Active dungeon floor unavailable.'));
+    }
+
+    if (op === 'reveal') {
+      if (!Array.isArray(floor.explored)) {
+        floor.explored = floor.tiles.map(function(r) { return r.map(function() { return true; }); });
+      } else {
+        for (let ry = 0; ry < floor.explored.length; ry++) {
+          for (let rx = 0; rx < floor.explored[ry].length; rx++) {
+            floor.explored[ry][rx] = true;
+          }
+        }
+      }
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, floor: dungeonState.dungeon.currentFloor }));
+    }
+
+    if (op === 'floor') {
+      const targetFloor = Math.floor(Number(payload.floor));
+      if (!isFinite(targetFloor) || targetFloor < 1 || targetFloor > 50) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Target floor must be an integer in [1, 50].'));
+      }
+      dungeonState.dungeon.currentFloor = targetFloor;
+      ensureDungeonFloorHydrated(dungeonState.dungeon, targetFloor);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, floor: targetFloor }));
+    }
+
+    if (op === 'spawn_monster') {
+      const archId = typeof payload.archetypeId === 'string' ? payload.archetypeId.trim() : '';
+      const arch = (MONSTER_ARCHETYPES && MONSTER_ARCHETYPES[archId]) || (BOSS_ARCHETYPES && BOSS_ARCHETYPES[archId]) || null;
+      if (!arch) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'Unknown monster archetypeId "' + archId + '".'));
+      }
+      const hx = dungeonState.hero.x;
+      const hy = dungeonState.hero.y;
+      const offsets = [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0]];
+      let spot = null;
+      for (let oi = 0; oi < offsets.length; oi++) {
+        const tx = hx + offsets[oi][0];
+        const ty = hy + offsets[oi][1];
+        if (floor.tiles[ty] && floor.tiles[ty][tx] === 1) {
+          const occupied = (floor.monsters || []).some(function(m) { return m && !m._dead && m.x === tx && m.y === ty; });
+          if (!occupied) { spot = { x: tx, y: ty }; break; }
+        }
+      }
+      if (!spot) {
+        return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No adjacent open floor tile near hero to spawn monster.'));
+      }
+      if (!Array.isArray(floor.monsters)) floor.monsters = [];
+      const spawned = {
+        id: 'priv_mon_' + (_privGrantItemSeq++),
+        archetypeId: archId,
+        name: arch.name || archId,
+        x: spot.x,
+        y: spot.y,
+        hp: arch.hp || 30,
+        maxHp: arch.hp || 30,
+        atk: arch.atk || 6,
+        def: arch.def || 2,
+        xp: arch.xp || 15,
+        isBoss: Boolean(BOSS_ARCHETYPES && BOSS_ARCHETYPES[archId])
+      };
+      floor.monsters.push(spawned);
+      simHost.state._dirty = true;
+      return finish(_privAccept(normalizedCmd, { op: op, monster: spawned }));
+    }
+  }
+
   return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE, 'Unhandled privileged command: ' + t));
 }
 
@@ -36985,6 +35861,7 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
 // Unified Application Command Router (AT-F02.1)
 // Single thin application entry point routing Strategic, Tactical Dungeon/Practice Hall,
 // and Privileged Dev/Scenario commands with explicit request/context separation.
+
 
 
 
@@ -37008,20 +35885,44 @@ function _acrResolveTargetRef(scopeVal, payloadVal, fieldName) {
 function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
   const scope = normalizedCmd.scope || {};
   const payload = normalizedCmd.payload || {};
+  const ctx = normalizedCmd.trustedContext || {};
   const actorId = normalizedCmd.actor.playerId;
+  const isRemote = Boolean(ctx.remoteHost);
   const w = simHost && simHost.state ? simHost.state.world : null;
+
+  // Remote campaign verification (fail closed if world campaign mismatches trusted context)
+  if (isRemote && w) {
+    if (!w.campaignId || !ctx.campaignId || ctx.campaignId !== w.campaignId) {
+      return {
+        ok: false,
+        code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+        reason: 'Trusted campaignId "' + String(ctx.campaignId || '') + '" does not match active world campaign "' + String(w.campaignId || '') + '".'
+      };
+    }
+  }
+
+  // Remote safe-command allowlist (fail closed for unverified multi-player paths until AT-F04)
+  if (isRemote && !REMOTE_SAFE_STRATEGY_COMMANDS.has(normalizedCmd.type)) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+      reason: 'Command "' + normalizedCmd.type + '" is not enabled for remote multi-player execution yet (AT-F04).'
+    };
+  }
 
   const cityRef = _acrResolveTargetRef(scope.cityId, payload.cityId, 'cityId');
   if (!cityRef.ok) return cityRef;
-  if (cityRef.id) {
-    if (!w || !w.cities || !w.cities[cityRef.id]) {
-      return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped city "' + cityRef.id + '" does not exist.' };
+  let resolvedCityId = null;
+  const requiresCity = CITY_SCOPED_STRATEGY_COMMANDS.has(normalizedCmd.type);
+  if (cityRef.id || (requiresCity && w)) {
+    const cityRes = resolveAuthoritativeCity(simHost.state, cityRef.id, actorId, {
+      remoteHost: isRemote,
+      allowLocalPrimaryFallback: !isRemote
+    });
+    if (!cityRes.ok) {
+      return { ok: false, code: cityRes.code, reason: cityRes.reason };
     }
-    const city = w.cities[cityRef.id];
-    const cityOwner = city.ownerPlayerId || city.ownerId || (w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
-    if (cityOwner !== actorId) {
-      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own city "' + cityRef.id + '".' };
-    }
+    resolvedCityId = cityRes.city.id;
   }
 
   const heroRef = _acrResolveTargetRef(scope.heroId, payload.heroId, 'heroId');
@@ -37032,7 +35933,11 @@ function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
     if (!hero) {
       return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped hero "' + heroRef.id + '" does not exist.' };
     }
-    const heroOwner = hero.ownerPlayerId || hero.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    const explicitHeroOwner = hero.ownerPlayerId !== undefined ? hero.ownerPlayerId : hero.ownerId;
+    if (explicitHeroOwner === null || (isRemote && !explicitHeroOwner)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Hero "' + heroRef.id + '" lacks valid player ownership.' };
+    }
+    const heroOwner = explicitHeroOwner || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
     if (heroOwner !== actorId) {
       return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own hero "' + heroRef.id + '".' };
     }
@@ -37046,13 +35951,17 @@ function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
     if (!unit) {
       return { ok: false, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'Scoped unit "' + unitRef.id + '" does not exist.' };
     }
-    const unitOwner = unit.ownerPlayerId || unit.ownerId || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (isRemote && !explicitUnitOwner)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Unit "' + unitRef.id + '" lacks valid player ownership.' };
+    }
+    const unitOwner = explicitUnitOwner || (w && w.player && w.player.id) || getCanonicalPlayerId(simHost.state);
     if (unitOwner !== actorId) {
       return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Actor "' + actorId + '" does not own unit "' + unitRef.id + '".' };
     }
   }
 
-  return { ok: true };
+  return { ok: true, resolvedCityId: resolvedCityId };
 }
 
 function createAppCommandRouter(options) {
@@ -37136,12 +36045,21 @@ function createAppCommandRouter(options) {
           domain: COMMAND_DOMAINS.STRATEGY
         });
       }
+      const execPayload = (scopeCheck.resolvedCityId && !cmd.payload.cityId)
+        ? Object.assign({}, cmd.payload, { cityId: scopeCheck.resolvedCityId })
+        : cmd.payload;
       const res = simHost.dispatch({
         type: cmd.type,
-        payload: cmd.payload,
+        payload: execPayload,
         commandId: cmd.commandId,
         scope: cmd.scope,
-        idempotencyKey: cmd.idempotencyKey
+        idempotencyKey: cmd.idempotencyKey,
+        _auth: {
+          actorPlayerId: cmd.actor.playerId,
+          accountId: cmd.trustedContext ? cmd.trustedContext.accountId : null,
+          resolvedCityId: scopeCheck.resolvedCityId || null,
+          remoteHost: Boolean(cmd.trustedContext && cmd.trustedContext.remoteHost)
+        }
       });
       if (!res || !res.ok) {
         return createCommandOutcome({
@@ -37206,6 +36124,1878 @@ function createAppCommandRouter(options) {
     getPrivilegedAuditLog: getPrivilegedAuditLog,
     isPrivilegedEnabled: function() { return hostAllowPrivileged; }
   };
+}
+
+  // --- Module: src/ui/shared/assetRegistry.js ---
+// =============================================================================
+// SHARED SEMANTIC ASSET REGISTRY (Stage E.5 â€” Golden Slice / ADR-0013)
+// Resolves all Tier 1-3 visual assets strictly by semantic ID via assets/manifest.json,
+// with graceful procedural fallback and zero-CORS file:// support.
+// =============================================================================
+
+const ASSET_ID_REGEX = /^[a-z]+_[a-z]+_[a-z0-9_]+_[a-z0-9_]+_[a-z0-9_]+$/;
+
+// Facility buildingId -> Canonical Tier 1 Interior Asset ID mapping
+const FACILITY_INTERIOR_ASSET_MAP = {
+  guild_hall: 'city_interior_adventurers_guild_default_static',
+  adventurers_guild: 'city_interior_adventurers_guild_default_static',
+  fighters_guild: 'city_interior_fighters_guild_default_static',
+  thieves_guild: 'city_interior_thieves_guild_default_static',
+  mages_guild: 'city_interior_mages_guild_default_static',
+  rangers_lodge: 'city_interior_rangers_lodge_default_static',
+  temple_chapterhouse: 'city_interior_temple_chapterhouse_default_static',
+  garrison: 'city_interior_garrison_default_static',
+  smeltery: 'city_interior_smeltery_default_static',
+  apothecary: 'city_interior_apothecary_default_static',
+  blacksmith: 'city_interior_blacksmith_default_static',
+  lapidary: 'city_interior_lapidary_default_static',
+  warehouse: 'city_interior_warehouse_default_static'
+};
+
+// Embedded manifest mirror for instant file:// & headless execution (synced with assets/manifest.json)
+const DEFAULT_ASSET_MANIFEST = {
+  schemaVersion: '1.0.0',
+  project: 'Aethelgard: The Starfall Vaults',
+  artBibleRef: 'docs/art_bible.md',
+  pipelineRef: 'docs/asset_pipeline.md',
+  cdnBaseUrl: '',
+  assets: {
+    char_portrait_adventurer_default_idle: {
+      id: 'char_portrait_adventurer_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/tier1/portraits/char_portrait_adventurer_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_fighter_default_idle: {
+      id: 'char_portrait_fighter_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'production',
+      src: 'assets/runtime/tier1/portraits/char_portrait_fighter_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_thief_default_idle: {
+      id: 'char_portrait_thief_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'production',
+      src: 'assets/runtime/tier1/portraits/char_portrait_thief_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_mage_default_idle: {
+      id: 'char_portrait_mage_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/tier1/portraits/char_portrait_mage_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_ranger_default_idle: {
+      id: 'char_portrait_ranger_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'production',
+      src: 'assets/runtime/tier1/portraits/char_portrait_ranger_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_cleric_default_idle: {
+      id: 'char_portrait_cleric_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/tier1/portraits/char_portrait_cleric_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    char_portrait_paladin_default_idle: {
+      id: 'char_portrait_paladin_default_idle',
+      tier: 1,
+      domain: 'char',
+      category: 'portrait',
+      status: 'production',
+      src: 'assets/runtime/tier1/portraits/char_portrait_paladin_default_idle.jpg',
+      atlasFrame: null,
+      width: 512,
+      height: 512,
+      anchor: [0.5, 0.5],
+      fallback: 'procedural_class_badge'
+    },
+    city_interior_adventurers_guild_default_static: {
+      id: 'city_interior_adventurers_guild_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_adventurers_guild_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_fighters_guild_default_static: {
+      id: 'city_interior_fighters_guild_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_fighters_guild_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_thieves_guild_default_static: {
+      id: 'city_interior_thieves_guild_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_thieves_guild_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_mages_guild_default_static: {
+      id: 'city_interior_mages_guild_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_mages_guild_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_rangers_lodge_default_static: {
+      id: 'city_interior_rangers_lodge_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_rangers_lodge_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_temple_chapterhouse_default_static: {
+      id: 'city_interior_temple_chapterhouse_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_temple_chapterhouse_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_garrison_default_static: {
+      id: 'city_interior_garrison_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_garrison_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_smeltery_default_static: {
+      id: 'city_interior_smeltery_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_smeltery_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_apothecary_default_static: {
+      id: 'city_interior_apothecary_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_apothecary_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_blacksmith_default_static: {
+      id: 'city_interior_blacksmith_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_blacksmith_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_lapidary_default_static: {
+      id: 'city_interior_lapidary_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_lapidary_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    city_interior_warehouse_default_static: {
+      id: 'city_interior_warehouse_default_static',
+      tier: 1,
+      domain: 'city',
+      category: 'interior',
+      status: 'production',
+      src: 'assets/runtime/tier1/interiors/city_interior_warehouse_default_static.jpg',
+      atlasFrame: null,
+      width: 1280,
+      height: 400,
+      anchor: [0.5, 0.5],
+      fallback: 'css_gradient_banner'
+    },
+    dng_container_chest_gilded_closed: {
+      id: 'dng_container_chest_gilded_closed',
+      tier: 2,
+      domain: 'dng',
+      category: 'container',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
+      atlasFrame: 'dng_container_chest_gilded_closed',
+      width: 128,
+      height: 128,
+      anchor: [0.5, 0.85],
+      fallback: 'drawGildedChestProp'
+    },
+    dng_container_chest_gilded_open: {
+      id: 'dng_container_chest_gilded_open',
+      tier: 2,
+      domain: 'dng',
+      category: 'container',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
+      atlasFrame: 'dng_container_chest_gilded_open',
+      width: 128,
+      height: 128,
+      anchor: [0.5, 0.85],
+      fallback: 'drawGildedChestProp'
+    },
+    dng_prop_oil_barrel_default_intact: {
+      id: 'dng_prop_oil_barrel_default_intact',
+      tier: 2,
+      domain: 'dng',
+      category: 'prop',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/atlases/dungeon_props_hazards.webp',
+      atlasFrame: 'dng_prop_oil_barrel_default_intact',
+      width: 128,
+      height: 128,
+      anchor: [0.5, 0.85],
+      fallback: 'drawWorldObject'
+    },
+    dng_tile_wall_catacombs_ashlar_static: {
+      id: 'dng_tile_wall_catacombs_ashlar_static',
+      tier: 2,
+      domain: 'dng',
+      category: 'tile',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/atlases/dungeon_catacombs_kit.webp',
+      atlasFrame: 'dng_tile_wall_catacombs_ashlar_static',
+      width: 128,
+      height: 128,
+      anchor: [0.5, 0.5],
+      fallback: 'drawAshlarWall'
+    },
+    ow_poi_dungeon_starfall_idle: {
+      id: 'ow_poi_dungeon_starfall_idle',
+      tier: 3,
+      domain: 'ow',
+      category: 'poi',
+      status: 'procedural_fallback',
+      src: 'assets/runtime/atlases/overworld_cartography.webp',
+      atlasFrame: 'ow_poi_dungeon_starfall_idle',
+      width: 128,
+      height: 128,
+      anchor: [0.5, 0.85],
+      fallback: 'drawOverworldPoi'
+    }
+  }
+};
+
+let activeManifest = DEFAULT_ASSET_MANIFEST;
+const imageCache = {};
+
+function validateAssetManifest(manifestObj) {
+  const errors = [];
+  if (!manifestObj || typeof manifestObj !== 'object') {
+    return { valid: false, errors: ['Manifest must be an object'], total: 0, productionCount: 0 };
+  }
+  if (!manifestObj.schemaVersion) {
+    errors.push('Missing schemaVersion');
+  }
+  const assets = manifestObj.assets;
+  if (!assets || typeof assets !== 'object') {
+    return { valid: false, errors: ['Missing assets map'], total: 0, productionCount: 0 };
+  }
+
+  const keys = Object.keys(assets);
+  let productionCount = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const entry = assets[key];
+    if (!ASSET_ID_REGEX.test(key)) {
+      errors.push('Invalid canonical asset ID: ' + key);
+    }
+    if (!entry || entry.id !== key) {
+      errors.push('Entry id mismatch for key: ' + key);
+      continue;
+    }
+    if (entry.tier !== 1 && entry.tier !== 2 && entry.tier !== 3) {
+      errors.push('Invalid tier for ' + key);
+    }
+    if (!entry.src || typeof entry.src !== 'string') {
+      errors.push('Missing src for ' + key);
+    }
+    if (entry.status === 'production') {
+      productionCount++;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors: errors,
+    total: keys.length,
+    productionCount: productionCount
+  };
+}
+
+function getAssetRegistry() {
+  return activeManifest;
+}
+
+function resolveAsset(assetId) {
+  if (!assetId || !activeManifest || !activeManifest.assets) return null;
+  const entry = activeManifest.assets[assetId];
+  if (!entry) return null;
+  const base = activeManifest.cdnBaseUrl || '';
+  return {
+    id: entry.id,
+    tier: entry.tier,
+    domain: entry.domain,
+    category: entry.category,
+    status: entry.status,
+    src: base ? (base + entry.src) : entry.src,
+    atlasFrame: entry.atlasFrame || null,
+    width: entry.width || 0,
+    height: entry.height || 0,
+    anchor: entry.anchor || [0.5, 0.5],
+    fallback: entry.fallback || null,
+    isProduction: entry.status === 'production'
+  };
+}
+
+function getProductionImageSrc(assetId) {
+  const resolved = resolveAsset(assetId);
+  if (!resolved || !resolved.isProduction) return null;
+  return resolved.src;
+}
+
+function getFacilityInteriorAssetId(buildingId) {
+  if (!buildingId) return null;
+  return FACILITY_INTERIOR_ASSET_MAP[buildingId] || null;
+}
+
+function getHeroPortraitAssetId(classId) {
+  if (!classId) return null;
+  const key = String(classId).toLowerCase();
+  const assetKey = key === 'bruiser' ? 'fighter' : (key === 'acolyte' ? 'cleric' : (key === 'scout' ? 'ranger' : key));
+  return 'char_portrait_' + assetKey + '_default_idle';
+}
+
+function getCachedImage(assetId, onLoad) {
+  const src = getProductionImageSrc(assetId);
+  if (!src) return null;
+  if (typeof Image === 'undefined') return null;
+
+  if (imageCache[assetId]) {
+    const existing = imageCache[assetId];
+    return existing.loaded ? existing.img : null;
+  }
+
+  const img = new Image();
+  const rec = { img: img, loaded: false, failed: false };
+  imageCache[assetId] = rec;
+
+  img.onload = function() {
+    rec.loaded = true;
+    if (typeof onLoad === 'function') onLoad(img, assetId);
+  };
+  img.onerror = function() {
+    rec.failed = true;
+  };
+  img.src = src;
+  return null;
+}
+
+function getAssetRegistryStats() {
+  const check = validateAssetManifest(activeManifest);
+  return {
+    schemaVersion: activeManifest.schemaVersion,
+    totalAssets: check.total,
+    productionAssets: check.productionCount,
+    fallbackAssets: check.total - check.productionCount,
+    valid: check.valid
+  };
+}
+
+  // --- Module: src/wargame/ui/progressionUi.js ---
+// =============================================================================
+// SEPARATE RESEARCH & HERO DEVELOPMENT TRAINING SCREENS (TR-02 Read-Only UI)
+// 100% Read-Only Renderers (zero render-time state mutations or ledger writes):
+//   - Dedicated Research Screen (#wgResearchModal): Overview -> Node Graph & Detail
+//   - Dedicated Hero Development Training Hub (#wgTrainingModal):
+//     * Guild/domain & category filters + Eligible-only toggle + Clear Filter pill
+//     * Hero switcher with In City / Away / Training status & Perm vs. Eff stats
+//     * Single combined player queue (Active X/1, Pending Y/5) with blocked-head
+//       reason banner, reorder (↑/↓), free pending remove, and inline 2-step
+//       active cancel warning (0% refund, unfinished instruction lost)
+//     * All 5 guilds, 21 trainable class abilities, Resilient Grit, disciplines &
+//       9 broad Lore courses + Practice Hall qualification launch CTA
+//   - All state mutations dispatch strictly through simHost.dispatch(COMMAND_TYPES.*)
+// =============================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function _puiGetPlayerId(simHost) {
+  return getCanonicalPlayerId(simHost ? simHost.state : null);
+}
+
+// Floor to tenths (e.g. 12.49 -> "12.4", 0.09 -> "0.0") per UI Design System §7.2
+function formatRpTenths(val) {
+  const num = Number(val || 0);
+  const floored = Math.floor((num + 1e-9) * 10) / 10;
+  return floored.toFixed(1);
+}
+
+// Render open/filled pips (e.g. ● ○ ○) for multi-level items
+function renderLevelPipsHtml(currentLevel, maxLevel) {
+  const maxL = Math.max(1, Number(maxLevel || 1));
+  const curL = Math.max(0, Math.min(maxL, Number(currentLevel || 0)));
+  const pips = [];
+  for (let i = 1; i <= maxL; i++) {
+    const filled = i <= curL;
+    pips.push(filled
+      ? '<span class="inline-block w-2 h-2 rounded-full bg-[#fbbf24] shadow-[0_0_6px_rgba(251,191,36,0.8)]"></span>'
+      : '<span class="inline-block w-2 h-2 rounded-full border border-[#64748b] bg-[#080b11]"></span>');
+  }
+  return '<span class="inline-flex items-center gap-1" title="Level ' + curL + ' / ' + maxL + '">' + pips.join('') + '</span>';
+}
+
+function _puiFormatDurationShort(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h + 'h ' + m + 'm';
+}
+
+function _puiComputeEffectiveRates(prog, city, pid) {
+  const acadEffects = getCityAcademyBenefitEffects(city);
+  const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+  const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+  const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+  const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+
+  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
+  const effectiveGenRate = Math.round((baseGenRate * (1 + genAdditive)) * 10000000) / 10000000;
+  const baseAdvAction = getConfigValue(prog, 'activity_rp_dungeon_move');
+  const baseWarKill = getConfigValue(prog, 'activity_rp_monster_defeat');
+  const baseWarAction = getConfigValue(prog, 'activity_rp_warrior_action');
+  const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
+  const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
+
+  return {
+    baseGenRate: baseGenRate,
+    genAdditive: genAdditive,
+    effectiveGenRate: effectiveGenRate,
+    baseAdvAction: baseAdvAction,
+    baseWarKill: baseWarKill,
+    baseWarAction: baseWarAction,
+    researchSpeedBonus: ((1 + speedAdditive) * globalResMult) - 1,
+    trainingSpeedBonus: ((1 + trainSpeedAdditive) * globalTrainMult) - 1
+  };
+}
+
+// Explicit wall-clock General RP accrual helper (called by live loop/tests — NEVER by UI render!)
+function tickWorldProgression(simHost, explicitWallNowMs) {
+  if (!simHost || !simHost.state || !simHost.state.world) return;
+  const world = simHost.state.world;
+  const prog = ensureProgressionState(world);
+  const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : Date.now();
+  const pid = _puiGetPlayerId(simHost);
+  const city = getPrimaryCity(simHost.state);
+  const rates = _puiComputeEffectiveRates(prog, city, pid);
+
+  if (typeof prog.lastWallClockAtMs !== 'number') prog.lastWallClockAtMs = wallNowMs;
+  const wallDeltaMs = Math.max(0, wallNowMs - prog.lastWallClockAtMs);
+  if (wallDeltaMs >= 1000) {
+    const prevAccrual = typeof prog.lastAccrualAtMs === 'number' ? prog.lastAccrualAtMs : 0;
+    processPassiveAccrual(prog, pid, prevAccrual + wallDeltaMs, {
+      baseRatePerSec: rates.baseGenRate,
+      generationModifiers: { additiveBonus: rates.genAdditive }
+    });
+    prog.lastWallClockAtMs = wallNowMs;
+  }
+}
+
+function _puiComputeResearchTreePct(tree, lookup) {
+  const ids = Array.isArray(tree.itemIds) ? tree.itemIds : [];
+  if (ids.length === 0) return 0;
+  let totalMax = 0;
+  let totalCur = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const def = PROTOTYPE_RESEARCH_ITEMS[ids[i]];
+    if (!def || def.hiddenInUi === true) continue;
+    totalMax += (def.levelLimit || 1);
+    const inst = lookup[ids[i]];
+    totalCur += inst ? Math.min(def.levelLimit || 1, inst.currentLevel || 0) : 0;
+  }
+  return totalMax > 0 ? Math.floor((totalCur / totalMax) * 100) : 0;
+}
+
+// Format a cost row as "Gold 700/50" — city.stockpile.gold is SOLE treasury for gold!
+function buildCostComparisonRowHtml(cost, prog, city, pid) {
+  let label = '';
+  let owned = 0;
+  const need = Number(cost.amount || 0);
+
+  if (cost.kind === 'stockpile' || cost.currencyId === 'gold') {
+    const resKey = cost.kind === 'stockpile' ? cost.resourceId : 'gold';
+    label = resKey === 'gold' ? 'City Gold' : String(resKey || '').toUpperCase();
+    owned = city && city.stockpile ? Number(city.stockpile[resKey] || 0) : 0;
+  } else {
+    const cDef = DEFAULT_CURRENCY_DEFINITIONS[cost.currencyId];
+    label = cDef ? cDef.name : cost.currencyId;
+    owned = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cost.currencyId).available;
+  }
+
+  const affordable = owned + 1e-9 >= need;
+  const isRp = cost.kind !== 'stockpile' && cost.currencyId !== 'gold';
+  const ownedText = isRp ? formatRpDisplay(owned) : String(Math.floor(owned));
+  const needText = isRp ? formatRpDisplay(need) : String(Math.floor(need));
+  const colorCls = affordable ? 'text-[#34d399]' : 'text-[#f87171]';
+  const icon = affordable ? '✓' : '✕';
+
+  return `<div class="flex items-center justify-between text-xs font-mono ${colorCls}"><span>${icon} ${label}</span><strong>${ownedText}/${needText}</strong></div>`;
+}
+
+// Shared navigable prerequisite renderer for both Research and Training screens.
+// Only turns actual navigable research/training/qualification prerequisites into links;
+// attribute, level, class, building, presence, and currency requirements stay plain text.
+function _puiBuildUnmetConditionsHtml(unmetList) {
+  if (!Array.isArray(unmetList) || unmetList.length === 0) return '';
+  const allTraining = getAllTrainingDefinitions();
+  const rows = unmetList.map(function(u) {
+    if (!u) return '';
+    const reasonText = u.reason || u.type || 'Requirement not met';
+    if (u.type === 'research_level' && (u.researchItemId || u.research_item_id)) {
+      const rId = u.researchItemId || u.research_item_id;
+      const rDef = PROTOTYPE_RESEARCH_ITEMS[rId];
+      if (rDef && rDef.hiddenInUi !== true) {
+        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('research', '${rId}')" class="px-1.5 py-0.5 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24]/35 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Research</button></div>`;
+      }
+    }
+    if ((u.type === 'qualification_completed' || u.type === 'training_level') && (u.courseId || u.trainingDefinitionId)) {
+      const cId = u.courseId || u.trainingDefinitionId;
+      const cDef = allTraining[cId];
+      if (cDef && cDef.hiddenInUi !== true && cDef.deprecated !== true) {
+        return `<div class="flex items-center justify-between gap-2 py-0.5"><span>✕ ${reasonText}</span><button type="button" onclick="window.WargameApp.handleNavigateToPrerequisite('training', '${cId}')" class="px-1.5 py-0.5 rounded bg-[#34d399]/20 hover:bg-[#34d399]/35 border border-[#34d399]/50 text-[#34d399] text-[10px] font-mono font-bold cursor-pointer shrink-0">→ View Course</button></div>`;
+      }
+    }
+    return `<div class="py-0.5">✕ ${reasonText}</div>`;
+  }).join('');
+  return `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${rows}</div>`;
+}
+
+function _puiRenderResearchQueueBoxHtml(rq) {
+  const activeQHtml = rq.activeItems.length > 0
+    ? rq.activeItems.map(function(e) {
+        const itemDef = PROTOTYPE_RESEARCH_ITEMS[e.researchItemId];
+        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
+        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
+        const toggleBtn = e.status === 'paused'
+          ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
+          : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
+        return `
+          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="font-bold text-[#fbbf24]">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span></span>
+              <div class="flex items-center gap-1.5 font-mono">
+                <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
+                ${toggleBtn}
+                <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer" title="Cancel Research">✕</button>
+              </div>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#fbbf24]" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="text-xs text-[#64748b] italic py-1">Research queue is idle (0/${rq.capacity || 1}).</div>`;
+
+  const pendingHtml = rq.pendingItems.length > 0
+    ? `<div class="space-y-1 pt-1">${rq.pendingItems.map(function(p, idx) {
+        const pDef = PROTOTYPE_RESEARCH_ITEMS[p.researchItemId];
+        const isBlk = p.status === 'blocked';
+        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
+      }).join('')}</div>`
+    : '';
+
+  return `
+    <div class="space-y-1.5">
+      <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Queue (${rq.activeItems.length}/${rq.capacity || 1}${rq.pendingItems.length > 0 ? (' • Pending ' + rq.pendingItems.length) : ''})</div>
+      ${activeQHtml}
+      ${pendingHtml}
+    </div>
+  `;
+}
+
+function _puiBuildScrollableNodeGraphHtml(nodes, selectedId, onClickHandlerName) {
+  const COL_W = 210;
+  const ROW_H = 104;
+  const NODE_W = 166;
+  const NODE_H = 74;
+  const PAD_X = 24;
+  const PAD_Y = 24;
+
+  let maxCol = 0;
+  let maxRow = 0;
+  const posById = {};
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const col = (n.nodePos && typeof n.nodePos.col === 'number') ? n.nodePos.col : i;
+    const row = (n.nodePos && typeof n.nodePos.row === 'number') ? n.nodePos.row : 0;
+    if (col > maxCol) maxCol = col;
+    if (row > maxRow) maxRow = row;
+    posById[n.id] = { x: PAD_X + col * COL_W, y: PAD_Y + row * ROW_H };
+  }
+
+  const canvasW = Math.max(640, PAD_X * 2 + (maxCol + 1) * COL_W);
+  const canvasH = Math.max(240, PAD_Y * 2 + (maxRow + 1) * ROW_H);
+
+  const edgeLines = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const child = nodes[i];
+    const parents = Array.isArray(child.parentIds) ? child.parentIds : [];
+    const cPos = posById[child.id];
+    for (let p = 0; p < parents.length; p++) {
+      const pPos = posById[parents[p]];
+      if (!pPos || !cPos) continue;
+      const x1 = pPos.x + NODE_W;
+      const y1 = pPos.y + Math.floor(NODE_H / 2);
+      const x2 = cPos.x;
+      const y2 = cPos.y + Math.floor(NODE_H / 2);
+      const midX = Math.floor((x1 + x2) / 2);
+      const isLit = child.isUnlockedOrDone;
+      const stroke = isLit ? '#fbbf24' : '#334155';
+      const strokeW = isLit ? '2.5' : '1.75';
+      edgeLines.push(`<path d="M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="${strokeW}" stroke-opacity="${isLit ? '0.9' : '0.65'}" />`);
+    }
+  }
+
+  const nodeCards = nodes.map(function(n) {
+    const pos = posById[n.id];
+    const isSel = n.id === selectedId;
+    let borderCls = 'border-[#334155] bg-[#0f1520]';
+    let statusBadge = '<span class="text-[8px] font-mono text-[#64748b]">LOCKED</span>';
+    if (n.isActive) {
+      borderCls = 'border-[#fbbf24] bg-[#1a1625] shadow-[0_0_16px_rgba(251,191,36,0.45)]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">✨ ' + (n.activePct || 0) + '%</span>';
+    } else if (n.isBlocked) {
+      borderCls = 'border-[#f59e0b]/70 bg-amber-950/30';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#fbbf24]">⚠ BLOCKED</span>';
+    } else if (n.isQueued) {
+      borderCls = 'border-[#a855f7]/70 bg-[#150f22]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#c084fc]">QUEUED</span>';
+    } else if (n.isMaxed) {
+      borderCls = 'border-[#34d399]/70 bg-[#0d1f1c]';
+      statusBadge = '<span class="text-[8px] font-mono font-bold text-[#34d399]">DONE ✓</span>';
+    } else if (n.canStart) {
+      borderCls = 'border-[#38bdf8]/60 bg-[#101a2a]';
+      statusBadge = '<span class="text-[8px] font-mono text-[#38bdf8]">READY</span>';
+    } else {
+      borderCls = 'border-[#1e293b] bg-[#090d14] opacity-75';
+    }
+    if (isSel) borderCls += ' ring-2 ring-[#fbbf24]';
+
+    return `
+      <button data-node-id="${n.id}" onclick="window.WargameApp.${onClickHandlerName}('${n.id}')" style="left:${pos.x}px; top:${pos.y}px; width:${NODE_W}px; height:${NODE_H}px;" class="absolute p-2 rounded-lg border ${borderCls} text-left flex flex-col justify-between cursor-pointer transition hover:brightness-110">
+        <div class="flex items-center justify-between gap-1">
+          ${renderLevelPipsHtml(n.currentLevel, n.maxLevel)}
+          ${statusBadge}
+        </div>
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="text-base leading-none shrink-0">${n.icon || '📘'}</span>
+          <span class="text-[11px] font-bold text-[#e6edf3] leading-tight line-clamp-2">${n.name}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <div class="w-full overflow-auto rounded-lg bg-[#05080f] border border-[#1e293b] max-h-[340px]">
+      <div class="relative" style="width:${canvasW}px; height:${canvasH}px;">
+        <svg class="absolute inset-0 pointer-events-none" width="${canvasW}" height="${canvasH}">
+          ${edgeLines.join('')}
+        </svg>
+        ${nodeCards}
+      </div>
+    </div>
+  `;
+}
+
+// =============================================================================
+// 1. DEDICATED RESEARCH SCREEN (#wgResearchModal) — 100% READ-ONLY
+// =============================================================================
+function renderResearchModal(simHost) {
+  const modal = document.getElementById('wgResearchModal');
+  if (!modal) return;
+  const state = simHost ? simHost.state : null;
+  if (!state || !state.world || !state._researchModalOpen) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  modal.classList.remove('hidden');
+  const bodyEl = document.getElementById('wgResearchBody');
+  if (!bodyEl) return;
+
+  const world = state.world;
+  const prog = world.progression || ensureProgressionState(world);
+  const pid = _puiGetPlayerId(simHost);
+  const city = getPrimaryCity(state);
+  const rates = _puiComputeEffectiveRates(prog, city, pid);
+  const lookup = buildOwnerProgressLookup(prog, OWNER_TYPES.PLAYER, pid);
+  const bannerSrc = getProductionImageSrc('city_interior_mages_guild_default_static');
+  const selectedTreeId = state._researchSelectedTreeId || null;
+  const errBanner = state._researchFeedbackMsg
+    ? `<div class="px-3 py-1.5 rounded bg-[#1a1426] border border-[#fbbf24]/50 text-xs font-mono text-[#fbbf24]">${state._researchFeedbackMsg}</div>`
+    : '';
+
+  const headerHtml = `
+    <div class="relative h-32 sm:h-36 w-full overflow-hidden border-b border-[#fbbf24]/40 bg-[#080b11] shrink-0">
+      ${bannerSrc ? `<img src="${bannerSrc}" alt="Arcane Library & Laboratory" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
+      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/25 to-[#080b11]/95"></div>
+      <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            ${selectedTreeId ? `<button onclick="window.WargameApp.handleBackToResearchOverview()" class="px-2.5 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] text-xs font-mono font-bold cursor-pointer transition">← Overview</button>` : ''}
+            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
+            <div class="px-3 py-1 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40">
+              <h2 class="font-display text-sm sm:text-base font-bold text-[#fbbf24]">📚 ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId] ? PROTOTYPE_RESEARCH_TREES[selectedTreeId].name : 'Grand Archive of Research'}</h2>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
+            <button id="wgResearchCloseBtn" onclick="window.WargameApp.handleCloseResearchHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          </div>
+        </div>
+        <div class="text-[11px] text-[#cbd5e1] drop-shadow">
+          ${selectedTreeId && PROTOTYPE_RESEARCH_TREES[selectedTreeId]
+            ? PROTOTYPE_RESEARCH_TREES[selectedTreeId].shortDescription
+            : 'Select an active Research Tree to chart connected doctrines and unlock new capabilities.'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!selectedTreeId || !PROTOTYPE_RESEARCH_TREES[selectedTreeId]) {
+    const rpDefs = Object.values(DEFAULT_CURRENCY_DEFINITIONS).filter(function(c) {
+      return c.enabled !== false && (
+        c.category === 'personal_research' ||
+        c.category === 'guild_research' ||
+        c.category === 'alliance_research'
+      );
+    });
+
+    const rpListHtml = rpDefs.map(function(cDef) {
+      const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cDef.currencyId).available;
+      let rateLabel = 'Org activity (inactive)';
+      let rateColor = 'text-[#64748b]';
+      let tooltip = cDef.description || cDef.name;
+      if (cDef.currencyId === 'rp_general') {
+        rateLabel = '+' + rates.effectiveGenRate.toFixed(5) + '/sec';
+        rateColor = 'text-[#34d399]';
+        tooltip = 'Passive sim-clock accrual: Base ' + rates.baseGenRate.toFixed(5) + '/sec • Modifiers: +' + Math.round(rates.genAdditive * 100) + '%';
+      } else if (cDef.currencyId === 'rp_adventurer') {
+        rateLabel = '+' + rates.baseAdvAction.toFixed(4) + '/action';
+        rateColor = 'text-[#38bdf8]';
+      } else if (cDef.currencyId === 'rp_warrior') {
+        rateLabel = '+' + rates.baseWarKill.toFixed(4) + '/kill';
+        rateColor = 'text-[#f87171]';
+      }
+      return `
+        <div title="${tooltip}" class="px-2.5 py-1.5 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#e6edf3] truncate">${cDef.icon || '📘'} ${cDef.name.replace(' Research Points', ' RP')}</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="text-[10px] ${rateColor}">${rateLabel}</span>
+            <strong class="text-[#fbbf24]">${formatRpDisplay(bal)}</strong>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const rq = prog.researchQueue;
+    const queueBoxHtml = _puiRenderResearchQueueBoxHtml(rq);
+
+    const activeTrees = Object.values(PROTOTYPE_RESEARCH_TREES).filter(function(tr) {
+      return _puiComputeResearchTreePct(tr, lookup) < 100 && !isTreeCompleted(prog, tr.treeId, pid);
+    });
+
+    const treesGridHtml = activeTrees.length > 0
+      ? activeTrees.map(function(tr) {
+          const pct = _puiComputeResearchTreePct(tr, lookup);
+          const hasActiveInTree = rq.activeItems.some(function(a) {
+            return (tr.itemIds || []).indexOf(a.researchItemId) !== -1;
+          });
+          const cardCls = hasActiveInTree
+            ? 'border-[#fbbf24] bg-gradient-to-b from-[#1d1829] to-[#0d111a] shadow-[0_0_20px_rgba(251,191,36,0.3)]'
+            : 'border-[#283347] hover:border-[#fbbf24]/60 bg-[#0f1520] hover:bg-[#161e2e]';
+          return `
+            <button onclick="window.WargameApp.handleSelectResearchTree('${tr.treeId}')" class="p-4 rounded-xl border ${cardCls} text-center flex flex-col items-center justify-between gap-2.5 cursor-pointer transition group">
+              <div class="relative">
+                <div class="w-14 h-14 rounded-2xl bg-[#080b11] border ${hasActiveInTree ? 'border-[#fbbf24]' : 'border-[#334155]'} flex items-center justify-center text-3xl shadow-inner group-hover:scale-105 transition">
+                  ${tr.icon || '📘'}
+                </div>
+                ${hasActiveInTree ? '<span class="absolute -top-1.5 -right-2 text-sm animate-pulse" title="Active Research in Progress">✨</span>' : ''}
+              </div>
+              <div class="space-y-0.5">
+                <div class="font-display text-xs sm:text-sm font-bold text-[#e6edf3]">${tr.name}</div>
+                <div class="text-[10px] font-mono ${hasActiveInTree ? 'text-[#fbbf24]' : 'text-[#94a3b8]'}">${pct}% Complete</div>
+              </div>
+              <div class="w-full h-1.5 bg-[#080b11] rounded-full overflow-hidden">
+                <div class="h-full ${hasActiveInTree ? 'bg-[#fbbf24]' : 'bg-[#38bdf8]'}" style="width:${pct}%"></div>
+              </div>
+            </button>
+          `;
+        }).join('')
+      : `<div class="col-span-full p-6 text-center text-xs text-[#34d399]">All available Research Trees are 100% mastered!</div>`;
+
+    bodyEl.innerHTML = `
+      ${headerHtml}
+      <div class="p-4 space-y-4 overflow-y-auto">
+        ${errBanner}
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div class="lg:col-span-4 space-y-3">
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Research Points • City Gold: <span class="text-[#fbbf24]">${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span></div>
+              <div class="space-y-1">${rpListHtml}</div>
+            </div>
+            ${queueBoxHtml}
+          </div>
+          <div class="lg:col-span-8 space-y-2">
+            <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Trees</div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">${treesGridHtml}</div>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  // VIEW 2: TREE NODE GRAPH & SELECTED ITEM DETAIL (hide deprecated display-only nodes!)
+  const tree = PROTOTYPE_RESEARCH_TREES[selectedTreeId];
+  const visibleItemIds = (Array.isArray(tree.itemIds) ? tree.itemIds : []).filter(function(id) {
+    const def = PROTOTYPE_RESEARCH_ITEMS[id];
+    return Boolean(def && def.hiddenInUi !== true);
+  });
+  let selItemId = state._researchSelectedItemId;
+  if (!selItemId || visibleItemIds.indexOf(selItemId) === -1) {
+    selItemId = visibleItemIds[0] || null;
+  }
+
+  const rq = prog.researchQueue || { capacity: 1, activeItems: [], pendingItems: [] };
+  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+  const graphNodes = visibleItemIds.map(function(id, idx) {
+    const def = PROTOTYPE_RESEARCH_ITEMS[id];
+    const inst = lookup[id];
+    const curLv = inst ? (inst.currentLevel || 0) : 0;
+    const maxLv = def.levelLimit || 1;
+    const activeRec = rq.activeItems.find(function(a) { return a.researchItemId === id; }) || null;
+    const pendingRec = rq.pendingItems.find(function(p) { return p.researchItemId === id; }) || null;
+    const isActive = Boolean(activeRec);
+    const isQueued = Boolean(pendingRec);
+    const isBlocked = Boolean(pendingRec && pendingRec.status === 'blocked');
+    const activePct = activeRec ? Math.min(100, Math.round((activeRec.elapsedMs / Math.max(1, activeRec.effectiveDurationMs)) * 100)) : 0;
+    const nextLv = curLv + 1;
+    const elig = curLv < maxLv
+      ? evaluateResearchEligibility(def, nextLv, {
+          ownerId: pid,
+          ownerType: OWNER_TYPES.PLAYER,
+          ledger: prog.currencyLedger,
+          researchProgress: lookup,
+          city: city,
+          heroLevel: maxHeroLvl,
+          alignment: prog.alignment,
+          discoveries: prog.discoveries
+        })
+      : { canStart: false };
+    return {
+      id: id,
+      name: def.name,
+      icon: def.icon,
+      nodePos: def.nodePos || { col: idx % 4, row: Math.floor(idx / 4) },
+      parentIds: (Array.isArray(def.parentIds) ? def.parentIds : []).filter(function(pid2) { return visibleItemIds.indexOf(pid2) !== -1; }),
+      currentLevel: curLv,
+      maxLevel: maxLv,
+      isActive: isActive,
+      activePct: activePct,
+      isQueued: isQueued,
+      isBlocked: isBlocked,
+      isMaxed: curLv >= maxLv,
+      canStart: elig.canStart,
+      isUnlockedOrDone: curLv > 0 || isActive || isQueued || elig.canStart
+    };
+  });
+
+  const graphHtml = _puiBuildScrollableNodeGraphHtml(graphNodes, selItemId, 'handleSelectResearchNode');
+  const selItem = selItemId ? PROTOTYPE_RESEARCH_ITEMS[selItemId] : null;
+  const selInst = selItemId ? lookup[selItemId] : null;
+  const curLv = selInst ? (selInst.currentLevel || 0) : 0;
+  const nextLv = curLv + 1;
+  const selActiveRec = selItemId ? (rq.activeItems.find(function(a) { return a.researchItemId === selItemId; }) || null) : null;
+  const selPendingRec = selItemId ? (rq.pendingItems.find(function(p) { return p.researchItemId === selItemId; }) || null) : null;
+  const lvlDef = selItem && Array.isArray(selItem.levelDefinitions)
+    ? selItem.levelDefinitions.find(function(l) { return l.level === nextLv; })
+    : null;
+  const elig = (selItem && lvlDef)
+    ? evaluateResearchEligibility(selItem, nextLv, {
+        ownerId: pid,
+        ownerType: OWNER_TYPES.PLAYER,
+        ledger: prog.currencyLedger,
+        researchProgress: lookup,
+        city: city,
+        heroLevel: maxHeroLvl,
+        alignment: prog.alignment,
+        discoveries: prog.discoveries
+      })
+    : { canStart: false, unmetConditions: [] };
+
+  const costRowsHtml = lvlDef && Array.isArray(lvlDef.costs)
+    ? lvlDef.costs.map(function(c) { return buildCostComparisonRowHtml(c, prog, city, pid); }).join('')
+    : '<div class="text-xs text-[#34d399] font-mono">✓ Maximum Level Mastered</div>';
+
+  const unmetHtml = (elig.unmetConditions && elig.unmetConditions.length > 0 && !selActiveRec && !selPendingRec)
+    ? _puiBuildUnmetConditionsHtml(elig.unmetConditions)
+    : (lvlDef && !selActiveRec && !selPendingRec ? '<div class="text-[11px] text-[#34d399] font-mono">✓ Prerequisites Met</div>' : '');
+
+  const benefitsHtml = lvlDef && Array.isArray(lvlDef.benefits)
+    ? lvlDef.benefits.map(function(b) {
+        return '<div class="text-[11px] text-[#cbd5e1] font-mono">• ' + b.effectType.replace(/_/g, ' ') + ': <span class="text-[#fbbf24]">' + b.target + ' (' + b.value + ')</span></div>';
+      }).join('')
+    : '';
+
+  let researchCtaHtml = '';
+  if (!lvlDef) {
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Mastered</button>`;
+  } else if (selActiveRec) {
+    const aPct = Math.min(100, Math.round((selActiveRec.elapsedMs / Math.max(1, selActiveRec.effectiveDurationMs)) * 100));
+    const aRem = Math.max(0, Math.ceil((selActiveRec.effectiveDurationMs - selActiveRec.elapsedMs) / 1000));
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#1a1625] text-[#fbbf24] border border-[#fbbf24]/50 cursor-not-allowed">✨ In Progress (${aPct}% • ${_puiFormatDurationShort(aRem)})</button>`;
+  } else if (selPendingRec) {
+    researchCtaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#150f22] text-[#c084fc] border border-[#a855f7]/50 cursor-not-allowed">${selPendingRec.status === 'blocked' ? '⚠ Queued (Blocked)' : '🕒 Already Queued'}</button>`;
+  } else {
+    const canStartNow = Boolean(elig.canStart);
+    const willQueueRes = rq.activeItems.length >= (rq.capacity || 1);
+    researchCtaHtml = `<button onclick="window.WargameApp.handleStartResearch('${selItem.researchItemId}')" ${!canStartNow ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canStartNow ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canStartNow ? (willQueueRes ? ('+ Queue Research (Lv ' + nextLv + ')') : ('Start Research (Lv ' + nextLv + ')')) : 'Locked / Insufficient Resources'}</button>`;
+  }
+
+  bodyEl.innerHTML = `
+    ${headerHtml}
+    <div class="p-4 space-y-3 overflow-y-auto">
+      ${errBanner}
+      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b]">
+        ${_puiRenderResearchQueueBoxHtml(rq)}
+      </div>
+      ${graphHtml}
+      ${selItem ? `
+        <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#fbbf24]/40 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+          <div class="md:col-span-7 space-y-1.5">
+            <div class="flex items-center gap-2">
+              <span class="text-xl">${selItem.icon || '📘'}</span>
+              <div>
+                <div class="font-display text-sm font-bold text-[#fbbf24]">${selItem.name}</div>
+                <div class="flex items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
+                  ${renderLevelPipsHtml(curLv, selItem.levelLimit)}
+                  <span>Level ${curLv} / ${selItem.levelLimit}</span>
+                  ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
+                </div>
+              </div>
+            </div>
+            <p class="text-xs text-[#e6edf3]">${selItem.description}</p>
+            ${benefitsHtml}
+            ${unmetHtml}
+          </div>
+          <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
+            <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Required Resources (Have / Need)</div>
+            <div class="space-y-1">${costRowsHtml}</div>
+            ${researchCtaHtml}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+// =============================================================================
+// 2. HERO DEVELOPMENT TRAINING HUB (#wgTrainingModal) — 100% READ-ONLY (TR-02)
+// =============================================================================
+const _puiGuildFilterTabs = [
+  { id: 'all', label: 'All Guilds', icon: '🏛️' },
+  { id: 'fighters', label: 'Fighters', icon: '⚔️', facilityId: 'fighters_guild' },
+  { id: 'mages', label: 'Mages', icon: '✨', facilityId: 'mages_guild' },
+  { id: 'temple', label: 'Temple', icon: '⛪', facilityId: 'temple_chapterhouse' },
+  { id: 'rangers', label: 'Rangers', icon: '🏹', facilityId: 'rangers_lodge' },
+  { id: 'adventurers', label: 'Adventurers', icon: '🧭', facilityId: 'guild_hall' }
+];
+
+const _puiCategoryFilterTabs = [
+  { id: 'all', label: 'All' },
+  { id: 'capability', label: 'Abilities' },
+  { id: 'discipline', label: 'Disciplines' },
+  { id: 'study', label: 'Study' },
+  { id: 'lore', label: 'Lore' },
+  { id: 'eligible', label: 'Eligible Only' }
+];
+
+function _puiMatchesDomainFilter(course, domainFilter) {
+  if (!domainFilter || domainFilter === 'all') return true;
+  if (course.domain === domainFilter) return true;
+  if (domainFilter === 'fighters' && (course.guildId === 'guild_fighters' || course.guildId === 'fighters_guild' || course.domain === 'martial')) return true;
+  if (domainFilter === 'adventurers' && (course.guildId === 'guild_adventurers' || course.guildId === 'guild_hall' || course.domain === 'adventuring')) return true;
+  if (domainFilter === 'mages' && course.guildId === 'mages_guild') return true;
+  if (domainFilter === 'temple' && course.guildId === 'temple_chapterhouse') return true;
+  if (domainFilter === 'rangers' && course.guildId === 'rangers_lodge') return true;
+  return false;
+}
+
+function renderTrainingModal(simHost) {
+  const modal = document.getElementById('wgTrainingModal');
+  if (!modal) return;
+  const state = simHost ? simHost.state : null;
+  if (!state || !state.world || !state._trainingModalOpen) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  modal.classList.remove('hidden');
+  const bodyEl = document.getElementById('wgTrainingBody');
+  if (!bodyEl) return;
+
+  const world = state.world;
+  const prog = world.progression || ensureProgressionState(world);
+  const pid = _puiGetPlayerId(simHost);
+  const city = getPrimaryCity(state);
+  const heroes = Array.isArray(world.heroes) ? world.heroes : [];
+  const heroById = {};
+  for (let i = 0; i < heroes.length; i++) {
+    if (heroes[i]) heroById[heroes[i].id] = heroes[i];
+  }
+
+  let selHeroId = state._trainingSelectedHeroId || (heroes[0] ? heroes[0].id : null);
+  if (selHeroId && !heroById[selHeroId]) {
+    selHeroId = heroes[0] ? heroes[0].id : null;
+  }
+  const selHero = selHeroId ? heroById[selHeroId] : null;
+  const domainFilter = state._trainingDomainFilter || 'all';
+  const catFilter = state._trainingCategoryFilter || 'all';
+  const sourceFacilityId = state._trainingSourceFacilityId || null;
+  const armedCancelEntryId = state._trainingArmedCancelEntryId || null;
+  const pendingCap = getConfigValue(prog, 'training_pending_capacity') || 5;
+  const bannerSrc = getProductionImageSrc('city_interior_fighters_guild_default_static');
+  const campaignPhase = getHeroCampaignPhase(world);
+
+  const headerHtml = `
+    <div class="relative h-28 sm:h-32 w-full overflow-hidden border-b border-[#34d399]/40 bg-[#080b11] shrink-0">
+      ${bannerSrc ? `<img src="${bannerSrc}" alt="Guild Training Grounds" class="absolute inset-0 w-full h-full object-cover object-center" />` : ''}
+      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/60 via-[#080b11]/35 to-[#080b11]/95"></div>
+      <div class="relative z-10 h-full px-4 py-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <div class="px-3 py-1 rounded-lg bg-[#080b11]/80 backdrop-blur-md border border-[#34d399]/40">
+              <h2 class="font-display text-sm sm:text-base font-bold text-[#34d399]">🎯 Hero Development &amp; Guild Training</h2>
+            </div>
+            ${state._progressionReturnNav ? `<button onclick="window.WargameApp.handleReturnFromPrerequisite()" class="px-2.5 py-1 rounded-lg bg-[#38bdf8]/20 hover:bg-[#38bdf8]/35 border border-[#38bdf8]/50 text-[#38bdf8] text-xs font-mono font-bold cursor-pointer transition">↩ Return to ${state._progressionReturnNav.label || 'Previous'}</button>` : ''}
+            ${sourceFacilityId ? `<button onclick="window.WargameApp.handleClearTrainingSourceFilter()" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 border border-[#fbbf24]/50 text-[#fbbf24] text-[10px] font-mono cursor-pointer">Filtered: ${sourceFacilityId.replace(/_/g, ' ')} ✕ Show All</button>` : ''}
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded bg-[#080b11]/80 border border-[#fbbf24]/40 text-xs font-mono text-[#fbbf24]">💰 ${city && city.stockpile ? Math.floor(city.stockpile.gold || 0) : 0}g</span>
+            <button id="wgTrainingCloseBtn" onclick="window.WargameApp.handleCloseTrainingHub()" class="px-3 py-1 rounded-lg bg-[#080b11]/80 hover:bg-[#283347] border border-[#334155] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+          </div>
+        </div>
+        <div class="text-[11px] text-[#cbd5e1] drop-shadow">
+          Single combined sequential queue across your roster • Pay on course start • Qualify in Guild Practice Hall to permanently learn new abilities.
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!selHero) {
+    bodyEl.innerHTML = `
+      ${headerHtml}
+      <div class="p-6 text-center text-xs text-[#94a3b8]">
+        Recruit at least one Hero at a City Guild Hall before enrolling in formal Hero Training.
+      </div>
+    `;
+    return;
+  }
+
+  const allCatalog = getAllTrainingDefinitions();
+  const tq = prog.trainingQueue || { capacity: 1, activeItems: [], pendingItems: [] };
+  const heroSummary = getSubjectTrainingSummary(prog, SUBJECT_TYPES.HERO, selHero.id);
+  const heroAtCity = Boolean(city && isHeroPresentAtCity(world, city, selHero));
+  const heroLock = selHero.development && selHero.development.activityLock ? selHero.development.activityLock : null;
+  const pendingQuals = getHeroPendingQualifications(selHero);
+
+  const feedbackBanner = state._trainingFeedbackMsg
+    ? `<div class="px-3 py-1.5 rounded bg-[#0d1f1c] border border-[#34d399]/50 text-xs font-mono text-[#34d399]">${state._trainingFeedbackMsg}</div>`
+    : '';
+
+  // Hero Selector Bar with Presence Pill & Perm vs. Eff summary
+  const permD = selHero.permanentDerived || selHero.stats || {};
+  const effD = selHero.stats || {};
+  const heroBarHtml = `
+    <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0a0f18] border border-[#1e293b]">
+      <div class="flex flex-wrap items-center gap-1.5">
+        ${heroes.map(function(h) {
+          const isSel = h.id === selHero.id;
+          const hAtCity = Boolean(city && isHeroPresentAtCity(world, city, h));
+          const hLocked = Boolean(h.development && h.development.activityLock);
+          const badge = hLocked
+            ? '<span class="px-1 rounded bg-[#38bdf8]/20 text-[#38bdf8] text-[9px]">TRAINING</span>'
+            : (hAtCity
+              ? '<span class="px-1 rounded bg-[#34d399]/20 text-[#34d399] text-[9px]">IN CITY</span>'
+              : '<span class="px-1 rounded bg-[#f59e0b]/20 text-[#fbbf24] text-[9px]">AWAY</span>');
+          return `<button onclick="window.WargameApp.handleSelectTrainingHero('${h.id}')" class="px-2.5 py-1 rounded-lg text-xs font-mono cursor-pointer flex items-center gap-1.5 ${isSel ? 'bg-[#173029] text-[#34d399] border border-[#34d399] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]'}">${h.name} <span class="text-[9px] uppercase text-[#94a3b8]">${h.classId}</span> ${badge}</button>`;
+        }).join('')}
+      </div>
+      <div class="text-[11px] font-mono text-[#cbd5e1] flex flex-wrap items-center gap-2">
+        <span title="Permanent baseline vs. Effective with equipment &amp; contextual disciplines">ATK <span class="text-[#94a3b8]">${permD.atk || 0}</span>/<strong class="text-[#34d399]">${effD.atk || 0}</strong></span>
+        <span>DEF <span class="text-[#94a3b8]">${permD.def || 0}</span>/<strong class="text-[#34d399]">${effD.def || 0}</strong></span>
+        <span>MAG <span class="text-[#94a3b8]">${permD.magicPower || 0}</span>/<strong class="text-[#c084fc]">${effD.magicPower || 0}</strong></span>
+        <span>HP <strong class="text-[#34d399]">${effD.maxHp || 100}</strong></span>
+      </div>
+    </div>
+  `;
+
+  // Pending Qualification Callout Bar (for selected hero)
+  const pendingQualHtml = pendingQuals.length > 0
+    ? `<div class="p-2.5 rounded-lg bg-[#0b1f1a] border border-[#34d399]/60 flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs font-mono text-[#34d399]">
+          <strong>🎓 Ready for Qualification (${pendingQuals.length}):</strong>
+          ${pendingQuals.map(function(q) {
+            return '<span class="ml-1.5">' + (q.courseName || q.courseId) + ' (' + (q.progress || 0) + '/' + (q.target || 1) + ')</span>';
+          }).join(' • ')}
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${pendingQuals.map(function(q) {
+            if (q.mode === 'overworld_activity' || q.objectiveType === 'assigned_activity') {
+              return `<span class="px-2 py-1 rounded bg-[#162234] text-[#38bdf8] text-[10px] font-mono border border-[#38bdf8]/40">🗺 Field Activity (${q.progress || 0}/${q.target || 1})</span>`;
+            }
+            return `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${q.courseId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[11px] font-mono font-bold ${heroAtCity && !heroLock ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${q.courseName || q.courseId})</button>`;
+          }).join('')}
+        </div>
+      </div>`
+    : '';
+
+  // Single Combined Player Queue Panel (Active + Pending across ALL heroes)
+  const activeQueueHtml = tq.activeItems.length > 0
+    ? tq.activeItems.map(function(e) {
+        const cDef = allCatalog[e.trainingDefinitionId];
+        const hObj = heroById[e.subjectId];
+        const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
+        const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
+        const isArmed = armedCancelEntryId === e.queueEntryId;
+        const cancelControls = isArmed
+          ? `<span class="text-[10px] text-[#f87171] font-bold">0% refund • progress lost!</span>
+             <button onclick="window.WargameApp.handleCancelHeroTraining('${e.subjectId}', '${e.trainingDefinitionId}')" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer">Confirm Cancel</button>
+             <button onclick="window.WargameApp.handleArmCancelActiveTraining(null)" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] text-[10px] cursor-pointer">Keep</button>`
+          : `<button onclick="window.WargameApp.handleArmCancelActiveTraining('${e.queueEntryId}')" class="px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/40 text-[10px] cursor-pointer">✕ Cancel (No Refund)</button>`;
+        return `
+          <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#34d399]/60 space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="font-bold text-[#34d399]">✨ ${cDef ? cDef.name : e.trainingDefinitionId} <span class="text-[#e6edf3] font-mono text-[11px]">— ${hObj ? hObj.name : e.subjectId} (Lv ${e.targetLevel})</span></span>
+              <div class="flex flex-wrap items-center gap-1.5 font-mono">
+                <span class="text-[11px] text-[#fbbf24]">⏱ ${_puiFormatDurationShort(remSec)} (${pct}%)</span>
+                ${cancelControls}
+              </div>
+            </div>
+            <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden"><div class="h-full bg-[#34d399]" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="text-xs text-[#64748b] italic py-1">Active instruction slot is free (0/${tq.capacity || 1}).</div>`;
+
+  const pendingQueueHtml = tq.pendingItems.length > 0
+    ? `<div class="space-y-1 pt-1">
+        ${tq.pendingItems.map(function(p, idx) {
+          const cDef = allCatalog[p.trainingDefinitionId];
+          const hObj = heroById[p.subjectId];
+          const isBlocked = p.status === 'blocked';
+          return `
+            <div class="px-2.5 py-1.5 rounded border ${isBlocked ? 'bg-amber-950/35 border-[#f59e0b]/60' : 'bg-[#0b101b] border-[#1e293b]'} flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+              <div class="min-w-0">
+                <span class="text-[#94a3b8]">#${idx + 1}</span>
+                <strong class="text-[#e6edf3] ml-1">${cDef ? cDef.name : p.trainingDefinitionId}</strong>
+                <span class="text-[#38bdf8] ml-1">(${hObj ? hObj.name : p.subjectId})</span>
+                ${isBlocked ? `<div class="text-[10px] text-[#fbbf24] mt-0.5">⚠ BLOCKED: ${p.blockedReason || 'Waiting for gold, hero presence, or prerequisites'}</div>` : '<span class="text-[10px] text-[#64748b] ml-1.5">Pay on start</span>'}
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.max(0, idx - 1)})" ${idx === 0 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↑</button>
+                <button onclick="window.WargameApp.handleReorderHeroTrainingQueue(${idx}, ${Math.min(tq.pendingItems.length - 1, idx + 1)})" ${idx === tq.pendingItems.length - 1 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded bg-[#162033] text-[#cbd5e1] disabled:opacity-35 cursor-pointer">↓</button>
+                <button onclick="window.WargameApp.handleRemovePendingHeroTraining('${p.queueEntryId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer" title="Remove free">✕</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>`
+    : '';
+
+  // Filter Courses (hide deprecated display-only nodes!)
+  const eligCtxBase = {
+    hero: selHero,
+    heroLevel: selHero.level || 1,
+    heroClassId: selHero.classId,
+    heroPresentAtCity: heroAtCity,
+    heroBusy: Boolean(heroLock),
+    city: city,
+    buildings: city ? (city.buildings || {}) : {},
+    campaignPhase: campaignPhase
+  };
+
+  const allCourseList = Object.values(allCatalog).filter(function(c) {
+    return c && c.hiddenInUi !== true && c.deprecated !== true;
+  });
+
+  const evaluatedCourses = allCourseList.map(function(c) {
+    const rec = heroSummary.find(function(s) { return s.trainingDefinitionId === c.trainingDefinitionId; });
+    const curLv = rec ? (rec.currentLevel || 0) : 0;
+    const maxLv = Array.isArray(c.levels) ? c.levels.length : 1;
+    const abId = c.abilityGrant || c.abilityId || null;
+    const abSources = abId ? getGrantedAbilitySources(selHero, abId) : [];
+    const alreadyLearned = Boolean(abId && abSources.some(function(src) {
+      return src === 'learned' || src === 'class' || src === 'innate';
+    }));
+    const qualRec = (selHero.development && selHero.development.qualifications && selHero.development.qualifications[c.trainingDefinitionId]) || null;
+    const qualPending = Boolean(qualRec && qualRec.courseCompleted && !qualRec.qualified);
+    const isActive = tq.activeItems.some(function(a) { return a.subjectId === selHero.id && a.trainingDefinitionId === c.trainingDefinitionId; });
+    const isPending = tq.pendingItems.some(function(p) { return p.subjectId === selHero.id && p.trainingDefinitionId === c.trainingDefinitionId; });
+    const elig = evaluateTrainingEligibility(prog, {
+      ownerId: pid,
+      subjectType: SUBJECT_TYPES.HERO,
+      subjectId: selHero.id,
+      trainingDefinitionId: c.trainingDefinitionId,
+      subjectAvailable: heroAtCity,
+      eligibilityCtx: eligCtxBase,
+      trainingCatalog: allCatalog
+    });
+    const kind = c.courseKind || c.category || (abId ? 'capability' : 'discipline');
+    return {
+      def: c,
+      curLv: curLv,
+      maxLv: maxLv,
+      abId: abId,
+      kind: kind,
+      alreadyLearned: alreadyLearned,
+      qualRec: qualRec,
+      qualPending: qualPending,
+      isActive: isActive,
+      isPending: isPending,
+      elig: elig
+    };
+  });
+
+  const filteredCourses = evaluatedCourses.filter(function(entry) {
+    if (!_puiMatchesDomainFilter(entry.def, domainFilter)) return false;
+    if (catFilter === 'eligible') return entry.elig.canStart && !entry.alreadyLearned && !entry.qualPending;
+    if (catFilter !== 'all' && entry.kind !== catFilter) return false;
+    return true;
+  });
+
+  let selCourseId = state._trainingSelectedItemId;
+  if (!selCourseId || !filteredCourses.some(function(e) { return e.def.trainingDefinitionId === selCourseId; })) {
+    selCourseId = filteredCourses.length > 0 ? filteredCourses[0].def.trainingDefinitionId : null;
+  }
+  const selEntry = selCourseId
+    ? (filteredCourses.find(function(e) { return e.def.trainingDefinitionId === selCourseId; }) || null)
+    : null;
+
+  const filterBarHtml = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-1">
+        ${_puiGuildFilterTabs.map(function(tab) {
+          const active = domainFilter === tab.id;
+          return `<button onclick="window.WargameApp.handleSetTrainingFilter('domain', '${tab.id}')" class="px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${active ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:border-[#34d399]/50'}">${tab.icon} ${tab.label}</button>`;
+        }).join('')}
+      </div>
+      <div class="flex flex-wrap gap-1">
+        ${_puiCategoryFilterTabs.map(function(tab) {
+          const active = catFilter === tab.id;
+          return `<button onclick="window.WargameApp.handleSetTrainingFilter('category', '${tab.id}')" class="px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer ${active ? 'bg-[#38bdf8] text-[#080b11] font-bold' : 'bg-[#0b101b] text-[#94a3b8] border border-[#1e293b]'}">${tab.label}</button>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+
+  const courseGridHtml = filteredCourses.length > 0
+    ? filteredCourses.map(function(entry) {
+        const c = entry.def;
+        const isSel = c.trainingDefinitionId === selCourseId;
+        let statusTag = '<span class="text-[9px] text-[#64748b]">LOCKED</span>';
+        let cardBorder = 'border-[#1e293b] bg-[#0a0f18] opacity-80';
+        if (entry.alreadyLearned || (entry.curLv >= entry.maxLv && !entry.qualPending)) {
+          statusTag = '<span class="text-[9px] text-[#34d399] font-bold">LEARNED ✓</span>';
+          cardBorder = 'border-[#34d399]/60 bg-[#0c1d18]';
+        } else if (entry.qualPending) {
+          statusTag = '<span class="text-[9px] text-[#fbbf24] font-bold">QUALIFY (' + (entry.qualRec.progress || 0) + '/' + (entry.qualRec.target || 1) + ')</span>';
+          cardBorder = 'border-[#fbbf24] bg-[#1b160b]';
+        } else if (entry.isActive) {
+          statusTag = '<span class="text-[9px] text-[#38bdf8] font-bold">IN TRAINING</span>';
+          cardBorder = 'border-[#38bdf8] bg-[#0c1926]';
+        } else if (entry.isPending) {
+          statusTag = '<span class="text-[9px] text-[#c084fc] font-bold">QUEUED</span>';
+          cardBorder = 'border-[#a855f7]/60 bg-[#150f22]';
+        } else if (entry.elig.canStart) {
+          statusTag = '<span class="text-[9px] text-[#38bdf8]">AVAILABLE</span>';
+          cardBorder = 'border-[#38bdf8]/45 bg-[#0f1726]';
+        }
+        if (isSel) cardBorder += ' ring-2 ring-[#34d399]';
+        const nextLvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === (entry.curLv + 1); }) : null;
+        const goldCost = nextLvlDef && Array.isArray(nextLvlDef.costs) && nextLvlDef.costs[0] ? nextLvlDef.costs[0].amount : 0;
+        return `
+          <button data-course-id="${c.trainingDefinitionId}" onclick="window.WargameApp.handleSelectTrainingNode('${c.trainingDefinitionId}')" class="p-2.5 rounded-lg border ${cardBorder} text-left flex flex-col justify-between gap-1.5 cursor-pointer hover:brightness-110 transition">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[9px] font-mono uppercase text-[#94a3b8]">${entry.kind}</span>
+              ${statusTag}
+            </div>
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="text-base shrink-0">${c.icon || '🎯'}</span>
+              <span class="text-xs font-bold text-[#e6edf3] truncate">${c.name}</span>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-[#94a3b8]">
+              <span>${entry.maxLv > 1 ? ('Lv ' + entry.curLv + '/' + entry.maxLv) : (c.qualification ? 'Practice Trial' : 'Direct')}</span>
+              <span class="text-[#fbbf24]">${goldCost > 0 ? (goldCost + 'g') : '—'}</span>
+            </div>
+          </button>
+        `;
+      }).join('')
+    : '<div class="col-span-full p-4 text-center text-xs text-[#64748b] italic">No courses match the active filters.</div>';
+
+  // Docked Detail Panel
+  let detailHtml = '';
+  if (selEntry) {
+    const c = selEntry.def;
+    const nextLv = selEntry.curLv + 1;
+    const lvlDef = Array.isArray(c.levels) ? c.levels.find(function(l) { return l.level === nextLv; }) : null;
+    const costRows = lvlDef && Array.isArray(lvlDef.costs)
+      ? lvlDef.costs.map(function(cost) { return buildCostComparisonRowHtml(cost, prog, city, pid); }).join('')
+      : '<div class="text-xs text-[#34d399] font-mono">✓ Completed</div>';
+    const unmetHtml = (selEntry.elig.unmetConditions && selEntry.elig.unmetConditions.length > 0 && !selEntry.alreadyLearned && !selEntry.qualPending)
+      ? _puiBuildUnmetConditionsHtml(selEntry.elig.unmetConditions)
+      : '';
+    const subjInfoHtml = (c.subjectId && HERO_DEVELOPMENT_SUBJECTS[c.subjectId])
+      ? (function() {
+          const sDef = HERO_DEVELOPMENT_SUBJECTS[c.subjectId];
+          const sEntry = (selHero.development && selHero.development.subjects && selHero.development.subjects[c.subjectId]) || { level: 0, credit: 0 };
+          const cap = getEffectiveSubjectCap(c.subjectId, campaignPhase);
+          const thresh = getSubjectThresholdForNextLevel(c.subjectId, sEntry.level || 0);
+          return `<div class="text-[11px] font-mono text-[#38bdf8]">Subject: <strong>${sDef.name}</strong> Lv ${sEntry.level || 0}/${cap} (Phase Cap: ${campaignPhase}) • Progress: ${Math.floor(sEntry.credit || 0)}/${thresh}</div>`;
+        })()
+      : '';
+
+    let ctaHtml = '';
+    if (selEntry.alreadyLearned || (selEntry.curLv >= selEntry.maxLv && !selEntry.qualPending)) {
+      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#0c1d18] text-[#34d399] border border-[#34d399]/50 cursor-default">✓ Learned / Mastered</button>`;
+    } else if (selEntry.qualPending) {
+      if (selEntry.qualRec && (selEntry.qualRec.mode === 'overworld_activity' || selEntry.qualRec.objectiveType === 'assigned_activity')) {
+        ctaHtml = `<div class="p-2 rounded bg-[#0c1926] border border-[#38bdf8]/50 text-[11px] font-mono text-[#38bdf8]">🗺 Assigned Field Objective: ${selEntry.qualRec.objectiveLabel || 'Complete Overworld activity'} (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</div>`;
+      } else {
+        ctaHtml = `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${c.trainingDefinitionId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${heroAtCity && !heroLock ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</button>`;
+      }
+    } else if (selEntry.isActive || selEntry.isPending) {
+      ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#162033] text-[#38bdf8] cursor-default">${selEntry.isActive ? '✨ Currently In Training' : '🕒 Queued in Training Queue'}</button>`;
+    } else {
+      const willQueue = tq.activeItems.length >= (tq.capacity || 1) || Boolean(heroLock);
+      const canClick = selEntry.elig.canStart && heroAtCity;
+      ctaHtml = `<button onclick="window.WargameApp.handleStartHeroTraining('${selHero.id}', '${c.trainingDefinitionId}')" ${!canClick ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${canClick ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">${canClick ? (willQueue ? ('+ Queue Course (Lv ' + nextLv + ')') : ('Start Course (Lv ' + nextLv + ')')) : (!heroAtCity ? 'Hero Must Return to City' : 'Locked')}</button>`;
+    }
+
+    detailHtml = `
+      <div class="p-3.5 rounded-xl bg-[#0f1520] border border-[#34d399]/45 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+        <div class="md:col-span-7 space-y-1.5">
+          <div class="flex items-center gap-2">
+            <span class="text-xl">${c.icon || '🎯'}</span>
+            <div>
+              <div class="font-display text-sm font-bold text-[#34d399]">${c.name}</div>
+              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#94a3b8]">
+                ${renderLevelPipsHtml(selEntry.curLv, selEntry.maxLv)}
+                <span>Rank ${selEntry.curLv}/${selEntry.maxLv}</span>
+                ${lvlDef ? '<span>• ⏱ ' + _puiFormatDurationShort(lvlDef.durationSec) + '</span>' : ''}
+                ${c.qualification ? '<span>• 🎓 Practice Hall Qualification</span>' : '<span>• ✓ Direct Completion</span>'}
+              </div>
+            </div>
+          </div>
+          <p class="text-xs text-[#e6edf3]">${c.description}</p>
+          ${c.qualification ? `<div class="text-[11px] font-mono text-[#fbbf24]">Qualification: ${c.qualification.label || 'Practice drill'}</div>` : ''}
+          ${subjInfoHtml}
+          ${unmetHtml}
+        </div>
+        <div class="md:col-span-5 p-3 rounded-lg bg-[#080b11] border border-[#1e293b] space-y-2">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-[#94a3b8] font-bold">Cost on Start (Have / Need)</div>
+          <div class="space-y-1">${costRows}</div>
+          ${ctaHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  bodyEl.innerHTML = `
+    ${headerHtml}
+    <div class="p-4 space-y-3 overflow-y-auto">
+      ${feedbackBanner}
+      ${heroBarHtml}
+      ${pendingQualHtml}
+      <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b] space-y-1.5">
+        <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider font-bold">
+          <span class="text-[#34d399]">Combined Hero Development Queue — Active ${tq.activeItems.length}/${tq.capacity || 1} • Pending ${tq.pendingItems.length}/${pendingCap}</span>
+          <span class="text-[#64748b]">No pause • Active cancel = 0% refund</span>
+        </div>
+        ${activeQueueHtml}
+        ${pendingQueueHtml}
+      </div>
+      ${filterBarHtml}
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-[260px] overflow-y-auto pr-1">
+        ${courseGridHtml}
+      </div>
+      ${detailHtml}
+    </div>
+  `;
+}
+
+function renderProgressionModals(simHost) {
+  renderResearchModal(simHost);
+  renderTrainingModal(simHost);
+}
+
+// =============================================================================
+// 3. UI ACTION HANDLERS (ALL MUTATIONS DISPATCH THROUGH simHost.dispatch!)
+// =============================================================================
+function handleOpenResearchHub(simHost, treeId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return;
+  simHost.state._trainingModalOpen = false;
+  simHost.state._researchModalOpen = true;
+  simHost.state._researchSelectedTreeId = treeId || null;
+  simHost.state._researchFeedbackMsg = null;
+  renderProgressionModals(simHost);
+}
+
+function handleCloseResearchHub(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._researchModalOpen = false;
+  renderResearchModal(simHost);
+}
+
+function handleSelectResearchTree(simHost, treeId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._researchSelectedTreeId = treeId;
+  simHost.state._researchSelectedItemId = null;
+  renderResearchModal(simHost);
+}
+
+function handleBackToResearchOverview(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._researchSelectedTreeId = null;
+  renderResearchModal(simHost);
+}
+
+function handleSelectResearchNode(simHost, itemId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._researchSelectedItemId = itemId;
+  renderResearchModal(simHost);
+}
+
+function handleOpenTrainingHub(simHost, optsOrTreeId) {
+  if (!simHost || !simHost.state || !simHost.state.world) return;
+  simHost.state._researchModalOpen = false;
+  simHost.state._trainingModalOpen = true;
+  simHost.state._trainingFeedbackMsg = null;
+  simHost.state._trainingArmedCancelEntryId = null;
+  if (optsOrTreeId && typeof optsOrTreeId === 'object') {
+    if (optsOrTreeId.domain) simHost.state._trainingDomainFilter = optsOrTreeId.domain;
+    if (optsOrTreeId.sourceFacilityId !== undefined) simHost.state._trainingSourceFacilityId = optsOrTreeId.sourceFacilityId;
+    if (optsOrTreeId.heroId) simHost.state._trainingSelectedHeroId = optsOrTreeId.heroId;
+    if (optsOrTreeId.courseId) simHost.state._trainingSelectedItemId = optsOrTreeId.courseId;
+  } else if (typeof optsOrTreeId === 'string' && optsOrTreeId) {
+    // Map legacy treeId or domain string cleanly
+    if (optsOrTreeId === 'tr_tree_fighters' || optsOrTreeId === 'tr_tree_martial') simHost.state._trainingDomainFilter = 'fighters';
+    else if (optsOrTreeId === 'tr_tree_mages') simHost.state._trainingDomainFilter = 'mages';
+    else if (optsOrTreeId === 'tr_tree_temple') simHost.state._trainingDomainFilter = 'temple';
+    else if (optsOrTreeId === 'tr_tree_rangers') simHost.state._trainingDomainFilter = 'rangers';
+    else if (optsOrTreeId === 'tr_tree_adventurers' || optsOrTreeId === 'tr_tree_delving') simHost.state._trainingDomainFilter = 'adventurers';
+    else simHost.state._trainingDomainFilter = optsOrTreeId;
+    simHost.state._trainingSourceFacilityId = null;
+  }
+  renderProgressionModals(simHost);
+}
+
+function handleCloseTrainingHub(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingModalOpen = false;
+  simHost.state._trainingArmedCancelEntryId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleSelectTrainingTree(simHost, treeId) {
+  if (!simHost || !simHost.state) return;
+  handleOpenTrainingHub(simHost, treeId);
+}
+
+function handleBackToTrainingOverview(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingDomainFilter = 'all';
+  simHost.state._trainingSourceFacilityId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleSelectTrainingNode(simHost, trainingDefId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingSelectedItemId = trainingDefId;
+  renderTrainingModal(simHost);
+}
+
+function handleSelectTrainingHeroAction(simHost, heroId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingSelectedHeroId = heroId;
+  simHost.state._trainingArmedCancelEntryId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleSetTrainingFilterAction(simHost, kind, value) {
+  if (!simHost || !simHost.state) return;
+  if (kind === 'domain') {
+    simHost.state._trainingDomainFilter = value || 'all';
+    if (value === 'all') simHost.state._trainingSourceFacilityId = null;
+  } else if (kind === 'category') {
+    simHost.state._trainingCategoryFilter = value || 'all';
+  }
+  renderTrainingModal(simHost);
+}
+
+function handleClearTrainingSourceFilterAction(simHost) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingDomainFilter = 'all';
+  simHost.state._trainingCategoryFilter = 'all';
+  simHost.state._trainingSourceFacilityId = null;
+  renderTrainingModal(simHost);
+}
+
+function handleArmCancelActiveTrainingAction(simHost, queueEntryId) {
+  if (!simHost || !simHost.state) return;
+  simHost.state._trainingArmedCancelEntryId = queueEntryId || null;
+  renderTrainingModal(simHost);
+}
+
+function _puiDispatchPlayer(simHost, commandRouter, request) {
+  const router = commandRouter || createAppCommandRouter({
+    simHost: simHost,
+    allowPrivilegedCommands: false
+  });
+  return router.dispatchAsPlayer(request);
+}
+
+function handleStartResearchAction(simHost, itemId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.START_RESEARCH,
+    scope: city ? { cityId: city.id } : {},
+    payload: { researchItemId: itemId }
+  });
+  simHost.state._researchFeedbackMsg = res && res.ok
+    ? ('Started research (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+    : ((res && (res.reason || res.error)) || 'Could not start research');
+  if (res && res.ok) simHost.save();
+  renderResearchModal(simHost);
+  return res;
+}
+
+function handlePauseResearchAction(simHost, itemId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.PAUSE_RESEARCH,
+    payload: { researchItemId: itemId }
+  });
+  if (res && res.ok) simHost.save();
+  renderResearchModal(simHost);
+  return res;
+}
+
+function handleResumeResearchAction(simHost, itemId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.RESUME_RESEARCH,
+    payload: { researchItemId: itemId }
+  });
+  if (res && res.ok) simHost.save();
+  renderResearchModal(simHost);
+  return res;
+}
+
+function handleCancelResearchAction(simHost, itemId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.CANCEL_RESEARCH,
+    scope: city ? { cityId: city.id } : {},
+    payload: { researchItemId: itemId }
+  });
+  if (res && res.ok) simHost.save();
+  renderResearchModal(simHost);
+  return res;
+}
+
+function handleStartHeroTrainingAction(simHost, heroId, trainingDefinitionId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.START_HERO_TRAINING,
+    scope: Object.assign({}, city ? { cityId: city.id } : {}, heroId ? { heroId: heroId } : {}),
+    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
+  });
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? ('Enrolled course (' + ((res.data && res.data.queuedAs) || 'active') + ').')
+    : ((res && (res.reason || res.error)) || 'Could not enroll course');
+  simHost.state._trainingArmedCancelEntryId = null;
+  if (res && res.ok) simHost.save();
+  renderTrainingModal(simHost);
+  return res;
+}
+
+function handleCancelHeroTrainingAction(simHost, heroId, trainingDefinitionId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const city = getPrimaryCity(simHost.state);
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+    scope: Object.assign({}, city ? { cityId: city.id } : {}, heroId ? { heroId: heroId } : {}),
+    payload: { heroId: heroId, trainingDefinitionId: trainingDefinitionId }
+  });
+  simHost.state._trainingArmedCancelEntryId = null;
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? 'Cancelled active training course (0% refund; unfinished instruction forfeited).'
+    : ((res && (res.reason || res.error)) || 'Could not cancel training');
+  if (res && res.ok) simHost.save();
+  renderTrainingModal(simHost);
+  return res;
+}
+
+function handleRemovePendingHeroTrainingAction(simHost, queueEntryId, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
+    payload: { queueEntryId: queueEntryId }
+  });
+  simHost.state._trainingFeedbackMsg = res && res.ok
+    ? 'Removed queued training entry (no gold was spent).'
+    : ((res && (res.reason || res.error)) || 'Could not remove queued training');
+  if (res && res.ok) simHost.save();
+  renderTrainingModal(simHost);
+  return res;
+}
+
+function handleNavigateToPrerequisiteAction(simHost, targetKind, targetId) {
+  if (!simHost || !simHost.state || !targetId) return { ok: false };
+  const st = simHost.state;
+  // Save current screen context as return breadcrumb
+  if (st._trainingModalOpen) {
+    st._progressionReturnNav = {
+      modal: 'training',
+      label: 'Training',
+      domainFilter: st._trainingDomainFilter || 'all',
+      categoryFilter: st._trainingCategoryFilter || 'all',
+      sourceFacilityId: st._trainingSourceFacilityId || null,
+      selectedItemId: st._trainingSelectedItemId || null,
+      selectedHeroId: st._trainingSelectedHeroId || null
+    };
+  } else if (st._researchModalOpen) {
+    const prevTree = st._researchSelectedTreeId ? PROTOTYPE_RESEARCH_TREES[st._researchSelectedTreeId] : null;
+    st._progressionReturnNav = {
+      modal: 'research',
+      label: prevTree ? prevTree.name : 'Research',
+      selectedTreeId: st._researchSelectedTreeId || null,
+      selectedItemId: st._researchSelectedItemId || null
+    };
+  }
+
+  if (targetKind === 'research') {
+    const rDef = PROTOTYPE_RESEARCH_ITEMS[targetId];
+    if (!rDef || rDef.hiddenInUi === true) return { ok: false, reason: 'unknown_research_item' };
+    let targetTreeId = rDef.treeId || null;
+    if (!targetTreeId) {
+      const trees = Object.values(PROTOTYPE_RESEARCH_TREES);
+      for (let i = 0; i < trees.length; i++) {
+        if (Array.isArray(trees[i].itemIds) && trees[i].itemIds.indexOf(targetId) !== -1) {
+          targetTreeId = trees[i].treeId;
+          break;
+        }
+      }
+    }
+    st._trainingModalOpen = false;
+    st._researchModalOpen = true;
+    st._researchSelectedTreeId = targetTreeId;
+    st._researchSelectedItemId = targetId;
+    renderProgressionModals(simHost);
+    if (typeof document !== 'undefined' && document.querySelector) {
+      const el = document.querySelector('#wgResearchBody [data-node-id="' + targetId + '"]');
+      if (el && typeof el.scrollIntoView === 'function') {
+        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
+      }
+    }
+    return { ok: true, modal: 'research', treeId: targetTreeId, itemId: targetId };
+  }
+
+  if (targetKind === 'training') {
+    const allTr = getAllTrainingDefinitions();
+    const cDef = allTr[targetId];
+    if (!cDef || cDef.hiddenInUi === true || cDef.deprecated === true) return { ok: false, reason: 'unknown_training_course' };
+    st._researchModalOpen = false;
+    st._trainingModalOpen = true;
+    // Update filters so target course is guaranteed visible!
+    if (st._trainingDomainFilter && st._trainingDomainFilter !== 'all' && !_puiMatchesDomainFilter(cDef, st._trainingDomainFilter)) {
+      st._trainingDomainFilter = 'all';
+      st._trainingSourceFacilityId = null;
+    }
+    if (st._trainingCategoryFilter && st._trainingCategoryFilter !== 'all') {
+      const kind = cDef.courseKind || cDef.category || ((cDef.abilityGrant || cDef.abilityId) ? 'capability' : 'discipline');
+      if (st._trainingCategoryFilter !== kind) {
+        st._trainingCategoryFilter = 'all';
+      }
+    }
+    st._trainingSelectedItemId = targetId;
+    renderProgressionModals(simHost);
+    if (typeof document !== 'undefined' && document.querySelector) {
+      const el = document.querySelector('#wgTrainingBody [data-course-id="' + targetId + '"]');
+      if (el && typeof el.scrollIntoView === 'function') {
+        try { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (e) {}
+      }
+    }
+    return { ok: true, modal: 'training', courseId: targetId };
+  }
+
+  return { ok: false, reason: 'unsupported_prerequisite_target' };
+}
+
+function handleReturnFromPrerequisiteAction(simHost) {
+  if (!simHost || !simHost.state || !simHost.state._progressionReturnNav) return { ok: false };
+  const st = simHost.state;
+  const nav = st._progressionReturnNav;
+  st._progressionReturnNav = null;
+  if (nav.modal === 'training') {
+    st._researchModalOpen = false;
+    st._trainingModalOpen = true;
+    st._trainingDomainFilter = nav.domainFilter || 'all';
+    st._trainingCategoryFilter = nav.categoryFilter || 'all';
+    st._trainingSourceFacilityId = nav.sourceFacilityId || null;
+    st._trainingSelectedItemId = nav.selectedItemId || null;
+    if (nav.selectedHeroId) st._trainingSelectedHeroId = nav.selectedHeroId;
+  } else {
+    st._trainingModalOpen = false;
+    st._researchModalOpen = true;
+    st._researchSelectedTreeId = nav.selectedTreeId || null;
+    st._researchSelectedItemId = nav.selectedItemId || null;
+  }
+  renderProgressionModals(simHost);
+  return { ok: true, modal: nav.modal };
+}
+
+function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, commandRouter) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
+  const res = _puiDispatchPlayer(simHost, commandRouter, {
+    type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
+    payload: { fromIdx: fromIdx, toIdx: toIdx }
+  });
+  if (res && res.ok) simHost.save();
+  renderTrainingModal(simHost);
+  return res;
 }
 
   // --- Module: src/wargame/ui/devPortal.js ---
@@ -46469,7 +47259,7 @@ function createDevConsoleController(options) {
     if (!_fallbackRouter) {
       _fallbackRouter = createAppCommandRouter({
         simHost: getSimHost(),
-        appContext: getAppContext(),
+        appContext: getAppContext() || { getActiveContext: getContext },
         dungeonState: getDungeonState(),
         allowPrivilegedCommands: true
       });
@@ -46699,11 +47489,16 @@ function createDevConsoleController(options) {
     const hero = resolveActiveHero(null);
     if (!hero) return recordFeedback({ ok: false, text: 'No active hero.' }, 'Stat Points');
     const prev = hero.statPoints || 0;
-    const rawNext = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '')
-      ? Number(explicitValue)
-      : (prev + Number(delta || 0));
-    if (!isFinite(rawNext)) return recordFeedback({ ok: false, text: 'Invalid stat points value.' }, 'Stat Points');
-    hero.statPoints = Math.max(0, Math.min(500, Math.round(rawNext)));
+    const isExplicit = (explicitValue !== undefined && explicitValue !== null && explicitValue !== '');
+    const val = isExplicit ? Number(explicitValue) : Number(delta || 0);
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION,
+      scope: hero.id ? { heroId: hero.id } : {},
+      payload: { op: 'stat_points', mode: isExplicit ? 'set' : 'add', value: val }
+    });
+    if (!out || !out.ok) {
+      return recordFeedback({ ok: false, text: (out && out.reason) || 'Invalid stat points value.' }, 'Stat Points');
+    }
     notifyMutated();
     return recordFeedback({
       ok: true,
@@ -46716,13 +47511,17 @@ function createDevConsoleController(options) {
     if (getContext() !== 'dungeon') {
       return recordFeedback({ ok: false, text: 'God Mode toggle is available while inside a Dungeon.' }, 'God Mode');
     }
-    const res = toggleGodMode(getDungeonState());
-    if (!res || !res.ok) return recordFeedback({ ok: false, text: 'Failed to toggle God Mode.' }, 'God Mode');
+    const out = getCommandRouter().dispatchAsDevOperator({
+      type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS,
+      payload: { op: 'god' }
+    });
+    if (!out || !out.ok) return recordFeedback({ ok: false, text: (out && out.reason) || 'Failed to toggle God Mode.' }, 'God Mode');
+    const godVal = Boolean(out.data && out.data.godMode);
     notifyMutated();
     return recordFeedback({
       ok: true,
-      godMode: res.godMode,
-      text: 'God Mode ' + (res.godMode ? 'ACTIVATED' : 'DEACTIVATED') + '.'
+      godMode: godVal,
+      text: 'God Mode ' + (godVal ? 'ACTIVATED' : 'DEACTIVATED') + '.'
     }, 'God Mode');
   }
 
@@ -47004,11 +47803,13 @@ function createDevConsoleController(options) {
     if (!simHost || !hero || !courseId) {
       return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Start Training');
     }
-    const res = simHost.dispatch({
+    const city = getPrimaryCity(simHost.state);
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.START_HERO_TRAINING,
+      scope: Object.assign({}, city ? { cityId: city.id } : {}, { heroId: hero.id }),
       payload: { heroId: hero.id, trainingDefinitionId: courseId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       data: res && res.data,
@@ -47024,11 +47825,13 @@ function createDevConsoleController(options) {
     if (!simHost || !hero || !courseId) {
       return recordFeedback({ ok: false, text: 'Need active hero and courseId.' }, 'Cancel Training');
     }
-    const res = simHost.dispatch({
+    const city = getPrimaryCity(simHost.state);
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.CANCEL_HERO_TRAINING,
+      scope: Object.assign({}, city ? { cityId: city.id } : {}, { heroId: hero.id }),
       payload: { heroId: hero.id, trainingDefinitionId: courseId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -47042,11 +47845,11 @@ function createDevConsoleController(options) {
     if (!simHost || !queueEntryId) {
       return recordFeedback({ ok: false, text: 'Provide queueEntryId to remove.' }, 'Remove Queued');
     }
-    const res = simHost.dispatch({
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
       payload: { queueEntryId: queueEntryId }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -47058,11 +47861,11 @@ function createDevConsoleController(options) {
   function devReorderTraining(fromIdx, toIdx) {
     const simHost = getSimHost();
     if (!simHost) return recordFeedback({ ok: false, text: 'No simHost available.' }, 'Reorder Training');
-    const res = simHost.dispatch({
+    const res = getCommandRouter().dispatchAsPlayer({
       type: COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE,
       payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
     });
-    notifyMutated();
+    if (res && res.ok) notifyMutated();
     return recordFeedback({
       ok: Boolean(res && res.ok),
       text: (res && res.ok)
@@ -47544,8 +48347,9 @@ function createDevConsoleController(options) {
         if (args[1] !== 'confirm') {
           return { ok: false, text: 'Destructive action: run "retire ' + heroId + ' confirm" to permanently retire this hero.' };
         }
-        const res = simHost.dispatch({
+        const res = getCommandRouter().dispatchAsPlayer({
           type: COMMAND_TYPES.DISMISS_HERO,
+          scope: { heroId: heroId },
           payload: { heroId: heroId, confirmCancelTraining: true }
         });
         if (!res || !res.ok) return { ok: false, text: 'Retire failed: ' + ((res && (res.reason || res.error)) || 'rejected') };
@@ -47593,11 +48397,13 @@ function createDevConsoleController(options) {
       contexts: ['dungeon'],
       desc: 'Restore full HP/MP and cleanse negative statuses in Dungeon.',
       run: function() {
-        const dng = getDungeonState();
-        const res = fullHeal(dng);
-        if (!res || !res.ok) return { ok: false, text: 'Heal failed (no active dungeon hero).' };
+        const out = getCommandRouter().dispatchAsDevOperator({
+          type: PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS,
+          payload: { op: 'heal' }
+        });
+        if (!out || !out.ok) return { ok: false, text: (out && out.reason) || 'Heal failed (no active dungeon hero).' };
         notifyMutated();
-        return { ok: true, text: 'Restored full HP (' + res.hp + ') & MP (' + res.mp + ').' };
+        return { ok: true, text: 'Restored full HP (' + (out.data ? out.data.hp : 0) + ') & MP (' + (out.data ? out.data.mp : 0) + ').' };
       }
     },
     god: {
@@ -47829,8 +48635,9 @@ function createDevConsoleController(options) {
         const simHost = getSimHost();
         const h = resolveStrategyHero(simHost, null);
         if (!h) return { ok: false, text: 'No active strategy hero.' };
-        const resS = simHost.dispatch({
+        const resS = getCommandRouter().dispatchAsPlayer({
           type: COMMAND_TYPES.EQUIP_HERO_ITEM,
+          scope: { heroId: h.id },
           payload: { heroId: h.id, itemUid: uid }
         });
         if (!resS || !resS.ok) return { ok: false, text: 'Equip failed: ' + ((resS && (resS.reason || resS.error)) || 'rejected') };
@@ -48558,6 +49365,578 @@ function createDevConsoleController(options) {
     getHistoryPrev: getHistoryPrev,
     getHistoryNext: getHistoryNext,
     getCommandNames: function() { return Object.keys(commands).sort(); }
+  };
+}
+
+  // --- Module: src/core/featureFlags.js ---
+// Lightweight Feature Flag Seam (AT-F02.2)
+// Separates host-controlled capability flags from user presentation preferences and DEV_CONFIG_REGISTRY tuning.
+// INVARIANT: No feature flag may weaken authorization, ownership, or fog/visibility invariants.
+// Dev-tools visibility is NEVER a privilege grant (privileged ops always require dev_operator + allowPrivilegedCommands).
+
+
+const FEATURE_FLAG_SCOPES = {
+  HOST_CAPABILITY: 'host_capability',
+  USER_PREFERENCE: 'user_preference',
+  DEV_OVERRIDE: 'dev_override'
+};
+
+const FEATURE_FLAG_REGISTRY = {
+  dev_tools_enabled: {
+    id: 'dev_tools_enabled',
+    scope: FEATURE_FLAG_SCOPES.HOST_CAPABILITY,
+    defaultLocal: true,
+    defaultRemote: false,
+    mutableByPlayer: false,
+    affectsRules: false,
+    description: 'Controls visibility of local developer UI panels. Never grants privileged command authorization.'
+  },
+  experimental_renderer_seam: {
+    id: 'experimental_renderer_seam',
+    scope: FEATURE_FLAG_SCOPES.HOST_CAPABILITY,
+    defaultLocal: false,
+    defaultRemote: false,
+    mutableByPlayer: false,
+    affectsRules: false,
+    description: 'Host-controlled opt-in for AT-F03 projection-driven renderer feasibility prototypes.'
+  }
+};
+
+function isKnownFeatureFlag(flagId) {
+  return typeof flagId === 'string' && Object.prototype.hasOwnProperty.call(FEATURE_FLAG_REGISTRY, flagId);
+}
+
+function createFeatureFlagStore(options) {
+  const opts = options || {};
+  const remoteHost = Boolean(opts.remoteHost);
+  const hostOverrides = {};
+  const campaignPins = (opts.campaignPins && typeof opts.campaignPins === 'object') ? Object.assign({}, opts.campaignPins) : {};
+
+  if (opts.initialFlags && typeof opts.initialFlags === 'object') {
+    const keys = Object.keys(opts.initialFlags);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (isKnownFeatureFlag(k) && typeof opts.initialFlags[k] === 'boolean') {
+        hostOverrides[k] = opts.initialFlags[k];
+      }
+    }
+  }
+
+  function resolveFlag(flagId, campaignVersion) {
+    if (!isKnownFeatureFlag(flagId)) {
+      return { ok: false, known: false, enabled: false, reason: 'Unknown feature flag "' + String(flagId || '') + '".' };
+    }
+    const def = FEATURE_FLAG_REGISTRY[flagId];
+    if (Object.prototype.hasOwnProperty.call(hostOverrides, flagId)) {
+      return { ok: true, known: true, enabled: Boolean(hostOverrides[flagId]), source: 'host_override' };
+    }
+    if (campaignVersion && campaignPins[campaignVersion] && Object.prototype.hasOwnProperty.call(campaignPins[campaignVersion], flagId)) {
+      return { ok: true, known: true, enabled: Boolean(campaignPins[campaignVersion][flagId]), source: 'campaign_pin' };
+    }
+    const defVal = remoteHost ? def.defaultRemote : def.defaultLocal;
+    return { ok: true, known: true, enabled: Boolean(defVal), source: remoteHost ? 'default_remote' : 'default_local' };
+  }
+
+  function isEnabled(flagId, campaignVersion) {
+    const res = resolveFlag(flagId, campaignVersion);
+    return Boolean(res.ok && res.enabled);
+  }
+
+  function setHostFlag(flagId, value, trustedContext) {
+    if (!trustedContext || !trustedContext.actor || trustedContext.actor.role !== ACTOR_ROLES.DEV_OPERATOR || trustedContext.allowPrivilegedCommands !== true) {
+      return { ok: false, code: 'PRIVILEGE_DENIED', reason: 'Feature flags are host-controlled; player mutation is denied.' };
+    }
+    if (!isKnownFeatureFlag(flagId)) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown feature flag "' + String(flagId || '') + '".' };
+    }
+    if (typeof value !== 'boolean') {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Feature flag value must be a boolean.' };
+    }
+    hostOverrides[flagId] = value;
+    return { ok: true, code: 'OK', flagId: flagId, enabled: value };
+  }
+
+  function getSnapshot(campaignVersion) {
+    const out = {};
+    const keys = Object.keys(FEATURE_FLAG_REGISTRY);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = isEnabled(k, campaignVersion);
+    }
+    return out;
+  }
+
+  return {
+    isEnabled: isEnabled,
+    resolveFlag: resolveFlag,
+    setHostFlag: setHostFlag,
+    getSnapshot: getSnapshot
+  };
+}
+
+  // --- Module: src/core/stateProjection.js ---
+// Read-Only Allowlisted State Projection Boundary (AT-F02.2 — AT-F03 & AT-F04 Foundation)
+// Produces fresh, JSON-serializable, visibility-filtered snapshots for renderers and remote queries.
+// INVARIANTS:
+//  - Zero live mutable object references (nested arrays/objects cloned cleanly)
+//  - Zero UI internals (_dirty, _dev*), trustedContext, audit logs, or secrets
+//  - Strict 3-tier visibility: unexplored vs explored (static terrain/discovered POI) vs currently visible (live actors/hostiles)
+//  - Never exposes live enemy/hostile positions, hidden traps, or undiscovered POIs on merely explored tiles
+//  - Fails closed on unauthorized city/dungeon/campaign/remote queries
+
+
+
+
+
+
+
+
+
+function _spFail(code, reason) {
+  return { ok: false, code: code, reason: reason, data: null };
+}
+
+function _spValidateQueryContext(trustedContext, world) {
+  if (!trustedContext || typeof trustedContext !== 'object' || !trustedContext.actor || !trustedContext.actor.playerId) {
+    return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Projection query requires trusted execution context with actor.playerId.' };
+  }
+  const actorId = trustedContext.actor.playerId;
+  if (trustedContext.remoteHost === true) {
+    if (typeof trustedContext.accountId !== 'string' || !trustedContext.accountId.trim()) {
+      return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Remote projection query requires trusted accountId.' };
+    }
+    if (typeof trustedContext.campaignId !== 'string' || !trustedContext.campaignId.trim()) {
+      return { ok: false, code: COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT, reason: 'Remote projection query requires trusted campaignId.' };
+    }
+    if (!Array.isArray(trustedContext.memberships) || trustedContext.memberships.indexOf(actorId) === -1) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Remote actor "' + actorId + '" lacks verified campaign membership.' };
+    }
+    if (world && (!world.campaignId || trustedContext.campaignId !== world.campaignId)) {
+      return { ok: false, code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, reason: 'Trusted campaignId does not match active world campaign.' };
+    }
+  }
+  return { ok: true, actorId: actorId };
+}
+
+function _spBuildOverworldCurrentVisibilitySet(world, actorId) {
+  const visSet = {};
+  if (!world || !world.overworld) return visSet;
+  const ow = world.overworld;
+  const w = ow.width || (Array.isArray(ow.tiles) && ow.tiles[0] ? ow.tiles[0].length : 0);
+  const h = ow.height || (Array.isArray(ow.tiles) ? ow.tiles.length : 0);
+
+  function markRadius(cx, cy, rad) {
+    const r = Math.max(0, Math.floor(rad || 0));
+    const minY = Math.max(0, cy - r);
+    const maxY = Math.min(h - 1, cy + r);
+    const minX = Math.max(0, cx - r);
+    const maxX = Math.min(w - 1, cx + r);
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (getHexDistance(cx, cy, x, y) <= r) {
+          visSet[x + ',' + y] = true;
+        }
+      }
+    }
+  }
+
+  const units = Array.isArray(ow.units) ? ow.units : [];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u || !u.alive) continue;
+    const uOwner = u.ownerPlayerId || u.ownerId || null;
+    if (uOwner !== actorId) continue;
+    markRadius(u.x, u.y, u.visionRadius || u.vision || 5);
+  }
+
+  const cities = world.cities || {};
+  const cityIds = Object.keys(cities);
+  for (let i = 0; i < cityIds.length; i++) {
+    const c = cities[cityIds[i]];
+    if (!c) continue;
+    const cOwner = c.ownerPlayerId || c.ownerId || null;
+    if (cOwner !== actorId) continue;
+    markRadius(c.x, c.y, 4);
+  }
+
+  return visSet;
+}
+
+function projectOverworldView(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world || !world.overworld) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active overworld state available.');
+  }
+
+  // Binding Correction C: Current overworld `explored` grid is global (non-per-player).
+  // Fail closed on remote hosts rather than leaking global explored fog across players.
+  if (trustedContext.remoteHost === true) {
+    return _spFail(
+      COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      'Remote overworld projection denied: per-player fog-of-war storage is required before remote exposure (AT-F04).'
+    );
+  }
+
+  const actorId = ctxCheck.actorId;
+  const ow = world.overworld;
+  const width = ow.width || (Array.isArray(ow.tiles) && ow.tiles[0] ? ow.tiles[0].length : 0);
+  const height = ow.height || (Array.isArray(ow.tiles) ? ow.tiles.length : 0);
+  const currentVis = _spBuildOverworldCurrentVisibilitySet(world, actorId);
+
+  const tilesOut = [];
+  for (let y = 0; y < height; y++) {
+    const row = [];
+    const expRow = (ow.explored && ow.explored[y]) ? ow.explored[y] : [];
+    const tRow = (ow.tiles && ow.tiles[y]) ? ow.tiles[y] : [];
+    for (let x = 0; x < width; x++) {
+      const isVis = Boolean(currentVis[x + ',' + y]);
+      const isExp = isVis || Boolean(expRow[x]);
+      row.push({
+        x: x,
+        y: y,
+        visibility: isVis ? 'visible' : (isExp ? 'explored' : 'unexplored'),
+        terrainId: isExp ? (tRow[x] !== undefined ? tRow[x] : null) : null
+      });
+    }
+    tilesOut.push(row);
+  }
+
+  // Static discovered POIs only (never undiscovered POIs)
+  const poisOut = [];
+  const pois = Array.isArray(ow.pois) ? ow.pois : [];
+  for (let i = 0; i < pois.length; i++) {
+    const p = pois[i];
+    if (!p || !p.discovered) continue;
+    const isVis = Boolean(currentVis[p.x + ',' + p.y]);
+    const isExp = isVis || Boolean(ow.explored && ow.explored[p.y] && ow.explored[p.y][p.x]);
+    if (!isExp) continue;
+    poisOut.push({
+      id: p.id,
+      type: p.type,
+      name: p.name || p.id,
+      x: p.x,
+      y: p.y,
+      visibility: isVis ? 'visible' : 'explored',
+      dungeonId: p.dungeonId || null,
+      profileId: p.profileId || null
+    });
+  }
+
+  // Cities: full summary for owned cities; strictly public static exterior for non-owned explored/visible cities
+  const citiesOut = [];
+  const cityKeys = Object.keys(world.cities || {});
+  for (let i = 0; i < cityKeys.length; i++) {
+    const c = world.cities[cityKeys[i]];
+    if (!c) continue;
+    const cOwner = c.ownerPlayerId || c.ownerId || null;
+    const isOwned = cOwner === actorId;
+    const isVis = Boolean(currentVis[c.x + ',' + c.y]);
+    const isExp = isVis || Boolean(ow.explored && ow.explored[c.y] && ow.explored[c.y][c.x]);
+    if (!isOwned && !isExp) continue;
+    const entry = {
+      id: c.id,
+      name: c.name,
+      x: c.x,
+      y: c.y,
+      level: c.level || 1,
+      ownerPlayerId: cOwner,
+      isOwned: isOwned,
+      visibility: isVis ? 'visible' : 'explored'
+    };
+    if (isOwned) {
+      entry.stockpile = JSON.parse(JSON.stringify(c.stockpile || {}));
+      entry.buildQueueCount = Array.isArray(c.buildQueue) ? c.buildQueue.length : 0;
+    }
+    citiesOut.push(entry);
+  }
+
+  // Friendly & rival units: own units always visible; non-owned units ONLY if on currently visible tile (never private cargo)
+  const unitsOut = [];
+  const units = Array.isArray(ow.units) ? ow.units : [];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u || !u.alive) continue;
+    const uOwner = u.ownerPlayerId || u.ownerId || null;
+    const isOwned = uOwner === actorId;
+    const isVis = Boolean(currentVis[u.x + ',' + u.y]);
+    if (!isOwned && !isVis) continue;
+    const uEntry = {
+      id: u.id,
+      unitType: u.unitType || u.type || 'unit',
+      name: u.name || u.id,
+      x: u.x,
+      y: u.y,
+      status: u.status || 'idle',
+      ownerPlayerId: uOwner,
+      isOwned: isOwned,
+      heroClassId: u.heroClassId || null
+    };
+    if (isOwned) {
+      uEntry.leaderHeroId = u.leaderHeroId || null;
+      uEntry.canEnterDungeon = Boolean(u.canEnterDungeon);
+      uEntry.hp = typeof u.hp === 'number' ? u.hp : null;
+      uEntry.maxHp = typeof u.maxHp === 'number' ? u.maxHp : null;
+    }
+    unitsOut.push(uEntry);
+  }
+
+  // Live hostiles & military targets: STRICTLY currently visible tiles only (never leaked on merely explored tiles!)
+  const hostilesOut = [];
+  const hostiles = Array.isArray(ow.hostiles) ? ow.hostiles : [];
+  for (let i = 0; i < hostiles.length; i++) {
+    const h = hostiles[i];
+    if (!h || h.alive === false || h.defeated) continue;
+    if (!currentVis[h.x + ',' + h.y]) continue;
+    hostilesOut.push({
+      id: h.id,
+      name: h.name || h.id,
+      archetypeId: h.archetypeId || null,
+      x: h.x,
+      y: h.y,
+      power: typeof h.power === 'number' ? h.power : null
+    });
+  }
+
+  const militaryTargetsOut = [];
+  const mTargets = Array.isArray(ow.militaryTargets) ? ow.militaryTargets : [];
+  for (let i = 0; i < mTargets.length; i++) {
+    const mt = mTargets[i];
+    if (!mt || mt.status === 'cleared') continue;
+    if (!currentVis[mt.x + ',' + mt.y]) continue;
+    militaryTargetsOut.push({
+      id: mt.id,
+      name: mt.name || mt.id,
+      archetypeId: mt.archetypeId || null,
+      x: mt.x,
+      y: mt.y,
+      status: mt.status || 'active',
+      enemyPower: typeof mt.enemyPower === 'number' ? mt.enemyPower : null
+    });
+  }
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: actorId,
+      simTimeMs: (world.clock && world.clock.simTimeMs) || 0,
+      width: width,
+      height: height,
+      tiles: tilesOut,
+      pois: poisOut,
+      cities: citiesOut,
+      units: unitsOut,
+      hostiles: hostilesOut,
+      militaryTargets: militaryTargetsOut
+    }
+  };
+}
+
+function projectCityView(simHostState, cityId, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+
+  const resolved = resolveAuthoritativeCity(simHostState, cityId, ctxCheck.actorId, {
+    remoteHost: Boolean(trustedContext.remoteHost),
+    allowLocalPrimaryFallback: !trustedContext.remoteHost
+  });
+  if (!resolved.ok) {
+    return _spFail(resolved.code, resolved.reason);
+  }
+
+  const c = resolved.city;
+  const simNow = (world.clock && world.clock.simTimeMs) || 0;
+  const plotsOut = (Array.isArray(c.plots) ? c.plots : []).map(function(pl, idx) {
+    const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
+    let stateStr = 'empty';
+    if (pl.underConstruction) stateStr = 'under_construction';
+    else if (pl.demolishing) stateStr = 'demolishing';
+    else if (pl.relocating) stateStr = 'relocating';
+    else if (pl.buildingId) stateStr = 'built';
+    return {
+      plotIndex: pIdx,
+      x: pIdx % 8,
+      y: Math.floor(pIdx / 8),
+      buildingId: pl.buildingId || null,
+      level: pl.level || 0,
+      state: stateStr
+    };
+  });
+
+  const queueOut = (Array.isArray(c.buildQueue) ? c.buildQueue : []).map(function(q) {
+    const dueMs = typeof q.dueSimTimeMs === 'number'
+      ? q.dueSimTimeMs
+      : (typeof q.completesAtSimMs === 'number' ? q.completesAtSimMs : null);
+    const remaining = dueMs !== null
+      ? Math.max(0, dueMs - simNow)
+      : (typeof q.remainingMs === 'number' ? Math.max(0, q.remainingMs) : 0);
+    return {
+      queueItemId: q.queueItemId || null,
+      buildingId: q.buildingId || null,
+      plotIndex: typeof q.plotIndex === 'number' ? q.plotIndex : null,
+      targetLevel: q.targetLevel || 1,
+      status: q.status || 'queued',
+      remainingMs: remaining
+    };
+  });
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: ctxCheck.actorId,
+      simTimeMs: simNow,
+      city: {
+        id: c.id,
+        name: c.name,
+        ownerPlayerId: c.ownerPlayerId || c.ownerId || null,
+        x: c.x,
+        y: c.y,
+        level: c.level || 1,
+        stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
+        provisions: JSON.parse(JSON.stringify(c.provisions || {})),
+        plots: plotsOut,
+        buildQueue: queueOut
+      }
+    }
+  };
+}
+
+function projectDungeonView(dungeonState, appContext, trustedContext) {
+  const sessionWorld = (dungeonState && dungeonState.wargameSession && dungeonState.wargameSession.campaignId)
+    ? { campaignId: dungeonState.wargameSession.campaignId }
+    : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, sessionWorld);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+
+  if (!appContext || typeof appContext.getActiveContext !== 'function' || appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) {
+    return _spFail(COMMAND_ERROR_CODES.INVALID_CONTEXT, 'Dungeon projection requires active dungeon context.');
+  }
+  if (!dungeonState || !dungeonState.hero || !dungeonState.dungeon) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active dungeon state available.');
+  }
+
+  const hero = dungeonState.hero;
+  const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+  if (heroOwner && heroOwner !== ctxCheck.actorId) {
+    return _spFail(COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Actor "' + ctxCheck.actorId + '" does not own active dungeon hero.');
+  }
+  if (trustedContext.remoteHost === true && !heroOwner) {
+    return _spFail(COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH, 'Remote dungeon projection denied: active hero lacks explicit ownerPlayerId.');
+  }
+
+  const floorNum = dungeonState.dungeon.currentFloor || 1;
+  const floor = ensureDungeonFloorHydrated(dungeonState.dungeon, floorNum);
+  if (!floor || !Array.isArray(floor.tiles)) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Dungeon floor is unavailable.');
+  }
+
+  const fh = floor.tiles.length;
+  const fw = floor.tiles[0] ? floor.tiles[0].length : 0;
+  const visionRadius = 7;
+  const visMap = {};
+
+  const tilesOut = [];
+  for (let y = 0; y < fh; y++) {
+    const row = [];
+    const tRow = floor.tiles[y] || [];
+    const eRow = (floor.explored && floor.explored[y]) ? floor.explored[y] : [];
+    for (let x = 0; x < fw; x++) {
+      const dist = Math.hypot(x - hero.x, y - hero.y);
+      const isVis = dist <= visionRadius && hasLineOfSight(floor, hero.x, hero.y, x, y);
+      if (isVis) visMap[x + ',' + y] = true;
+      const isExp = isVis || Boolean(eRow[x]);
+      let rawTile = isExp ? tRow[x] : null;
+      // Strict hidden-trap redaction: TILE_TRAP_HIDDEN is always projected as TILE_FLOOR
+      if (rawTile === TILE_TRAP_HIDDEN) {
+        rawTile = TILE_FLOOR;
+      }
+      row.push({
+        x: x,
+        y: y,
+        visibility: isVis ? 'visible' : (isExp ? 'explored' : 'unexplored'),
+        tileType: rawTile
+      });
+    }
+    tilesOut.push(row);
+  }
+
+  // Live monsters: STRICTLY currently visible tiles only
+  const monstersOut = [];
+  const monsters = Array.isArray(floor.monsters) ? floor.monsters : [];
+  for (let i = 0; i < monsters.length; i++) {
+    const m = monsters[i];
+    if (!m || m._dead || (m.hp || 0) <= 0) continue;
+    if (!visMap[m.x + ',' + m.y]) continue;
+    monstersOut.push({
+      id: m.id,
+      archetypeId: m.archetypeId || m.type || null,
+      name: m.name || m.id,
+      x: m.x,
+      y: m.y,
+      hp: m.hp,
+      maxHp: m.maxHp || m.hp,
+      isBoss: Boolean(m.isBoss),
+      isElite: Boolean(m.isElite)
+    });
+  }
+
+  // Explored/visible static objects (excluding hidden traps)
+  const objectsOut = [];
+  const objects = Array.isArray(floor.objects) ? floor.objects : [];
+  for (let i = 0; i < objects.length; i++) {
+    const o = objects[i];
+    if (!o || o.hidden) continue;
+    const isVis = Boolean(visMap[o.x + ',' + o.y]);
+    const isExp = isVis || Boolean(floor.explored && floor.explored[o.y] && floor.explored[o.y][o.x]);
+    if (!isExp) continue;
+    objectsOut.push({
+      id: o.id || null,
+      type: o.type || null,
+      x: o.x,
+      y: o.y,
+      state: (o.state && typeof o.state === 'object') ? JSON.parse(JSON.stringify(o.state)) : (o.state !== undefined ? o.state : null),
+      visibility: isVis ? 'visible' : 'explored'
+    });
+  }
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      actorPlayerId: ctxCheck.actorId,
+      isPracticeHall: Boolean(isPracticeSession(dungeonState)),
+      dungeonId: dungeonState.activeDungeonId || null,
+      floorNumber: floorNum,
+      turn: dungeonState.turn || 0,
+      width: fw,
+      height: fh,
+      hero: {
+        id: hero.id || null,
+        name: hero.name || 'Hero',
+        classId: hero.classId || null,
+        ownerPlayerId: heroOwner,
+        x: hero.x,
+        y: hero.y,
+        hp: hero.hp,
+        maxHp: hero.maxHp,
+        mp: hero.mp,
+        maxMp: hero.maxMp,
+        level: hero.level || 1,
+        statuses: JSON.parse(JSON.stringify(hero.statuses || []))
+      },
+      tiles: tilesOut,
+      monsters: monstersOut,
+      objects: objectsOut
+    }
   };
 }
 
@@ -51123,6 +52502,10 @@ function renderDungeonCanvas() {
 
   // --- Module: src/wargame/test/wargameSelfTest.js ---
 // Headless & In-Browser Verification Suite for the Standalone Macro Wargame & Real-Time Simulation Engine
+
+
+
+
 
 
 
@@ -60590,6 +61973,370 @@ function evaluateWargameSelfTests() {
       : 'Failed checks: ' + failed77.join(', ')
   });
 
+  // =========================================================================
+  // TEST 78: AT-F02.2 Explicit Authority Through Execution
+  //          (Synthetic Two-Player / Two-City Fixture, Non-Primary City Execution,
+  //           Separate Player Ledger & Fail-Closed Remote Guards)
+  // =========================================================================
+  const host78 = createWargameSimHost();
+  const dng78 = createDefaultGameState();
+  const appCtx78 = createAppContextController({ simHost: host78, dungeonState: dng78 });
+  const router78 = createAppCommandRouter({
+    simHost: host78,
+    appContext: appCtx78,
+    dungeonState: dng78,
+    allowPrivilegedCommands: false
+  });
+  host78.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House One', worldName: 'DualRealm', seedCode: 'ATF022-78', simSpeed: 1 } });
+  const set78 = getSelectedOverworldUnit(host78.state);
+  host78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set78.id, cityName: 'Bastion One' } });
+  const w78 = host78.state.world;
+  if (!w78.campaignId) w78.campaignId = 'camp_dual_78';
+  const c1_78 = getPrimaryCity(host78.state);
+  c1_78.ownerPlayerId = 'player_1';
+  c1_78.buildings.smeltery = 1;
+  c1_78.stockpile.ore = 50;
+  c1_78.stockpile.wood = 200;
+  c1_78.stockpile.gold = 300;
+  w78.activeCityId = c1_78.id;
+
+  // Create second city owned by player_2 (NOT activeCityId) + orphan city with ownerPlayerId: null
+  const c2_78 = JSON.parse(JSON.stringify(c1_78));
+  c2_78.id = 'city_p2_78';
+  c2_78.name = 'Bastion Two';
+  c2_78.ownerPlayerId = 'player_2';
+  c2_78.x = Math.min((w78.overworld.width || 40) - 2, c1_78.x + 3);
+  c2_78.buildings.smeltery = 1;
+  c2_78.stockpile = { wood: 200, stone: 200, food: 200, gold: 400, water: 100, ore: 50, ingots: 0 };
+  c2_78.buildQueue = [];
+  w78.cities[c2_78.id] = c2_78;
+
+  const cOrph78 = JSON.parse(JSON.stringify(c1_78));
+  cOrph78.id = 'city_orphan_78';
+  cOrph78.ownerPlayerId = null;
+  delete cOrph78.ownerId;
+  w78.cities[cOrph78.id] = cOrph78;
+
+  // Give player_2 RP in ledger so player_2 can execute START_RESEARCH independently of player_1
+  const prog78 = ensureProgressionState(w78);
+  recordCurrencyTransaction(prog78.currencyLedger, {
+    ownerId: 'player_2',
+    ownerType: OWNER_TYPES.PLAYER,
+    currencyId: 'rp_general',
+    amount: 20,
+    transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+    source: 'test78_seed',
+    nowMs: 0
+  });
+  const p1RpBefore78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+
+  const p1RemoteCtx78 = createTrustedExecutionContext({
+    accountId: 'acct_p1',
+    playerId: 'player_1',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: w78.campaignId,
+    memberships: ['player_1'],
+    remoteHost: true
+  });
+  const p2RemoteCtx78 = createTrustedExecutionContext({
+    accountId: 'acct_p2',
+    playerId: 'player_2',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: w78.campaignId,
+    memberships: ['player_2'],
+    remoteHost: true
+  });
+
+  // Positive execution: player_2 acts on owned non-primary city_p2_78 while activeCityId === city_1
+  c2_78.buildings.market_post = 1;
+  const p2Smelt78 = router78.dispatch({
+    type: COMMAND_TYPES.SMELT_INGOTS,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, batches: 1 }
+  }, p2RemoteCtx78);
+  const p2Queue78 = router78.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, plotIndex: 1, buildingId: 'hut' }
+  }, p2RemoteCtx78);
+  const c2GoldPreMarket78 = c2_78.stockpile.gold;
+  const c1GoldPreMarket78 = c1_78.stockpile.gold;
+  const p2Market78 = router78.dispatch({
+    type: COMMAND_TYPES.MARKET_TRADE,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, resourceId: 'wood', side: 'sell' }
+  }, p2RemoteCtx78);
+  const p1Smelt78 = router78.dispatch({
+    type: COMMAND_TYPES.SMELT_INGOTS,
+    scope: { cityId: c1_78.id },
+    payload: { cityId: c1_78.id, batches: 1 }
+  }, p1RemoteCtx78);
+
+  const p1RpAfter78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const dualPositiveOk78 = Boolean(
+    p2Smelt78.ok && c2_78.stockpile.ingots === 2 && c2_78.stockpile.ore === 45 &&
+    p2Queue78.ok && c2_78.buildQueue.length === 1 && c1_78.buildQueue.length === 0 &&
+    p2Market78.ok && c2_78.stockpile.gold > c2GoldPreMarket78 && c1_78.stockpile.gold === c1GoldPreMarket78 &&
+    p1RpAfter78 === p1RpBefore78 &&
+    p1Smelt78.ok && c1_78.stockpile.ingots === 2
+  );
+
+  // Add a player_1 barracks troopGroup so we verify player_2 cannot disband player_1's group
+  if (!Array.isArray(w78.troopGroups)) w78.troopGroups = [];
+  w78.troopGroups.push({
+    id: 'tg_p1_78',
+    ownerPlayerId: 'player_1',
+    troopDefId: 'footman',
+    count: 5,
+    level: 1,
+    locationType: TROOP_LOCATION_TYPES.BARRACKS,
+    locationId: c1_78.id
+  });
+
+  // Negative / fail-closed remote checks with exact unchanged state verification
+  const snap78 = JSON.stringify(host78.state);
+  const rWrongOwnerCity78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rOrphanCity78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cOrph78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rMissingCityId78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rCrossPlayerDisband78 = router78.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, scope: { cityId: c2_78.id }, payload: { cityId: c2_78.id, troopGroupId: 'tg_p1_78', quantity: 1 } }, p2RemoteCtx78);
+  const rWrongCamp78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    accountId: 'acct_p2', playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: 'camp_wrong_999', memberships: ['player_2'], remoteHost: true
+  }));
+  const rAbsentMemb78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    accountId: 'acct_p2', playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: w78.campaignId, remoteHost: true
+  }));
+  const rMissingAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: w78.campaignId, memberships: ['player_2'], remoteHost: true
+  }));
+  const rForgedAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, accountId: 'acct_p1', memberships: ['player_1'], scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rForgedAuth78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, _auth: { actorPlayerId: 'player_1' }, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rUnsafeRemoteOp78 = router78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'SneakCity' } }, p2RemoteCtx78);
+  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c2_78.id }, payload: { researchItemId: 'res_placeholder' } }, p2RemoteCtx78);
+  const rUnsafeRemoteView78 = router78.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, p2RemoteCtx78);
+  const zeroMut78 = JSON.stringify(host78.state) === snap78;
+
+  const t78Checks = {
+    dualPositiveOk: dualPositiveOk78,
+    wrongOwnerCityDenied: !rWrongOwnerCity78.ok && rWrongOwnerCity78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    orphanCityDenied: !rOrphanCity78.ok && rOrphanCity78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    missingRemoteCityDenied: !rMissingCityId78.ok && rMissingCityId78.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    crossPlayerDisbandDenied: !rCrossPlayerDisband78.ok,
+    wrongCampaignDenied: !rWrongCamp78.ok && rWrongCamp78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    absentMembershipDenied: !rAbsentMemb78.ok && rAbsentMemb78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    missingAccountDenied: !rMissingAcct78.ok && rMissingAcct78.code === COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+    forgedAccountDenied: !rForgedAcct78.ok && rForgedAcct78.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    forgedAuthDenied: !rForgedAuth78.ok && rForgedAuth78.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    unsafeRemoteOpDenied: !rUnsafeRemoteOp78.ok && rUnsafeRemoteOp78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED &&
+      !rUnsafeRemoteRes78.ok && rUnsafeRemoteRes78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED &&
+      !rUnsafeRemoteView78.ok && rUnsafeRemoteView78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+    zeroMutationOnReject: zeroMut78
+  };
+  const failed78 = Object.keys(t78Checks).filter(function(k) { return !t78Checks[k]; });
+  const t78Pass = failed78.length === 0;
+  results.push({
+    name: '78. AT-F02.2: Explicit Authority Through Execution (Two-Player/Two-City Fixture, Remote Membership & Fail-Closed)',
+    pass: t78Pass,
+    detail: t78Pass
+      ? 'Non-primary owned city execution, separate player ledger, remote membership/account/campaign/orphan/allowlist guards & zero-mutation verified'
+      : 'Failed checks: ' + failed78.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 79: AT-F02.2 Injectable Host Runtime Seams
+  //          (Clock, Seeded Authoritative RNG, Collision-Free IDs & Memory Storage)
+  // =========================================================================
+  let fakeClock79 = 1700000000000;
+  const memStore79 = createMemoryStorage();
+  const rt79a = createHostRuntime({
+    clock: { now: function() { return fakeClock79; } },
+    seed: 'ATF022-SEED-79',
+    storage: memStore79
+  });
+  const host79 = createWargameSimHost(null, { runtime: rt79a });
+  host79.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Runtime', worldName: 'Clockvale', seedCode: 'ATF022-79', simSpeed: 1 } });
+  const set79 = getSelectedOverworldUnit(host79.state);
+  host79.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set79.id, cityName: 'Seamkeep' } });
+  const c79 = getPrimaryCity(host79.state);
+  c79.buildings.blacksmith = 1;
+  c79.stockpile.ingots = 20;
+  c79.stockpile.gold = 500;
+  const forge1_79 = host79.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { cityId: c79.id, slot: 'weapon' } });
+  const forge2_79 = host79.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { cityId: c79.id, slot: 'weapon' } });
+  const saveOk79 = host79.save();
+  const hasSavedMem79 = host79.hasSavedCampaign();
+  const peekMem79 = host79.peekSavedSummary();
+  const savedTs79 = host79.state.world.clock.lastRealTimestamp;
+
+  // Advance wall clock by 60s and load into fresh simHost backed ONLY by memStore79 (zero localStorage)
+  fakeClock79 += 60000;
+  const rt79b = createHostRuntime({
+    clock: { now: function() { return fakeClock79; } },
+    seed: 'ATF022-SEED-79',
+    storage: memStore79
+  });
+  const host79Loaded = createWargameSimHost(null, { runtime: rt79b });
+  const loadOk79 = host79Loaded.load();
+  const simAdvanced79 = loadOk79 && host79Loaded.state.world.clock.simTimeMs >= 60000;
+
+  // Atomic rollback on corrupt JSON in memStore79 preserves live state
+  const prevWorldName79 = host79Loaded.state.world.name;
+  memStore79.setItem(WARGAME_STORAGE_KEY, '{corrupt_json');
+  const corruptLoad79 = host79Loaded.load();
+  const rollbackOk79 = !corruptLoad79 && host79Loaded.state.world && host79Loaded.state.world.name === prevWorldName79;
+
+  // Reproducible authoritative RNG: identical seed -> identical generated equipment; different seed -> different
+  const rngRtA79 = createHostRuntime({ seed: 'EQUIP-SEED-123' });
+  const rngRtB79 = createHostRuntime({ seed: 'EQUIP-SEED-123' });
+  const rngRtC79 = createHostRuntime({ seed: 'EQUIP-SEED-999' });
+  const eqA79 = generateProceduralEquipment(5, null, null, 0, null, rngRtA79.rng.next, rngRtA79.idGen);
+  const eqB79 = generateProceduralEquipment(5, null, null, 0, null, rngRtB79.rng.next, rngRtB79.idGen);
+  const eqC79 = generateProceduralEquipment(5, null, null, 0, null, rngRtC79.rng.next, rngRtC79.idGen);
+  const seededRngOk79 = Boolean(
+    JSON.stringify(eqA79) === JSON.stringify(eqB79) &&
+    JSON.stringify(eqA79) !== JSON.stringify(eqC79)
+  );
+
+  // ID collision avoidance against pre-existing IDs
+  const uniqueId79 = rt79a.idGen.nextId('city', { city_1: true, city_2: true, city_3: true });
+  const idCollisionFree79 = Boolean(
+    forge1_79.ok && forge2_79.ok && forge1_79.data.item.uid !== forge2_79.data.item.uid &&
+    uniqueId79 !== 'city_1' && uniqueId79 !== 'city_2' && uniqueId79 !== 'city_3'
+  );
+
+  const t79Checks = {
+    memStorageSaveLoadOk: Boolean(saveOk79 && hasSavedMem79 && peekMem79 && peekMem79.houseName === 'House Runtime' && loadOk79),
+    clockTimestampAndOfflineOk: Boolean(savedTs79 === 1700000000000 && simAdvanced79),
+    corruptRollbackOk: rollbackOk79,
+    seededRngReproducibleOk: seededRngOk79,
+    idCollisionFreeOk: idCollisionFree79
+  };
+  const failed79 = Object.keys(t79Checks).filter(function(k) { return !t79Checks[k]; });
+  const t79Pass = failed79.length === 0;
+  results.push({
+    name: '79. AT-F02.2: Injectable Host Runtime Seams (Clock, Seeded RNG, Collision-Free IDs & Memory Storage)',
+    pass: t79Pass,
+    detail: t79Pass
+      ? 'Memory-backed save/load/offline catch-up/rollback, seeded procedural equipment determinism & collision-free ID generation verified'
+      : 'Failed checks: ' + failed79.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 80: AT-F02.2 Read-Only State Projections (3-Tier Visibility Redaction,
+  //          Immutability & Remote Fail-Closed) & Lightweight Feature Flags
+  // =========================================================================
+  const host80 = createWargameSimHost();
+  const dng80 = createDefaultGameState();
+  const appCtx80 = createAppContextController({ simHost: host80, dungeonState: dng80 });
+  const router80 = createAppCommandRouter({ simHost: host80, appContext: appCtx80, dungeonState: dng80, allowPrivilegedCommands: true });
+  router80.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Sight', worldName: 'Fogvale', seedCode: 'ATF022-80', simSpeed: 1 } });
+  const set80 = getSelectedOverworldUnit(host80.state);
+  router80.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set80.id, cityName: 'Watchkeep' } });
+  const w80 = host80.state.world;
+  if (!w80.campaignId) w80.campaignId = 'camp_proj_80';
+  const c1_80 = getPrimaryCity(host80.state);
+
+  // Add a rival city (explored), an undiscovered POI, a hostile on a merely-explored tile (far from city), and a visible hostile next to city
+  const farX80 = Math.min((w80.overworld.width || 40) - 2, c1_80.x + 12);
+  const farY80 = c1_80.y;
+  if (w80.overworld.explored && w80.overworld.explored[farY80]) {
+    w80.overworld.explored[farY80][farX80] = true; // previously explored, NOT currently visible!
+  }
+  const rivalCity80 = JSON.parse(JSON.stringify(c1_80));
+  rivalCity80.id = 'city_rival_80';
+  rivalCity80.ownerPlayerId = 'player_2';
+  rivalCity80.x = farX80;
+  rivalCity80.y = farY80;
+  rivalCity80.stockpile = { gold: 9999, wood: 8888 };
+  w80.cities[rivalCity80.id] = rivalCity80;
+
+  if (!Array.isArray(w80.overworld.hostiles)) w80.overworld.hostiles = [];
+  w80.overworld.hostiles.push({ id: 'hostile_explored_only_80', name: 'Shadow Raider', x: farX80, y: farY80, alive: true, power: 50 });
+  w80.overworld.hostiles.push({ id: 'hostile_visible_now_80', name: 'Gate Scout', x: c1_80.x + 1, y: c1_80.y, alive: true, power: 25 });
+  w80.overworld.pois.push({ id: 'poi_secret_80', type: 'dungeon_entrance', name: 'Hidden Vault', x: farX80, y: farY80, discovered: false });
+
+  const localCtx80 = router80.buildPlayerContext();
+  const remoteCtx80 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: w80.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+
+  const owProj80 = projectOverworldView(host80.state, localCtx80);
+  const owRemoteDenied80 = projectOverworldView(host80.state, remoteCtx80);
+  const rivalProjCity80 = owProj80.ok ? owProj80.data.cities.find(function(c) { return c.id === 'city_rival_80'; }) : null;
+  const owVisRedactionOk80 = Boolean(
+    owProj80.ok &&
+    owProj80.data.hostiles.some(function(h) { return h.id === 'hostile_visible_now_80'; }) &&
+    !owProj80.data.hostiles.some(function(h) { return h.id === 'hostile_explored_only_80'; }) &&
+    !owProj80.data.pois.some(function(p) { return p.id === 'poi_secret_80'; }) &&
+    rivalProjCity80 && rivalProjCity80.stockpile === undefined && rivalProjCity80.buildQueueCount === undefined &&
+    !owRemoteDenied80.ok && owRemoteDenied80.code === COMMAND_ERROR_CODES.PRECONDITION_FAILED
+  );
+
+  // City projection ownership + immutability check
+  const cityProjOk80 = projectCityView(host80.state, c1_80.id, localCtx80);
+  const cityProjDenied80 = projectCityView(host80.state, 'city_rival_80', localCtx80);
+  const cityProjRemoteMissingId80 = projectCityView(host80.state, null, remoteCtx80);
+  const goldBeforeMut80 = c1_80.stockpile.gold;
+  if (cityProjOk80.ok) cityProjOk80.data.city.stockpile.gold = 1234567;
+  const cityProjGuardOk80 = Boolean(
+    cityProjOk80.ok && !cityProjDenied80.ok && cityProjDenied80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !cityProjRemoteMissingId80.ok && cityProjRemoteMissingId80.code === COMMAND_ERROR_CODES.INVALID_SCOPE &&
+    c1_80.stockpile.gold === goldBeforeMut80
+  );
+
+  // Dungeon projection: hidden trap masked as TILE_FLOOR & non-visible monster redacted
+  const prep80 = router80.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  appCtx80.enterDungeon({ unitId: prep80.data.unitId, poiId: prep80.data.poiId });
+  const fl80 = ensureDungeonFloorHydrated(dng80.dungeon, dng80.dungeon.currentFloor || 1);
+  const trapX80 = Math.min((fl80.tiles[0].length || 10) - 2, dng80.hero.x + 1);
+  const trapY80 = dng80.hero.y;
+  fl80.tiles[trapY80][trapX80] = TILE_TRAP_HIDDEN;
+  fl80.monsters.push({ id: 'mon_far_hidden_80', name: 'Far Lurker', x: 0, y: 0, hp: 20, maxHp: 20 });
+  fl80.monsters.push({ id: 'mon_adj_vis_80', name: 'Near Slime', x: trapX80, y: trapY80, hp: 20, maxHp: 20 });
+  const dngProj80 = projectDungeonView(dng80, appCtx80, localCtx80);
+  const p2Ctx80 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const dngProjWrongOwner80 = projectDungeonView(dng80, appCtx80, p2Ctx80);
+  const dngCmdWrongOwner80 = router80.dispatch({ type: DUNGEON_COMMAND_TYPES.WAIT, payload: {} }, p2Ctx80);
+  const trapTileProj80 = dngProj80.ok ? dngProj80.data.tiles[trapY80][trapX80] : null;
+  const dngProjOk80 = Boolean(
+    dngProj80.ok &&
+    trapTileProj80 && trapTileProj80.tileType === TILE_FLOOR &&
+    dngProj80.data.monsters.some(function(m) { return m.id === 'mon_adj_vis_80'; }) &&
+    !dngProj80.data.monsters.some(function(m) { return m.id === 'mon_far_hidden_80'; }) &&
+    !dngProjWrongOwner80.ok && dngProjWrongOwner80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !dngCmdWrongOwner80.ok && dngCmdWrongOwner80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH
+  );
+
+  // Feature flags: local vs remote defaults, unknown flag fail-closed, player cannot mutate, no security-weakening flag
+  const localFlags80 = createFeatureFlagStore({ remoteHost: false });
+  const remoteFlags80 = createFeatureFlagStore({ remoteHost: true });
+  const unkFlag80 = localFlags80.resolveFlag('nonexistent_flag_999');
+  const playerMutFlag80 = localFlags80.setHostFlag('experimental_renderer_seam', true, localCtx80);
+  const devMutFlag80 = localFlags80.setHostFlag('experimental_renderer_seam', true, router80.buildDevOperatorContext());
+  const flagsOk80 = Boolean(
+    localFlags80.isEnabled('dev_tools_enabled') === true &&
+    remoteFlags80.isEnabled('dev_tools_enabled') === false &&
+    !unkFlag80.ok && !unkFlag80.enabled &&
+    !playerMutFlag80.ok && playerMutFlag80.code === 'PRIVILEGE_DENIED' &&
+    devMutFlag80.ok && localFlags80.isEnabled('experimental_renderer_seam') === true &&
+    !Object.prototype.hasOwnProperty.call(FEATURE_FLAG_REGISTRY, 'projection_strict_fog')
+  );
+
+  const t80Checks = {
+    owVisRedactionOk: owVisRedactionOk80,
+    cityProjGuardOk: cityProjGuardOk80,
+    dngProjOk: dngProjOk80,
+    flagsOk: flagsOk80
+  };
+  const failed80 = Object.keys(t80Checks).filter(function(k) { return !t80Checks[k]; });
+  const t80Pass = failed80.length === 0;
+  results.push({
+    name: '80. AT-F02.2: Read-Only State Projections (Visibility Redaction, Immutability, Remote Fail-Closed) & Feature Flags',
+    pass: t80Pass,
+    detail: t80Pass
+      ? 'Overworld/City/Dungeon projections redact explored-only hostiles, hidden traps, undiscovered POIs & rival data; feature flags fail closed'
+      : 'Failed checks: ' + failed80.join(', ')
+  });
+
   return results;
 }
 
@@ -61655,6 +63402,8 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
 
 
 
+
+
 const simHost = createWargameSimHost();
 simHost.attachDungeonState(gameState);
 
@@ -62300,9 +64049,11 @@ function wireIntegratedDungeonCallbacksOnce() {
           return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
         });
         if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
-          const shotRes = rangedBasicAttack(clickedMon, gameState);
-          syncIntegratedDungeonHud();
-          if (shotRes && shotRes.ok) return;
+          const shotOut = appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
+            payload: { targetX: gx, targetY: gy }
+          });
+          if (shotOut && shotOut.ok) return;
         }
         // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
         if (Math.abs(dx) + Math.abs(dy) === 1) {
@@ -62351,6 +64102,8 @@ const appContext = createAppContextController({
     }
   }
 });
+
+const featureFlags = createFeatureFlagStore({ remoteHost: false });
 
 const appCommandRouter = createAppCommandRouter({
   simHost: simHost,
@@ -62449,6 +64202,23 @@ const appCommandRouter = createAppCommandRouter({
       },
       useAbility: function(abilityId, targetOpts) {
         return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+      },
+      rangedAttack: function(targetX, targetY) {
+        const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
+        if (!floor) return { ok: false, reason: 'no_floor' };
+        const mon = (floor.monsters || []).find(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === targetX && m.y === targetY;
+        });
+        if (!mon) return { ok: false, reason: 'no_target' };
+        const r = rangedBasicAttack(mon, gameState);
+        syncIntegratedDungeonHud();
+        return r;
+      },
+      runCorridor: function(dx, dy) {
+        if (isAutoWalking()) cancelAutoWalk();
+        const r = runCorridor(dx, dy);
+        syncIntegratedDungeonHud();
+        return r;
       },
       useTonic: function() {
         const r = useHealingTonic(gameState);
@@ -62683,7 +64453,7 @@ function handleFoundCity() {
 }
 
 function handleRespawnSettler() {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RESPAWN_SETTLER
   });
   simHost.state._dirty = true;
@@ -62694,7 +64464,7 @@ function handleRespawnSettler() {
 function handleCancelMarch() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_UNIT_MARCH,
     payload: { unitId: selUnit.id }
   });
@@ -62704,7 +64474,7 @@ function handleCancelMarch() {
 }
 
 function handleSelectCityPlot(plotIndex) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SELECT_CITY_PLOT,
     payload: { plotIndex: plotIndex }
   });
@@ -62720,7 +64490,7 @@ function handleClosePlotPopup() {
 }
 
 function handleMoveBuilding(fromPlotIndex, toPlotIndex) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MOVE_BUILDING,
     payload: { fromPlotIndex: fromPlotIndex, toPlotIndex: toPlotIndex }
   });
@@ -62784,7 +64554,7 @@ function handleDemolishBuilding(plotIndex) {
 }
 
 function handleCancelRecruitment(queueItemId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_RECRUITMENT,
     payload: { queueItemId: queueItemId }
   });
@@ -62794,7 +64564,7 @@ function handleCancelRecruitment(queueItemId) {
 }
 
 function handleRecruitHero(classId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RECRUIT_HERO,
     payload: { classId: classId }
   });
@@ -62894,7 +64664,7 @@ function handleTrainTroops(troopDefId, quantity, level) {
     const stored = simHost.state && simHost.state._recruitLevelByTroop && simHost.state._recruitLevelByTroop[troopDefId];
     lvl = (typeof stored === 'number' && stored >= 1 && stored <= maxLvl) ? stored : maxLvl;
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRAIN_TROOPS,
     payload: { troopDefId: troopDefId, quantity: qty, level: lvl }
   });
@@ -62914,7 +64684,7 @@ function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
   if (qty === undefined || qty === null) {
     qty = (simHost.state && simHost.state._upgradeQtyByKey && simHost.state._upgradeQtyByKey[key]) || 1;
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.UPGRADE_TROOPS,
     payload: { troopDefId: troopDefId, fromLevel: fromLevel, toLevel: toLevel, quantity: qty }
   });
@@ -62925,7 +64695,7 @@ function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
 }
 
 function handleDisbandTroopsByLevel(troopDefId, level, quantity) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISBAND_TROOPS,
     payload: { troopDefId: troopDefId, level: level, quantity: quantity }
   });
@@ -62995,7 +64765,7 @@ function handleSetDiscoveryFilter(category) {
 function handleLocateOverworldHex(x, y, targetId) {
   if (!simHost.state || !simHost.state.world || !simHost.state.world.overworld) return;
   if (simHost.state.activeView !== WARGAME_VIEWS.OVERWORLD) {
-    simHost.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: WARGAME_VIEWS.OVERWORLD } });
+    appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: WARGAME_VIEWS.OVERWORLD } });
   }
   centerOverworldOnOffset(x, y);
   if (targetId) {
@@ -63035,7 +64805,7 @@ function handleCloseMilitaryTargetInspector() {
 
 function handleAssignArmyToTarget(armyId, targetId) {
   if (!simHost.state || !simHost.state.world) return { ok: false };
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.REDIRECT_ARMY,
     payload: { armyId: armyId, targetId: targetId }
   });
@@ -63085,7 +64855,7 @@ function handleConfirmDeployArmy() {
   const formationType = draft.targetId ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
 
   if (formationType === 'hero_party') {
-    const resHero = simHost.dispatch({
+    const resHero = appCommandRouter.dispatchAsPlayer({
       type: COMMAND_TYPES.ORDER_UNIT_MARCH,
       payload: {
         unitId: draft.heroPartyId,
@@ -63111,7 +64881,7 @@ function handleConfirmDeployArmy() {
     const parts = keys[i].split(':');
     troops.push({ troopDefId: parts[0], level: parseInt(parts[1], 10) || 1, quantity: qty });
   }
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPLOY_ARMY,
     payload: {
       homeCityId: city ? city.id : null,
@@ -63144,7 +64914,7 @@ function handleSelectOverworldUnit(unitId) {
 }
 
 function handleReturnArmyHome(armyId) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RETURN_ARMY_HOME,
     payload: { armyId: armyId }
   });
@@ -63155,7 +64925,7 @@ function handleReturnArmyHome(armyId) {
 }
 
 function handleSetArmyReturnPolicy(armyId, stayDeployed) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_ARMY_RETURN_POLICY,
     payload: { armyId: armyId, stayDeployed: Boolean(stayDeployed) }
   });
@@ -63166,7 +64936,7 @@ function handleSetArmyReturnPolicy(armyId, stayDeployed) {
 }
 
 function handleCancelTroopTraining(queueItemId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_TROOP_TRAINING,
     payload: { queueItemId: queueItemId }
   });
@@ -63176,7 +64946,7 @@ function handleCancelTroopTraining(queueItemId) {
 }
 
 function handleDisbandTroops(troopGroupId, quantity) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISBAND_TROOPS,
     payload: { troopGroupId: troopGroupId, quantity: quantity }
   });
@@ -63186,7 +64956,7 @@ function handleDisbandTroops(troopGroupId, quantity) {
 }
 
 function handleClaimTask(taskId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CLAIM_TASK_REWARD,
     payload: { taskId: taskId }
   });
@@ -63226,7 +64996,7 @@ function handleToggleRetireHeroConfirm() {
 }
 
 function handleEquipHeroItem(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.EQUIP_HERO_ITEM,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -63236,7 +65006,7 @@ function handleEquipHeroItem(heroId, itemUid) {
 }
 
 function handleUnequipHeroItem(heroId, slot) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.UNEQUIP_HERO_ITEM,
     payload: { heroId: heroId, slot: slot }
   });
@@ -63248,7 +65018,7 @@ function handleUnequipHeroItem(heroId, slot) {
 function handleAutoEquipHero() {
   const heroId = simHost.state && simHost.state._openHeroSheetId;
   if (!heroId) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.AUTO_EQUIP_HERO,
     payload: { heroId: heroId }
   });
@@ -63258,7 +65028,7 @@ function handleAutoEquipHero() {
 }
 
 function handleDepositToCityStorage(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -63268,7 +65038,7 @@ function handleDepositToCityStorage(heroId, itemUid) {
 }
 
 function handleWithdrawFromCityStorage(heroId, itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE,
     payload: { heroId: heroId, itemUid: itemUid }
   });
@@ -63280,7 +65050,7 @@ function handleWithdrawFromCityStorage(heroId, itemUid) {
 function handleDumpHeroBagToCity() {
   const heroId = simHost.state && simHost.state._openHeroSheetId;
   if (!heroId) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY,
     payload: { heroId: heroId }
   });
@@ -63290,7 +65060,7 @@ function handleDumpHeroBagToCity() {
 }
 
 function handleSetOverallLeader(heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_OVERALL_LEADER,
     payload: { heroId: heroId }
   });
@@ -63300,7 +65070,7 @@ function handleSetOverallLeader(heroId) {
 }
 
 function handleDismissHero(heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISMISS_HERO,
     payload: {
       heroId: heroId,
@@ -63406,7 +65176,7 @@ function handleCloseFacilityModal() {
 }
 
 function handleSmeltIngots(batches) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SMELT_INGOTS,
     payload: { batches: batches || 1 }
   });
@@ -63416,7 +65186,7 @@ function handleSmeltIngots(batches) {
 }
 
 function handleBrewProvision(kind) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.BREW_PROVISION,
     payload: { kind: kind || 'potions' }
   });
@@ -63430,7 +65200,7 @@ function handleBrewProvision(kind) {
 
 function handleTransferCityProvision(heroId, kind, quantity, direction) {
   const qty = Number(quantity);
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
     payload: {
       heroId: heroId,
@@ -63471,7 +65241,7 @@ function handleSelectTemperOwner(ownerKey) {
 }
 
 function handleForgeEquipment(slot) {
-  const res = simHost.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
+  const res = appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Forged ' + res.data.item.name + ' -> delivered to City Vault Storage (open Hero Sheet -> Take -> Equip).' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not forge item.' };
@@ -63481,7 +65251,7 @@ function handleForgeEquipment(slot) {
 }
 
 function handleTemperEquipment(itemUid, source, heroId) {
-  const res = simHost.dispatch({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TEMPER_EQUIPMENT,
     payload: {
       itemUid: itemUid,
@@ -63498,28 +65268,28 @@ function handleTemperEquipment(itemUid, source, heroId) {
 }
 
 function handlePunchSocket(itemUid) {
-  simHost.dispatch({ type: COMMAND_TYPES.PUNCH_SOCKET, payload: { itemUid: itemUid } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.PUNCH_SOCKET, payload: { itemUid: itemUid } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 function handleSocketCityGem(itemUid, gemId) {
-  simHost.dispatch({ type: COMMAND_TYPES.SOCKET_CITY_GEM, payload: { itemUid: itemUid, gemId: gemId || 'ruby' } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.SOCKET_CITY_GEM, payload: { itemUid: itemUid, gemId: gemId || 'ruby' } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 function handleUnsocketCityGem(itemUid) {
-  simHost.dispatch({ type: COMMAND_TYPES.UNSOCKET_CITY_GEM, payload: { itemUid: itemUid } });
+  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.UNSOCKET_CITY_GEM, payload: { itemUid: itemUid } });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
 }
 
 function handleAssignHeroToParty(partyId, heroId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ASSIGN_HERO_TO_PARTY,
     payload: { partyId: partyId, heroId: heroId }
   });
@@ -63543,7 +65313,7 @@ function handleSelectPartyByHero(heroId) {
 function handleMarchToDungeon(poiId) {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARCH_TO_DUNGEON,
     payload: { unitId: selUnit.id, poiId: poiId }
   });
@@ -63556,7 +65326,7 @@ function handleReturnToCity() {
   const selUnit = getSelectedOverworldUnit(simHost.state);
   const city = getPrimaryCity(simHost.state);
   if (!selUnit || !city) return;
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ORDER_UNIT_MARCH,
     payload: {
       unitId: selUnit.id,
@@ -63572,7 +65342,7 @@ function handleReturnToCity() {
 }
 
 function handleExitDungeonToSurface(unitId) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.EXIT_DUNGEON_TO_SURFACE,
     payload: { unitId: unitId || null }
   });
@@ -63582,7 +65352,7 @@ function handleExitDungeonToSurface(unitId) {
 }
 
 function handleMarketTrade(resourceId, side) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_TRADE,
     payload: { resourceId: resourceId, side: side }
   });
@@ -63592,7 +65362,7 @@ function handleMarketTrade(resourceId, side) {
 }
 
 function handleMarketLiquidateItem(itemUid) {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
     payload: { itemUid: itemUid }
   });
@@ -63602,7 +65372,7 @@ function handleMarketLiquidateItem(itemUid) {
 }
 
 function handleAcademyStudySession() {
-  simHost.dispatch({
+  appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ACADEMY_STUDY_SESSION,
     payload: {}
   });
@@ -64122,12 +65892,12 @@ function setupWargameListeners() {
         simHost.state._selectedMilitaryTargetId = null;
         if (selUnit && selUnit.alive) {
           if (selUnit.unitType === 'army') {
-            simHost.dispatch({
+            appCommandRouter.dispatchAsPlayer({
               type: COMMAND_TYPES.REDIRECT_ARMY,
               payload: { armyId: selUnit.id, targetX: off.x, targetY: off.y }
             });
           } else {
-            simHost.dispatch({
+            appCommandRouter.dispatchAsPlayer({
               type: COMMAND_TYPES.ORDER_UNIT_MARCH,
               payload: { unitId: selUnit.id, targetX: off.x, targetY: off.y }
             });
@@ -64282,8 +66052,10 @@ function setupWargameListeners() {
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
         if (e.shiftKey) {
-          runCorridor(dx, dy);
-          syncIntegratedDungeonHud();
+          appCommandRouter.dispatchAsPlayer({
+            type: DUNGEON_COMMAND_TYPES.RUN_CORRIDOR,
+            payload: { dx: dx, dy: dy }
+          });
         } else {
           handleDungeonMove(dx, dy);
         }
@@ -64556,15 +66328,15 @@ const WargameApp = {
   handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
   handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
   handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
-  handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId); },
-  handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId); },
-  handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId); },
-  handleCancelResearch: function(itemId) { return handleCancelResearchAction(simHost, itemId); },
+  handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId, appCommandRouter); },
+  handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId, appCommandRouter); },
+  handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId, appCommandRouter); },
+  handleCancelResearch: function(itemId) { return handleCancelResearchAction(simHost, itemId, appCommandRouter); },
   handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
-  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid); },
-  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid); },
-  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId); },
-  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx); },
+  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
+  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
+  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId, appCommandRouter); },
+  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, appCommandRouter); },
   handleEnterTrainingPractice: handleEnterTrainingPractice,
   handleTriggerPracticeTrialAbility: handleTriggerPracticeTrialAbility,
   handleResetPracticeHall: handleResetPracticeHall,
@@ -64584,6 +66356,14 @@ const WargameApp = {
   devConsole: devConsole,
   dispatchPlayerCommand: function(req) { return appCommandRouter.dispatchAsPlayer(req); },
   getCommandAuditLog: function() { return appCommandRouter.getPrivilegedAuditLog(); },
+  getViewProjection: function(kind, cityId) {
+    const ctx = appCommandRouter.buildPlayerContext();
+    if (kind === 'overworld') return projectOverworldView(simHost.state, ctx);
+    if (kind === 'city') return projectCityView(simHost.state, cityId || null, ctx);
+    if (kind === 'dungeon') return projectDungeonView(gameState, appContext, ctx);
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, dungeon.', data: null };
+  },
+  getFeatureFlags: function() { return featureFlags.getSnapshot(); },
   handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
   handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
   handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },

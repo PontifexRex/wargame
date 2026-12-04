@@ -218,6 +218,10 @@ import {
   handleDevSetCurrencyAction,
   handleDevSetConfigAction
 } from '../ui/devPortal.js';
+import { createHostRuntime, createMemoryStorage } from '../../core/hostRuntime.js';
+import { createFeatureFlagStore, FEATURE_FLAG_REGISTRY } from '../../core/featureFlags.js';
+import { projectOverworldView, projectCityView, projectDungeonView } from '../../core/stateProjection.js';
+import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../../constants.js';
 import {
   executeAbility,
   getHeroAbilityBarState,
@@ -9662,6 +9666,370 @@ export function evaluateWargameSelfTests() {
     detail: t77Pass
       ? 'Dungeon context/scope guards, move/wait, ability, equip/unequip parity, tonic consumption & recall return verified'
       : 'Failed checks: ' + failed77.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 78: AT-F02.2 Explicit Authority Through Execution
+  //          (Synthetic Two-Player / Two-City Fixture, Non-Primary City Execution,
+  //           Separate Player Ledger & Fail-Closed Remote Guards)
+  // =========================================================================
+  const host78 = createWargameSimHost();
+  const dng78 = createDefaultGameState();
+  const appCtx78 = createAppContextController({ simHost: host78, dungeonState: dng78 });
+  const router78 = createAppCommandRouter({
+    simHost: host78,
+    appContext: appCtx78,
+    dungeonState: dng78,
+    allowPrivilegedCommands: false
+  });
+  host78.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House One', worldName: 'DualRealm', seedCode: 'ATF022-78', simSpeed: 1 } });
+  const set78 = getSelectedOverworldUnit(host78.state);
+  host78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set78.id, cityName: 'Bastion One' } });
+  const w78 = host78.state.world;
+  if (!w78.campaignId) w78.campaignId = 'camp_dual_78';
+  const c1_78 = getPrimaryCity(host78.state);
+  c1_78.ownerPlayerId = 'player_1';
+  c1_78.buildings.smeltery = 1;
+  c1_78.stockpile.ore = 50;
+  c1_78.stockpile.wood = 200;
+  c1_78.stockpile.gold = 300;
+  w78.activeCityId = c1_78.id;
+
+  // Create second city owned by player_2 (NOT activeCityId) + orphan city with ownerPlayerId: null
+  const c2_78 = JSON.parse(JSON.stringify(c1_78));
+  c2_78.id = 'city_p2_78';
+  c2_78.name = 'Bastion Two';
+  c2_78.ownerPlayerId = 'player_2';
+  c2_78.x = Math.min((w78.overworld.width || 40) - 2, c1_78.x + 3);
+  c2_78.buildings.smeltery = 1;
+  c2_78.stockpile = { wood: 200, stone: 200, food: 200, gold: 400, water: 100, ore: 50, ingots: 0 };
+  c2_78.buildQueue = [];
+  w78.cities[c2_78.id] = c2_78;
+
+  const cOrph78 = JSON.parse(JSON.stringify(c1_78));
+  cOrph78.id = 'city_orphan_78';
+  cOrph78.ownerPlayerId = null;
+  delete cOrph78.ownerId;
+  w78.cities[cOrph78.id] = cOrph78;
+
+  // Give player_2 RP in ledger so player_2 can execute START_RESEARCH independently of player_1
+  const prog78 = ensureProgressionState(w78);
+  recordCurrencyTransaction(prog78.currencyLedger, {
+    ownerId: 'player_2',
+    ownerType: OWNER_TYPES.PLAYER,
+    currencyId: 'rp_general',
+    amount: 20,
+    transactionType: TRANSACTION_TYPES.ADJUSTMENT,
+    source: 'test78_seed',
+    nowMs: 0
+  });
+  const p1RpBefore78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+
+  const p1RemoteCtx78 = createTrustedExecutionContext({
+    accountId: 'acct_p1',
+    playerId: 'player_1',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: w78.campaignId,
+    memberships: ['player_1'],
+    remoteHost: true
+  });
+  const p2RemoteCtx78 = createTrustedExecutionContext({
+    accountId: 'acct_p2',
+    playerId: 'player_2',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: w78.campaignId,
+    memberships: ['player_2'],
+    remoteHost: true
+  });
+
+  // Positive execution: player_2 acts on owned non-primary city_p2_78 while activeCityId === city_1
+  c2_78.buildings.market_post = 1;
+  const p2Smelt78 = router78.dispatch({
+    type: COMMAND_TYPES.SMELT_INGOTS,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, batches: 1 }
+  }, p2RemoteCtx78);
+  const p2Queue78 = router78.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, plotIndex: 1, buildingId: 'hut' }
+  }, p2RemoteCtx78);
+  const c2GoldPreMarket78 = c2_78.stockpile.gold;
+  const c1GoldPreMarket78 = c1_78.stockpile.gold;
+  const p2Market78 = router78.dispatch({
+    type: COMMAND_TYPES.MARKET_TRADE,
+    scope: { cityId: c2_78.id },
+    payload: { cityId: c2_78.id, resourceId: 'wood', side: 'sell' }
+  }, p2RemoteCtx78);
+  const p1Smelt78 = router78.dispatch({
+    type: COMMAND_TYPES.SMELT_INGOTS,
+    scope: { cityId: c1_78.id },
+    payload: { cityId: c1_78.id, batches: 1 }
+  }, p1RemoteCtx78);
+
+  const p1RpAfter78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  const dualPositiveOk78 = Boolean(
+    p2Smelt78.ok && c2_78.stockpile.ingots === 2 && c2_78.stockpile.ore === 45 &&
+    p2Queue78.ok && c2_78.buildQueue.length === 1 && c1_78.buildQueue.length === 0 &&
+    p2Market78.ok && c2_78.stockpile.gold > c2GoldPreMarket78 && c1_78.stockpile.gold === c1GoldPreMarket78 &&
+    p1RpAfter78 === p1RpBefore78 &&
+    p1Smelt78.ok && c1_78.stockpile.ingots === 2
+  );
+
+  // Add a player_1 barracks troopGroup so we verify player_2 cannot disband player_1's group
+  if (!Array.isArray(w78.troopGroups)) w78.troopGroups = [];
+  w78.troopGroups.push({
+    id: 'tg_p1_78',
+    ownerPlayerId: 'player_1',
+    troopDefId: 'footman',
+    count: 5,
+    level: 1,
+    locationType: TROOP_LOCATION_TYPES.BARRACKS,
+    locationId: c1_78.id
+  });
+
+  // Negative / fail-closed remote checks with exact unchanged state verification
+  const snap78 = JSON.stringify(host78.state);
+  const rWrongOwnerCity78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rOrphanCity78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cOrph78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rMissingCityId78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rCrossPlayerDisband78 = router78.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, scope: { cityId: c2_78.id }, payload: { cityId: c2_78.id, troopGroupId: 'tg_p1_78', quantity: 1 } }, p2RemoteCtx78);
+  const rWrongCamp78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    accountId: 'acct_p2', playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: 'camp_wrong_999', memberships: ['player_2'], remoteHost: true
+  }));
+  const rAbsentMemb78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    accountId: 'acct_p2', playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: w78.campaignId, remoteHost: true
+  }));
+  const rMissingAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, createTrustedExecutionContext({
+    playerId: 'player_2', role: ACTOR_ROLES.PLAYER, campaignId: w78.campaignId, memberships: ['player_2'], remoteHost: true
+  }));
+  const rForgedAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, accountId: 'acct_p1', memberships: ['player_1'], scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rForgedAuth78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, _auth: { actorPlayerId: 'player_1' }, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
+  const rUnsafeRemoteOp78 = router78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'SneakCity' } }, p2RemoteCtx78);
+  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c2_78.id }, payload: { researchItemId: 'res_placeholder' } }, p2RemoteCtx78);
+  const rUnsafeRemoteView78 = router78.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, p2RemoteCtx78);
+  const zeroMut78 = JSON.stringify(host78.state) === snap78;
+
+  const t78Checks = {
+    dualPositiveOk: dualPositiveOk78,
+    wrongOwnerCityDenied: !rWrongOwnerCity78.ok && rWrongOwnerCity78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    orphanCityDenied: !rOrphanCity78.ok && rOrphanCity78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    missingRemoteCityDenied: !rMissingCityId78.ok && rMissingCityId78.code === COMMAND_ERROR_CODES.INVALID_SCOPE,
+    crossPlayerDisbandDenied: !rCrossPlayerDisband78.ok,
+    wrongCampaignDenied: !rWrongCamp78.ok && rWrongCamp78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    absentMembershipDenied: !rAbsentMemb78.ok && rAbsentMemb78.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+    missingAccountDenied: !rMissingAcct78.ok && rMissingAcct78.code === COMMAND_ERROR_CODES.MISSING_TRUSTED_CONTEXT,
+    forgedAccountDenied: !rForgedAcct78.ok && rForgedAcct78.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    forgedAuthDenied: !rForgedAuth78.ok && rForgedAuth78.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST,
+    unsafeRemoteOpDenied: !rUnsafeRemoteOp78.ok && rUnsafeRemoteOp78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED &&
+      !rUnsafeRemoteRes78.ok && rUnsafeRemoteRes78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED &&
+      !rUnsafeRemoteView78.ok && rUnsafeRemoteView78.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+    zeroMutationOnReject: zeroMut78
+  };
+  const failed78 = Object.keys(t78Checks).filter(function(k) { return !t78Checks[k]; });
+  const t78Pass = failed78.length === 0;
+  results.push({
+    name: '78. AT-F02.2: Explicit Authority Through Execution (Two-Player/Two-City Fixture, Remote Membership & Fail-Closed)',
+    pass: t78Pass,
+    detail: t78Pass
+      ? 'Non-primary owned city execution, separate player ledger, remote membership/account/campaign/orphan/allowlist guards & zero-mutation verified'
+      : 'Failed checks: ' + failed78.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 79: AT-F02.2 Injectable Host Runtime Seams
+  //          (Clock, Seeded Authoritative RNG, Collision-Free IDs & Memory Storage)
+  // =========================================================================
+  let fakeClock79 = 1700000000000;
+  const memStore79 = createMemoryStorage();
+  const rt79a = createHostRuntime({
+    clock: { now: function() { return fakeClock79; } },
+    seed: 'ATF022-SEED-79',
+    storage: memStore79
+  });
+  const host79 = createWargameSimHost(null, { runtime: rt79a });
+  host79.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Runtime', worldName: 'Clockvale', seedCode: 'ATF022-79', simSpeed: 1 } });
+  const set79 = getSelectedOverworldUnit(host79.state);
+  host79.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set79.id, cityName: 'Seamkeep' } });
+  const c79 = getPrimaryCity(host79.state);
+  c79.buildings.blacksmith = 1;
+  c79.stockpile.ingots = 20;
+  c79.stockpile.gold = 500;
+  const forge1_79 = host79.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { cityId: c79.id, slot: 'weapon' } });
+  const forge2_79 = host79.dispatch({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { cityId: c79.id, slot: 'weapon' } });
+  const saveOk79 = host79.save();
+  const hasSavedMem79 = host79.hasSavedCampaign();
+  const peekMem79 = host79.peekSavedSummary();
+  const savedTs79 = host79.state.world.clock.lastRealTimestamp;
+
+  // Advance wall clock by 60s and load into fresh simHost backed ONLY by memStore79 (zero localStorage)
+  fakeClock79 += 60000;
+  const rt79b = createHostRuntime({
+    clock: { now: function() { return fakeClock79; } },
+    seed: 'ATF022-SEED-79',
+    storage: memStore79
+  });
+  const host79Loaded = createWargameSimHost(null, { runtime: rt79b });
+  const loadOk79 = host79Loaded.load();
+  const simAdvanced79 = loadOk79 && host79Loaded.state.world.clock.simTimeMs >= 60000;
+
+  // Atomic rollback on corrupt JSON in memStore79 preserves live state
+  const prevWorldName79 = host79Loaded.state.world.name;
+  memStore79.setItem(WARGAME_STORAGE_KEY, '{corrupt_json');
+  const corruptLoad79 = host79Loaded.load();
+  const rollbackOk79 = !corruptLoad79 && host79Loaded.state.world && host79Loaded.state.world.name === prevWorldName79;
+
+  // Reproducible authoritative RNG: identical seed -> identical generated equipment; different seed -> different
+  const rngRtA79 = createHostRuntime({ seed: 'EQUIP-SEED-123' });
+  const rngRtB79 = createHostRuntime({ seed: 'EQUIP-SEED-123' });
+  const rngRtC79 = createHostRuntime({ seed: 'EQUIP-SEED-999' });
+  const eqA79 = generateProceduralEquipment(5, null, null, 0, null, rngRtA79.rng.next, rngRtA79.idGen);
+  const eqB79 = generateProceduralEquipment(5, null, null, 0, null, rngRtB79.rng.next, rngRtB79.idGen);
+  const eqC79 = generateProceduralEquipment(5, null, null, 0, null, rngRtC79.rng.next, rngRtC79.idGen);
+  const seededRngOk79 = Boolean(
+    JSON.stringify(eqA79) === JSON.stringify(eqB79) &&
+    JSON.stringify(eqA79) !== JSON.stringify(eqC79)
+  );
+
+  // ID collision avoidance against pre-existing IDs
+  const uniqueId79 = rt79a.idGen.nextId('city', { city_1: true, city_2: true, city_3: true });
+  const idCollisionFree79 = Boolean(
+    forge1_79.ok && forge2_79.ok && forge1_79.data.item.uid !== forge2_79.data.item.uid &&
+    uniqueId79 !== 'city_1' && uniqueId79 !== 'city_2' && uniqueId79 !== 'city_3'
+  );
+
+  const t79Checks = {
+    memStorageSaveLoadOk: Boolean(saveOk79 && hasSavedMem79 && peekMem79 && peekMem79.houseName === 'House Runtime' && loadOk79),
+    clockTimestampAndOfflineOk: Boolean(savedTs79 === 1700000000000 && simAdvanced79),
+    corruptRollbackOk: rollbackOk79,
+    seededRngReproducibleOk: seededRngOk79,
+    idCollisionFreeOk: idCollisionFree79
+  };
+  const failed79 = Object.keys(t79Checks).filter(function(k) { return !t79Checks[k]; });
+  const t79Pass = failed79.length === 0;
+  results.push({
+    name: '79. AT-F02.2: Injectable Host Runtime Seams (Clock, Seeded RNG, Collision-Free IDs & Memory Storage)',
+    pass: t79Pass,
+    detail: t79Pass
+      ? 'Memory-backed save/load/offline catch-up/rollback, seeded procedural equipment determinism & collision-free ID generation verified'
+      : 'Failed checks: ' + failed79.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 80: AT-F02.2 Read-Only State Projections (3-Tier Visibility Redaction,
+  //          Immutability & Remote Fail-Closed) & Lightweight Feature Flags
+  // =========================================================================
+  const host80 = createWargameSimHost();
+  const dng80 = createDefaultGameState();
+  const appCtx80 = createAppContextController({ simHost: host80, dungeonState: dng80 });
+  const router80 = createAppCommandRouter({ simHost: host80, appContext: appCtx80, dungeonState: dng80, allowPrivilegedCommands: true });
+  router80.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Sight', worldName: 'Fogvale', seedCode: 'ATF022-80', simSpeed: 1 } });
+  const set80 = getSelectedOverworldUnit(host80.state);
+  router80.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: set80.id, cityName: 'Watchkeep' } });
+  const w80 = host80.state.world;
+  if (!w80.campaignId) w80.campaignId = 'camp_proj_80';
+  const c1_80 = getPrimaryCity(host80.state);
+
+  // Add a rival city (explored), an undiscovered POI, a hostile on a merely-explored tile (far from city), and a visible hostile next to city
+  const farX80 = Math.min((w80.overworld.width || 40) - 2, c1_80.x + 12);
+  const farY80 = c1_80.y;
+  if (w80.overworld.explored && w80.overworld.explored[farY80]) {
+    w80.overworld.explored[farY80][farX80] = true; // previously explored, NOT currently visible!
+  }
+  const rivalCity80 = JSON.parse(JSON.stringify(c1_80));
+  rivalCity80.id = 'city_rival_80';
+  rivalCity80.ownerPlayerId = 'player_2';
+  rivalCity80.x = farX80;
+  rivalCity80.y = farY80;
+  rivalCity80.stockpile = { gold: 9999, wood: 8888 };
+  w80.cities[rivalCity80.id] = rivalCity80;
+
+  if (!Array.isArray(w80.overworld.hostiles)) w80.overworld.hostiles = [];
+  w80.overworld.hostiles.push({ id: 'hostile_explored_only_80', name: 'Shadow Raider', x: farX80, y: farY80, alive: true, power: 50 });
+  w80.overworld.hostiles.push({ id: 'hostile_visible_now_80', name: 'Gate Scout', x: c1_80.x + 1, y: c1_80.y, alive: true, power: 25 });
+  w80.overworld.pois.push({ id: 'poi_secret_80', type: 'dungeon_entrance', name: 'Hidden Vault', x: farX80, y: farY80, discovered: false });
+
+  const localCtx80 = router80.buildPlayerContext();
+  const remoteCtx80 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: w80.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+
+  const owProj80 = projectOverworldView(host80.state, localCtx80);
+  const owRemoteDenied80 = projectOverworldView(host80.state, remoteCtx80);
+  const rivalProjCity80 = owProj80.ok ? owProj80.data.cities.find(function(c) { return c.id === 'city_rival_80'; }) : null;
+  const owVisRedactionOk80 = Boolean(
+    owProj80.ok &&
+    owProj80.data.hostiles.some(function(h) { return h.id === 'hostile_visible_now_80'; }) &&
+    !owProj80.data.hostiles.some(function(h) { return h.id === 'hostile_explored_only_80'; }) &&
+    !owProj80.data.pois.some(function(p) { return p.id === 'poi_secret_80'; }) &&
+    rivalProjCity80 && rivalProjCity80.stockpile === undefined && rivalProjCity80.buildQueueCount === undefined &&
+    !owRemoteDenied80.ok && owRemoteDenied80.code === COMMAND_ERROR_CODES.PRECONDITION_FAILED
+  );
+
+  // City projection ownership + immutability check
+  const cityProjOk80 = projectCityView(host80.state, c1_80.id, localCtx80);
+  const cityProjDenied80 = projectCityView(host80.state, 'city_rival_80', localCtx80);
+  const cityProjRemoteMissingId80 = projectCityView(host80.state, null, remoteCtx80);
+  const goldBeforeMut80 = c1_80.stockpile.gold;
+  if (cityProjOk80.ok) cityProjOk80.data.city.stockpile.gold = 1234567;
+  const cityProjGuardOk80 = Boolean(
+    cityProjOk80.ok && !cityProjDenied80.ok && cityProjDenied80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !cityProjRemoteMissingId80.ok && cityProjRemoteMissingId80.code === COMMAND_ERROR_CODES.INVALID_SCOPE &&
+    c1_80.stockpile.gold === goldBeforeMut80
+  );
+
+  // Dungeon projection: hidden trap masked as TILE_FLOOR & non-visible monster redacted
+  const prep80 = router80.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  appCtx80.enterDungeon({ unitId: prep80.data.unitId, poiId: prep80.data.poiId });
+  const fl80 = ensureDungeonFloorHydrated(dng80.dungeon, dng80.dungeon.currentFloor || 1);
+  const trapX80 = Math.min((fl80.tiles[0].length || 10) - 2, dng80.hero.x + 1);
+  const trapY80 = dng80.hero.y;
+  fl80.tiles[trapY80][trapX80] = TILE_TRAP_HIDDEN;
+  fl80.monsters.push({ id: 'mon_far_hidden_80', name: 'Far Lurker', x: 0, y: 0, hp: 20, maxHp: 20 });
+  fl80.monsters.push({ id: 'mon_adj_vis_80', name: 'Near Slime', x: trapX80, y: trapY80, hp: 20, maxHp: 20 });
+  const dngProj80 = projectDungeonView(dng80, appCtx80, localCtx80);
+  const p2Ctx80 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const dngProjWrongOwner80 = projectDungeonView(dng80, appCtx80, p2Ctx80);
+  const dngCmdWrongOwner80 = router80.dispatch({ type: DUNGEON_COMMAND_TYPES.WAIT, payload: {} }, p2Ctx80);
+  const trapTileProj80 = dngProj80.ok ? dngProj80.data.tiles[trapY80][trapX80] : null;
+  const dngProjOk80 = Boolean(
+    dngProj80.ok &&
+    trapTileProj80 && trapTileProj80.tileType === TILE_FLOOR &&
+    dngProj80.data.monsters.some(function(m) { return m.id === 'mon_adj_vis_80'; }) &&
+    !dngProj80.data.monsters.some(function(m) { return m.id === 'mon_far_hidden_80'; }) &&
+    !dngProjWrongOwner80.ok && dngProjWrongOwner80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !dngCmdWrongOwner80.ok && dngCmdWrongOwner80.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH
+  );
+
+  // Feature flags: local vs remote defaults, unknown flag fail-closed, player cannot mutate, no security-weakening flag
+  const localFlags80 = createFeatureFlagStore({ remoteHost: false });
+  const remoteFlags80 = createFeatureFlagStore({ remoteHost: true });
+  const unkFlag80 = localFlags80.resolveFlag('nonexistent_flag_999');
+  const playerMutFlag80 = localFlags80.setHostFlag('experimental_renderer_seam', true, localCtx80);
+  const devMutFlag80 = localFlags80.setHostFlag('experimental_renderer_seam', true, router80.buildDevOperatorContext());
+  const flagsOk80 = Boolean(
+    localFlags80.isEnabled('dev_tools_enabled') === true &&
+    remoteFlags80.isEnabled('dev_tools_enabled') === false &&
+    !unkFlag80.ok && !unkFlag80.enabled &&
+    !playerMutFlag80.ok && playerMutFlag80.code === 'PRIVILEGE_DENIED' &&
+    devMutFlag80.ok && localFlags80.isEnabled('experimental_renderer_seam') === true &&
+    !Object.prototype.hasOwnProperty.call(FEATURE_FLAG_REGISTRY, 'projection_strict_fog')
+  );
+
+  const t80Checks = {
+    owVisRedactionOk: owVisRedactionOk80,
+    cityProjGuardOk: cityProjGuardOk80,
+    dngProjOk: dngProjOk80,
+    flagsOk: flagsOk80
+  };
+  const failed80 = Object.keys(t80Checks).filter(function(k) { return !t80Checks[k]; });
+  const t80Pass = failed80.length === 0;
+  results.push({
+    name: '80. AT-F02.2: Read-Only State Projections (Visibility Redaction, Immutability, Remote Fail-Closed) & Feature Flags',
+    pass: t80Pass,
+    detail: t80Pass
+      ? 'Overworld/City/Dungeon projections redact explored-only hostiles, hidden traps, undiscovered POIs & rival data; feature flags fail closed'
+      : 'Failed checks: ' + failed80.join(', ')
   });
 
   return results;
