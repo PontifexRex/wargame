@@ -121,6 +121,11 @@ All development and preview servers bind strictly to `127.0.0.1` / `localhost` (
 - Controlled repeat-safe scenario presets are exposed via the Developer Console (`scenario list`, `scenario run setup_training_guild`, `scenario run prepare_dungeon_entry`, `scenario run setup_research_ready`) so Playwright tests and manual playtests never mutate browser state directly.
 - **Important Security Boundary Notice:** Local prototype developer controls (`Dev Console`, `Dev Portal`, `allowPrivilegedCommands: true`, `dev_tools_enabled`) are strictly local development seams, **not** server security. Real server deployment (AT-F04+) must derive identity server-side, disable `allowPrivilegedCommands` on ordinary player endpoints, add per-player fog storage/event filtering, and exclude dev-only UI affordances from player-facing production builds.
 
+### Playable Graphics Feasibility Seam (AT-F03 / AG-01.4)
+- **Default Renderer:** Canvas 2D remains the default and automatic fallback (`experimental_renderer_seam: false`). Legacy Chakra/`file://` bundles (`dist/bundle.js`, `dist/wargame-bundle.js`) contain zero Three.js code because `three@0.187.0` is lazy-loaded strictly through the Vite-only entrypoint (`src/wargame/viteEntry.js`).
+- **Local Experimental Toggle:** In Vite dev (`npm.cmd run dev`), enable the host seam via `window.WargameApp.handleSetExperimentalRendererSeam(true)` to show the bottom-left **AT-F03 Renderer** bar and switch live between `Canvas 2D`, `Three 2.5D Sprite`, and `Three 3D GLB` (or run the matched 25/100/500-object benchmark via `⏱ Bench` / `window.WargameApp.runExperimentalRendererBenchmark()`).
+- **Dev-Only Prototype Asset Bridge:** Local prototype assets (`AG-01.3` GLBs/sprites and `UAL1_Standard.glb`) are served exclusively by loopback Vite dev middleware at `/__proto_assets__/*` with canonical `realpathSync` containment and zero host-path exposure. Production preview (`vite preview`) strictly returns `404` for `/__proto_assets__/*`, and `dist-web/` contains zero `.glb` or prototype-only assets.
+
 ### Test Artifacts & Playtesting Workflow
 - Generated artifacts (`dist-web/`, `test-results/`, `playwright-report/`, `node_modules/`) are excluded from Git via `.gitignore`.
 - On failure, Playwright writes screenshots and interactive traces into `test-results/` and HTML summaries into `playwright-report/`.

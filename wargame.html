@@ -233,6 +233,7 @@
           <!-- Overworld Canvas (672x480) -->
           <div id="wgOverworldCanvasWrap" class="relative w-full flex justify-center items-center bg-[#04060a] rounded-lg border border-[#283347] overflow-hidden shadow-inner">
             <canvas id="wgOverworldCanvas" width="672" height="480" class="max-w-full h-auto cursor-crosshair"></canvas>
+            <div id="wgOverworld3dMount" class="hidden w-full h-[480px] cursor-crosshair"></div>
             <!-- PF-04: Visibility-Respecting Map Hover Tooltip -->
             <div id="wgOverworldTooltip" class="hidden pointer-events-none absolute z-20 max-w-[230px] p-2 rounded-lg bg-[#080b11]/95 border border-[#38bdf8]/50 shadow-xl text-[11px] font-mono text-[#e6edf3]"></div>
             <!-- CB-03: Prominent Victory / Defeat Battle Outcome Banner (~2s) -->
@@ -291,6 +292,7 @@
             <!-- 2:1 Isometric City Canvas (Default View) -->
             <div id="wgCityIsoContainer" class="relative w-full bg-[#182b20] rounded-xl border border-[#fbbf24]/40 overflow-hidden shadow-inner">
               <canvas id="wgCityIsoCanvas" width="840" height="500" class="w-full h-auto cursor-pointer"></canvas>
+              <div id="wgCity3dMount" class="hidden w-full h-[500px] cursor-pointer"></div>
               <div class="absolute bottom-2 left-2 pointer-events-none bg-[#080b11]/80 backdrop-blur px-2.5 py-1 rounded border border-[#283347] text-[10px] font-mono text-[#cbd5e1] hidden sm:flex items-center gap-2.5">
                 <span><strong class="text-[#fbbf24]">Click Plot / Building:</strong> Select</span>
                 <span><strong class="text-[#34d399]">Drag / Wheel:</strong> Pan &amp; Zoom</span>
@@ -485,6 +487,35 @@
   <!-- Prominent Non-Blocking Level-Up Notification Banner (HR-14.1) -->
   <div id="wgLevelUpNotification" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[75] max-w-md w-[92vw]"></div>
 
+  <!-- Experimental Renderer Feasibility Control Strip (AT-F03 — hidden unless experimental_renderer_seam enabled) -->
+  <div id="wgExpRendererBar" class="hidden fixed bottom-3 left-3 z-[78] px-3 py-2 rounded-xl bg-[#070b12]/95 border border-[#38bdf8]/60 shadow-2xl backdrop-blur-md text-[11px] font-mono text-[#e6edf3] flex flex-wrap items-center gap-2">
+    <span class="font-bold text-[#38bdf8] uppercase">AT-F03 Renderer</span>
+    <button id="wgBtnRendererCanvas2D" type="button" onclick="window.WargameApp.handleSetExperimentalRendererMode('canvas2d')" class="px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold cursor-pointer">Canvas 2D</button>
+    <button id="wgBtnRendererThree25D" type="button" onclick="window.WargameApp.handleSetExperimentalRendererMode('three_25d_sprite')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] cursor-pointer">Three 2.5D Sprite</button>
+    <button id="wgBtnRendererThree3D" type="button" onclick="window.WargameApp.handleSetExperimentalRendererMode('three_3d')" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] cursor-pointer">Three 3D GLB</button>
+    <button id="wgBtnRendererExpandView" type="button" onclick="window.WargameApp.handleToggleExpandedViewport()" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] border border-[#60a5fa]/50 text-[#60a5fa] cursor-pointer">⛶ Expand View</button>
+    <button id="wgBtnRendererBenchmark" type="button" onclick="window.WargameApp.handleRunRendererBenchmarkClick()" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] border border-[#34d399]/50 text-[#34d399] cursor-pointer">⏱ Bench</button>
+    <span id="wgExpRendererStatus" class="text-[10px] text-[#94a3b8]">Default: Canvas 2D</span>
+  </div>
+
+  <!-- AT-F03.1 Benchmark Progress & Downloadable Results Modal -->
+  <div id="wgBenchmarkModal" class="hidden fixed inset-0 z-[95] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+    <div class="w-full max-w-4xl bg-[#0b101a] border border-[#38bdf8]/60 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div class="flex items-center justify-between px-4 py-3 bg-[#080b11] border-b border-[#283347]">
+        <div>
+          <h2 class="text-sm font-display font-bold text-[#38bdf8]">AT-F03.1 Renderer Feasibility Benchmark</h2>
+          <div id="wgBenchmarkSubtitle" class="text-[11px] font-mono text-[#94a3b8]">Idle</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="wgBtnDownloadBenchJson" type="button" disabled onclick="window.WargameApp.handleDownloadBenchmarkJson()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/50 text-[#34d399] text-xs font-mono font-bold cursor-pointer disabled:opacity-40">⬇ Download JSON</button>
+          <button id="wgBtnDownloadBenchMd" type="button" disabled onclick="window.WargameApp.handleDownloadBenchmarkMarkdown()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#fbbf24]/50 text-[#fbbf24] text-xs font-mono font-bold cursor-pointer disabled:opacity-40">⬇ Download Markdown</button>
+          <button id="wgBtnCloseBenchModal" type="button" onclick="window.WargameApp.handleCloseBenchmarkModal()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+        </div>
+      </div>
+      <div id="wgBenchmarkBody" class="p-4 overflow-y-auto text-xs font-mono text-[#e6edf3] space-y-3"></div>
+    </div>
+  </div>
+
   <div id="wgDungeonContextView" class="hidden fixed inset-0 z-40 bg-[#080b11] flex flex-col overflow-y-auto">
     <header class="min-h-12 border-b border-[#283347] bg-[#111722] px-3 md:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -526,6 +557,7 @@
       <section class="lg:col-span-6 card-surface p-3 flex flex-col items-center gap-2.5 order-1 lg:order-2">
         <div class="relative w-full flex justify-center bg-[#04060a] rounded-lg border border-[#283347] overflow-hidden">
           <canvas id="dungeonCanvas" width="672" height="480" class="max-w-full h-auto cursor-crosshair"></canvas>
+          <div id="wgDungeon3dMount" class="hidden w-full h-[480px] cursor-crosshair"></div>
         </div>
         <div id="wgDungeonHoverScanner" class="w-full px-3 py-2 rounded bg-[#080b11] border border-[#283347] text-xs font-mono text-[#94a3b8]">
           Hover or click any explored tile to Auto-Walk, or use WASD / Arrow keys to move, attack, and mine.

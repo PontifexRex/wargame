@@ -36601,6 +36601,209 @@ function getAssetRegistryStats() {
   };
 }
 
+// =============================================================================
+// AT-F03 / AG-01.4 PROVISIONAL PROTOTYPE 3D & 2.5D VISUAL CONTRACT
+// Separates logical visual IDs from dev-only /__proto_assets__/* URLs.
+// All entries are strictly marked prototypeOnly: true and NEVER shipped in dist-web/.
+// =============================================================================
+
+const PROTOTYPE_3D_VISUAL_MAP = {
+  'building.meeting_hall.tier1': {
+    visualId: 'building.meeting_hall.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.meeting_hall.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.meeting_hall.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.65, 4.0, 3.93],
+    anchorUv: [0.5, 0.719],
+    orthoScale: 7.70,
+    fallbackColor: '#fbbf24',
+    fallbackHeight: 1.55
+  },
+  'building.meeting_hall.tier2': {
+    visualId: 'building.meeting_hall.tier2',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.meeting_hall.tier2/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.meeting_hall.tier2/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.60, 4.0, 3.80],
+    anchorUv: [0.5, 0.732],
+    orthoScale: 7.01,
+    fallbackColor: '#f59e0b',
+    fallbackHeight: 1.85
+  },
+  'building.hut.tier1': {
+    visualId: 'building.hut.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.hut.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.hut.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.0, 1.75, 1.76],
+    anchorUv: [0.5, 0.706],
+    orthoScale: 3.67,
+    fallbackColor: '#e2e8f0',
+    fallbackHeight: 0.9
+  },
+  'building.hut.tier2': {
+    visualId: 'building.hut.tier2',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.hut.tier2/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.hut.tier2/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.08, 2.80, 1.83],
+    anchorUv: [0.5, 0.673],
+    orthoScale: 4.53,
+    fallbackColor: '#cbd5e1',
+    fallbackHeight: 1.25
+  },
+  'building.garden.tier1': {
+    visualId: 'building.garden.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.garden.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.garden.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.1, 0.85, 2.1],
+    anchorUv: [0.5, 0.68],
+    orthoScale: 3.8,
+    fallbackColor: '#4ade80',
+    fallbackHeight: 0.45
+  },
+  'building.well.tier1': {
+    visualId: 'building.well.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.well.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.well.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.5, 1.8, 1.5],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 3.4,
+    fallbackColor: '#38bdf8',
+    fallbackHeight: 0.85
+  },
+  'building.lumber_camp.tier1': {
+    visualId: 'building.lumber_camp.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.lumber_camp.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.lumber_camp.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.4, 2.0, 2.2],
+    anchorUv: [0.5, 0.71],
+    orthoScale: 4.2,
+    fallbackColor: '#86efac',
+    fallbackHeight: 0.95
+  },
+  'building.adventurers_guild.tier1': {
+    visualId: 'building.adventurers_guild.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.adventurers_guild.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.adventurers_guild.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.2, 3.4, 3.0],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 6.4,
+    fallbackColor: '#60a5fa',
+    fallbackHeight: 1.4
+  },
+  'building.barracks.tier1': {
+    visualId: 'building.barracks.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.barracks.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.barracks.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.0, 3.0, 2.8],
+    anchorUv: [0.5, 0.71],
+    orthoScale: 5.8,
+    fallbackColor: '#f87171',
+    fallbackHeight: 1.3
+  },
+  'building.watchtower.tier1': {
+    visualId: 'building.watchtower.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.watchtower.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.watchtower.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.8, 4.2, 1.8],
+    anchorUv: [0.5, 0.74],
+    orthoScale: 6.2,
+    fallbackColor: '#94a3b8',
+    fallbackHeight: 1.75
+  },
+  'environment.tree': {
+    visualId: 'environment.tree',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/environment.tree/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/environment.tree/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.8, 3.2, 1.8],
+    anchorUv: [0.5, 0.78],
+    orthoScale: 5.0,
+    fallbackColor: '#22c55e',
+    fallbackHeight: 1.35
+  },
+  'environment.rock': {
+    visualId: 'environment.rock',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/environment.rock/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/environment.rock/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.4, 1.0, 1.4],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 2.8,
+    fallbackColor: '#64748b',
+    fallbackHeight: 0.55
+  },
+  'character.hero.ual1': {
+    visualId: 'character.hero.ual1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ual1/character.glb',
+    spriteUrl: null,
+    footprint: { w: 1, h: 1 },
+    dimensions: [0.8, 1.8, 0.8],
+    anchorUv: [0.5, 0.85],
+    orthoScale: 2.6,
+    fallbackColor: '#fbbf24',
+    fallbackHeight: 1.15
+  }
+};
+
+function resolveCityBuildingVisualId(buildingId, level) {
+  if (!buildingId || typeof buildingId !== 'string') return null;
+  const lvl = Math.max(1, Number(level) || 1);
+  if (buildingId === 'meeting_hall' || buildingId === 'town_hall') {
+    return lvl >= 2 ? 'building.meeting_hall.tier2' : 'building.meeting_hall.tier1';
+  }
+  if (buildingId === 'hut') {
+    return lvl >= 2 ? 'building.hut.tier2' : 'building.hut.tier1';
+  }
+  if (buildingId === 'garden' || buildingId === 'farmstead') return 'building.garden.tier1';
+  if (buildingId === 'well') return 'building.well.tier1';
+  if (buildingId === 'lumber_camp' || buildingId === 'lumber_hut' || buildingId === 'sawmill') return 'building.lumber_camp.tier1';
+  if (buildingId === 'guild_hall' || buildingId === 'adventurers_guild' || buildingId === 'fighters_guild' || buildingId === 'mages_guild' || buildingId === 'thieves_guild' || buildingId === 'rangers_lodge') {
+    return 'building.adventurers_guild.tier1';
+  }
+  if (buildingId === 'barracks' || buildingId === 'fighter_camp' || buildingId === 'archer_camp') return 'building.barracks.tier1';
+  if (buildingId === 'garrison' || buildingId === 'watchtower') return 'building.watchtower.tier1';
+  return 'building.' + buildingId + '.tier' + (lvl >= 2 ? '2' : '1');
+}
+
+function resolvePrototypeVisual(visualId) {
+  if (!visualId || typeof visualId !== 'string') return null;
+  const entry = PROTOTYPE_3D_VISUAL_MAP[visualId];
+  if (!entry) return null;
+  return {
+    visualId: entry.visualId,
+    prototypeOnly: Boolean(entry.prototypeOnly),
+    modelUrl: entry.modelUrl || null,
+    spriteUrl: entry.spriteUrl || null,
+    footprint: { w: entry.footprint.w, h: entry.footprint.h },
+    dimensions: entry.dimensions.slice(),
+    anchorUv: entry.anchorUv.slice(),
+    orthoScale: entry.orthoScale,
+    fallbackColor: entry.fallbackColor,
+    fallbackHeight: entry.fallbackHeight
+  };
+}
+
   // --- Module: src/wargame/ui/progressionUi.js ---
 // =============================================================================
 // SEPARATE RESEARCH & HERO DEVELOPMENT TRAINING SCREENS (TR-02 Read-Only UI)
@@ -38846,13 +39049,28 @@ function buildSharedCosmeticsPreviewHtml(profile) {
 const RENDER_BACKENDS = {
   PIXI_WEBGPU: 'pixi_webgpu',
   PIXI_WEBGL2: 'pixi_webgl2',
+  THREE_25D_SPRITE: 'three_25d_sprite',
+  THREE_3D: 'three_3d',
   CANVAS_2D: 'canvas2d'
 };
+
+const rendererFactories = {};
+
+function registerRendererFactory(backendId, loaderFn) {
+  if (!backendId || typeof loaderFn !== 'function') return false;
+  rendererFactories[backendId] = loaderFn;
+  return true;
+}
+
+function hasRendererFactory(backendId) {
+  return Boolean(backendId && typeof rendererFactories[backendId] === 'function');
+}
 
 function detectRenderCapabilities() {
   const hasWindow = typeof window !== 'undefined';
   const hasDocument = typeof document !== 'undefined';
   const hasPixi = Boolean(hasWindow && window.PIXI && typeof window.PIXI.Application === 'function');
+  let hasWebGL = false;
   let hasWebGL2 = false;
   let hasWebGPU = false;
 
@@ -38863,9 +39081,20 @@ function detectRenderCapabilities() {
     try {
       const testCanvas = document.createElement('canvas');
       if (testCanvas && typeof testCanvas.getContext === 'function') {
-        hasWebGL2 = Boolean(testCanvas.getContext('webgl2'));
+        const gl2 = testCanvas.getContext('webgl2');
+        hasWebGL2 = Boolean(gl2);
+        const gl1 = hasWebGL2 ? null : testCanvas.getContext('webgl');
+        hasWebGL = hasWebGL2 || Boolean(gl1);
+        const activeGl = gl2 || gl1;
+        if (activeGl && typeof activeGl.getExtension === 'function') {
+          const loseExt = activeGl.getExtension('WEBGL_lose_context');
+          if (loseExt && typeof loseExt.loseContext === 'function') {
+            loseExt.loseContext();
+          }
+        }
       }
     } catch (_err) {
+      hasWebGL = false;
       hasWebGL2 = false;
     }
   }
@@ -38874,9 +39103,56 @@ function detectRenderCapabilities() {
     hasWindow: hasWindow,
     hasDocument: hasDocument,
     hasPixi: hasPixi,
+    hasWebGL: hasWebGL,
     hasWebGL2: hasWebGL2,
     hasWebGPU: hasWebGPU
   };
+}
+
+function loadRendererBackend(backendId, options) {
+  const opts = options || {};
+  const requested = backendId || RENDER_BACKENDS.CANVAS_2D;
+  if (requested === RENDER_BACKENDS.CANVAS_2D) {
+    return Promise.resolve({ ok: true, backend: RENDER_BACKENDS.CANVAS_2D, module: null, fallbackReason: null });
+  }
+  if (opts.experimentalEnabled !== true) {
+    return Promise.resolve({
+      ok: false,
+      backend: RENDER_BACKENDS.CANVAS_2D,
+      module: null,
+      fallbackReason: 'experimental_renderer_seam is disabled; using Canvas 2D default.'
+    });
+  }
+  const caps = detectRenderCapabilities();
+  if (!caps.hasWebGL && !caps.hasWebGL2) {
+    return Promise.resolve({
+      ok: false,
+      backend: RENDER_BACKENDS.CANVAS_2D,
+      module: null,
+      fallbackReason: 'WebGL is unavailable in this environment; falling back to Canvas 2D.'
+    });
+  }
+  const factory = rendererFactories[requested];
+  if (typeof factory !== 'function') {
+    return Promise.resolve({
+      ok: false,
+      backend: RENDER_BACKENDS.CANVAS_2D,
+      module: null,
+      fallbackReason: 'Experimental Three.js backend is unavailable in this bundle (Vite dev/web mode required); using Canvas 2D.'
+    });
+  }
+  return Promise.resolve().then(function() {
+    return factory(opts);
+  }).then(function(mod) {
+    return { ok: true, backend: requested, module: mod, fallbackReason: null };
+  }, function(err) {
+    return {
+      ok: false,
+      backend: RENDER_BACKENDS.CANVAS_2D,
+      module: null,
+      fallbackReason: 'Renderer backend load failed (' + (err && err.message ? err.message : 'unknown error') + '); falling back to Canvas 2D.'
+    };
+  });
 }
 
 function createRenderAdapter(options) {
@@ -49492,6 +49768,7 @@ function createFeatureFlagStore(options) {
 
 
 
+
 function _spFail(code, reason) {
   return { ok: false, code: code, reason: reason, data: null };
 }
@@ -49725,6 +50002,7 @@ function projectOverworldView(simHostState, trustedContext) {
       simTimeMs: (world.clock && world.clock.simTimeMs) || 0,
       width: width,
       height: height,
+      selectedUnitId: ow.selectedUnitId || null,
       tiles: tilesOut,
       pois: poisOut,
       cities: citiesOut,
@@ -49753,6 +50031,14 @@ function projectCityView(simHostState, cityId, trustedContext) {
 
   const c = resolved.city;
   const simNow = (world.clock && world.clock.simTimeMs) || 0;
+  const queueByPlot = {};
+  const rawQueue = Array.isArray(c.buildQueue) ? c.buildQueue : [];
+  for (let qi = 0; qi < rawQueue.length; qi++) {
+    const rq = rawQueue[qi];
+    if (rq && typeof rq.plotIndex === 'number') {
+      queueByPlot[rq.plotIndex] = rq;
+    }
+  }
   const plotsOut = (Array.isArray(c.plots) ? c.plots : []).map(function(pl, idx) {
     const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
     let stateStr = 'empty';
@@ -49760,17 +50046,35 @@ function projectCityView(simHostState, cityId, trustedContext) {
     else if (pl.demolishing) stateStr = 'demolishing';
     else if (pl.relocating) stateStr = 'relocating';
     else if (pl.buildingId) stateStr = 'built';
+    const qEntry = queueByPlot[pIdx] || null;
+    let progressRatio = stateStr === 'built' ? 1 : 0;
+    if (qEntry && stateStr === 'under_construction') {
+      const totalDur = Math.max(1, Number(qEntry.durationMs || qEntry.totalDurationMs || 1));
+      const dueMs = typeof qEntry.dueSimTimeMs === 'number'
+        ? qEntry.dueSimTimeMs
+        : (typeof qEntry.completesAtSimMs === 'number' ? qEntry.completesAtSimMs : null);
+      const rem = dueMs !== null
+        ? Math.max(0, dueMs - simNow)
+        : (typeof qEntry.remainingMs === 'number' ? Math.max(0, qEntry.remainingMs) : 0);
+      progressRatio = Math.max(0, Math.min(1, 1 - (rem / totalDur)));
+    }
+    const visualLevel = (stateStr === 'under_construction' && qEntry && qEntry.targetLevel)
+      ? Math.max(1, (qEntry.targetLevel || 1) - 1)
+      : (pl.level || 1);
     return {
       plotIndex: pIdx,
       x: pIdx % 8,
       y: Math.floor(pIdx / 8),
       buildingId: pl.buildingId || null,
+      visualId: pl.buildingId ? resolveCityBuildingVisualId(pl.buildingId, visualLevel) : null,
+      footprint: { w: 1, h: 1 },
       level: pl.level || 0,
-      state: stateStr
+      state: stateStr,
+      progressRatio: progressRatio
     };
   });
 
-  const queueOut = (Array.isArray(c.buildQueue) ? c.buildQueue : []).map(function(q) {
+  const queueOut = rawQueue.map(function(q) {
     const dueMs = typeof q.dueSimTimeMs === 'number'
       ? q.dueSimTimeMs
       : (typeof q.completesAtSimMs === 'number' ? q.completesAtSimMs : null);
@@ -49787,6 +50091,10 @@ function projectCityView(simHostState, cityId, trustedContext) {
     };
   });
 
+  const moveSrc = (!trustedContext.remoteHost && simHostState && typeof simHostState._moveSourcePlotIndex === 'number')
+    ? simHostState._moveSourcePlotIndex
+    : null;
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -49801,6 +50109,8 @@ function projectCityView(simHostState, cityId, trustedContext) {
         x: c.x,
         y: c.y,
         level: c.level || 1,
+        selectedPlotIndex: typeof c.selectedPlotIndex === 'number' ? c.selectedPlotIndex : null,
+        moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
@@ -49908,6 +50218,40 @@ function projectDungeonView(dungeonState, appContext, trustedContext) {
     });
   }
 
+  // Explored/visible ground items (strictly fog-filtered)
+  const groundItemsOut = [];
+  const groundItems = Array.isArray(floor.groundItems) ? floor.groundItems : [];
+  for (let i = 0; i < groundItems.length; i++) {
+    const gi = groundItems[i];
+    if (!gi || typeof gi.x !== 'number' || typeof gi.y !== 'number') continue;
+    const isVis = Boolean(visMap[gi.x + ',' + gi.y]);
+    const isExp = isVis || Boolean(floor.explored && floor.explored[gi.y] && floor.explored[gi.y][gi.x]);
+    if (!isExp) continue;
+    groundItemsOut.push({
+      id: gi.uid || gi.id || ('gi_' + i),
+      name: (gi.item && gi.item.name) || gi.name || 'Item',
+      rarity: (gi.item && gi.item.rarity) || gi.rarity || 'common',
+      slot: (gi.item && gi.item.slot) || gi.slot || null,
+      x: gi.x,
+      y: gi.y,
+      visibility: isVis ? 'visible' : 'explored'
+    });
+  }
+
+  const rawCue = (dungeonState && dungeonState._lastActionCue && typeof dungeonState._lastActionCue === 'object')
+    ? dungeonState._lastActionCue
+    : null;
+  const lastActionCue = rawCue ? {
+    seq: Number(rawCue.seq) || 0,
+    kind: typeof rawCue.kind === 'string' ? rawCue.kind : 'idle',
+    targetX: typeof rawCue.targetX === 'number' ? rawCue.targetX : null,
+    targetY: typeof rawCue.targetY === 'number' ? rawCue.targetY : null,
+    abilityId: typeof rawCue.abilityId === 'string' ? rawCue.abilityId : null
+  } : null;
+
+  const facingDx = (hero.facing && typeof hero.facing.dx === 'number') ? hero.facing.dx : 0;
+  const facingDy = (hero.facing && typeof hero.facing.dy === 'number') ? hero.facing.dy : 1;
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -49916,6 +50260,7 @@ function projectDungeonView(dungeonState, appContext, trustedContext) {
       isPracticeHall: Boolean(isPracticeSession(dungeonState)),
       dungeonId: dungeonState.activeDungeonId || null,
       floorNumber: floorNum,
+      floorBiomeId: floor.biomeId || floor.themeId || 'catacombs',
       turn: dungeonState.turn || 0,
       width: fw,
       height: fh,
@@ -49926,6 +50271,7 @@ function projectDungeonView(dungeonState, appContext, trustedContext) {
         ownerPlayerId: heroOwner,
         x: hero.x,
         y: hero.y,
+        facing: { dx: facingDx, dy: facingDy },
         hp: hero.hp,
         maxHp: hero.maxHp,
         mp: hero.mp,
@@ -49933,9 +50279,11 @@ function projectDungeonView(dungeonState, appContext, trustedContext) {
         level: hero.level || 1,
         statuses: JSON.parse(JSON.stringify(hero.statuses || []))
       },
+      lastActionCue: lastActionCue,
       tiles: tilesOut,
       monsters: monstersOut,
-      objects: objectsOut
+      objects: objectsOut,
+      groundItems: groundItemsOut
     }
   };
 }
@@ -62337,6 +62685,113 @@ function evaluateWargameSelfTests() {
       : 'Failed checks: ' + failed80.join(', ')
   });
 
+  // =========================================================================
+  // TEST 81: AT-F03 Provisional Asset Registry & RenderAdapter Fallback Discipline
+  // =========================================================================
+  const mh1Vis81 = resolveCityBuildingVisualId('meeting_hall', 1);
+  const mh2Vis81 = resolveCityBuildingVisualId('meeting_hall', 2);
+  const hut2Vis81 = resolveCityBuildingVisualId('hut', 2);
+  const guildVis81 = resolveCityBuildingVisualId('guild_hall', 1);
+  const protoKeys81 = Object.keys(PROTOTYPE_3D_VISUAL_MAP);
+  let protoContractOk81 = protoKeys81.length >= 13;
+  for (let i = 0; i < protoKeys81.length; i++) {
+    const entry = resolvePrototypeVisual(protoKeys81[i]);
+    if (!entry || entry.prototypeOnly !== true) protoContractOk81 = false;
+    if (entry && entry.modelUrl && (/^[A-Za-z]:\\/.test(entry.modelUrl) || entry.modelUrl.indexOf('/__proto_assets__/') !== 0)) {
+      protoContractOk81 = false;
+    }
+    if (entry && entry.spriteUrl && (/^[A-Za-z]:\\/.test(entry.spriteUrl) || entry.spriteUrl.indexOf('/__proto_assets__/') !== 0)) {
+      protoContractOk81 = false;
+    }
+  }
+  const backendsOk81 = Boolean(
+    RENDER_BACKENDS.CANVAS_2D === 'canvas2d' &&
+    RENDER_BACKENDS.THREE_25D_SPRITE === 'three_25d_sprite' &&
+    RENDER_BACKENDS.THREE_3D === 'three_3d' &&
+    typeof loadRendererBackend === 'function'
+  );
+  const t81Pass = Boolean(
+    mh1Vis81 === 'building.meeting_hall.tier1' &&
+    mh2Vis81 === 'building.meeting_hall.tier2' &&
+    hut2Vis81 === 'building.hut.tier2' &&
+    guildVis81 === 'building.adventurers_guild.tier1' &&
+    protoContractOk81 &&
+    backendsOk81
+  );
+  results.push({
+    name: '81. AT-F03: Provisional Asset Registry (PROTOTYPE_3D_VISUAL_MAP) & RenderAdapter Backend Contract',
+    pass: t81Pass,
+    detail: t81Pass
+      ? 'All 13 prototype visuals enforce prototypeOnly:true and /__proto_assets__/ logical URLs with zero host paths; tier1->tier2 visualId mapping verified'
+      : 'Prototype visual contract or renderAdapter backend check failed'
+  });
+
+  // =========================================================================
+  // TEST 82: AT-F03 Additive Projection Fields & Strict Fog/Remote Redaction
+  // =========================================================================
+  const host82 = createWargameSimHost();
+  const dng82 = createDefaultGameState();
+  host82.attachDungeonState(dng82);
+  const appCtx82 = createAppContextController({ simHost: host82, dungeonState: dng82 });
+  const router82 = createAppCommandRouter({ simHost: host82, appContext: appCtx82, dungeonState: dng82, allowPrivilegedCommands: true });
+  router82.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Visuals', seedCode: 'STAR-8282' } });
+  router82.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Prism Hold' } });
+  const c82 = getPrimaryCity(host82.state);
+  host82.state._moveSourcePlotIndex = 27;
+  const localCtx82 = router82.buildPlayerContext();
+  const remoteCtx82 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: host82.state.world.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+
+  const cityProjLocal82 = projectCityView(host82.state, c82.id, localCtx82);
+  const cityProjRemote82 = projectCityView(host82.state, c82.id, remoteCtx82);
+  const mhPlot82 = cityProjLocal82.ok ? cityProjLocal82.data.city.plots.find(function(p) { return p.buildingId === 'meeting_hall'; }) : null;
+  const cityAdditiveOk82 = Boolean(
+    cityProjLocal82.ok &&
+    mhPlot82 && mhPlot82.visualId === 'building.meeting_hall.tier1' &&
+    mhPlot82.footprint && mhPlot82.footprint.w === 1 && mhPlot82.footprint.h === 1 &&
+    mhPlot82.progressRatio === 1 &&
+    cityProjLocal82.data.city.moveSourcePlotIndex === 27 &&
+    cityProjRemote82.ok && cityProjRemote82.data.city.moveSourcePlotIndex === null
+  );
+
+  const owProj82 = projectOverworldView(host82.state, localCtx82);
+  const owAdditiveOk82 = Boolean(owProj82.ok && Object.prototype.hasOwnProperty.call(owProj82.data, 'selectedUnitId'));
+
+  const prep82 = router82.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  appCtx82.enterDungeon({ unitId: prep82.data.unitId, poiId: prep82.data.poiId });
+  const fl82 = ensureDungeonFloorHydrated(dng82.dungeon, dng82.dungeon.currentFloor || 1);
+  dng82.hero.facing = { dx: 1, dy: 0 };
+  dng82._lastActionCue = { seq: 7, kind: 'attack', targetX: dng82.hero.x + 1, targetY: dng82.hero.y, abilityId: null };
+  fl82.groundItems = [
+    { uid: 'gi_vis_82', name: 'Star Shard', rarity: 'rare', x: dng82.hero.x, y: dng82.hero.y },
+    { uid: 'gi_unexp_82', name: 'Hidden Gem', rarity: 'epic', x: 0, y: 0 }
+  ];
+  if (fl82.explored && fl82.explored[0]) fl82.explored[0][0] = false;
+  const dngProj82 = projectDungeonView(dng82, appCtx82, localCtx82);
+  if (dngProj82.ok && dngProj82.data.lastActionCue) {
+    dngProj82.data.lastActionCue.kind = 'mutated_locally';
+  }
+  const dngAdditiveOk82 = Boolean(
+    dngProj82.ok &&
+    dngProj82.data.hero.facing && dngProj82.data.hero.facing.dx === 1 && dngProj82.data.hero.facing.dy === 0 &&
+    typeof dngProj82.data.floorBiomeId === 'string' &&
+    dngProj82.data.lastActionCue && dngProj82.data.lastActionCue.seq === 7 &&
+    dng82._lastActionCue.kind === 'attack' &&
+    Array.isArray(dngProj82.data.groundItems) &&
+    dngProj82.data.groundItems.some(function(g) { return g.id === 'gi_vis_82'; }) &&
+    !dngProj82.data.groundItems.some(function(g) { return g.id === 'gi_unexp_82'; })
+  );
+
+  const t82Pass = cityAdditiveOk82 && owAdditiveOk82 && dngAdditiveOk82;
+  results.push({
+    name: '82. AT-F03: Additive Projection Fields (visualId, footprint, progressRatio, hero.facing, groundItems, lastActionCue) & Fog Redaction',
+    pass: t82Pass,
+    detail: t82Pass
+      ? 'Additive city/overworld/dungeon projection fields preserve immutability, remote redaction, and strict fog filtering on groundItems'
+      : 'Failed additive projection checks (city=' + cityAdditiveOk82 + ', ow=' + owAdditiveOk82 + ', dng=' + dngAdditiveOk82 + ')'
+  });
+
   return results;
 }
 
@@ -63404,6 +63859,7 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
 
 
 
+
 const simHost = createWargameSimHost();
 simHost.attachDungeonState(gameState);
 
@@ -63980,6 +64436,59 @@ function syncIntegratedDungeonInventoryModal() {
     '<div><div class="text-[11px] font-bold uppercase text-[#34d399] mb-1.5">Expedition Pack (Ores, Gems &amp; Relics)</div><div class="flex flex-wrap gap-1.5">' + packHtml + '</div></div>';
 }
 
+function handleDungeonTileClick(gx, gy) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero || !gameState.dungeon) {
+    return { ok: false, reason: 'invalid_context' };
+  }
+  const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
+  if (!floor) return { ok: false, reason: 'no_floor' };
+
+  const manualAbId = getManualTargetingAbility();
+  if (manualAbId) {
+    return appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+      payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
+    });
+  }
+
+  const dx = gx - gameState.hero.x;
+  const dy = gy - gameState.hero.y;
+  const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+  const clickedMon = (floor.monsters || []).find(function(m) {
+    return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
+  });
+  if (clickedMon && (cheb > 1 || (Math.abs(dx) === 1 && Math.abs(dy) === 1)) && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
+    const shotOut = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
+      payload: { targetX: gx, targetY: gy }
+    });
+    if (shotOut && shotOut.ok) return shotOut;
+  }
+
+  // Adjacent legal tile: issue one normal single-step move/attack/mine EVEN when monsters are nearby
+  if (Math.abs(dx) + Math.abs(dy) === 1) {
+    return handleDungeonMove(dx, dy);
+  }
+
+  if (dx === 0 && dy === 0) {
+    return { ok: false, reason: 'same_tile' };
+  }
+
+  // Distant tile: safe auto-walk with explicit user-visible feedback when halted by nearby hostiles
+  const awRes = startAutoWalkTo(gx, gy);
+  if (awRes && !awRes.ok && typeof document !== 'undefined') {
+    const scannerEl = document.getElementById('wgDungeonHoverScanner');
+    if (scannerEl) {
+      if (awRes.reason === 'hostile_in_sight') {
+        scannerEl.innerHTML = '<span class="text-[#fbbf24] font-bold">⚔ Auto-walk paused (hostile in sight):</span> Click an adjacent tile or use WASD/Arrow keys to step tactically.';
+      } else if (awRes.reason === 'no_path' || awRes.reason === 'unexplored') {
+        scannerEl.innerHTML = '<span class="text-[#94a3b8]">No safe explored path to (' + gx + ', ' + gy + ').</span>';
+      }
+    }
+  }
+  return awRes || { ok: false, reason: 'auto_walk_failed' };
+}
+
 function wireIntegratedDungeonCallbacksOnce() {
   registerCombatFOVCallback(updateFOV);
   registerActionCallbacks({
@@ -64033,34 +64542,7 @@ function wireIntegratedDungeonCallbacksOnce() {
         const cam = getCameraOrigin(floor, gameState.hero.x, gameState.hero.y);
         const gx = cam.camX + Math.floor(((e.clientX - rect.left) * scaleX) / TILE_SIZE);
         const gy = cam.camY + Math.floor(((e.clientY - rect.top) * scaleY) / TILE_SIZE);
-        const manualAbId = getManualTargetingAbility();
-        if (manualAbId) {
-          appCommandRouter.dispatchAsPlayer({
-            type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
-            payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
-          });
-          return;
-        }
-        // Ranged basic bow attack when clicking a visible living enemy within bow range
-        const dx = gx - gameState.hero.x;
-        const dy = gy - gameState.hero.y;
-        const cheb = Math.max(Math.abs(dx), Math.abs(dy));
-        const clickedMon = (floor.monsters || []).find(function(m) {
-          return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
-        });
-        if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
-          const shotOut = appCommandRouter.dispatchAsPlayer({
-            type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
-            payload: { targetX: gx, targetY: gy }
-          });
-          if (shotOut && shotOut.ok) return;
-        }
-        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
-        if (Math.abs(dx) + Math.abs(dy) === 1) {
-          handleDungeonMove(dx, dy);
-        } else {
-          startAutoWalkTo(gx, gy);
-        }
+        handleDungeonTileClick(gx, gy);
       });
     }
 
@@ -64100,10 +64582,440 @@ const appContext = createAppContextController({
     if (typeof renderDevConsoleDrawer === 'function') {
       renderDevConsoleDrawer();
     }
+    syncExperimentalRendererView();
   }
 });
 
 const featureFlags = createFeatureFlagStore({ remoteHost: false });
+
+// ---------------------------------------------------------------------------
+// AT-F03 Experimental Renderer Seam Controller (Default: Canvas 2D)
+// Strictly consumes read-only projections; never mutates sim state directly.
+// ---------------------------------------------------------------------------
+let activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+let threeRendererController = null;
+let lastRendererFallbackReason = null;
+let lastRendererBenchmarkReport = null;
+let dungeonActionCueSeq = 0;
+let rendererModeRequestSeq = 0;
+let lastDungeonRendererSyncKey = '';
+let expandedViewportEnabled = false;
+let benchmarkUiRunning = false;
+
+function recordDungeonActionCue(kind, targetX, targetY, abilityId) {
+  if (!gameState) return;
+  gameState._lastActionCue = {
+    seq: ++dungeonActionCueSeq,
+    kind: kind || 'idle',
+    targetX: typeof targetX === 'number' ? targetX : null,
+    targetY: typeof targetY === 'number' ? targetY : null,
+    abilityId: abilityId || null
+  };
+}
+
+function updateExperimentalRendererBarUI() {
+  if (typeof document === 'undefined') return;
+  const bar = document.getElementById('wgExpRendererBar');
+  const seamOn = featureFlags.isEnabled('experimental_renderer_seam');
+  if (bar) {
+    bar.classList.toggle('hidden', !seamOn);
+  }
+  if (!seamOn) return;
+  const btns = [
+    { id: 'wgBtnRendererCanvas2D', mode: RENDER_BACKENDS.CANVAS_2D },
+    { id: 'wgBtnRendererThree25D', mode: RENDER_BACKENDS.THREE_25D_SPRITE },
+    { id: 'wgBtnRendererThree3D', mode: RENDER_BACKENDS.THREE_3D }
+  ];
+  for (let i = 0; i < btns.length; i++) {
+    const el = document.getElementById(btns[i].id);
+    if (!el) continue;
+    const isAct = activeRendererBackend === btns[i].mode;
+    el.className = isAct
+      ? 'px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold cursor-pointer'
+      : 'px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] cursor-pointer';
+  }
+  const stEl = document.getElementById('wgExpRendererStatus');
+  if (stEl) {
+    if (lastRendererFallbackReason) {
+      stEl.textContent = 'Fallback: ' + lastRendererFallbackReason;
+      stEl.className = 'text-[10px] text-[#f87171]';
+    } else {
+      stEl.textContent = 'Active: ' + activeRendererBackend;
+      stEl.className = 'text-[10px] text-[#34d399]';
+    }
+  }
+}
+
+function restoreCanvas2DVisibility() {
+  if (typeof document === 'undefined') return;
+  const pairs = [
+    ['wgCityIsoCanvas', 'wgCity3dMount'],
+    ['dungeonCanvas', 'wgDungeon3dMount'],
+    ['wgOverworldCanvas', 'wgOverworld3dMount']
+  ];
+  for (let i = 0; i < pairs.length; i++) {
+    const c2d = document.getElementById(pairs[i][0]);
+    const c3d = document.getElementById(pairs[i][1]);
+    if (c2d) c2d.classList.remove('hidden');
+    if (c3d) {
+      c3d.classList.add('hidden');
+      c3d.innerHTML = '';
+    }
+  }
+}
+
+function fallbackToCanvas2D(reason) {
+  lastRendererFallbackReason = reason || 'Falling back to Canvas 2D.';
+  activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+  if (threeRendererController) {
+    try { threeRendererController.unmountActive(); } catch (_) {}
+  }
+  restoreCanvas2DVisibility();
+  updateExperimentalRendererBarUI();
+}
+
+function syncExperimentalRendererView() {
+  updateExperimentalRendererBarUI();
+  if (typeof document === 'undefined') return;
+  const seamOn = featureFlags.isEnabled('experimental_renderer_seam');
+  if (!seamOn || activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !threeRendererController) {
+    if (threeRendererController) {
+      try { threeRendererController.unmountActive(); } catch (_) {}
+    }
+    restoreCanvas2DVisibility();
+    return;
+  }
+
+  const ctx = appCommandRouter.buildPlayerContext();
+  try {
+    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+      const c2d = document.getElementById('dungeonCanvas');
+      const mountEl = document.getElementById('wgDungeon3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('dungeon', mountEl, activeRendererBackend, {
+        onTileClick: function(gx, gy) {
+          handleDungeonTileClick(gx, gy);
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('dungeon', projectDungeonView(gameState, appContext, ctx));
+      return;
+    }
+
+    if (!simHost.state.world || simHost.state.campaignPhase === CAMPAIGN_PHASES.TITLE) {
+      threeRendererController.unmountActive();
+      restoreCanvas2DVisibility();
+      return;
+    }
+
+    if (simHost.state.activeView === WARGAME_VIEWS.CITY) {
+      const c2d = document.getElementById('wgCityIsoCanvas');
+      const mountEl = document.getElementById('wgCity3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('city', mountEl, activeRendererBackend, {
+        onSelectPlot: function(plotIndex) {
+          handleSelectCityPlot(plotIndex);
+        },
+        onMovePlot: function(fromIdx, toIdx) {
+          delete simHost.state._moveSourcePlotIndex;
+          handleMoveBuilding(fromIdx, toIdx);
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('city', projectCityView(simHost.state, null, ctx));
+    } else if (simHost.state.activeView === WARGAME_VIEWS.OVERWORLD) {
+      const c2d = document.getElementById('wgOverworldCanvas');
+      const mountEl = document.getElementById('wgOverworld3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('overworld', mountEl, activeRendererBackend, {
+        onTileClick: function(gx, gy) {
+          const sel = getSelectedOverworldUnit(simHost.state);
+          if (sel) {
+            appCommandRouter.dispatchAsPlayer({
+              type: COMMAND_TYPES.ORDER_UNIT_MARCH,
+              payload: { unitId: sel.id, targetX: gx, targetY: gy }
+            });
+            simHost.state._dirty = true;
+            syncWargameUI(simHost);
+          }
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('overworld', projectOverworldView(simHost.state, ctx));
+    } else {
+      threeRendererController.unmountActive();
+      restoreCanvas2DVisibility();
+    }
+  } catch (err) {
+    fallbackToCanvas2D('WebGL mount error (' + (err && err.message ? err.message : 'unknown') + '); falling back to Canvas 2D.');
+  }
+}
+
+function handleSetExperimentalRendererSeam(enabled) {
+  rendererModeRequestSeq++;
+  const res = featureFlags.setHostFlag('experimental_renderer_seam', Boolean(enabled), appCommandRouter.buildDevOperatorContext());
+  if (!enabled) {
+    if (expandedViewportEnabled) {
+      handleToggleExpandedViewport(false);
+    }
+    activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    if (threeRendererController) {
+      try { threeRendererController.dispose(); } catch (_) {}
+      threeRendererController = null;
+    }
+    restoreCanvas2DVisibility();
+  }
+  syncExperimentalRendererView();
+  return res;
+}
+
+function handleSetExperimentalRendererMode(backendId) {
+  const reqSeq = ++rendererModeRequestSeq;
+  const requested = backendId || RENDER_BACKENDS.CANVAS_2D;
+  if (requested === RENDER_BACKENDS.CANVAS_2D) {
+    activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    if (threeRendererController) {
+      try { threeRendererController.unmountActive(); } catch (_) {}
+    }
+    restoreCanvas2DVisibility();
+    updateExperimentalRendererBarUI();
+    return Promise.resolve({ ok: true, backend: RENDER_BACKENDS.CANVAS_2D, fallbackReason: null });
+  }
+
+  return loadRendererBackend(requested, {
+    experimentalEnabled: featureFlags.isEnabled('experimental_renderer_seam')
+  }).then(function(res) {
+    if (reqSeq !== rendererModeRequestSeq || !featureFlags.isEnabled('experimental_renderer_seam')) {
+      return { ok: false, backend: activeRendererBackend, fallbackReason: 'Superseded renderer mode request.' };
+    }
+    if (!res || !res.ok || !res.module || typeof res.module.createThreeRendererController !== 'function') {
+      fallbackToCanvas2D((res && res.fallbackReason) || 'Experimental renderer unavailable; using Canvas 2D.');
+      return { ok: false, backend: RENDER_BACKENDS.CANVAS_2D, fallbackReason: lastRendererFallbackReason };
+    }
+    if (!threeRendererController) {
+      threeRendererController = res.module.createThreeRendererController({
+        onFallback: function(reason) {
+          fallbackToCanvas2D(reason);
+        }
+      });
+    }
+    activeRendererBackend = requested;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    syncExperimentalRendererView();
+    return { ok: true, backend: activeRendererBackend, fallbackReason: null };
+  });
+}
+
+function getExperimentalRendererStatus() {
+  return {
+    seamEnabled: featureFlags.isEnabled('experimental_renderer_seam'),
+    activeBackend: activeRendererBackend,
+    expandedViewport: expandedViewportEnabled,
+    fallbackReason: lastRendererFallbackReason,
+    diagnostics: threeRendererController ? threeRendererController.getDiagnostics() : null,
+    lastBenchmarkReport: lastRendererBenchmarkReport
+  };
+}
+
+function handleToggleExpandedViewport(forceVal) {
+  const next = typeof forceVal === 'boolean' ? forceVal : !expandedViewportEnabled;
+  expandedViewportEnabled = next;
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.toggle('wg-exp-viewport', expandedViewportEnabled);
+    const btn = document.getElementById('wgBtnRendererExpandView');
+    if (btn) {
+      btn.textContent = expandedViewportEnabled ? '⊡ Normal View' : '⛶ Expand View';
+    }
+  }
+  if (threeRendererController && typeof threeRendererController.resizeActive === 'function') {
+    threeRendererController.resizeActive();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function() {
+        if (threeRendererController && typeof threeRendererController.resizeActive === 'function') {
+          threeRendererController.resizeActive();
+        }
+      });
+    }
+  }
+  return { ok: true, expandedViewport: expandedViewportEnabled };
+}
+
+function triggerFileDownload(filename, content, mimeType) {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return false;
+  const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  return true;
+}
+
+function handleDownloadBenchmarkJson() {
+  if (!lastRendererBenchmarkReport || !lastRendererBenchmarkReport.json) return false;
+  return triggerFileDownload(
+    'aethelgard-at-f03-benchmark.json',
+    JSON.stringify(lastRendererBenchmarkReport.json, null, 2),
+    'application/json;charset=utf-8'
+  );
+}
+
+function handleDownloadBenchmarkMarkdown() {
+  if (!lastRendererBenchmarkReport || !lastRendererBenchmarkReport.markdown) return false;
+  return triggerFileDownload(
+    'aethelgard-at-f03-benchmark.md',
+    lastRendererBenchmarkReport.markdown + '\n',
+    'text/markdown;charset=utf-8'
+  );
+}
+
+function handleCloseBenchmarkModal() {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgBenchmarkModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderBenchmarkModalState(stateText, report) {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgBenchmarkModal');
+  const sub = document.getElementById('wgBenchmarkSubtitle');
+  const body = document.getElementById('wgBenchmarkBody');
+  const btnJson = document.getElementById('wgBtnDownloadBenchJson');
+  const btnMd = document.getElementById('wgBtnDownloadBenchMd');
+  if (modal) modal.classList.remove('hidden');
+  if (sub) sub.textContent = stateText || '';
+
+  const hasReport = Boolean(report && report.json && Array.isArray(report.json.stressResults));
+  if (btnJson) btnJson.disabled = !hasReport;
+  if (btnMd) btnMd.disabled = !hasReport;
+
+  if (!body) return;
+  if (!hasReport) {
+    body.innerHTML = '<div class="p-3 rounded bg-[#111722] border border-[#283347] text-[#38bdf8]">' + String(stateText || 'Running...') + '</div>';
+    return;
+  }
+
+  const env = report.json.environment || {};
+  const rows = report.json.stressResults || [];
+  const rowsHtml = rows.map(function(r) {
+    return '<tr class="border-b border-[#1e293b]">' +
+      '<td class="py-1 pr-2">' + r.workload + '</td>' +
+      '<td class="py-1 pr-2">' + r.viewportLabel + ' (' + r.backingWidth + 'x' + r.backingHeight + ')</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.objectCount + '</td>' +
+      '<td class="py-1 pr-2 text-[#fbbf24]">' + r.backend + '</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.medianRafMs + ' / ' + r.p95RafMs + '</td>' +
+      '<td class="py-1 pr-2 text-right text-[#34d399]">' + r.observedFps + '</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.medianCpuSubmitMs + ' / ' + r.p95CpuSubmitMs + '</td>' +
+      '<td class="py-1 text-right">' + r.drawCalls + ' / ' + r.triangles + '</td>' +
+    '</tr>';
+  }).join('');
+
+  body.innerHTML =
+    '<div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1">' +
+      '<div><strong>GPU:</strong> ' + (env.gpuRenderer || 'unknown') + '</div>' +
+      '<div class="' + (env.isSoftwareRenderer ? 'text-[#fbbf24]' : 'text-[#34d399]') + '">' + (env.hardwareDisclaimer || '') + '</div>' +
+      '<div class="text-[10px] text-[#94a3b8]">Observed FPS = real requestAnimationFrame cadence (vsync-limited). CPU submit reported separately.</div>' +
+    '</div>' +
+    '<div class="overflow-x-auto"><table class="w-full text-left text-[11px]">' +
+      '<thead><tr class="border-b border-[#334155] text-[#94a3b8]">' +
+        '<th class="py-1 pr-2">Workload</th><th class="py-1 pr-2">Viewport (Backing)</th><th class="py-1 pr-2 text-right">Objs</th>' +
+        '<th class="py-1 pr-2">Backend</th><th class="py-1 pr-2 text-right">RAF Med/p95</th><th class="py-1 pr-2 text-right">Obs FPS</th>' +
+        '<th class="py-1 pr-2 text-right">CPU Med/p95</th><th class="py-1 text-right">Calls / Tris</th>' +
+      '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+}
+
+function runExperimentalRendererBenchmark(opts) {
+  if (!featureFlags.isEnabled('experimental_renderer_seam')) {
+    return Promise.resolve({ ok: false, reason: 'experimental_renderer_seam is disabled.' });
+  }
+  if (benchmarkUiRunning) {
+    return Promise.resolve({ ok: false, reason: 'Benchmark already running.' });
+  }
+  benchmarkUiRunning = true;
+  const savedBackend = activeRendererBackend;
+  const savedExpanded = expandedViewportEnabled;
+  const benchOpts = Object.assign({}, opts || {});
+
+  const ensureCtrl = threeRendererController
+    ? Promise.resolve({ ok: true })
+    : loadRendererBackend(RENDER_BACKENDS.THREE_3D, { experimentalEnabled: true }).then(function(res) {
+      if (!res || !res.ok || !res.module) {
+        return { ok: false, reason: (res && res.fallbackReason) || 'Three.js backend unavailable.' };
+      }
+      threeRendererController = res.module.createThreeRendererController({
+        onFallback: function(reason) { fallbackToCanvas2D(reason); }
+      });
+      return { ok: true };
+    });
+
+  function restoreAfterBenchmark() {
+    benchmarkUiRunning = false;
+    if (expandedViewportEnabled !== savedExpanded) {
+      handleToggleExpandedViewport(savedExpanded);
+    }
+    activeRendererBackend = savedBackend;
+    syncExperimentalRendererView();
+  }
+
+  return ensureCtrl.then(function(initRes) {
+    if (!initRes || !initRes.ok || !threeRendererController) {
+      restoreAfterBenchmark();
+      return { ok: false, reason: (initRes && initRes.reason) || 'Unable to initialize benchmark controller.' };
+    }
+    return threeRendererController.runBenchmark(benchOpts).then(function(report) {
+      if (report && report.ok) {
+        lastRendererBenchmarkReport = report;
+      }
+      restoreAfterBenchmark();
+      return report;
+    });
+  }).catch(function(err) {
+    restoreAfterBenchmark();
+    return { ok: false, reason: err && err.message ? err.message : 'benchmark_error' };
+  });
+}
+
+function handleRunRendererBenchmarkClick() {
+  if (benchmarkUiRunning) return Promise.resolve({ ok: false, reason: 'already_running' });
+  const stEl = document.getElementById('wgExpRendererStatus');
+  if (stEl) stEl.textContent = 'Running benchmark...';
+  renderBenchmarkModalState('Running matched Small + Expanded RAF benchmarks...', null);
+  return runExperimentalRendererBenchmark({
+    counts: [25, 100, 500],
+    warmupFrames: 4,
+    frames: 18,
+    onProgress: function(stage, pct) {
+      const msg = 'Benchmarking ' + stage + ' (' + pct + '%)...';
+      if (stEl) stEl.textContent = msg;
+      renderBenchmarkModalState(msg, null);
+    }
+  }).then(function(res) {
+    if (res && res.ok) {
+      const env = res.json && res.json.environment ? res.json.environment : {};
+      if (stEl) {
+        stEl.textContent = 'Bench done (' + (env.isSoftwareRenderer ? 'Software GL' : 'GPU') + ')';
+        stEl.className = 'text-[10px] text-[#34d399]';
+      }
+      renderBenchmarkModalState('Complete — Click Download JSON or Markdown below', res);
+    } else {
+      const errMsg = 'Bench failed: ' + ((res && res.reason) || 'error');
+      if (stEl) {
+        stEl.textContent = errMsg;
+        stEl.className = 'text-[10px] text-[#f87171]';
+      }
+      renderBenchmarkModalState(errMsg, lastRendererBenchmarkReport);
+    }
+    return res;
+  });
+}
 
 const appCommandRouter = createAppCommandRouter({
   simHost: simHost,
@@ -64114,18 +65026,39 @@ const appCommandRouter = createAppCommandRouter({
     return {
       move: function(dx, dy) {
         if (isAutoWalking()) cancelAutoWalk();
+        const prevHp = gameState && gameState.hero ? gameState.hero.hp : 0;
+        const floor = gameState && gameState.dungeon ? ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor) : null;
+        const tx = (gameState && gameState.hero ? gameState.hero.x : 0) + dx;
+        const ty = (gameState && gameState.hero ? gameState.hero.y : 0) + dy;
+        const hadMon = Boolean(floor && Array.isArray(floor.monsters) && floor.monsters.some(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === tx && m.y === ty;
+        }));
+        if (gameState && gameState.hero) {
+          gameState.hero.facing = { dx: dx, dy: dy };
+        }
         const r = handlePlayerAction(dx, dy);
+        if (gameState && gameState.hero && gameState.hero.hp <= 0) {
+          recordDungeonActionCue('death', tx, ty, null);
+        } else if (hadMon) {
+          recordDungeonActionCue('attack', tx, ty, null);
+        } else if (gameState && gameState.hero && gameState.hero.hp < prevHp) {
+          recordDungeonActionCue('hit', tx, ty, null);
+        } else {
+          recordDungeonActionCue('move', tx, ty, null);
+        }
         syncIntegratedDungeonHud();
         return r;
       },
       wait: function() {
         waitTurn();
+        recordDungeonActionCue('idle', null, null, null);
         syncIntegratedDungeonHud();
       },
       useStairs: function() {
         setManualTargetingAbility(null);
         setSkillHover(false);
         useStairsAtPlayer();
+        recordDungeonActionCue('idle', null, null, null);
         syncIntegratedDungeonHud();
       },
       spendStat: function(statKey) {
@@ -64201,7 +65134,11 @@ const appCommandRouter = createAppCommandRouter({
         return _wgExecuteDungeonAbilityCore(slot.id);
       },
       useAbility: function(abilityId, targetOpts) {
-        return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+        const res = _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+        if (res && res.ok && !res.targeting) {
+          recordDungeonActionCue('ability', targetOpts && targetOpts.targetX, targetOpts && targetOpts.targetY, abilityId);
+        }
+        return res;
       },
       rangedAttack: function(targetX, targetY) {
         const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
@@ -64211,6 +65148,9 @@ const appCommandRouter = createAppCommandRouter({
         });
         if (!mon) return { ok: false, reason: 'no_target' };
         const r = rangedBasicAttack(mon, gameState);
+        if (r && r.ok) {
+          recordDungeonActionCue('attack', targetX, targetY, null);
+        }
         syncIntegratedDungeonHud();
         return r;
       },
@@ -64387,6 +65327,7 @@ function handleResetToTitle() {
   simHost.state.world = null;
   appContext.restoreDungeonSession();
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 function handleSwitchView(viewName) {
@@ -64407,6 +65348,7 @@ function handleSwitchView(viewName) {
     simHost.state._confirmFacilityDemolish = false;
   }
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 function handleSetSimSpeed(multiplier) {
@@ -66152,7 +67094,29 @@ function wargameMainLoop(timestamp) {
   lastFrameTimestamp = timestamp;
 
   if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
-    renderDungeonCanvas();
+    if (activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !featureFlags.isEnabled('experimental_renderer_seam')) {
+      renderDungeonCanvas();
+    } else {
+      const dh = gameState && gameState.hero ? gameState.hero : null;
+      const dFloor = gameState && gameState.dungeon ? ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor) : null;
+      const monCount = dFloor && Array.isArray(dFloor.monsters) ? dFloor.monsters.length : 0;
+      const facingStr = (dh && dh.facing) ? (dh.facing.dx + ',' + dh.facing.dy) : '0,1';
+      const dKey = [
+        activeRendererBackend,
+        gameState && gameState.dungeon ? gameState.dungeon.currentFloor : 0,
+        gameState ? gameState.turn : 0,
+        dh ? dh.x : 0,
+        dh ? dh.y : 0,
+        dh ? dh.hp : 0,
+        facingStr,
+        monCount,
+        dungeonActionCueSeq
+      ].join('|');
+      if (dKey !== lastDungeonRendererSyncKey) {
+        lastDungeonRendererSyncKey = dKey;
+        syncExperimentalRendererView();
+      }
+    }
     if (!isPracticeSession(gameState)) {
       autoSaveAccumulatorMs += elapsedRealMs;
       if (autoSaveAccumulatorMs >= 5000) {
@@ -66190,6 +67154,7 @@ function wargameMainLoop(timestamp) {
       simHost.state._dirty = false;
       drainPendingProgressionNotices();
       syncWargameUI(simHost);
+      syncExperimentalRendererView();
     }
   }
 
@@ -66288,6 +67253,7 @@ const WargameApp = {
   handleExitDungeonToSurface: handleExitDungeonToSurface,
   handleEnterDungeon: handleEnterDungeon,
   handleDungeonMove: handleDungeonMove,
+  handleDungeonTileClick: handleDungeonTileClick,
   handleDungeonWait: handleDungeonWait,
   handleDungeonUseStairs: handleDungeonUseStairs,
   handleDungeonSpendStat: handleDungeonSpendStat,
@@ -66364,6 +67330,15 @@ const WargameApp = {
     return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, dungeon.', data: null };
   },
   getFeatureFlags: function() { return featureFlags.getSnapshot(); },
+  handleSetExperimentalRendererSeam: handleSetExperimentalRendererSeam,
+  handleSetExperimentalRendererMode: handleSetExperimentalRendererMode,
+  handleToggleExpandedViewport: handleToggleExpandedViewport,
+  handleDownloadBenchmarkJson: handleDownloadBenchmarkJson,
+  handleDownloadBenchmarkMarkdown: handleDownloadBenchmarkMarkdown,
+  handleCloseBenchmarkModal: handleCloseBenchmarkModal,
+  getExperimentalRendererStatus: getExperimentalRendererStatus,
+  runExperimentalRendererBenchmark: runExperimentalRendererBenchmark,
+  handleRunRendererBenchmarkClick: handleRunRendererBenchmarkClick,
   handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
   handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
   handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },

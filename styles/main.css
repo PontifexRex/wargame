@@ -57,6 +57,52 @@ canvas {
   display: block;
 }
 
+canvas[data-renderer-backend] {
+  image-rendering: auto;
+}
+
+/* ========================================================================= */
+/* AT-F03.1: TEMPORARY REVERSIBLE EXPANDED VIEWPORT EXPERIMENT               */
+/* ========================================================================= */
+body.wg-exp-viewport #wgLeftSidebar,
+body.wg-exp-viewport #wgRightSidebar {
+  display: none !important;
+}
+
+body.wg-exp-viewport #wgCampaignWorkspace main {
+  max-width: 100vw !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  padding: 0.5rem 0.75rem !important;
+}
+
+body.wg-exp-viewport #wgCampaignWorkspace main > section {
+  grid-column: span 12 / span 12 !important;
+}
+
+body.wg-exp-viewport #wgCity3dMount,
+body.wg-exp-viewport #wgOverworld3dMount {
+  height: calc(100vh - 200px) !important;
+  min-height: 520px !important;
+}
+
+body.wg-exp-viewport #wgDungeonContextView > div.grid {
+  max-width: 100vw !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+body.wg-exp-viewport #wgDungeonContextView aside {
+  display: none !important;
+}
+
+body.wg-exp-viewport #wgDungeonContextView section {
+  grid-column: span 12 / span 12 !important;
+}
+
+body.wg-exp-viewport #wgDungeon3dMount {
+  height: calc(100vh - 190px) !important;
+  min-height: 520px !important;
+}
+
 .card-surface {
   background-color: #111722;
   border: 1px solid #283347;

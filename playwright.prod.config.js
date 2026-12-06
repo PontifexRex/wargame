@@ -3,6 +3,7 @@ import baseConfig from './playwright.config.js';
 
 const nodeBin = process.execPath;
 const prodPort = Number(process.env.PW_PROD_PORT || 4173);
+process.env.PW_PROD_PREVIEW = '1';
 
 export default defineConfig({
   ...baseConfig,

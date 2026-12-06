@@ -43,5 +43,8 @@
     "mining"
   ],
   "author": "Aethelgard Guild",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "three": "0.187.0"
+  }
 }

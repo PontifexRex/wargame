@@ -81,6 +81,7 @@ import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
 import { createAppCommandRouter } from '../core/appCommandRouter.js';
 import { createFeatureFlagStore } from '../core/featureFlags.js';
 import { projectOverworldView, projectCityView, projectDungeonView } from '../core/stateProjection.js';
+import { RENDER_BACKENDS, loadRendererBackend } from '../ui/shared/renderAdapter.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
 import { TILE_SIZE, TILE_STAIRS_UP, TILE_STAIRS_DOWN, TILE_CHEST, TILE_SHRINE, TILE_TRAP_VISIBLE } from '../constants.js';
@@ -717,6 +718,59 @@ function syncIntegratedDungeonInventoryModal() {
     '<div><div class="text-[11px] font-bold uppercase text-[#34d399] mb-1.5">Expedition Pack (Ores, Gems &amp; Relics)</div><div class="flex flex-wrap gap-1.5">' + packHtml + '</div></div>';
 }
 
+export function handleDungeonTileClick(gx, gy) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON || !gameState || !gameState.hero || !gameState.dungeon) {
+    return { ok: false, reason: 'invalid_context' };
+  }
+  const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
+  if (!floor) return { ok: false, reason: 'no_floor' };
+
+  const manualAbId = getManualTargetingAbility();
+  if (manualAbId) {
+    return appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
+      payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
+    });
+  }
+
+  const dx = gx - gameState.hero.x;
+  const dy = gy - gameState.hero.y;
+  const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+  const clickedMon = (floor.monsters || []).find(function(m) {
+    return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
+  });
+  if (clickedMon && (cheb > 1 || (Math.abs(dx) === 1 && Math.abs(dy) === 1)) && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
+    const shotOut = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
+      payload: { targetX: gx, targetY: gy }
+    });
+    if (shotOut && shotOut.ok) return shotOut;
+  }
+
+  // Adjacent legal tile: issue one normal single-step move/attack/mine EVEN when monsters are nearby
+  if (Math.abs(dx) + Math.abs(dy) === 1) {
+    return handleDungeonMove(dx, dy);
+  }
+
+  if (dx === 0 && dy === 0) {
+    return { ok: false, reason: 'same_tile' };
+  }
+
+  // Distant tile: safe auto-walk with explicit user-visible feedback when halted by nearby hostiles
+  const awRes = startAutoWalkTo(gx, gy);
+  if (awRes && !awRes.ok && typeof document !== 'undefined') {
+    const scannerEl = document.getElementById('wgDungeonHoverScanner');
+    if (scannerEl) {
+      if (awRes.reason === 'hostile_in_sight') {
+        scannerEl.innerHTML = '<span class="text-[#fbbf24] font-bold">⚔ Auto-walk paused (hostile in sight):</span> Click an adjacent tile or use WASD/Arrow keys to step tactically.';
+      } else if (awRes.reason === 'no_path' || awRes.reason === 'unexplored') {
+        scannerEl.innerHTML = '<span class="text-[#94a3b8]">No safe explored path to (' + gx + ', ' + gy + ').</span>';
+      }
+    }
+  }
+  return awRes || { ok: false, reason: 'auto_walk_failed' };
+}
+
 function wireIntegratedDungeonCallbacksOnce() {
   registerCombatFOVCallback(updateFOV);
   registerActionCallbacks({
@@ -770,34 +824,7 @@ function wireIntegratedDungeonCallbacksOnce() {
         const cam = getCameraOrigin(floor, gameState.hero.x, gameState.hero.y);
         const gx = cam.camX + Math.floor(((e.clientX - rect.left) * scaleX) / TILE_SIZE);
         const gy = cam.camY + Math.floor(((e.clientY - rect.top) * scaleY) / TILE_SIZE);
-        const manualAbId = getManualTargetingAbility();
-        if (manualAbId) {
-          appCommandRouter.dispatchAsPlayer({
-            type: DUNGEON_COMMAND_TYPES.USE_ABILITY,
-            payload: { abilityId: manualAbId, targetX: gx, targetY: gy }
-          });
-          return;
-        }
-        // Ranged basic bow attack when clicking a visible living enemy within bow range
-        const dx = gx - gameState.hero.x;
-        const dy = gy - gameState.hero.y;
-        const cheb = Math.max(Math.abs(dx), Math.abs(dy));
-        const clickedMon = (floor.monsters || []).find(function(m) {
-          return m && !m._dead && m.hp > 0 && m.x === gx && m.y === gy;
-        });
-        if (clickedMon && cheb > 1 && isRangedWeaponItem(gameState.hero.equipment && gameState.hero.equipment.weapon)) {
-          const shotOut = appCommandRouter.dispatchAsPlayer({
-            type: DUNGEON_COMMAND_TYPES.RANGED_ATTACK,
-            payload: { targetX: gx, targetY: gy }
-          });
-          if (shotOut && shotOut.ok) return;
-        }
-        // Adjacent click acts immediately (move/attack/mine); distant explored click auto-walks
-        if (Math.abs(dx) + Math.abs(dy) === 1) {
-          handleDungeonMove(dx, dy);
-        } else {
-          startAutoWalkTo(gx, gy);
-        }
+        handleDungeonTileClick(gx, gy);
       });
     }
 
@@ -837,10 +864,440 @@ export const appContext = createAppContextController({
     if (typeof renderDevConsoleDrawer === 'function') {
       renderDevConsoleDrawer();
     }
+    syncExperimentalRendererView();
   }
 });
 
 const featureFlags = createFeatureFlagStore({ remoteHost: false });
+
+// ---------------------------------------------------------------------------
+// AT-F03 Experimental Renderer Seam Controller (Default: Canvas 2D)
+// Strictly consumes read-only projections; never mutates sim state directly.
+// ---------------------------------------------------------------------------
+let activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+let threeRendererController = null;
+let lastRendererFallbackReason = null;
+let lastRendererBenchmarkReport = null;
+let dungeonActionCueSeq = 0;
+let rendererModeRequestSeq = 0;
+let lastDungeonRendererSyncKey = '';
+let expandedViewportEnabled = false;
+let benchmarkUiRunning = false;
+
+function recordDungeonActionCue(kind, targetX, targetY, abilityId) {
+  if (!gameState) return;
+  gameState._lastActionCue = {
+    seq: ++dungeonActionCueSeq,
+    kind: kind || 'idle',
+    targetX: typeof targetX === 'number' ? targetX : null,
+    targetY: typeof targetY === 'number' ? targetY : null,
+    abilityId: abilityId || null
+  };
+}
+
+function updateExperimentalRendererBarUI() {
+  if (typeof document === 'undefined') return;
+  const bar = document.getElementById('wgExpRendererBar');
+  const seamOn = featureFlags.isEnabled('experimental_renderer_seam');
+  if (bar) {
+    bar.classList.toggle('hidden', !seamOn);
+  }
+  if (!seamOn) return;
+  const btns = [
+    { id: 'wgBtnRendererCanvas2D', mode: RENDER_BACKENDS.CANVAS_2D },
+    { id: 'wgBtnRendererThree25D', mode: RENDER_BACKENDS.THREE_25D_SPRITE },
+    { id: 'wgBtnRendererThree3D', mode: RENDER_BACKENDS.THREE_3D }
+  ];
+  for (let i = 0; i < btns.length; i++) {
+    const el = document.getElementById(btns[i].id);
+    if (!el) continue;
+    const isAct = activeRendererBackend === btns[i].mode;
+    el.className = isAct
+      ? 'px-2 py-0.5 rounded bg-[#fbbf24] text-[#080b11] font-bold cursor-pointer'
+      : 'px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] cursor-pointer';
+  }
+  const stEl = document.getElementById('wgExpRendererStatus');
+  if (stEl) {
+    if (lastRendererFallbackReason) {
+      stEl.textContent = 'Fallback: ' + lastRendererFallbackReason;
+      stEl.className = 'text-[10px] text-[#f87171]';
+    } else {
+      stEl.textContent = 'Active: ' + activeRendererBackend;
+      stEl.className = 'text-[10px] text-[#34d399]';
+    }
+  }
+}
+
+function restoreCanvas2DVisibility() {
+  if (typeof document === 'undefined') return;
+  const pairs = [
+    ['wgCityIsoCanvas', 'wgCity3dMount'],
+    ['dungeonCanvas', 'wgDungeon3dMount'],
+    ['wgOverworldCanvas', 'wgOverworld3dMount']
+  ];
+  for (let i = 0; i < pairs.length; i++) {
+    const c2d = document.getElementById(pairs[i][0]);
+    const c3d = document.getElementById(pairs[i][1]);
+    if (c2d) c2d.classList.remove('hidden');
+    if (c3d) {
+      c3d.classList.add('hidden');
+      c3d.innerHTML = '';
+    }
+  }
+}
+
+function fallbackToCanvas2D(reason) {
+  lastRendererFallbackReason = reason || 'Falling back to Canvas 2D.';
+  activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+  if (threeRendererController) {
+    try { threeRendererController.unmountActive(); } catch (_) {}
+  }
+  restoreCanvas2DVisibility();
+  updateExperimentalRendererBarUI();
+}
+
+function syncExperimentalRendererView() {
+  updateExperimentalRendererBarUI();
+  if (typeof document === 'undefined') return;
+  const seamOn = featureFlags.isEnabled('experimental_renderer_seam');
+  if (!seamOn || activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !threeRendererController) {
+    if (threeRendererController) {
+      try { threeRendererController.unmountActive(); } catch (_) {}
+    }
+    restoreCanvas2DVisibility();
+    return;
+  }
+
+  const ctx = appCommandRouter.buildPlayerContext();
+  try {
+    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+      const c2d = document.getElementById('dungeonCanvas');
+      const mountEl = document.getElementById('wgDungeon3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('dungeon', mountEl, activeRendererBackend, {
+        onTileClick: function(gx, gy) {
+          handleDungeonTileClick(gx, gy);
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('dungeon', projectDungeonView(gameState, appContext, ctx));
+      return;
+    }
+
+    if (!simHost.state.world || simHost.state.campaignPhase === CAMPAIGN_PHASES.TITLE) {
+      threeRendererController.unmountActive();
+      restoreCanvas2DVisibility();
+      return;
+    }
+
+    if (simHost.state.activeView === WARGAME_VIEWS.CITY) {
+      const c2d = document.getElementById('wgCityIsoCanvas');
+      const mountEl = document.getElementById('wgCity3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('city', mountEl, activeRendererBackend, {
+        onSelectPlot: function(plotIndex) {
+          handleSelectCityPlot(plotIndex);
+        },
+        onMovePlot: function(fromIdx, toIdx) {
+          delete simHost.state._moveSourcePlotIndex;
+          handleMoveBuilding(fromIdx, toIdx);
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('city', projectCityView(simHost.state, null, ctx));
+    } else if (simHost.state.activeView === WARGAME_VIEWS.OVERWORLD) {
+      const c2d = document.getElementById('wgOverworldCanvas');
+      const mountEl = document.getElementById('wgOverworld3dMount');
+      if (!mountEl) return;
+      threeRendererController.mountView('overworld', mountEl, activeRendererBackend, {
+        onTileClick: function(gx, gy) {
+          const sel = getSelectedOverworldUnit(simHost.state);
+          if (sel) {
+            appCommandRouter.dispatchAsPlayer({
+              type: COMMAND_TYPES.ORDER_UNIT_MARCH,
+              payload: { unitId: sel.id, targetX: gx, targetY: gy }
+            });
+            simHost.state._dirty = true;
+            syncWargameUI(simHost);
+          }
+        }
+      });
+      if (c2d) c2d.classList.add('hidden');
+      threeRendererController.syncSnapshot('overworld', projectOverworldView(simHost.state, ctx));
+    } else {
+      threeRendererController.unmountActive();
+      restoreCanvas2DVisibility();
+    }
+  } catch (err) {
+    fallbackToCanvas2D('WebGL mount error (' + (err && err.message ? err.message : 'unknown') + '); falling back to Canvas 2D.');
+  }
+}
+
+export function handleSetExperimentalRendererSeam(enabled) {
+  rendererModeRequestSeq++;
+  const res = featureFlags.setHostFlag('experimental_renderer_seam', Boolean(enabled), appCommandRouter.buildDevOperatorContext());
+  if (!enabled) {
+    if (expandedViewportEnabled) {
+      handleToggleExpandedViewport(false);
+    }
+    activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    if (threeRendererController) {
+      try { threeRendererController.dispose(); } catch (_) {}
+      threeRendererController = null;
+    }
+    restoreCanvas2DVisibility();
+  }
+  syncExperimentalRendererView();
+  return res;
+}
+
+export function handleSetExperimentalRendererMode(backendId) {
+  const reqSeq = ++rendererModeRequestSeq;
+  const requested = backendId || RENDER_BACKENDS.CANVAS_2D;
+  if (requested === RENDER_BACKENDS.CANVAS_2D) {
+    activeRendererBackend = RENDER_BACKENDS.CANVAS_2D;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    if (threeRendererController) {
+      try { threeRendererController.unmountActive(); } catch (_) {}
+    }
+    restoreCanvas2DVisibility();
+    updateExperimentalRendererBarUI();
+    return Promise.resolve({ ok: true, backend: RENDER_BACKENDS.CANVAS_2D, fallbackReason: null });
+  }
+
+  return loadRendererBackend(requested, {
+    experimentalEnabled: featureFlags.isEnabled('experimental_renderer_seam')
+  }).then(function(res) {
+    if (reqSeq !== rendererModeRequestSeq || !featureFlags.isEnabled('experimental_renderer_seam')) {
+      return { ok: false, backend: activeRendererBackend, fallbackReason: 'Superseded renderer mode request.' };
+    }
+    if (!res || !res.ok || !res.module || typeof res.module.createThreeRendererController !== 'function') {
+      fallbackToCanvas2D((res && res.fallbackReason) || 'Experimental renderer unavailable; using Canvas 2D.');
+      return { ok: false, backend: RENDER_BACKENDS.CANVAS_2D, fallbackReason: lastRendererFallbackReason };
+    }
+    if (!threeRendererController) {
+      threeRendererController = res.module.createThreeRendererController({
+        onFallback: function(reason) {
+          fallbackToCanvas2D(reason);
+        }
+      });
+    }
+    activeRendererBackend = requested;
+    lastRendererFallbackReason = null;
+    lastDungeonRendererSyncKey = '';
+    syncExperimentalRendererView();
+    return { ok: true, backend: activeRendererBackend, fallbackReason: null };
+  });
+}
+
+export function getExperimentalRendererStatus() {
+  return {
+    seamEnabled: featureFlags.isEnabled('experimental_renderer_seam'),
+    activeBackend: activeRendererBackend,
+    expandedViewport: expandedViewportEnabled,
+    fallbackReason: lastRendererFallbackReason,
+    diagnostics: threeRendererController ? threeRendererController.getDiagnostics() : null,
+    lastBenchmarkReport: lastRendererBenchmarkReport
+  };
+}
+
+export function handleToggleExpandedViewport(forceVal) {
+  const next = typeof forceVal === 'boolean' ? forceVal : !expandedViewportEnabled;
+  expandedViewportEnabled = next;
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.toggle('wg-exp-viewport', expandedViewportEnabled);
+    const btn = document.getElementById('wgBtnRendererExpandView');
+    if (btn) {
+      btn.textContent = expandedViewportEnabled ? '⊡ Normal View' : '⛶ Expand View';
+    }
+  }
+  if (threeRendererController && typeof threeRendererController.resizeActive === 'function') {
+    threeRendererController.resizeActive();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function() {
+        if (threeRendererController && typeof threeRendererController.resizeActive === 'function') {
+          threeRendererController.resizeActive();
+        }
+      });
+    }
+  }
+  return { ok: true, expandedViewport: expandedViewportEnabled };
+}
+
+function triggerFileDownload(filename, content, mimeType) {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return false;
+  const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  return true;
+}
+
+export function handleDownloadBenchmarkJson() {
+  if (!lastRendererBenchmarkReport || !lastRendererBenchmarkReport.json) return false;
+  return triggerFileDownload(
+    'aethelgard-at-f03-benchmark.json',
+    JSON.stringify(lastRendererBenchmarkReport.json, null, 2),
+    'application/json;charset=utf-8'
+  );
+}
+
+export function handleDownloadBenchmarkMarkdown() {
+  if (!lastRendererBenchmarkReport || !lastRendererBenchmarkReport.markdown) return false;
+  return triggerFileDownload(
+    'aethelgard-at-f03-benchmark.md',
+    lastRendererBenchmarkReport.markdown + '\n',
+    'text/markdown;charset=utf-8'
+  );
+}
+
+export function handleCloseBenchmarkModal() {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgBenchmarkModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderBenchmarkModalState(stateText, report) {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('wgBenchmarkModal');
+  const sub = document.getElementById('wgBenchmarkSubtitle');
+  const body = document.getElementById('wgBenchmarkBody');
+  const btnJson = document.getElementById('wgBtnDownloadBenchJson');
+  const btnMd = document.getElementById('wgBtnDownloadBenchMd');
+  if (modal) modal.classList.remove('hidden');
+  if (sub) sub.textContent = stateText || '';
+
+  const hasReport = Boolean(report && report.json && Array.isArray(report.json.stressResults));
+  if (btnJson) btnJson.disabled = !hasReport;
+  if (btnMd) btnMd.disabled = !hasReport;
+
+  if (!body) return;
+  if (!hasReport) {
+    body.innerHTML = '<div class="p-3 rounded bg-[#111722] border border-[#283347] text-[#38bdf8]">' + String(stateText || 'Running...') + '</div>';
+    return;
+  }
+
+  const env = report.json.environment || {};
+  const rows = report.json.stressResults || [];
+  const rowsHtml = rows.map(function(r) {
+    return '<tr class="border-b border-[#1e293b]">' +
+      '<td class="py-1 pr-2">' + r.workload + '</td>' +
+      '<td class="py-1 pr-2">' + r.viewportLabel + ' (' + r.backingWidth + 'x' + r.backingHeight + ')</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.objectCount + '</td>' +
+      '<td class="py-1 pr-2 text-[#fbbf24]">' + r.backend + '</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.medianRafMs + ' / ' + r.p95RafMs + '</td>' +
+      '<td class="py-1 pr-2 text-right text-[#34d399]">' + r.observedFps + '</td>' +
+      '<td class="py-1 pr-2 text-right">' + r.medianCpuSubmitMs + ' / ' + r.p95CpuSubmitMs + '</td>' +
+      '<td class="py-1 text-right">' + r.drawCalls + ' / ' + r.triangles + '</td>' +
+    '</tr>';
+  }).join('');
+
+  body.innerHTML =
+    '<div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1">' +
+      '<div><strong>GPU:</strong> ' + (env.gpuRenderer || 'unknown') + '</div>' +
+      '<div class="' + (env.isSoftwareRenderer ? 'text-[#fbbf24]' : 'text-[#34d399]') + '">' + (env.hardwareDisclaimer || '') + '</div>' +
+      '<div class="text-[10px] text-[#94a3b8]">Observed FPS = real requestAnimationFrame cadence (vsync-limited). CPU submit reported separately.</div>' +
+    '</div>' +
+    '<div class="overflow-x-auto"><table class="w-full text-left text-[11px]">' +
+      '<thead><tr class="border-b border-[#334155] text-[#94a3b8]">' +
+        '<th class="py-1 pr-2">Workload</th><th class="py-1 pr-2">Viewport (Backing)</th><th class="py-1 pr-2 text-right">Objs</th>' +
+        '<th class="py-1 pr-2">Backend</th><th class="py-1 pr-2 text-right">RAF Med/p95</th><th class="py-1 pr-2 text-right">Obs FPS</th>' +
+        '<th class="py-1 pr-2 text-right">CPU Med/p95</th><th class="py-1 text-right">Calls / Tris</th>' +
+      '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+}
+
+export function runExperimentalRendererBenchmark(opts) {
+  if (!featureFlags.isEnabled('experimental_renderer_seam')) {
+    return Promise.resolve({ ok: false, reason: 'experimental_renderer_seam is disabled.' });
+  }
+  if (benchmarkUiRunning) {
+    return Promise.resolve({ ok: false, reason: 'Benchmark already running.' });
+  }
+  benchmarkUiRunning = true;
+  const savedBackend = activeRendererBackend;
+  const savedExpanded = expandedViewportEnabled;
+  const benchOpts = Object.assign({}, opts || {});
+
+  const ensureCtrl = threeRendererController
+    ? Promise.resolve({ ok: true })
+    : loadRendererBackend(RENDER_BACKENDS.THREE_3D, { experimentalEnabled: true }).then(function(res) {
+      if (!res || !res.ok || !res.module) {
+        return { ok: false, reason: (res && res.fallbackReason) || 'Three.js backend unavailable.' };
+      }
+      threeRendererController = res.module.createThreeRendererController({
+        onFallback: function(reason) { fallbackToCanvas2D(reason); }
+      });
+      return { ok: true };
+    });
+
+  function restoreAfterBenchmark() {
+    benchmarkUiRunning = false;
+    if (expandedViewportEnabled !== savedExpanded) {
+      handleToggleExpandedViewport(savedExpanded);
+    }
+    activeRendererBackend = savedBackend;
+    syncExperimentalRendererView();
+  }
+
+  return ensureCtrl.then(function(initRes) {
+    if (!initRes || !initRes.ok || !threeRendererController) {
+      restoreAfterBenchmark();
+      return { ok: false, reason: (initRes && initRes.reason) || 'Unable to initialize benchmark controller.' };
+    }
+    return threeRendererController.runBenchmark(benchOpts).then(function(report) {
+      if (report && report.ok) {
+        lastRendererBenchmarkReport = report;
+      }
+      restoreAfterBenchmark();
+      return report;
+    });
+  }).catch(function(err) {
+    restoreAfterBenchmark();
+    return { ok: false, reason: err && err.message ? err.message : 'benchmark_error' };
+  });
+}
+
+export function handleRunRendererBenchmarkClick() {
+  if (benchmarkUiRunning) return Promise.resolve({ ok: false, reason: 'already_running' });
+  const stEl = document.getElementById('wgExpRendererStatus');
+  if (stEl) stEl.textContent = 'Running benchmark...';
+  renderBenchmarkModalState('Running matched Small + Expanded RAF benchmarks...', null);
+  return runExperimentalRendererBenchmark({
+    counts: [25, 100, 500],
+    warmupFrames: 4,
+    frames: 18,
+    onProgress: function(stage, pct) {
+      const msg = 'Benchmarking ' + stage + ' (' + pct + '%)...';
+      if (stEl) stEl.textContent = msg;
+      renderBenchmarkModalState(msg, null);
+    }
+  }).then(function(res) {
+    if (res && res.ok) {
+      const env = res.json && res.json.environment ? res.json.environment : {};
+      if (stEl) {
+        stEl.textContent = 'Bench done (' + (env.isSoftwareRenderer ? 'Software GL' : 'GPU') + ')';
+        stEl.className = 'text-[10px] text-[#34d399]';
+      }
+      renderBenchmarkModalState('Complete — Click Download JSON or Markdown below', res);
+    } else {
+      const errMsg = 'Bench failed: ' + ((res && res.reason) || 'error');
+      if (stEl) {
+        stEl.textContent = errMsg;
+        stEl.className = 'text-[10px] text-[#f87171]';
+      }
+      renderBenchmarkModalState(errMsg, lastRendererBenchmarkReport);
+    }
+    return res;
+  });
+}
 
 const appCommandRouter = createAppCommandRouter({
   simHost: simHost,
@@ -851,18 +1308,39 @@ const appCommandRouter = createAppCommandRouter({
     return {
       move: function(dx, dy) {
         if (isAutoWalking()) cancelAutoWalk();
+        const prevHp = gameState && gameState.hero ? gameState.hero.hp : 0;
+        const floor = gameState && gameState.dungeon ? ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor) : null;
+        const tx = (gameState && gameState.hero ? gameState.hero.x : 0) + dx;
+        const ty = (gameState && gameState.hero ? gameState.hero.y : 0) + dy;
+        const hadMon = Boolean(floor && Array.isArray(floor.monsters) && floor.monsters.some(function(m) {
+          return m && !m._dead && m.hp > 0 && m.x === tx && m.y === ty;
+        }));
+        if (gameState && gameState.hero) {
+          gameState.hero.facing = { dx: dx, dy: dy };
+        }
         const r = handlePlayerAction(dx, dy);
+        if (gameState && gameState.hero && gameState.hero.hp <= 0) {
+          recordDungeonActionCue('death', tx, ty, null);
+        } else if (hadMon) {
+          recordDungeonActionCue('attack', tx, ty, null);
+        } else if (gameState && gameState.hero && gameState.hero.hp < prevHp) {
+          recordDungeonActionCue('hit', tx, ty, null);
+        } else {
+          recordDungeonActionCue('move', tx, ty, null);
+        }
         syncIntegratedDungeonHud();
         return r;
       },
       wait: function() {
         waitTurn();
+        recordDungeonActionCue('idle', null, null, null);
         syncIntegratedDungeonHud();
       },
       useStairs: function() {
         setManualTargetingAbility(null);
         setSkillHover(false);
         useStairsAtPlayer();
+        recordDungeonActionCue('idle', null, null, null);
         syncIntegratedDungeonHud();
       },
       spendStat: function(statKey) {
@@ -938,7 +1416,11 @@ const appCommandRouter = createAppCommandRouter({
         return _wgExecuteDungeonAbilityCore(slot.id);
       },
       useAbility: function(abilityId, targetOpts) {
-        return _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+        const res = _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
+        if (res && res.ok && !res.targeting) {
+          recordDungeonActionCue('ability', targetOpts && targetOpts.targetX, targetOpts && targetOpts.targetY, abilityId);
+        }
+        return res;
       },
       rangedAttack: function(targetX, targetY) {
         const floor = ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor);
@@ -948,6 +1430,9 @@ const appCommandRouter = createAppCommandRouter({
         });
         if (!mon) return { ok: false, reason: 'no_target' };
         const r = rangedBasicAttack(mon, gameState);
+        if (r && r.ok) {
+          recordDungeonActionCue('attack', targetX, targetY, null);
+        }
         syncIntegratedDungeonHud();
         return r;
       },
@@ -1124,6 +1609,7 @@ export function handleResetToTitle() {
   simHost.state.world = null;
   appContext.restoreDungeonSession();
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleSwitchView(viewName) {
@@ -1144,6 +1630,7 @@ export function handleSwitchView(viewName) {
     simHost.state._confirmFacilityDemolish = false;
   }
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleSetSimSpeed(multiplier) {
@@ -2889,7 +3376,29 @@ function wargameMainLoop(timestamp) {
   lastFrameTimestamp = timestamp;
 
   if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
-    renderDungeonCanvas();
+    if (activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !featureFlags.isEnabled('experimental_renderer_seam')) {
+      renderDungeonCanvas();
+    } else {
+      const dh = gameState && gameState.hero ? gameState.hero : null;
+      const dFloor = gameState && gameState.dungeon ? ensureDungeonFloorHydrated(gameState.dungeon, gameState.dungeon.currentFloor) : null;
+      const monCount = dFloor && Array.isArray(dFloor.monsters) ? dFloor.monsters.length : 0;
+      const facingStr = (dh && dh.facing) ? (dh.facing.dx + ',' + dh.facing.dy) : '0,1';
+      const dKey = [
+        activeRendererBackend,
+        gameState && gameState.dungeon ? gameState.dungeon.currentFloor : 0,
+        gameState ? gameState.turn : 0,
+        dh ? dh.x : 0,
+        dh ? dh.y : 0,
+        dh ? dh.hp : 0,
+        facingStr,
+        monCount,
+        dungeonActionCueSeq
+      ].join('|');
+      if (dKey !== lastDungeonRendererSyncKey) {
+        lastDungeonRendererSyncKey = dKey;
+        syncExperimentalRendererView();
+      }
+    }
     if (!isPracticeSession(gameState)) {
       autoSaveAccumulatorMs += elapsedRealMs;
       if (autoSaveAccumulatorMs >= 5000) {
@@ -2927,6 +3436,7 @@ function wargameMainLoop(timestamp) {
       simHost.state._dirty = false;
       drainPendingProgressionNotices();
       syncWargameUI(simHost);
+      syncExperimentalRendererView();
     }
   }
 
@@ -3025,6 +3535,7 @@ export const WargameApp = {
   handleExitDungeonToSurface: handleExitDungeonToSurface,
   handleEnterDungeon: handleEnterDungeon,
   handleDungeonMove: handleDungeonMove,
+  handleDungeonTileClick: handleDungeonTileClick,
   handleDungeonWait: handleDungeonWait,
   handleDungeonUseStairs: handleDungeonUseStairs,
   handleDungeonSpendStat: handleDungeonSpendStat,
@@ -3101,6 +3612,15 @@ export const WargameApp = {
     return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, dungeon.', data: null };
   },
   getFeatureFlags: function() { return featureFlags.getSnapshot(); },
+  handleSetExperimentalRendererSeam: handleSetExperimentalRendererSeam,
+  handleSetExperimentalRendererMode: handleSetExperimentalRendererMode,
+  handleToggleExpandedViewport: handleToggleExpandedViewport,
+  handleDownloadBenchmarkJson: handleDownloadBenchmarkJson,
+  handleDownloadBenchmarkMarkdown: handleDownloadBenchmarkMarkdown,
+  handleCloseBenchmarkModal: handleCloseBenchmarkModal,
+  getExperimentalRendererStatus: getExperimentalRendererStatus,
+  runExperimentalRendererBenchmark: runExperimentalRendererBenchmark,
+  handleRunRendererBenchmarkClick: handleRunRendererBenchmarkClick,
   handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
   handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
   handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },

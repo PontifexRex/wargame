@@ -114,9 +114,12 @@ import {
   validateAssetManifest,
   getFacilityInteriorAssetId,
   getHeroPortraitAssetId,
-  getProductionImageSrc
+  getProductionImageSrc,
+  PROTOTYPE_3D_VISUAL_MAP,
+  resolveCityBuildingVisualId,
+  resolvePrototypeVisual
 } from '../../ui/shared/assetRegistry.js';
-import { createRenderAdapter, RENDER_BACKENDS } from '../../ui/shared/renderAdapter.js';
+import { createRenderAdapter, RENDER_BACKENDS, loadRendererBackend } from '../../ui/shared/renderAdapter.js';
 import { getScreenInfoContent, buildUnifiedBuildingStageHtml, syncWargameUI, buildOverworldTileTooltipData, renderWargameCharacterSheetModal } from '../ui/wargameUiSync.js';
 import { evaluateTaskDAG } from '../engine/taskEngine.js';
 import { createIsoGridAdapter, createHexGridAdapter } from '../../ui/shared/gridAdapters.js';
@@ -10030,6 +10033,113 @@ export function evaluateWargameSelfTests() {
     detail: t80Pass
       ? 'Overworld/City/Dungeon projections redact explored-only hostiles, hidden traps, undiscovered POIs & rival data; feature flags fail closed'
       : 'Failed checks: ' + failed80.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 81: AT-F03 Provisional Asset Registry & RenderAdapter Fallback Discipline
+  // =========================================================================
+  const mh1Vis81 = resolveCityBuildingVisualId('meeting_hall', 1);
+  const mh2Vis81 = resolveCityBuildingVisualId('meeting_hall', 2);
+  const hut2Vis81 = resolveCityBuildingVisualId('hut', 2);
+  const guildVis81 = resolveCityBuildingVisualId('guild_hall', 1);
+  const protoKeys81 = Object.keys(PROTOTYPE_3D_VISUAL_MAP);
+  let protoContractOk81 = protoKeys81.length >= 13;
+  for (let i = 0; i < protoKeys81.length; i++) {
+    const entry = resolvePrototypeVisual(protoKeys81[i]);
+    if (!entry || entry.prototypeOnly !== true) protoContractOk81 = false;
+    if (entry && entry.modelUrl && (/^[A-Za-z]:\\/.test(entry.modelUrl) || entry.modelUrl.indexOf('/__proto_assets__/') !== 0)) {
+      protoContractOk81 = false;
+    }
+    if (entry && entry.spriteUrl && (/^[A-Za-z]:\\/.test(entry.spriteUrl) || entry.spriteUrl.indexOf('/__proto_assets__/') !== 0)) {
+      protoContractOk81 = false;
+    }
+  }
+  const backendsOk81 = Boolean(
+    RENDER_BACKENDS.CANVAS_2D === 'canvas2d' &&
+    RENDER_BACKENDS.THREE_25D_SPRITE === 'three_25d_sprite' &&
+    RENDER_BACKENDS.THREE_3D === 'three_3d' &&
+    typeof loadRendererBackend === 'function'
+  );
+  const t81Pass = Boolean(
+    mh1Vis81 === 'building.meeting_hall.tier1' &&
+    mh2Vis81 === 'building.meeting_hall.tier2' &&
+    hut2Vis81 === 'building.hut.tier2' &&
+    guildVis81 === 'building.adventurers_guild.tier1' &&
+    protoContractOk81 &&
+    backendsOk81
+  );
+  results.push({
+    name: '81. AT-F03: Provisional Asset Registry (PROTOTYPE_3D_VISUAL_MAP) & RenderAdapter Backend Contract',
+    pass: t81Pass,
+    detail: t81Pass
+      ? 'All 13 prototype visuals enforce prototypeOnly:true and /__proto_assets__/ logical URLs with zero host paths; tier1->tier2 visualId mapping verified'
+      : 'Prototype visual contract or renderAdapter backend check failed'
+  });
+
+  // =========================================================================
+  // TEST 82: AT-F03 Additive Projection Fields & Strict Fog/Remote Redaction
+  // =========================================================================
+  const host82 = createWargameSimHost();
+  const dng82 = createDefaultGameState();
+  host82.attachDungeonState(dng82);
+  const appCtx82 = createAppContextController({ simHost: host82, dungeonState: dng82 });
+  const router82 = createAppCommandRouter({ simHost: host82, appContext: appCtx82, dungeonState: dng82, allowPrivilegedCommands: true });
+  router82.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Visuals', seedCode: 'STAR-8282' } });
+  router82.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Prism Hold' } });
+  const c82 = getPrimaryCity(host82.state);
+  host82.state._moveSourcePlotIndex = 27;
+  const localCtx82 = router82.buildPlayerContext();
+  const remoteCtx82 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: host82.state.world.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+
+  const cityProjLocal82 = projectCityView(host82.state, c82.id, localCtx82);
+  const cityProjRemote82 = projectCityView(host82.state, c82.id, remoteCtx82);
+  const mhPlot82 = cityProjLocal82.ok ? cityProjLocal82.data.city.plots.find(function(p) { return p.buildingId === 'meeting_hall'; }) : null;
+  const cityAdditiveOk82 = Boolean(
+    cityProjLocal82.ok &&
+    mhPlot82 && mhPlot82.visualId === 'building.meeting_hall.tier1' &&
+    mhPlot82.footprint && mhPlot82.footprint.w === 1 && mhPlot82.footprint.h === 1 &&
+    mhPlot82.progressRatio === 1 &&
+    cityProjLocal82.data.city.moveSourcePlotIndex === 27 &&
+    cityProjRemote82.ok && cityProjRemote82.data.city.moveSourcePlotIndex === null
+  );
+
+  const owProj82 = projectOverworldView(host82.state, localCtx82);
+  const owAdditiveOk82 = Boolean(owProj82.ok && Object.prototype.hasOwnProperty.call(owProj82.data, 'selectedUnitId'));
+
+  const prep82 = router82.dispatchAsDevOperator({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'prepare_dungeon_entry' } });
+  appCtx82.enterDungeon({ unitId: prep82.data.unitId, poiId: prep82.data.poiId });
+  const fl82 = ensureDungeonFloorHydrated(dng82.dungeon, dng82.dungeon.currentFloor || 1);
+  dng82.hero.facing = { dx: 1, dy: 0 };
+  dng82._lastActionCue = { seq: 7, kind: 'attack', targetX: dng82.hero.x + 1, targetY: dng82.hero.y, abilityId: null };
+  fl82.groundItems = [
+    { uid: 'gi_vis_82', name: 'Star Shard', rarity: 'rare', x: dng82.hero.x, y: dng82.hero.y },
+    { uid: 'gi_unexp_82', name: 'Hidden Gem', rarity: 'epic', x: 0, y: 0 }
+  ];
+  if (fl82.explored && fl82.explored[0]) fl82.explored[0][0] = false;
+  const dngProj82 = projectDungeonView(dng82, appCtx82, localCtx82);
+  if (dngProj82.ok && dngProj82.data.lastActionCue) {
+    dngProj82.data.lastActionCue.kind = 'mutated_locally';
+  }
+  const dngAdditiveOk82 = Boolean(
+    dngProj82.ok &&
+    dngProj82.data.hero.facing && dngProj82.data.hero.facing.dx === 1 && dngProj82.data.hero.facing.dy === 0 &&
+    typeof dngProj82.data.floorBiomeId === 'string' &&
+    dngProj82.data.lastActionCue && dngProj82.data.lastActionCue.seq === 7 &&
+    dng82._lastActionCue.kind === 'attack' &&
+    Array.isArray(dngProj82.data.groundItems) &&
+    dngProj82.data.groundItems.some(function(g) { return g.id === 'gi_vis_82'; }) &&
+    !dngProj82.data.groundItems.some(function(g) { return g.id === 'gi_unexp_82'; })
+  );
+
+  const t82Pass = cityAdditiveOk82 && owAdditiveOk82 && dngAdditiveOk82;
+  results.push({
+    name: '82. AT-F03: Additive Projection Fields (visualId, footprint, progressRatio, hero.facing, groundItems, lastActionCue) & Fog Redaction',
+    pass: t82Pass,
+    detail: t82Pass
+      ? 'Additive city/overworld/dungeon projection fields preserve immutability, remote redaction, and strict fog filtering on groundItems'
+      : 'Failed additive projection checks (city=' + cityAdditiveOk82 + ', ow=' + owAdditiveOk82 + ', dng=' + dngAdditiveOk82 + ')'
   });
 
   return results;

@@ -471,3 +471,206 @@ export function getAssetRegistryStats() {
     valid: check.valid
   };
 }
+
+// =============================================================================
+// AT-F03 / AG-01.4 PROVISIONAL PROTOTYPE 3D & 2.5D VISUAL CONTRACT
+// Separates logical visual IDs from dev-only /__proto_assets__/* URLs.
+// All entries are strictly marked prototypeOnly: true and NEVER shipped in dist-web/.
+// =============================================================================
+
+export const PROTOTYPE_3D_VISUAL_MAP = {
+  'building.meeting_hall.tier1': {
+    visualId: 'building.meeting_hall.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.meeting_hall.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.meeting_hall.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.65, 4.0, 3.93],
+    anchorUv: [0.5, 0.719],
+    orthoScale: 7.70,
+    fallbackColor: '#fbbf24',
+    fallbackHeight: 1.55
+  },
+  'building.meeting_hall.tier2': {
+    visualId: 'building.meeting_hall.tier2',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.meeting_hall.tier2/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.meeting_hall.tier2/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.60, 4.0, 3.80],
+    anchorUv: [0.5, 0.732],
+    orthoScale: 7.01,
+    fallbackColor: '#f59e0b',
+    fallbackHeight: 1.85
+  },
+  'building.hut.tier1': {
+    visualId: 'building.hut.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.hut.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.hut.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.0, 1.75, 1.76],
+    anchorUv: [0.5, 0.706],
+    orthoScale: 3.67,
+    fallbackColor: '#e2e8f0',
+    fallbackHeight: 0.9
+  },
+  'building.hut.tier2': {
+    visualId: 'building.hut.tier2',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.hut.tier2/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.hut.tier2/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.08, 2.80, 1.83],
+    anchorUv: [0.5, 0.673],
+    orthoScale: 4.53,
+    fallbackColor: '#cbd5e1',
+    fallbackHeight: 1.25
+  },
+  'building.garden.tier1': {
+    visualId: 'building.garden.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.garden.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.garden.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.1, 0.85, 2.1],
+    anchorUv: [0.5, 0.68],
+    orthoScale: 3.8,
+    fallbackColor: '#4ade80',
+    fallbackHeight: 0.45
+  },
+  'building.well.tier1': {
+    visualId: 'building.well.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.well.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.well.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.5, 1.8, 1.5],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 3.4,
+    fallbackColor: '#38bdf8',
+    fallbackHeight: 0.85
+  },
+  'building.lumber_camp.tier1': {
+    visualId: 'building.lumber_camp.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.lumber_camp.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.lumber_camp.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [2.4, 2.0, 2.2],
+    anchorUv: [0.5, 0.71],
+    orthoScale: 4.2,
+    fallbackColor: '#86efac',
+    fallbackHeight: 0.95
+  },
+  'building.adventurers_guild.tier1': {
+    visualId: 'building.adventurers_guild.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.adventurers_guild.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.adventurers_guild.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.2, 3.4, 3.0],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 6.4,
+    fallbackColor: '#60a5fa',
+    fallbackHeight: 1.4
+  },
+  'building.barracks.tier1': {
+    visualId: 'building.barracks.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.barracks.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.barracks.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [3.0, 3.0, 2.8],
+    anchorUv: [0.5, 0.71],
+    orthoScale: 5.8,
+    fallbackColor: '#f87171',
+    fallbackHeight: 1.3
+  },
+  'building.watchtower.tier1': {
+    visualId: 'building.watchtower.tier1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/building.watchtower.tier1/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/building.watchtower.tier1/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.8, 4.2, 1.8],
+    anchorUv: [0.5, 0.74],
+    orthoScale: 6.2,
+    fallbackColor: '#94a3b8',
+    fallbackHeight: 1.75
+  },
+  'environment.tree': {
+    visualId: 'environment.tree',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/environment.tree/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/environment.tree/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.8, 3.2, 1.8],
+    anchorUv: [0.5, 0.78],
+    orthoScale: 5.0,
+    fallbackColor: '#22c55e',
+    fallbackHeight: 1.35
+  },
+  'environment.rock': {
+    visualId: 'environment.rock',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ag013/environment.rock/model.glb',
+    spriteUrl: '/__proto_assets__/ag013/environment.rock/sprite.png',
+    footprint: { w: 1, h: 1 },
+    dimensions: [1.4, 1.0, 1.4],
+    anchorUv: [0.5, 0.72],
+    orthoScale: 2.8,
+    fallbackColor: '#64748b',
+    fallbackHeight: 0.55
+  },
+  'character.hero.ual1': {
+    visualId: 'character.hero.ual1',
+    prototypeOnly: true,
+    modelUrl: '/__proto_assets__/ual1/character.glb',
+    spriteUrl: null,
+    footprint: { w: 1, h: 1 },
+    dimensions: [0.8, 1.8, 0.8],
+    anchorUv: [0.5, 0.85],
+    orthoScale: 2.6,
+    fallbackColor: '#fbbf24',
+    fallbackHeight: 1.15
+  }
+};
+
+export function resolveCityBuildingVisualId(buildingId, level) {
+  if (!buildingId || typeof buildingId !== 'string') return null;
+  const lvl = Math.max(1, Number(level) || 1);
+  if (buildingId === 'meeting_hall' || buildingId === 'town_hall') {
+    return lvl >= 2 ? 'building.meeting_hall.tier2' : 'building.meeting_hall.tier1';
+  }
+  if (buildingId === 'hut') {
+    return lvl >= 2 ? 'building.hut.tier2' : 'building.hut.tier1';
+  }
+  if (buildingId === 'garden' || buildingId === 'farmstead') return 'building.garden.tier1';
+  if (buildingId === 'well') return 'building.well.tier1';
+  if (buildingId === 'lumber_camp' || buildingId === 'lumber_hut' || buildingId === 'sawmill') return 'building.lumber_camp.tier1';
+  if (buildingId === 'guild_hall' || buildingId === 'adventurers_guild' || buildingId === 'fighters_guild' || buildingId === 'mages_guild' || buildingId === 'thieves_guild' || buildingId === 'rangers_lodge') {
+    return 'building.adventurers_guild.tier1';
+  }
+  if (buildingId === 'barracks' || buildingId === 'fighter_camp' || buildingId === 'archer_camp') return 'building.barracks.tier1';
+  if (buildingId === 'garrison' || buildingId === 'watchtower') return 'building.watchtower.tier1';
+  return 'building.' + buildingId + '.tier' + (lvl >= 2 ? '2' : '1');
+}
+
+export function resolvePrototypeVisual(visualId) {
+  if (!visualId || typeof visualId !== 'string') return null;
+  const entry = PROTOTYPE_3D_VISUAL_MAP[visualId];
+  if (!entry) return null;
+  return {
+    visualId: entry.visualId,
+    prototypeOnly: Boolean(entry.prototypeOnly),
+    modelUrl: entry.modelUrl || null,
+    spriteUrl: entry.spriteUrl || null,
+    footprint: { w: entry.footprint.w, h: entry.footprint.h },
+    dimensions: entry.dimensions.slice(),
+    anchorUv: entry.anchorUv.slice(),
+    orthoScale: entry.orthoScale,
+    fallbackColor: entry.fallbackColor,
+    fallbackHeight: entry.fallbackHeight
+  };
+}

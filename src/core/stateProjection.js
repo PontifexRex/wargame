@@ -15,6 +15,7 @@ import { ensureDungeonFloorHydrated } from '../engine/state.js';
 import { hasLineOfSight } from '../engine/combat.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
 import { isPracticeSession } from '../engine/practiceHall.js';
+import { resolveCityBuildingVisualId } from '../ui/shared/assetRegistry.js';
 
 function _spFail(code, reason) {
   return { ok: false, code: code, reason: reason, data: null };
@@ -249,6 +250,7 @@ export function projectOverworldView(simHostState, trustedContext) {
       simTimeMs: (world.clock && world.clock.simTimeMs) || 0,
       width: width,
       height: height,
+      selectedUnitId: ow.selectedUnitId || null,
       tiles: tilesOut,
       pois: poisOut,
       cities: citiesOut,
@@ -277,6 +279,14 @@ export function projectCityView(simHostState, cityId, trustedContext) {
 
   const c = resolved.city;
   const simNow = (world.clock && world.clock.simTimeMs) || 0;
+  const queueByPlot = {};
+  const rawQueue = Array.isArray(c.buildQueue) ? c.buildQueue : [];
+  for (let qi = 0; qi < rawQueue.length; qi++) {
+    const rq = rawQueue[qi];
+    if (rq && typeof rq.plotIndex === 'number') {
+      queueByPlot[rq.plotIndex] = rq;
+    }
+  }
   const plotsOut = (Array.isArray(c.plots) ? c.plots : []).map(function(pl, idx) {
     const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
     let stateStr = 'empty';
@@ -284,17 +294,35 @@ export function projectCityView(simHostState, cityId, trustedContext) {
     else if (pl.demolishing) stateStr = 'demolishing';
     else if (pl.relocating) stateStr = 'relocating';
     else if (pl.buildingId) stateStr = 'built';
+    const qEntry = queueByPlot[pIdx] || null;
+    let progressRatio = stateStr === 'built' ? 1 : 0;
+    if (qEntry && stateStr === 'under_construction') {
+      const totalDur = Math.max(1, Number(qEntry.durationMs || qEntry.totalDurationMs || 1));
+      const dueMs = typeof qEntry.dueSimTimeMs === 'number'
+        ? qEntry.dueSimTimeMs
+        : (typeof qEntry.completesAtSimMs === 'number' ? qEntry.completesAtSimMs : null);
+      const rem = dueMs !== null
+        ? Math.max(0, dueMs - simNow)
+        : (typeof qEntry.remainingMs === 'number' ? Math.max(0, qEntry.remainingMs) : 0);
+      progressRatio = Math.max(0, Math.min(1, 1 - (rem / totalDur)));
+    }
+    const visualLevel = (stateStr === 'under_construction' && qEntry && qEntry.targetLevel)
+      ? Math.max(1, (qEntry.targetLevel || 1) - 1)
+      : (pl.level || 1);
     return {
       plotIndex: pIdx,
       x: pIdx % 8,
       y: Math.floor(pIdx / 8),
       buildingId: pl.buildingId || null,
+      visualId: pl.buildingId ? resolveCityBuildingVisualId(pl.buildingId, visualLevel) : null,
+      footprint: { w: 1, h: 1 },
       level: pl.level || 0,
-      state: stateStr
+      state: stateStr,
+      progressRatio: progressRatio
     };
   });
 
-  const queueOut = (Array.isArray(c.buildQueue) ? c.buildQueue : []).map(function(q) {
+  const queueOut = rawQueue.map(function(q) {
     const dueMs = typeof q.dueSimTimeMs === 'number'
       ? q.dueSimTimeMs
       : (typeof q.completesAtSimMs === 'number' ? q.completesAtSimMs : null);
@@ -311,6 +339,10 @@ export function projectCityView(simHostState, cityId, trustedContext) {
     };
   });
 
+  const moveSrc = (!trustedContext.remoteHost && simHostState && typeof simHostState._moveSourcePlotIndex === 'number')
+    ? simHostState._moveSourcePlotIndex
+    : null;
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -325,6 +357,8 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         x: c.x,
         y: c.y,
         level: c.level || 1,
+        selectedPlotIndex: typeof c.selectedPlotIndex === 'number' ? c.selectedPlotIndex : null,
+        moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
@@ -432,6 +466,40 @@ export function projectDungeonView(dungeonState, appContext, trustedContext) {
     });
   }
 
+  // Explored/visible ground items (strictly fog-filtered)
+  const groundItemsOut = [];
+  const groundItems = Array.isArray(floor.groundItems) ? floor.groundItems : [];
+  for (let i = 0; i < groundItems.length; i++) {
+    const gi = groundItems[i];
+    if (!gi || typeof gi.x !== 'number' || typeof gi.y !== 'number') continue;
+    const isVis = Boolean(visMap[gi.x + ',' + gi.y]);
+    const isExp = isVis || Boolean(floor.explored && floor.explored[gi.y] && floor.explored[gi.y][gi.x]);
+    if (!isExp) continue;
+    groundItemsOut.push({
+      id: gi.uid || gi.id || ('gi_' + i),
+      name: (gi.item && gi.item.name) || gi.name || 'Item',
+      rarity: (gi.item && gi.item.rarity) || gi.rarity || 'common',
+      slot: (gi.item && gi.item.slot) || gi.slot || null,
+      x: gi.x,
+      y: gi.y,
+      visibility: isVis ? 'visible' : 'explored'
+    });
+  }
+
+  const rawCue = (dungeonState && dungeonState._lastActionCue && typeof dungeonState._lastActionCue === 'object')
+    ? dungeonState._lastActionCue
+    : null;
+  const lastActionCue = rawCue ? {
+    seq: Number(rawCue.seq) || 0,
+    kind: typeof rawCue.kind === 'string' ? rawCue.kind : 'idle',
+    targetX: typeof rawCue.targetX === 'number' ? rawCue.targetX : null,
+    targetY: typeof rawCue.targetY === 'number' ? rawCue.targetY : null,
+    abilityId: typeof rawCue.abilityId === 'string' ? rawCue.abilityId : null
+  } : null;
+
+  const facingDx = (hero.facing && typeof hero.facing.dx === 'number') ? hero.facing.dx : 0;
+  const facingDy = (hero.facing && typeof hero.facing.dy === 'number') ? hero.facing.dy : 1;
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -440,6 +508,7 @@ export function projectDungeonView(dungeonState, appContext, trustedContext) {
       isPracticeHall: Boolean(isPracticeSession(dungeonState)),
       dungeonId: dungeonState.activeDungeonId || null,
       floorNumber: floorNum,
+      floorBiomeId: floor.biomeId || floor.themeId || 'catacombs',
       turn: dungeonState.turn || 0,
       width: fw,
       height: fh,
@@ -450,6 +519,7 @@ export function projectDungeonView(dungeonState, appContext, trustedContext) {
         ownerPlayerId: heroOwner,
         x: hero.x,
         y: hero.y,
+        facing: { dx: facingDx, dy: facingDy },
         hp: hero.hp,
         maxHp: hero.maxHp,
         mp: hero.mp,
@@ -457,9 +527,11 @@ export function projectDungeonView(dungeonState, appContext, trustedContext) {
         level: hero.level || 1,
         statuses: JSON.parse(JSON.stringify(hero.statuses || []))
       },
+      lastActionCue: lastActionCue,
       tiles: tilesOut,
       monsters: monstersOut,
-      objects: objectsOut
+      objects: objectsOut,
+      groundItems: groundItemsOut
     }
   };
 }
