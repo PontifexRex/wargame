@@ -23,7 +23,7 @@ import { isClassDungeonEligible, isHeroDungeonEligible } from '../data/classes.j
 import { computeAutoLevelGrowthDelta } from '../core/heroStats.js';
 import { GEM_IDS, GEM_CATALOG, SHRINE_CATALOG, TRAP_CATALOG } from '../data/gems.js';
 import { buildProceduralBountySet } from '../data/bounties.js';
-import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade, isItemSecured, isConsumablePackItem, getHeroConsumableCount, addHeroConsumable, consumeHeroConsumable, syncHeroConsumablesMirror, consolidateHeroConsumableStacks } from '../data/items.js';
+import { SHOP_ITEMS, computeItemPowerScore, computeClassItemPreferenceScore, isItemUpgrade, isItemSecured, isConsumablePackItem, resolveConsumableDefinition, getHeroConsumableCount, addHeroConsumable, consumeHeroConsumable, syncHeroConsumablesMirror, consolidateHeroConsumableStacks } from '../data/items.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
 import { buildCharteredDungeonInstance, createDungeonInstance, CURATED_DUNGEON_PROFILES } from '../data/dungeons.js';
 import { hashSeedString, randomSeedCode } from './rng.js';
@@ -1106,6 +1106,73 @@ export function useRecallScroll(state = gameState) {
   if (state === gameState) playSound('spell');
   extractToGuild('Astral Recall Scroll', state);
   return true;
+}
+
+// Unified validated carried-item consumption path (AE-01).
+// Invoked by BOTH the Use Item picker and Quick Slots [1-4]; zero duplicate inventory manipulation.
+export function useCarriedItem(itemId, state = gameState) {
+  if (!state || !state.hero) {
+    return { ok: false, reason: 'invalid_state', itemId: itemId || null, consumed: 0 };
+  }
+  if (state.inGuild) {
+    if (state === gameState) actionCallbacks.log('Usable expedition items can only be activated inside a dungeon.', 'info');
+    return { ok: false, reason: 'invalid_context', itemId: itemId || null, consumed: 0 };
+  }
+  const def = resolveConsumableDefinition(itemId);
+  if (!def || !def.usable) {
+    return { ok: false, reason: 'invalid_item', itemId: itemId || null, consumed: 0 };
+  }
+  const h = state.hero;
+  const inPractice = Boolean(isPracticeSession(state));
+  const beforeQty = getHeroConsumableCount(h, def.id);
+
+  if (def.id === 'healing_tonic') {
+    if (!inPractice && beforeQty <= 0) {
+      if (state === gameState) actionCallbacks.log('No Healing Tonics remaining!', 'bad');
+      return { ok: false, reason: 'depleted', itemId: def.id, consumed: 0, remaining: 0 };
+    }
+    if (!inPractice) {
+      const hasNeg = (h.statuses || []).some(function(s) { return s && !s.isBuff; });
+      if (h.hp >= h.maxHp && !hasNeg) {
+        if (state === gameState) actionCallbacks.log('You are already at full health.', 'info');
+        return { ok: false, reason: 'full_health', itemId: def.id, consumed: 0, remaining: beforeQty };
+      }
+    }
+    const ok = useHealingTonic(state);
+    const afterQty = getHeroConsumableCount(h, def.id);
+    return {
+      ok: Boolean(ok),
+      reason: ok ? null : 'rejected',
+      itemId: def.id,
+      consumed: ok ? Math.max(0, beforeQty - afterQty) : 0,
+      remaining: afterQty
+    };
+  }
+
+  if (def.id === 'recall_scroll') {
+    if (inPractice) {
+      if (state === gameState) actionCallbacks.log('Recall Scrolls are disabled in the Guild Practice Hall (no scroll consumed). Use the Exit Gate (<) or Exit Practice Hall.', 'info');
+      return { ok: false, reason: 'disabled_in_practice', itemId: def.id, consumed: 0, remaining: beforeQty };
+    }
+    if (beforeQty <= 0) {
+      if (state === gameState) {
+        actionCallbacks.floatingText(h.x, h.y, 'No Recall Scrolls!', '#f87171');
+        actionCallbacks.log('No Recall Scrolls remaining! Retreat to Floor 1 Ascending Stairs (<) to extract.', 'bad');
+      }
+      return { ok: false, reason: 'depleted', itemId: def.id, consumed: 0, remaining: 0 };
+    }
+    const ok = useRecallScroll(state);
+    const afterQty = getHeroConsumableCount(h, def.id);
+    return {
+      ok: Boolean(ok),
+      reason: ok ? null : 'rejected',
+      itemId: def.id,
+      consumed: ok ? Math.max(0, beforeQty - afterQty) : 0,
+      remaining: afterQty
+    };
+  }
+
+  return { ok: false, reason: 'unsupported_item', itemId: def.id, consumed: 0, remaining: beforeQty };
 }
 
 export function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {

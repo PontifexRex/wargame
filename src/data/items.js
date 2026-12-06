@@ -634,29 +634,95 @@ export const CONSUMABLE_ITEMS = {
     id: 'healing_tonic',
     definitionId: 'healing_tonic',
     name: 'Healing Tonic',
+    icon: '🧪',
     itemType: 'consumable',
     type: 'Consumable',
     consumableKey: 'potions',
+    usable: true,
+    contexts: ['tactical_dungeon'],
+    turnCost: 1,
+    targeting: 'self',
     isStackable: true,
     maxStackSize: 99,
     preserveOnExtract: true,
     val: 18,
-    desc: 'Restores 45% Max HP & cures Bleed/Poison.'
+    desc: 'Restores 45% Max HP & cures Bleed/Poison.',
+    restrictions: 'Tactical Dungeon only. Requires missing HP or Bleed/Poison (Practice Hall restores freely).'
   },
   recall_scroll: {
     id: 'recall_scroll',
     definitionId: 'recall_scroll',
     name: 'Astral Recall Scroll',
+    icon: '📜',
     itemType: 'consumable',
     type: 'Consumable',
     consumableKey: 'recalls',
+    usable: true,
+    contexts: ['tactical_dungeon'],
+    turnCost: 0,
+    targeting: 'self',
     isStackable: true,
     maxStackSize: 99,
     preserveOnExtract: true,
     val: 30,
-    desc: 'Safely extracts you & your pack from any floor.'
+    desc: 'Safely extracts you & your pack from any floor.',
+    restrictions: 'Tactical Dungeon only. Disabled in Guild Practice Hall.'
   }
 };
+
+export function getHeroUsableCarriedItems(hero, options) {
+  if (!hero || typeof hero !== 'object') return [];
+  const opts = options || {};
+  const ctxKey = opts.context || 'tactical_dungeon';
+  const inPractice = Boolean(opts.inPractice);
+  const keys = Object.keys(CONSUMABLE_ITEMS);
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const def = CONSUMABLE_ITEMS[keys[i]];
+    if (!def || !def.usable) continue;
+    const qty = getHeroConsumableCount(hero, def.id);
+    if (qty <= 0 && !opts.includeDepleted) continue;
+    const secQty = getHeroConsumableCount(hero, def.id, true);
+    const unsecQty = getHeroConsumableCount(hero, def.id, false);
+    const ctxOk = Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1;
+    let usableNow = ctxOk && qty > 0;
+    let unavailableReason = null;
+    if (!ctxOk) {
+      usableNow = false;
+      unavailableReason = 'invalid_context';
+    } else if (def.id === 'recall_scroll' && inPractice) {
+      usableNow = false;
+      unavailableReason = 'disabled_in_practice';
+    } else if (qty <= 0) {
+      usableNow = false;
+      unavailableReason = 'depleted';
+    } else if (def.id === 'healing_tonic' && !inPractice) {
+      const hasNeg = Array.isArray(hero.statuses) && hero.statuses.some(function(s) { return s && !s.isBuff; });
+      if ((hero.hp || 0) >= (hero.maxHp || 1) && !hasNeg) {
+        usableNow = false;
+        unavailableReason = 'full_health';
+      }
+    }
+    out.push({
+      id: def.id,
+      definitionId: def.definitionId,
+      name: def.name,
+      icon: def.icon || '🧪',
+      quantity: qty,
+      securedQty: secQty,
+      unsecuredQty: unsecQty,
+      desc: def.desc || '',
+      restrictions: def.restrictions || '',
+      contexts: def.contexts ? def.contexts.slice() : ['tactical_dungeon'],
+      turnCost: typeof def.turnCost === 'number' ? def.turnCost : 1,
+      targeting: def.targeting || 'self',
+      availableInContext: ctxOk,
+      usableNow: usableNow,
+      unavailableReason: unavailableReason
+    });
+  }
+  return out;
+}
 
 export function resolveConsumableDefinition(kindOrId) {
   if (!kindOrId) return null;

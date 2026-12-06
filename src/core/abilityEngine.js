@@ -8,17 +8,74 @@ import {
   getAbilityDefinition,
   getDefaultAbilityIdsForClass
 } from '../data/abilities.js';
-import { isRangedWeaponItem } from '../data/items.js';
+import {
+  isRangedWeaponItem,
+  resolveConsumableDefinition,
+  getHeroConsumableCount
+} from '../data/items.js';
 
 export const QUICK_SLOT_COUNT = 4;
+export const QUICK_SLOT_KINDS = {
+  ABILITY: 'ability',
+  ITEM: 'item'
+};
 const QUICK_SLOT_CONTEXTS = ['tactical_dungeon', 'overworld'];
+
+export function normalizeQuickSlotEntry(raw) {
+  if (!raw) return null;
+  // Legacy string ability ID migration -> discriminated assignment object
+  if (typeof raw === 'string') {
+    return ABILITIES[raw] ? { kind: QUICK_SLOT_KINDS.ABILITY, id: raw } : null;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const kind = raw.kind === QUICK_SLOT_KINDS.ITEM
+      ? QUICK_SLOT_KINDS.ITEM
+      : (raw.kind === QUICK_SLOT_KINDS.ABILITY ? QUICK_SLOT_KINDS.ABILITY : null);
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!kind || !id) return null;
+    if (kind === QUICK_SLOT_KINDS.ABILITY) {
+      return ABILITIES[id] ? { kind: QUICK_SLOT_KINDS.ABILITY, id: id } : null;
+    }
+    if (kind === QUICK_SLOT_KINDS.ITEM) {
+      const itemDef = resolveConsumableDefinition(id);
+      return (itemDef && itemDef.usable) ? { kind: QUICK_SLOT_KINDS.ITEM, id: itemDef.id } : null;
+    }
+  }
+  return null;
+}
+
+function quickSlotEntriesEqual(a, b) {
+  const na = normalizeQuickSlotEntry(a);
+  const nb = normalizeQuickSlotEntry(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return na.kind === nb.kind && na.id === nb.id;
+}
+
+function toStoredQuickSlotEntry(norm) {
+  if (!norm) return null;
+  if (norm.kind === QUICK_SLOT_KINDS.ITEM) {
+    return { kind: QUICK_SLOT_KINDS.ITEM, id: norm.id };
+  }
+  // Store ability assignments as canonical ability ID string for 100% legacy save & test parity;
+  // normalizeQuickSlotEntry() and getHeroQuickSlots() always expose discriminated { kind, id }.
+  return norm.id;
+}
+
+function cloneQuickSlotArray(arr) {
+  const out = [];
+  for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
+    const norm = normalizeQuickSlotEntry(arr ? arr[i] : null);
+    out.push(toStoredQuickSlotEntry(norm));
+  }
+  return out;
+}
 
 function normalizeQuickSlotArray(rawArr, defaultIds, allowDefaultSeed) {
   const out = [];
   if (Array.isArray(rawArr)) {
     for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-      const id = rawArr[i];
-      out.push((typeof id === 'string' && ABILITIES[id]) ? id : null);
+      out.push(toStoredQuickSlotEntry(normalizeQuickSlotEntry(rawArr[i])));
     }
     return out;
   }
@@ -27,7 +84,8 @@ function normalizeQuickSlotArray(rawArr, defaultIds, allowDefaultSeed) {
     return out;
   }
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-    out.push(defaultIds[i] || null);
+    const defId = defaultIds && defaultIds[i] ? defaultIds[i] : null;
+    out.push(toStoredQuickSlotEntry(normalizeQuickSlotEntry(defId)));
   }
   return out;
 }
@@ -93,10 +151,10 @@ export function normalizeActorAbilityState(actor) {
   // Initialize (one-time per context) or strictly preserve per-context configurable quick-access slots.
   // After initial setup, player assignments/order (including intentionally cleared null slots and
   // temporarily unavailable/ungranted abilities) are never auto-repopulated, reordered, or replaced.
-  if (!actor.quickSlots || typeof actor.quickSlots !== 'object') {
+  if (!actor.quickSlots || typeof actor.quickSlots !== 'object' || Array.isArray(actor.quickSlots)) {
     actor.quickSlots = {};
   }
-  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
+  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object' || Array.isArray(actor._quickSlotsInitialized)) {
     actor._quickSlotsInitialized = {};
   }
   for (let cIdx = 0; cIdx < QUICK_SLOT_CONTEXTS.length; cIdx++) {
@@ -123,76 +181,174 @@ export function getHeroQuickSlots(actor, contextId) {
   const arr = actor.quickSlots[ctxKey] || [];
   const out = [];
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-    const id = arr[i] || null;
+    const entry = normalizeQuickSlotEntry(arr[i]);
+    if (!entry) {
+      out.push({
+        slotIndex: i,
+        hotkey: String(i + 1),
+        kind: null,
+        id: null,
+        abilityId: null,
+        itemId: null,
+        granted: false,
+        availableInContext: false,
+        quantity: 0
+      });
+      continue;
+    }
+    if (entry.kind === QUICK_SLOT_KINDS.ITEM) {
+      const itemDef = resolveConsumableDefinition(entry.id);
+      const ctxOk = Boolean(itemDef && Array.isArray(itemDef.contexts) && itemDef.contexts.indexOf(ctxKey) !== -1);
+      const qty = itemDef ? getHeroConsumableCount(actor, itemDef.id) : 0;
+      out.push({
+        slotIndex: i,
+        hotkey: String(i + 1),
+        kind: QUICK_SLOT_KINDS.ITEM,
+        id: itemDef ? itemDef.id : entry.id,
+        abilityId: null,
+        itemId: itemDef ? itemDef.id : entry.id,
+        granted: Boolean(itemDef && itemDef.usable),
+        availableInContext: ctxOk,
+        quantity: qty
+      });
+      continue;
+    }
+    const id = entry.id;
     const def = id ? getAbilityDefinition(id) : null;
     const granted = Boolean(id && hasNonPracticeAbilityAccess(actor, id));
     const ctxOk = Boolean(def && Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1);
     out.push({
       slotIndex: i,
       hotkey: String(i + 1),
+      kind: QUICK_SLOT_KINDS.ABILITY,
+      id: id,
       abilityId: id,
+      itemId: null,
       granted: granted,
-      availableInContext: ctxOk
+      availableInContext: ctxOk,
+      quantity: null
     });
   }
   return out;
 }
 
-export function assignQuickSlot(actor, contextId, slotIndex, abilityId) {
+export function assignQuickSlot(actor, contextId, slotIndex, targetOrAbilityId) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const idx = Math.floor(Number(slotIndex));
-  if (isNaN(idx) || idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
-  const def = getAbilityDefinition(abilityId);
-  if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
-  if (!hasAbilityAccess(actor, abilityId)) return { ok: false, reason: 'not_granted' };
-  if (!hasNonPracticeAbilityAccess(actor, abilityId)) return { ok: false, reason: 'practice_trial_not_assignable' };
-  if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
-    return { ok: false, reason: 'invalid_context' };
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof slotIndex !== 'number' || !isFinite(slotIndex) || Math.floor(slotIndex) !== slotIndex) {
+    return { ok: false, reason: 'invalid_slot' };
   }
+  const idx = slotIndex;
+  if (idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
+
+  let kind = QUICK_SLOT_KINDS.ABILITY;
+  let targetId = null;
+  if (typeof targetOrAbilityId === 'string') {
+    kind = QUICK_SLOT_KINDS.ABILITY;
+    targetId = targetOrAbilityId;
+  } else if (targetOrAbilityId && typeof targetOrAbilityId === 'object' && !Array.isArray(targetOrAbilityId)) {
+    kind = targetOrAbilityId.kind === QUICK_SLOT_KINDS.ITEM ? QUICK_SLOT_KINDS.ITEM : (targetOrAbilityId.kind === QUICK_SLOT_KINDS.ABILITY ? QUICK_SLOT_KINDS.ABILITY : null);
+    targetId = typeof targetOrAbilityId.id === 'string' ? targetOrAbilityId.id.trim() : null;
+  } else {
+    return { ok: false, reason: 'invalid_assignment' };
+  }
+  if (!kind || !targetId) return { ok: false, reason: 'invalid_assignment' };
+
+  let canonicalEntry = null;
+  if (kind === QUICK_SLOT_KINDS.ITEM) {
+    const itemDef = resolveConsumableDefinition(targetId);
+    if (!itemDef || !itemDef.usable) return { ok: false, reason: 'invalid_item' };
+    if (!Array.isArray(itemDef.contexts) || itemDef.contexts.indexOf(ctxKey) === -1) {
+      return { ok: false, reason: 'invalid_context' };
+    }
+    // Must currently carry at least 1 to assign; existing assignments persist if later depleted to 0
+    const carriedQty = getHeroConsumableCount(actor, itemDef.id);
+    if (carriedQty <= 0) {
+      return { ok: false, reason: 'item_not_carried' };
+    }
+    canonicalEntry = { kind: QUICK_SLOT_KINDS.ITEM, id: itemDef.id };
+  } else {
+    const def = getAbilityDefinition(targetId);
+    if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
+    if (!hasAbilityAccess(actor, targetId)) return { ok: false, reason: 'not_granted' };
+    if (!hasNonPracticeAbilityAccess(actor, targetId)) return { ok: false, reason: 'practice_trial_not_assignable' };
+    if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
+      return { ok: false, reason: 'invalid_context' };
+    }
+    canonicalEntry = { kind: QUICK_SLOT_KINDS.ABILITY, id: def.id };
+  }
+
+  const storedEntry = toStoredQuickSlotEntry(canonicalEntry);
   const slots = actor.quickSlots[ctxKey];
-  const prevIdx = slots.indexOf(abilityId);
+  let prevIdx = -1;
+  for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
+    if (quickSlotEntriesEqual(slots[i], canonicalEntry)) {
+      prevIdx = i;
+      break;
+    }
+  }
   let swappedWith = -1;
   if (prevIdx !== -1 && prevIdx !== idx) {
-    // Prevent duplicates by swapping existing slot position
     const displaced = slots[idx] || null;
-    slots[idx] = abilityId;
+    slots[idx] = storedEntry;
     slots[prevIdx] = displaced;
     swappedWith = prevIdx;
   } else {
-    slots[idx] = abilityId;
+    slots[idx] = storedEntry;
   }
   actor._quickSlotsCustomized = true;
   if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slotIndex: idx, abilityId: abilityId, swappedWith: swappedWith, slots: slots.slice() };
+  return {
+    ok: true,
+    slotIndex: idx,
+    kind: canonicalEntry.kind,
+    id: canonicalEntry.id,
+    abilityId: canonicalEntry.kind === QUICK_SLOT_KINDS.ABILITY ? canonicalEntry.id : null,
+    itemId: canonicalEntry.kind === QUICK_SLOT_KINDS.ITEM ? canonicalEntry.id : null,
+    swappedWith: swappedWith,
+    slots: cloneQuickSlotArray(slots)
+  };
+}
+
+export function assignItemQuickSlot(actor, contextId, slotIndex, itemId) {
+  return assignQuickSlot(actor, contextId, slotIndex, { kind: QUICK_SLOT_KINDS.ITEM, id: itemId });
 }
 
 export function clearQuickSlot(actor, contextId, slotIndex) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const idx = Math.floor(Number(slotIndex));
-  if (isNaN(idx) || idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof slotIndex !== 'number' || !isFinite(slotIndex) || Math.floor(slotIndex) !== slotIndex) {
+    return { ok: false, reason: 'invalid_slot' };
+  }
+  const idx = slotIndex;
+  if (idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
   actor.quickSlots[ctxKey][idx] = null;
   actor._quickSlotsCustomized = true;
-  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
+  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object' || Array.isArray(actor._quickSlotsInitialized)) {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slotIndex: idx, slots: actor.quickSlots[ctxKey].slice() };
+  return { ok: true, slotIndex: idx, slots: cloneQuickSlotArray(actor.quickSlots[ctxKey]) };
 }
 
 export function swapQuickSlots(actor, contextId, idxA, idxB) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const a = Math.floor(Number(idxA));
-  const b = Math.floor(Number(idxB));
-  if (isNaN(a) || isNaN(b) || a < 0 || a >= QUICK_SLOT_COUNT || b < 0 || b >= QUICK_SLOT_COUNT) {
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof idxA !== 'number' || typeof idxB !== 'number' || !isFinite(idxA) || !isFinite(idxB) || Math.floor(idxA) !== idxA || Math.floor(idxB) !== idxB) {
+    return { ok: false, reason: 'invalid_slot' };
+  }
+  const a = idxA;
+  const b = idxB;
+  if (a < 0 || a >= QUICK_SLOT_COUNT || b < 0 || b >= QUICK_SLOT_COUNT) {
     return { ok: false, reason: 'invalid_slot' };
   }
   const slots = actor.quickSlots[ctxKey];
@@ -204,7 +360,7 @@ export function swapQuickSlots(actor, contextId, idxA, idxB) {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slots: slots.slice() };
+  return { ok: true, slots: cloneQuickSlotArray(slots) };
 }
 
 export function getGrantedAbilityIds(actor, opts) {

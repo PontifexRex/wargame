@@ -23,7 +23,7 @@ import {
   ensureCodexState,
   getCodexMasteryMultiplier
 } from '../engine/state.js';
-import { ensureGuildBounties } from '../engine/actions.js';
+import { ensureGuildBounties, useCarriedItem } from '../engine/actions.js';
 import {
   getHeroQuickAccessBar,
   getHeroAbilityBarState,
@@ -66,6 +66,13 @@ export function handleStandaloneSpellbookFilter(ctxFilter, kindFilter) {
 export function handleStandaloneAssignQuickSlot(contextId, slotIndex, abilityId) {
   if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
   const res = assignQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex, abilityId);
+  if (res.ok) updateAllUI();
+  return res;
+}
+
+export function handleStandaloneAssignItemQuickSlot(contextId, slotIndex, itemId) {
+  if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+  const res = assignQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex, { kind: 'item', id: itemId });
   if (res.ok) updateAllUI();
   return res;
 }
@@ -125,6 +132,21 @@ export function handleStandaloneQuickSlot(slotIndex) {
     logChronicle('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Spellbook and assign.', 'info');
     updateAllUI();
     return { ok: false, reason: 'empty_slot' };
+  }
+  if (slot.kind === 'item') {
+    if (!slot.availableInContext || !slot.ready) {
+      const why = slot.unavailableReason === 'depleted'
+        ? 'Depleted (×0)'
+        : (slot.unavailableReason === 'full_health'
+          ? 'Already at full HP'
+          : (slot.unavailableReason === 'disabled_in_practice' ? 'Disabled in Practice Hall' : 'Unavailable'));
+      logChronicle(slot.name + ' cannot be used (' + why + ').', 'bad');
+      updateAllUI();
+      return { ok: false, reason: slot.unavailableReason || 'unavailable' };
+    }
+    const itemRes = useCarriedItem(slot.id, gameState);
+    updateAllUI();
+    return itemRes;
   }
   if (!slot.granted) {
     logChronicle(slot.name + ' is currently unavailable (no access).', 'bad');
@@ -884,6 +906,13 @@ export function updateAllUI() {
     document.getElementById('uiSkillDesc').innerHTML = '<div class="space-y-1 mt-1">' + qSlots.map(function(ab) {
       if (ab.empty) {
         return '<button type="button" onclick="window.Aethelgard.toggleStandaloneSpellbook(true)" class="w-full px-1.5 py-1 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] cursor-pointer">[' + ab.hotkey + '] Empty Slot</button>';
+      }
+      if (ab.kind === 'item') {
+        const qtyText = '×' + (ab.quantity || 0);
+        const itemState = ab.unavailableReason === 'depleted'
+          ? 'DEPLETED'
+          : (ab.unavailableReason === 'full_health' ? 'FULL HP' : (ab.ready ? 'READY' : 'LOCKED'));
+        return '<button type="button" onclick="window.Aethelgard.handleStandaloneQuickSlot(' + ab.slotIndex + ')" class="w-full px-1.5 py-1 rounded border text-left text-[10px] font-mono flex items-center justify-between gap-1 ' + (ab.ready ? 'border-[#34d399]/50 bg-[#111722] hover:bg-[#1a2232] text-[#e6edf3] cursor-pointer' : 'border-[#283347] bg-[#0a0e16] text-[#64748b] opacity-65 cursor-not-allowed') + '"><span class="truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span><span class="shrink-0 text-[9px] ' + (ab.quantity > 0 ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + qtyText + ' • ' + itemState + '</span></button>';
       }
       const costText = ab.effectiveMp > 0 ? (ab.effectiveMp + ' MP') : (ab.cooldown > 0 ? (ab.cooldown + 't CD') : 'Free');
       const stateText = !ab.granted ? 'NO ACCESS' : (!ab.availableInContext ? 'WRONG CTX' : (ab.silenced ? 'SILENCED' : (ab.cooldownRemaining > 0 ? ('CD ' + ab.cooldownRemaining + 't') : (ab.unavailableReason === 'requires_ranged_weapon' ? 'NEED BOW' : (ab.canAfford ? 'READY' : 'LOW MP')))));

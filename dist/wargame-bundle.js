@@ -170,6 +170,9 @@ const COMMAND_TYPES = {
   EQUIP_HERO_ITEM:       'CMD_EQUIP_HERO_ITEM',
   UNEQUIP_HERO_ITEM:     'CMD_UNEQUIP_HERO_ITEM',
   AUTO_EQUIP_HERO:       'CMD_AUTO_EQUIP_HERO',
+  ASSIGN_HERO_QUICK_SLOT:'CMD_ASSIGN_HERO_QUICK_SLOT',
+  CLEAR_HERO_QUICK_SLOT: 'CMD_CLEAR_HERO_QUICK_SLOT',
+  SWAP_HERO_QUICK_SLOTS: 'CMD_SWAP_HERO_QUICK_SLOTS',
   DEPOSIT_TO_CITY_STORAGE:    'CMD_DEPOSIT_TO_CITY_STORAGE',
   WITHDRAW_FROM_CITY_STORAGE: 'CMD_WITHDRAW_FROM_CITY_STORAGE',
   DUMP_HERO_BAG_TO_CITY:      'CMD_DUMP_HERO_BAG_TO_CITY',
@@ -5265,29 +5268,95 @@ const CONSUMABLE_ITEMS = {
     id: 'healing_tonic',
     definitionId: 'healing_tonic',
     name: 'Healing Tonic',
+    icon: '🧪',
     itemType: 'consumable',
     type: 'Consumable',
     consumableKey: 'potions',
+    usable: true,
+    contexts: ['tactical_dungeon'],
+    turnCost: 1,
+    targeting: 'self',
     isStackable: true,
     maxStackSize: 99,
     preserveOnExtract: true,
     val: 18,
-    desc: 'Restores 45% Max HP & cures Bleed/Poison.'
+    desc: 'Restores 45% Max HP & cures Bleed/Poison.',
+    restrictions: 'Tactical Dungeon only. Requires missing HP or Bleed/Poison (Practice Hall restores freely).'
   },
   recall_scroll: {
     id: 'recall_scroll',
     definitionId: 'recall_scroll',
     name: 'Astral Recall Scroll',
+    icon: '📜',
     itemType: 'consumable',
     type: 'Consumable',
     consumableKey: 'recalls',
+    usable: true,
+    contexts: ['tactical_dungeon'],
+    turnCost: 0,
+    targeting: 'self',
     isStackable: true,
     maxStackSize: 99,
     preserveOnExtract: true,
     val: 30,
-    desc: 'Safely extracts you & your pack from any floor.'
+    desc: 'Safely extracts you & your pack from any floor.',
+    restrictions: 'Tactical Dungeon only. Disabled in Guild Practice Hall.'
   }
 };
+
+function getHeroUsableCarriedItems(hero, options) {
+  if (!hero || typeof hero !== 'object') return [];
+  const opts = options || {};
+  const ctxKey = opts.context || 'tactical_dungeon';
+  const inPractice = Boolean(opts.inPractice);
+  const keys = Object.keys(CONSUMABLE_ITEMS);
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const def = CONSUMABLE_ITEMS[keys[i]];
+    if (!def || !def.usable) continue;
+    const qty = getHeroConsumableCount(hero, def.id);
+    if (qty <= 0 && !opts.includeDepleted) continue;
+    const secQty = getHeroConsumableCount(hero, def.id, true);
+    const unsecQty = getHeroConsumableCount(hero, def.id, false);
+    const ctxOk = Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1;
+    let usableNow = ctxOk && qty > 0;
+    let unavailableReason = null;
+    if (!ctxOk) {
+      usableNow = false;
+      unavailableReason = 'invalid_context';
+    } else if (def.id === 'recall_scroll' && inPractice) {
+      usableNow = false;
+      unavailableReason = 'disabled_in_practice';
+    } else if (qty <= 0) {
+      usableNow = false;
+      unavailableReason = 'depleted';
+    } else if (def.id === 'healing_tonic' && !inPractice) {
+      const hasNeg = Array.isArray(hero.statuses) && hero.statuses.some(function(s) { return s && !s.isBuff; });
+      if ((hero.hp || 0) >= (hero.maxHp || 1) && !hasNeg) {
+        usableNow = false;
+        unavailableReason = 'full_health';
+      }
+    }
+    out.push({
+      id: def.id,
+      definitionId: def.definitionId,
+      name: def.name,
+      icon: def.icon || '🧪',
+      quantity: qty,
+      securedQty: secQty,
+      unsecuredQty: unsecQty,
+      desc: def.desc || '',
+      restrictions: def.restrictions || '',
+      contexts: def.contexts ? def.contexts.slice() : ['tactical_dungeon'],
+      turnCost: typeof def.turnCost === 'number' ? def.turnCost : 1,
+      targeting: def.targeting || 'self',
+      availableInContext: ctxOk,
+      usableNow: usableNow,
+      unavailableReason: unavailableReason
+    });
+  }
+  return out;
+}
 
 function resolveConsumableDefinition(kindOrId) {
   if (!kindOrId) return null;
@@ -9854,14 +9923,67 @@ function getDefaultAbilityIdsForClass(classId) {
 
 
 const QUICK_SLOT_COUNT = 4;
+const QUICK_SLOT_KINDS = {
+  ABILITY: 'ability',
+  ITEM: 'item'
+};
 const QUICK_SLOT_CONTEXTS = ['tactical_dungeon', 'overworld'];
+
+function normalizeQuickSlotEntry(raw) {
+  if (!raw) return null;
+  // Legacy string ability ID migration -> discriminated assignment object
+  if (typeof raw === 'string') {
+    return ABILITIES[raw] ? { kind: QUICK_SLOT_KINDS.ABILITY, id: raw } : null;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const kind = raw.kind === QUICK_SLOT_KINDS.ITEM
+      ? QUICK_SLOT_KINDS.ITEM
+      : (raw.kind === QUICK_SLOT_KINDS.ABILITY ? QUICK_SLOT_KINDS.ABILITY : null);
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!kind || !id) return null;
+    if (kind === QUICK_SLOT_KINDS.ABILITY) {
+      return ABILITIES[id] ? { kind: QUICK_SLOT_KINDS.ABILITY, id: id } : null;
+    }
+    if (kind === QUICK_SLOT_KINDS.ITEM) {
+      const itemDef = resolveConsumableDefinition(id);
+      return (itemDef && itemDef.usable) ? { kind: QUICK_SLOT_KINDS.ITEM, id: itemDef.id } : null;
+    }
+  }
+  return null;
+}
+
+function quickSlotEntriesEqual(a, b) {
+  const na = normalizeQuickSlotEntry(a);
+  const nb = normalizeQuickSlotEntry(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return na.kind === nb.kind && na.id === nb.id;
+}
+
+function toStoredQuickSlotEntry(norm) {
+  if (!norm) return null;
+  if (norm.kind === QUICK_SLOT_KINDS.ITEM) {
+    return { kind: QUICK_SLOT_KINDS.ITEM, id: norm.id };
+  }
+  // Store ability assignments as canonical ability ID string for 100% legacy save & test parity;
+  // normalizeQuickSlotEntry() and getHeroQuickSlots() always expose discriminated { kind, id }.
+  return norm.id;
+}
+
+function cloneQuickSlotArray(arr) {
+  const out = [];
+  for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
+    const norm = normalizeQuickSlotEntry(arr ? arr[i] : null);
+    out.push(toStoredQuickSlotEntry(norm));
+  }
+  return out;
+}
 
 function normalizeQuickSlotArray(rawArr, defaultIds, allowDefaultSeed) {
   const out = [];
   if (Array.isArray(rawArr)) {
     for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-      const id = rawArr[i];
-      out.push((typeof id === 'string' && ABILITIES[id]) ? id : null);
+      out.push(toStoredQuickSlotEntry(normalizeQuickSlotEntry(rawArr[i])));
     }
     return out;
   }
@@ -9870,7 +9992,8 @@ function normalizeQuickSlotArray(rawArr, defaultIds, allowDefaultSeed) {
     return out;
   }
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-    out.push(defaultIds[i] || null);
+    const defId = defaultIds && defaultIds[i] ? defaultIds[i] : null;
+    out.push(toStoredQuickSlotEntry(normalizeQuickSlotEntry(defId)));
   }
   return out;
 }
@@ -9936,10 +10059,10 @@ function normalizeActorAbilityState(actor) {
   // Initialize (one-time per context) or strictly preserve per-context configurable quick-access slots.
   // After initial setup, player assignments/order (including intentionally cleared null slots and
   // temporarily unavailable/ungranted abilities) are never auto-repopulated, reordered, or replaced.
-  if (!actor.quickSlots || typeof actor.quickSlots !== 'object') {
+  if (!actor.quickSlots || typeof actor.quickSlots !== 'object' || Array.isArray(actor.quickSlots)) {
     actor.quickSlots = {};
   }
-  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
+  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object' || Array.isArray(actor._quickSlotsInitialized)) {
     actor._quickSlotsInitialized = {};
   }
   for (let cIdx = 0; cIdx < QUICK_SLOT_CONTEXTS.length; cIdx++) {
@@ -9966,76 +10089,174 @@ function getHeroQuickSlots(actor, contextId) {
   const arr = actor.quickSlots[ctxKey] || [];
   const out = [];
   for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
-    const id = arr[i] || null;
+    const entry = normalizeQuickSlotEntry(arr[i]);
+    if (!entry) {
+      out.push({
+        slotIndex: i,
+        hotkey: String(i + 1),
+        kind: null,
+        id: null,
+        abilityId: null,
+        itemId: null,
+        granted: false,
+        availableInContext: false,
+        quantity: 0
+      });
+      continue;
+    }
+    if (entry.kind === QUICK_SLOT_KINDS.ITEM) {
+      const itemDef = resolveConsumableDefinition(entry.id);
+      const ctxOk = Boolean(itemDef && Array.isArray(itemDef.contexts) && itemDef.contexts.indexOf(ctxKey) !== -1);
+      const qty = itemDef ? getHeroConsumableCount(actor, itemDef.id) : 0;
+      out.push({
+        slotIndex: i,
+        hotkey: String(i + 1),
+        kind: QUICK_SLOT_KINDS.ITEM,
+        id: itemDef ? itemDef.id : entry.id,
+        abilityId: null,
+        itemId: itemDef ? itemDef.id : entry.id,
+        granted: Boolean(itemDef && itemDef.usable),
+        availableInContext: ctxOk,
+        quantity: qty
+      });
+      continue;
+    }
+    const id = entry.id;
     const def = id ? getAbilityDefinition(id) : null;
     const granted = Boolean(id && hasNonPracticeAbilityAccess(actor, id));
     const ctxOk = Boolean(def && Array.isArray(def.contexts) && def.contexts.indexOf(ctxKey) !== -1);
     out.push({
       slotIndex: i,
       hotkey: String(i + 1),
+      kind: QUICK_SLOT_KINDS.ABILITY,
+      id: id,
       abilityId: id,
+      itemId: null,
       granted: granted,
-      availableInContext: ctxOk
+      availableInContext: ctxOk,
+      quantity: null
     });
   }
   return out;
 }
 
-function assignQuickSlot(actor, contextId, slotIndex, abilityId) {
+function assignQuickSlot(actor, contextId, slotIndex, targetOrAbilityId) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const idx = Math.floor(Number(slotIndex));
-  if (isNaN(idx) || idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
-  const def = getAbilityDefinition(abilityId);
-  if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
-  if (!hasAbilityAccess(actor, abilityId)) return { ok: false, reason: 'not_granted' };
-  if (!hasNonPracticeAbilityAccess(actor, abilityId)) return { ok: false, reason: 'practice_trial_not_assignable' };
-  if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
-    return { ok: false, reason: 'invalid_context' };
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof slotIndex !== 'number' || !isFinite(slotIndex) || Math.floor(slotIndex) !== slotIndex) {
+    return { ok: false, reason: 'invalid_slot' };
   }
+  const idx = slotIndex;
+  if (idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
+
+  let kind = QUICK_SLOT_KINDS.ABILITY;
+  let targetId = null;
+  if (typeof targetOrAbilityId === 'string') {
+    kind = QUICK_SLOT_KINDS.ABILITY;
+    targetId = targetOrAbilityId;
+  } else if (targetOrAbilityId && typeof targetOrAbilityId === 'object' && !Array.isArray(targetOrAbilityId)) {
+    kind = targetOrAbilityId.kind === QUICK_SLOT_KINDS.ITEM ? QUICK_SLOT_KINDS.ITEM : (targetOrAbilityId.kind === QUICK_SLOT_KINDS.ABILITY ? QUICK_SLOT_KINDS.ABILITY : null);
+    targetId = typeof targetOrAbilityId.id === 'string' ? targetOrAbilityId.id.trim() : null;
+  } else {
+    return { ok: false, reason: 'invalid_assignment' };
+  }
+  if (!kind || !targetId) return { ok: false, reason: 'invalid_assignment' };
+
+  let canonicalEntry = null;
+  if (kind === QUICK_SLOT_KINDS.ITEM) {
+    const itemDef = resolveConsumableDefinition(targetId);
+    if (!itemDef || !itemDef.usable) return { ok: false, reason: 'invalid_item' };
+    if (!Array.isArray(itemDef.contexts) || itemDef.contexts.indexOf(ctxKey) === -1) {
+      return { ok: false, reason: 'invalid_context' };
+    }
+    // Must currently carry at least 1 to assign; existing assignments persist if later depleted to 0
+    const carriedQty = getHeroConsumableCount(actor, itemDef.id);
+    if (carriedQty <= 0) {
+      return { ok: false, reason: 'item_not_carried' };
+    }
+    canonicalEntry = { kind: QUICK_SLOT_KINDS.ITEM, id: itemDef.id };
+  } else {
+    const def = getAbilityDefinition(targetId);
+    if (!def || def.activation !== 'active') return { ok: false, reason: 'invalid_ability' };
+    if (!hasAbilityAccess(actor, targetId)) return { ok: false, reason: 'not_granted' };
+    if (!hasNonPracticeAbilityAccess(actor, targetId)) return { ok: false, reason: 'practice_trial_not_assignable' };
+    if (!Array.isArray(def.contexts) || def.contexts.indexOf(ctxKey) === -1) {
+      return { ok: false, reason: 'invalid_context' };
+    }
+    canonicalEntry = { kind: QUICK_SLOT_KINDS.ABILITY, id: def.id };
+  }
+
+  const storedEntry = toStoredQuickSlotEntry(canonicalEntry);
   const slots = actor.quickSlots[ctxKey];
-  const prevIdx = slots.indexOf(abilityId);
+  let prevIdx = -1;
+  for (let i = 0; i < QUICK_SLOT_COUNT; i++) {
+    if (quickSlotEntriesEqual(slots[i], canonicalEntry)) {
+      prevIdx = i;
+      break;
+    }
+  }
   let swappedWith = -1;
   if (prevIdx !== -1 && prevIdx !== idx) {
-    // Prevent duplicates by swapping existing slot position
     const displaced = slots[idx] || null;
-    slots[idx] = abilityId;
+    slots[idx] = storedEntry;
     slots[prevIdx] = displaced;
     swappedWith = prevIdx;
   } else {
-    slots[idx] = abilityId;
+    slots[idx] = storedEntry;
   }
   actor._quickSlotsCustomized = true;
   if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slotIndex: idx, abilityId: abilityId, swappedWith: swappedWith, slots: slots.slice() };
+  return {
+    ok: true,
+    slotIndex: idx,
+    kind: canonicalEntry.kind,
+    id: canonicalEntry.id,
+    abilityId: canonicalEntry.kind === QUICK_SLOT_KINDS.ABILITY ? canonicalEntry.id : null,
+    itemId: canonicalEntry.kind === QUICK_SLOT_KINDS.ITEM ? canonicalEntry.id : null,
+    swappedWith: swappedWith,
+    slots: cloneQuickSlotArray(slots)
+  };
+}
+
+function assignItemQuickSlot(actor, contextId, slotIndex, itemId) {
+  return assignQuickSlot(actor, contextId, slotIndex, { kind: QUICK_SLOT_KINDS.ITEM, id: itemId });
 }
 
 function clearQuickSlot(actor, contextId, slotIndex) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const idx = Math.floor(Number(slotIndex));
-  if (isNaN(idx) || idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof slotIndex !== 'number' || !isFinite(slotIndex) || Math.floor(slotIndex) !== slotIndex) {
+    return { ok: false, reason: 'invalid_slot' };
+  }
+  const idx = slotIndex;
+  if (idx < 0 || idx >= QUICK_SLOT_COUNT) return { ok: false, reason: 'invalid_slot' };
   actor.quickSlots[ctxKey][idx] = null;
   actor._quickSlotsCustomized = true;
-  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object') {
+  if (!actor._quickSlotsInitialized || typeof actor._quickSlotsInitialized !== 'object' || Array.isArray(actor._quickSlotsInitialized)) {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slotIndex: idx, slots: actor.quickSlots[ctxKey].slice() };
+  return { ok: true, slotIndex: idx, slots: cloneQuickSlotArray(actor.quickSlots[ctxKey]) };
 }
 
 function swapQuickSlots(actor, contextId, idxA, idxB) {
   if (!actor) return { ok: false, reason: 'invalid_actor' };
   normalizeActorAbilityState(actor);
-  const ctxKey = QUICK_SLOT_CONTEXTS.indexOf(contextId) !== -1 ? contextId : 'tactical_dungeon';
-  const a = Math.floor(Number(idxA));
-  const b = Math.floor(Number(idxB));
-  if (isNaN(a) || isNaN(b) || a < 0 || a >= QUICK_SLOT_COUNT || b < 0 || b >= QUICK_SLOT_COUNT) {
+  const ctxKey = (contextId === undefined || contextId === null) ? 'tactical_dungeon' : contextId;
+  if (QUICK_SLOT_CONTEXTS.indexOf(ctxKey) === -1) return { ok: false, reason: 'invalid_context' };
+  if (typeof idxA !== 'number' || typeof idxB !== 'number' || !isFinite(idxA) || !isFinite(idxB) || Math.floor(idxA) !== idxA || Math.floor(idxB) !== idxB) {
+    return { ok: false, reason: 'invalid_slot' };
+  }
+  const a = idxA;
+  const b = idxB;
+  if (a < 0 || a >= QUICK_SLOT_COUNT || b < 0 || b >= QUICK_SLOT_COUNT) {
     return { ok: false, reason: 'invalid_slot' };
   }
   const slots = actor.quickSlots[ctxKey];
@@ -10047,7 +10268,7 @@ function swapQuickSlots(actor, contextId, idxA, idxB) {
     actor._quickSlotsInitialized = {};
   }
   actor._quickSlotsInitialized[ctxKey] = true;
-  return { ok: true, slots: slots.slice() };
+  return { ok: true, slots: cloneQuickSlotArray(slots) };
 }
 
 function getGrantedAbilityIds(actor, opts) {
@@ -22498,6 +22719,7 @@ function consumeBridgeHandoff(expectedDirection) {
 
 
 
+
 function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime = null) {
   if (!commandEnvelope || !commandEnvelope.type) {
     return { ok: false, reason: 'Malformed command envelope' };
@@ -24159,6 +24381,52 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     }
     refreshHeroDerivedStats(hero);
     return accept({ heroId: hero.id, slot: slot, unequipped: removed });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9B3. PER-HERO UNIFIED QUICK-SLOT CONFIGURATION (AE-01)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    if (payload.kind !== undefined && payload.kind !== null && payload.kind !== 'ability' && payload.kind !== 'item') {
+      return reject('Invalid quick-slot kind "' + String(payload.kind) + '"');
+    }
+    const ctxId = payload.contextId || 'tactical_dungeon';
+    const target = payload.kind === 'item'
+      ? { kind: 'item', id: payload.id || payload.itemId }
+      : { kind: 'ability', id: payload.id || payload.abilityId };
+    const res = assignQuickSlot(hero, ctxId, payload.slotIndex, target);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot assignment rejected');
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    const res = clearQuickSlot(hero, payload.contextId || 'tactical_dungeon', payload.slotIndex);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot clear rejected');
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    const res = swapQuickSlots(hero, payload.contextId || 'tactical_dungeon', payload.idxA, payload.idxB);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot swap rejected');
+    return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.AUTO_EQUIP_HERO) {
@@ -28388,6 +28656,7 @@ function executeStrategicAbility(simHost, abilityId, opts) {
 
 
 
+
 function sbEscapeHtml(str) {
   return String(str === undefined || str === null ? '' : str)
     .replace(/&/g, '&amp;')
@@ -28635,16 +28904,26 @@ function renderHeroSpellbookHtml(hero, opts) {
     return true;
   });
 
-  // 1. Configurable Quick-Access Slot Strip
+  // 1. Configurable Unified Quick-Access Slot Strip (Abilities + Carried Items)
   const slotCards = quickSlots.map(function(sl) {
-    const def = sl.abilityId ? getAbilityDefinition(sl.abilityId) : null;
-    const isMissing = Boolean(sl.abilityId && (!sl.granted || !sl.availableInContext));
-    const missingLabel = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : '');
+    const isItem = sl.kind === 'item';
+    const def = isItem
+      ? (sl.itemId ? resolveConsumableDefinition(sl.itemId) : null)
+      : (sl.abilityId ? getAbilityDefinition(sl.abilityId) : null);
+    const hasEntry = Boolean(sl.kind && sl.id && def);
+    const isDepleted = Boolean(isItem && hasEntry && (sl.quantity || 0) <= 0);
+    const isMissing = Boolean(hasEntry && ((!isItem && !sl.granted) || !sl.availableInContext || isDepleted));
+    const missingLabel = isDepleted
+      ? 'Depleted (×0)'
+      : (!sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : ''));
+    const labelHtml = hasEntry
+      ? ((def.icon || (isItem ? '🧪' : '✦')) + ' ' + sbEscapeHtml(def.name) + (isItem ? (' <span class="text-[#34d399]">×' + (sl.quantity || 0) + '</span>') : ''))
+      : 'Empty Slot';
     return (
-      '<div class="p-1.5 rounded bg-[#080b11] border ' + (isMissing ? 'border-[#f87171]/60 opacity-75' : 'border-[#283347]') + ' flex flex-col justify-between gap-1 text-[10px] font-mono">' +
+      '<div class="p-1.5 rounded bg-[#080b11] border ' + (isMissing ? 'border-[#f87171]/60 opacity-75' : (isItem ? 'border-[#34d399]/50' : 'border-[#283347]')) + ' flex flex-col justify-between gap-1 text-[10px] font-mono">' +
         '<div class="flex items-center justify-between gap-1">' +
           '<span class="text-[#fbbf24] font-bold">[' + sl.hotkey + '] Slot ' + (sl.slotIndex + 1) + '</span>' +
-          (sl.abilityId
+          (hasEntry
             ? '<div class="flex items-center gap-0.5">' +
                 (sl.slotIndex > 0 ? '<button type="button" onclick="' + actionPrefix + '.handleSwapQuickSlots(\'' + currentContext + '\',' + sl.slotIndex + ',' + (sl.slotIndex - 1) + ')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] cursor-pointer" title="Move Left">◀</button>' : '') +
                 (sl.slotIndex < QUICK_SLOT_COUNT - 1 ? '<button type="button" onclick="' + actionPrefix + '.handleSwapQuickSlots(\'' + currentContext + '\',' + sl.slotIndex + ',' + (sl.slotIndex + 1) + ')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] cursor-pointer" title="Move Right">▶</button>' : '') +
@@ -28652,8 +28931,8 @@ function renderHeroSpellbookHtml(hero, opts) {
               '</div>'
             : '') +
         '</div>' +
-        '<div class="truncate ' + (def ? (isMissing ? 'text-[#94a3b8] line-through' : 'text-[#e6edf3] font-bold') : 'text-[#64748b] italic') + '">' +
-          (def ? (def.icon + ' ' + sbEscapeHtml(def.name)) : 'Empty Slot') +
+        '<div class="truncate ' + (hasEntry ? (isMissing ? 'text-[#94a3b8]' : 'text-[#e6edf3] font-bold') : 'text-[#64748b] italic') + '">' +
+          labelHtml +
         '</div>' +
         (isMissing ? '<div class="text-[9px] text-[#f87171]">' + missingLabel + '</div>' : '') +
       '</div>'
@@ -28696,6 +28975,34 @@ function renderHeroSpellbookHtml(hero, opts) {
       });
     }).join('');
 
+  // 4. Usable Carried Items (for unified quick-slot assignment in tactical_dungeon)
+  const carriedUsables = currentContext === 'tactical_dungeon'
+    ? getHeroUsableCarriedItems(hero, { context: currentContext, inPractice: Boolean(opts && opts.inPractice) })
+    : [];
+  const itemSlotMap = {};
+  for (let qi = 0; qi < quickSlots.length; qi++) {
+    if (quickSlots[qi] && quickSlots[qi].kind === 'item' && quickSlots[qi].itemId) {
+      itemSlotMap[quickSlots[qi].itemId] = qi;
+    }
+  }
+  const usableItemsHtml = carriedUsables.length > 0
+    ? '<div class="space-y-1 pt-1.5 border-t border-[#283347]/70">' +
+        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#34d399]">Usable Carried Items</div>' +
+        carriedUsables.map(function(it) {
+          const assignBtns = [0, 1, 2, 3].map(function(si) {
+            const isHere = itemSlotMap[it.id] === si;
+            return '<button type="button" onclick="' + actionPrefix + '.handleAssignItemQuickSlot(\'' + currentContext + '\',' + si + ',\'' + it.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+              (isHere ? 'bg-[#34d399]/20 border-[#34d399] text-[#34d399] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+              (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+          }).join('');
+          return '<div class="p-1.5 rounded bg-[#080b11] border border-[#283347] flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">' +
+            '<div class="min-w-0"><span class="text-[#e6edf3] font-bold">' + it.icon + ' ' + sbEscapeHtml(it.name) + '</span> <span class="text-[#34d399]">×' + it.quantity + '</span><div class="text-[9px] text-[#94a3b8]">' + sbEscapeHtml(it.desc) + '</div></div>' +
+            '<div class="flex items-center gap-1">' + assignBtns + '</div>' +
+          '</div>';
+        }).join('') +
+      '</div>'
+    : '';
+
   return (
     '<div class="space-y-2.5">' +
       '<div class="space-y-1">' +
@@ -28704,6 +29011,7 @@ function renderHeroSpellbookHtml(hero, opts) {
       '</div>' +
       '<div class="flex flex-wrap items-center gap-1 pt-1 border-t border-[#283347]/70">' + ctxBtns + ' <span class="text-[#334155]">|</span> ' + kindBtns + '</div>' +
       '<div class="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">' + rowsHtml + '</div>' +
+      usableItemsHtml +
     '</div>'
   );
 }
@@ -28755,9 +29063,13 @@ const DUNGEON_COMMAND_TYPES = {
   DROP_ITEM: 'DNG_DROP_ITEM',
   USE_PRACTICE_TRIAL_ABILITY: 'DNG_USE_PRACTICE_TRIAL_ABILITY',
   USE_QUICK_SLOT: 'DNG_USE_QUICK_SLOT',
+  ASSIGN_QUICK_SLOT: 'DNG_ASSIGN_QUICK_SLOT',
+  CLEAR_QUICK_SLOT: 'DNG_CLEAR_QUICK_SLOT',
+  SWAP_QUICK_SLOTS: 'DNG_SWAP_QUICK_SLOTS',
   USE_ABILITY: 'DNG_USE_ABILITY',
   RANGED_ATTACK: 'DNG_RANGED_ATTACK',
   RUN_CORRIDOR: 'DNG_RUN_CORRIDOR',
+  USE_ITEM: 'DNG_USE_ITEM',
   USE_TONIC: 'DNG_USE_TONIC',
   USE_RECALL: 'DNG_USE_RECALL',
   SURFACE_EXIT: 'DNG_SURFACE_EXIT'
@@ -32113,6 +32425,73 @@ function useRecallScroll(state = gameState) {
   return true;
 }
 
+// Unified validated carried-item consumption path (AE-01).
+// Invoked by BOTH the Use Item picker and Quick Slots [1-4]; zero duplicate inventory manipulation.
+function useCarriedItem(itemId, state = gameState) {
+  if (!state || !state.hero) {
+    return { ok: false, reason: 'invalid_state', itemId: itemId || null, consumed: 0 };
+  }
+  if (state.inGuild) {
+    if (state === gameState) actionCallbacks.log('Usable expedition items can only be activated inside a dungeon.', 'info');
+    return { ok: false, reason: 'invalid_context', itemId: itemId || null, consumed: 0 };
+  }
+  const def = resolveConsumableDefinition(itemId);
+  if (!def || !def.usable) {
+    return { ok: false, reason: 'invalid_item', itemId: itemId || null, consumed: 0 };
+  }
+  const h = state.hero;
+  const inPractice = Boolean(isPracticeSession(state));
+  const beforeQty = getHeroConsumableCount(h, def.id);
+
+  if (def.id === 'healing_tonic') {
+    if (!inPractice && beforeQty <= 0) {
+      if (state === gameState) actionCallbacks.log('No Healing Tonics remaining!', 'bad');
+      return { ok: false, reason: 'depleted', itemId: def.id, consumed: 0, remaining: 0 };
+    }
+    if (!inPractice) {
+      const hasNeg = (h.statuses || []).some(function(s) { return s && !s.isBuff; });
+      if (h.hp >= h.maxHp && !hasNeg) {
+        if (state === gameState) actionCallbacks.log('You are already at full health.', 'info');
+        return { ok: false, reason: 'full_health', itemId: def.id, consumed: 0, remaining: beforeQty };
+      }
+    }
+    const ok = useHealingTonic(state);
+    const afterQty = getHeroConsumableCount(h, def.id);
+    return {
+      ok: Boolean(ok),
+      reason: ok ? null : 'rejected',
+      itemId: def.id,
+      consumed: ok ? Math.max(0, beforeQty - afterQty) : 0,
+      remaining: afterQty
+    };
+  }
+
+  if (def.id === 'recall_scroll') {
+    if (inPractice) {
+      if (state === gameState) actionCallbacks.log('Recall Scrolls are disabled in the Guild Practice Hall (no scroll consumed). Use the Exit Gate (<) or Exit Practice Hall.', 'info');
+      return { ok: false, reason: 'disabled_in_practice', itemId: def.id, consumed: 0, remaining: beforeQty };
+    }
+    if (beforeQty <= 0) {
+      if (state === gameState) {
+        actionCallbacks.floatingText(h.x, h.y, 'No Recall Scrolls!', '#f87171');
+        actionCallbacks.log('No Recall Scrolls remaining! Retreat to Floor 1 Ascending Stairs (<) to extract.', 'bad');
+      }
+      return { ok: false, reason: 'depleted', itemId: def.id, consumed: 0, remaining: 0 };
+    }
+    const ok = useRecallScroll(state);
+    const afterQty = getHeroConsumableCount(h, def.id);
+    return {
+      ok: Boolean(ok),
+      reason: ok ? null : 'rejected',
+      itemId: def.id,
+      consumed: ok ? Math.max(0, beforeQty - afterQty) : 0,
+      remaining: afterQty
+    };
+  }
+
+  return { ok: false, reason: 'unsupported_item', itemId: def.id, consumed: 0, remaining: beforeQty };
+}
+
 function handleHeroDefeat(killerName = 'Abyssal Guardian', state = gameState) {
   if (isPracticeSession(state)) {
     const ph = state.hero;
@@ -34311,8 +34690,8 @@ function dispatchDungeonCommand(normalizedCmd, deps) {
   }
 
   if (t === DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT) {
-    const slotIndex = Number(payload.slotIndex);
-    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
+    const slotIndex = payload.slotIndex;
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_QUICK_SLOT requires integer slotIndex in 0..3.');
     }
     if (typeof handlers.useQuickSlot !== 'function') {
@@ -34321,6 +34700,74 @@ function dispatchDungeonCommand(normalizedCmd, deps) {
     const res = handlers.useQuickSlot(slotIndex);
     if (res && res.ok === false) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Quick slot use rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT) {
+    const slotIndex = payload.slotIndex;
+    if (payload.kind !== undefined && payload.kind !== null && payload.kind !== 'ability' && payload.kind !== 'item') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_ASSIGN_QUICK_SLOT received invalid kind "' + String(payload.kind) + '".');
+    }
+    const kind = payload.kind === 'item' ? 'item' : 'ability';
+    const targetId = typeof payload.id === 'string' && payload.id.trim()
+      ? payload.id.trim()
+      : (typeof payload.abilityId === 'string' && payload.abilityId.trim() ? payload.abilityId.trim() : '');
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3 || !targetId) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_ASSIGN_QUICK_SLOT requires integer slotIndex (0..3) and non-empty id.');
+    }
+    if (typeof handlers.assignQuickSlot !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon assignQuickSlot handler unavailable.');
+    }
+    const res = handlers.assignQuickSlot(payload.contextId || 'tactical_dungeon', slotIndex, { kind: kind, id: targetId });
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot assignment rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.CLEAR_QUICK_SLOT) {
+    const slotIndex = payload.slotIndex;
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_CLEAR_QUICK_SLOT requires integer slotIndex in 0..3.');
+    }
+    if (typeof handlers.clearQuickSlot !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon clearQuickSlot handler unavailable.');
+    }
+    const res = handlers.clearQuickSlot(payload.contextId || 'tactical_dungeon', slotIndex);
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot clear rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.SWAP_QUICK_SLOTS) {
+    const idxA = payload.idxA;
+    const idxB = payload.idxB;
+    if (typeof idxA !== 'number' || typeof idxB !== 'number' || !Number.isInteger(idxA) || !Number.isInteger(idxB) || idxA < 0 || idxA > 3 || idxB < 0 || idxB > 3) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_SWAP_QUICK_SLOTS requires integer idxA and idxB in 0..3.');
+    }
+    if (typeof handlers.swapQuickSlots !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon swapQuickSlots handler unavailable.');
+    }
+    const res = handlers.swapQuickSlots(payload.contextId || 'tactical_dungeon', idxA, idxB);
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot swap rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_ITEM) {
+    const itemId = typeof payload.itemId === 'string' ? payload.itemId.trim() : '';
+    if (!itemId) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_ITEM requires non-empty itemId.');
+    }
+    if (typeof handlers.useItem !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon useItem handler unavailable.');
+    }
+    const res = handlers.useItem(itemId);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Use item rejected.');
     }
     return _dcbAccept(normalizedCmd, res);
   }
@@ -45034,21 +45481,93 @@ function getHeroQuickAccessBar(state = gameState) {
   if (!state || !state.hero) return [];
   const h = state.hero;
   normalizeActorAbilityState(h);
+  const inPractice = Boolean(isPracticeSession(state));
   const slots = getHeroQuickSlots(h, 'tactical_dungeon');
   const out = [];
   for (let i = 0; i < slots.length; i++) {
     const sl = slots[i];
-    if (!sl.abilityId) {
+    if (!sl || !sl.kind || !sl.id) {
       out.push({
-        slotIndex: sl.slotIndex,
-        hotkey: sl.hotkey,
+        slotIndex: sl ? sl.slotIndex : i,
+        hotkey: sl ? sl.hotkey : String(i + 1),
         empty: true,
+        kind: null,
         id: null,
+        abilityId: null,
+        itemId: null,
         name: 'Empty Slot',
         ready: false
       });
       continue;
     }
+
+    if (sl.kind === 'item') {
+      const itemDef = resolveConsumableDefinition(sl.itemId || sl.id);
+      if (!itemDef) {
+        out.push({
+          slotIndex: sl.slotIndex,
+          hotkey: sl.hotkey,
+          empty: true,
+          kind: null,
+          id: null,
+          abilityId: null,
+          itemId: null,
+          name: 'Empty Slot',
+          ready: false
+        });
+        continue;
+      }
+      const qty = getHeroConsumableCount(h, itemDef.id);
+      let ready = Boolean(sl.availableInContext);
+      let unavailableReason = null;
+      if (!sl.availableInContext) {
+        ready = false;
+        unavailableReason = 'invalid_context';
+      } else if (itemDef.id === 'recall_scroll' && inPractice) {
+        ready = false;
+        unavailableReason = 'disabled_in_practice';
+      } else if (qty <= 0 && !(itemDef.id === 'healing_tonic' && inPractice)) {
+        ready = false;
+        unavailableReason = 'depleted';
+      } else if (itemDef.id === 'healing_tonic' && !inPractice) {
+        const hasNeg = Array.isArray(h.statuses) && h.statuses.some(function(s) { return s && !s.isBuff; });
+        if ((h.hp || 0) >= (h.maxHp || 1) && !hasNeg) {
+          ready = false;
+          unavailableReason = 'full_health';
+        }
+      }
+      out.push({
+        slotIndex: sl.slotIndex,
+        hotkey: sl.hotkey,
+        empty: false,
+        kind: 'item',
+        id: itemDef.id,
+        abilityId: null,
+        itemId: itemDef.id,
+        name: itemDef.name,
+        icon: itemDef.icon || '🧪',
+        domain: 'item',
+        timing: 'instant',
+        desc: itemDef.desc || '',
+        restrictions: itemDef.restrictions || '',
+        quantity: qty,
+        effectiveMp: 0,
+        baseMp: 0,
+        chilledPenalty: 0,
+        cooldown: 0,
+        cooldownRemaining: 0,
+        silenced: false,
+        granted: true,
+        availableInContext: sl.availableInContext,
+        unavailableReason: unavailableReason,
+        canAfford: qty > 0 || (itemDef.id === 'healing_tonic' && inPractice),
+        ready: ready,
+        requiresManualTarget: false,
+        mode: itemDef.targeting || 'self'
+      });
+      continue;
+    }
+
     const def = getAbilityDefinition(sl.abilityId);
     if (!def) continue;
     const val = sl.granted ? validateAbilityActivation(h, def, { context: 'tactical_dungeon' }) : { ok: false, reason: 'not_granted' };
@@ -45060,10 +45579,13 @@ function getHeroQuickAccessBar(state = gameState) {
       slotIndex: sl.slotIndex,
       hotkey: sl.hotkey,
       empty: false,
+      kind: 'ability',
       id: def.id,
+      abilityId: def.id,
+      itemId: null,
       name: def.name,
       icon: def.icon || '✦',
-      kind: def.kind,
+      abilityKind: def.kind,
       domain: def.domain,
       timing: def.timing,
       desc: def.desc,
@@ -45092,6 +45614,9 @@ function executeQuickSlotAbility(slotIndex, targetPayload, state = gameState) {
   const slot = bar[idx];
   if (!slot || slot.empty || !slot.id) {
     return { ok: false, reason: 'empty_slot' };
+  }
+  if (slot.kind === 'item') {
+    return useCarriedItem(slot.itemId || slot.id, state);
   }
   if (!slot.granted) {
     return { ok: false, reason: 'not_granted' };
@@ -62792,6 +63317,184 @@ function evaluateWargameSelfTests() {
       : 'Failed additive projection checks (city=' + cityAdditiveOk82 + ', ow=' + owAdditiveOk82 + ', dng=' + dngAdditiveOk82 + ')'
   });
 
+  // =========================================================================
+  // TEST 83: AE-01 Unified Quick-Slot Contract, Legacy Migration Idempotence,
+  //          Malformed Sanitization & Practice-Only Exclusion
+  // =========================================================================
+  const h83 = createDungeonHeroForClass('bruiser', { id: 'hero_83', name: 'Aldric', classId: 'bruiser' });
+  h83.quickSlots = {
+    tactical_dungeon: [
+      'power_strike',
+      { kind: 'item', id: 'healing_tonic' },
+      { kind: 'item', id: 'iron_ore_not_usable' },
+      { kind: 'bogus', id: 'nope' }
+    ],
+    overworld: ['nonexistent_ab', null, null, null]
+  };
+  h83._quickSlotsCustomized = true;
+  normalizeActorAbilityState(h83);
+  const firstPass83 = JSON.stringify(h83.quickSlots);
+  normalizeActorAbilityState(h83);
+  const secondPass83 = JSON.stringify(h83.quickSlots);
+  const qs83 = getHeroQuickSlots(h83, 'tactical_dungeon');
+
+  // Practice-only trial ability must be rejected; independently learned ability must be assignable
+  grantAbilityAccess(h83, 'cleave', 'practice_trial');
+  const pracReject83 = assignQuickSlot(h83, 'tactical_dungeon', 2, 'cleave');
+  grantAbilityAccess(h83, 'fireball', 'learned');
+  const learnedOk83 = assignQuickSlot(h83, 'tactical_dungeon', 2, 'fireball');
+  // Item assignment requires carried stock at assign time; swap & clear preserve other slots without reorder
+  const itemNotCarried83 = assignItemQuickSlot(h83, 'tactical_dungeon', 3, 'recall_scroll');
+  addHeroConsumable(h83, 'recalls', 1, { isSecured: true });
+  const itemAssignOk83 = assignItemQuickSlot(h83, 'tactical_dungeon', 3, 'recall_scroll');
+  const swapOk83 = swapQuickSlots(h83, 'tactical_dungeon', 1, 3);
+  const clearOk83 = clearQuickSlot(h83, 'tactical_dungeon', 2);
+  const qsAfter83 = getHeroQuickSlots(h83, 'tactical_dungeon');
+
+  const t83Pass = Boolean(
+    firstPass83 === secondPass83 &&
+    qs83[0].kind === 'ability' && qs83[0].abilityId === 'power_strike' &&
+    qs83[1].kind === 'item' && qs83[1].itemId === 'healing_tonic' &&
+    qs83[2].kind === null && qs83[3].kind === null &&
+    !pracReject83.ok && pracReject83.reason === 'practice_trial_not_assignable' &&
+    learnedOk83.ok &&
+    !itemNotCarried83.ok && itemNotCarried83.reason === 'item_not_carried' &&
+    itemAssignOk83.ok && swapOk83.ok && clearOk83.ok &&
+    qsAfter83[0].abilityId === 'power_strike' &&
+    qsAfter83[1].itemId === 'recall_scroll' &&
+    qsAfter83[2].kind === null &&
+    qsAfter83[3].itemId === 'healing_tonic'
+  );
+  results.push({
+    name: '83. AE-01: Unified Quick-Slot Contract, Legacy Migration Idempotence, Malformed Sanitization & Practice-Only Exclusion',
+    pass: t83Pass,
+    detail: t83Pass
+      ? 'Mixed ability+item slots normalize idempotently, sanitize malformed entries, reject practice-only grants, and preserve explicit slot order'
+      : 'AE-01 quick-slot contract or migration check failed'
+  });
+
+  // =========================================================================
+  // TEST 84: AE-01 Generalized Use Item, Single Validated Consumption,
+  //          Depletion/Replenishment & Unsecured-First Policy
+  // =========================================================================
+  const dng84 = createDefaultGameState();
+  dng84.hero = createDungeonHeroForClass('bruiser', { id: 'hero_84', name: 'Aldric', classId: 'bruiser' });
+  dng84.inGuild = false;
+  dng84.hero.expeditionPack = [{ id: 'copper', name: 'Copper Ore', type: 'Ore', qty: 4 }];
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: true });
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: false });
+  addHeroConsumable(dng84.hero, 'recalls', 1, { isSecured: true });
+
+  const usables84 = getHeroUsableCarriedItems(dng84.hero, { context: 'tactical_dungeon', inPractice: false });
+  const onlyUsables84 = usables84.length === 2 && !usables84.some(function(u) { return u.id === 'copper'; });
+
+  assignItemQuickSlot(dng84.hero, 'tactical_dungeon', 2, 'healing_tonic');
+  // Full HP rejection: zero consumption & zero turn advance
+  dng84.hero.hp = dng84.hero.maxHp;
+  const fullHpReject84 = useCarriedItem('healing_tonic', dng84);
+  const badItemReject84 = useCarriedItem('copper', dng84);
+  const qtyAfterReject84 = getHeroConsumableCount(dng84.hero, 'potions');
+
+  // Hurt hero -> activate via Quick Slot [3] -> consumes unsecured stack FIRST, leaves secured stack intact
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const hpBefore84 = dng84.hero.hp;
+  const qsUse1 = executeQuickSlotAbility(2, null, dng84);
+  const hpAfterUse184 = dng84.hero.hp;
+  const unsecLeft84 = getHeroConsumableCount(dng84.hero, 'potions', false);
+  const secLeft84 = getHeroConsumableCount(dng84.hero, 'potions', true);
+
+  // Hurt hero again -> activate via useCarriedItem picker -> depletes to 0, slot PERSISTS at 0 / depleted
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const pickerUse2 = useCarriedItem('healing_tonic', dng84);
+  const qtyAfterUse284 = getHeroConsumableCount(dng84.hero, 'potions');
+  const barDepleted84 = getHeroQuickAccessBar(dng84);
+  const depletedReject84 = executeQuickSlotAbility(2, null, dng84);
+
+  // Replenish 1 tonic -> slot automatically restores Ready
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: true });
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const barReplenished84 = getHeroQuickAccessBar(dng84);
+
+  const t84Checks = {
+    onlyUsables: onlyUsables84,
+    fullHpReject: Boolean(!fullHpReject84.ok && fullHpReject84.reason === 'full_health'),
+    badItemReject: Boolean(!badItemReject84.ok && badItemReject84.reason === 'invalid_item'),
+    qtyAfterReject: qtyAfterReject84 === 2,
+    qsUse1Ok: Boolean(qsUse1.ok && hpAfterUse184 > hpBefore84 && unsecLeft84 === 0 && secLeft84 === 1),
+    pickerUse2Ok: Boolean(pickerUse2.ok && qtyAfterUse284 === 0),
+    barDepletedOk: Boolean(barDepleted84[2].kind === 'item' && barDepleted84[2].itemId === 'healing_tonic' && barDepleted84[2].quantity === 0 && !barDepleted84[2].ready && barDepleted84[2].unavailableReason === 'depleted'),
+    depletedRejectOk: Boolean(!depletedReject84.ok && depletedReject84.reason === 'depleted'),
+    barReplenishedOk: Boolean(barReplenished84[2].quantity === 1 && barReplenished84[2].ready === true)
+  };
+  const failed84 = Object.keys(t84Checks).filter(function(k) { return !t84Checks[k]; });
+  const t84Pass = failed84.length === 0;
+  results.push({
+    name: '84. AE-01: Generalized Use Item, Single Validated Consumption, Unsecured-First Policy & Depletion/Replenishment',
+    pass: t84Pass,
+    detail: t84Pass
+      ? 'Carried usable filter excludes non-usables; quick slots and Use Item share single validated consumption (unsecured-first), persist at 0, and restore on replenishment'
+      : 'Failed checks: ' + failed84.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 85: AE-01 Command Boundary Ownership, Default-Deny Remote Policy
+  //          & Per-Hero Quick-Slot Isolation
+  // =========================================================================
+  const host85 = createWargameSimHost();
+  const dng85 = createDefaultGameState();
+  host85.attachDungeonState(dng85);
+  const appCtx85 = createAppContextController({ simHost: host85, dungeonState: dng85 });
+  const router85 = createAppCommandRouter({ simHost: host85, appContext: appCtx85, dungeonState: dng85, allowPrivilegedCommands: true });
+  router85.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Isolation', seedCode: 'STAR-8585' } });
+  router85.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Bastion Keep' } });
+
+  const hA85 = createDungeonHeroForClass('bruiser', { id: 'hero_a_85', name: 'Aurelia', classId: 'bruiser', ownerPlayerId: 'player_1' }, 'player_1');
+  const hB85 = createDungeonHeroForClass('mage', { id: 'hero_b_85', name: 'Lyra', classId: 'mage', ownerPlayerId: 'player_1' }, 'player_1');
+  addHeroConsumable(hA85, 'potions', 2, { isSecured: true });
+  host85.state.world.heroes = [hA85, hB85];
+
+  // Owned hero strategy command succeeds; wrong-owner actor rejected; remote host default-denied
+  const assignA85 = router85.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 2, kind: 'item', id: 'healing_tonic' }
+  });
+  const p2Ctx85 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const wrongOwner85 = router85.dispatch({
+    type: COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 2 }
+  }, p2Ctx85);
+  const remoteCtx85 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: host85.state.world.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+  const remoteDeny85 = router85.dispatch({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 3, kind: 'item', id: 'healing_tonic' }
+  }, remoteCtx85);
+
+  // Per-hero isolation: Hero A has Healing Tonic in slot 2; Hero B is completely untouched
+  const slotsA85 = getHeroQuickSlots(hA85, 'tactical_dungeon');
+  const slotsB85 = getHeroQuickSlots(hB85, 'tactical_dungeon');
+  const defaultDenyOk85 = Boolean(
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) &&
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) &&
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS)
+  );
+  const t85Pass = Boolean(
+    assignA85.ok &&
+    !wrongOwner85.ok &&
+    !remoteDeny85.ok &&
+    defaultDenyOk85 &&
+    slotsA85[2].kind === 'item' && slotsA85[2].itemId === 'healing_tonic' &&
+    slotsB85[2].kind !== 'item'
+  );
+  results.push({
+    name: '85. AE-01: Command Boundary Ownership, Default-Deny Remote Policy & Per-Hero Quick-Slot Isolation',
+    pass: t85Pass,
+    detail: t85Pass
+      ? 'Quick-slot strategy/dungeon commands enforce actor ownership, default-deny remote execution, and isolate per-hero configurations'
+      : 'AE-01 command boundary or per-hero isolation check failed'
+  });
+
   return results;
 }
 
@@ -63869,6 +64572,7 @@ let levelUpAutoDismissTimer = null;
 let dungeonCanvasWired = false;
 let dungeonInventoryOpen = false;
 let dungeonSpellbookOpen = false;
+let dungeonItemPickerOpen = false;
 let wargameBootstrapped = false;
 
 function getLevelUpNotificationQueue() {
@@ -64231,8 +64935,70 @@ function syncIntegratedDungeonHud() {
   }
   const tonicCount = getHeroConsumableCount(h, 'potions');
   const recallCount = getHeroConsumableCount(h, 'recalls');
+  const carriedUsables = getHeroUsableCarriedItems(h, { context: 'tactical_dungeon', inPractice: inPractice });
+  let totalUsableItems = 0;
+  for (let uiIdx = 0; uiIdx < carriedUsables.length; uiIdx++) {
+    totalUsableItems += (carriedUsables[uiIdx].quantity || 0);
+  }
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
-  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
+  if (tonicBtn) {
+    tonicBtn.textContent = dungeonItemPickerOpen
+      ? '✕ Close Items [H]'
+      : ('🎒 Use Item (' + totalUsableItems + ') [H]');
+    tonicBtn.title = 'Open carried usable items picker [H] (Use or assign to Quick Slots [1-4])';
+  }
+  const itemPickerEl = document.getElementById('wgDungeonUseItemPanel');
+  if (itemPickerEl) {
+    if (!dungeonItemPickerOpen) {
+      itemPickerEl.classList.add('hidden');
+      itemPickerEl.innerHTML = '';
+    } else {
+      const qBarForPicker = getHeroQuickAccessBar(gameState);
+      const itemSlotMap = {};
+      for (let qi = 0; qi < qBarForPicker.length; qi++) {
+        if (qBarForPicker[qi] && qBarForPicker[qi].kind === 'item' && qBarForPicker[qi].itemId) {
+          itemSlotMap[qBarForPicker[qi].itemId] = qi;
+        }
+      }
+      const rowsHtml = carriedUsables.length === 0
+        ? '<div class="text-[11px] text-[#64748b] py-1">No usable items in carried pack.</div>'
+        : carriedUsables.map(function(it) {
+          const assignBtns = [0, 1, 2, 3].map(function(si) {
+            const isHere = itemSlotMap[it.id] === si;
+            return '<button type="button" onclick="window.WargameApp.handleAssignItemQuickSlot(\'tactical_dungeon\',' + si + ',\'' + it.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+              (isHere ? 'bg-[#34d399]/20 border-[#34d399] text-[#34d399] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+              (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+          }).join('');
+          const statusLbl = it.usableNow
+            ? 'Ready'
+            : (it.unavailableReason === 'full_health' ? 'Full HP' : (it.unavailableReason === 'disabled_in_practice' ? 'Disabled in Practice' : 'Unavailable'));
+          return '<div class="p-2 rounded bg-[#0c121e] border border-[#283347] flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="min-w-0 flex-1">' +
+              '<div class="flex items-center gap-1.5">' +
+                '<span>' + it.icon + '</span>' +
+                '<strong class="text-[#e6edf3]">' + it.name + '</strong>' +
+                '<span class="px-1.5 py-0.5 rounded bg-[#34d399]/15 border border-[#34d399]/40 text-[#34d399] text-[10px]">×' + it.quantity + '</span>' +
+                '<span class="text-[10px] ' + (it.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + statusLbl + '</span>' +
+              '</div>' +
+              '<div class="text-[10px] text-[#94a3b8] mt-0.5">' + it.desc + '</div>' +
+              (it.restrictions ? '<div class="text-[9px] text-[#64748b]">' + it.restrictions + '</div>' : '') +
+            '</div>' +
+            '<div class="flex items-center gap-1 shrink-0">' +
+              assignBtns +
+              '<button type="button" data-action="use-item-' + it.id + '" onclick="window.WargameApp.handleDungeonUseItem(\'' + it.id + '\')" ' + (!it.usableNow ? 'disabled' : '') + ' class="px-2.5 py-1 rounded text-[10px] font-bold border ' +
+                (it.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      itemPickerEl.innerHTML =
+        '<div class="flex items-center justify-between border-b border-[#283347] pb-1.5">' +
+          '<span class="text-[11px] font-bold uppercase tracking-wider text-[#34d399]">🎒 Carried Usable Items</span>' +
+          '<button type="button" data-action="cancel-item-picker" onclick="window.WargameApp.handleToggleDungeonItemPicker(false)" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] text-[#cbd5e1] cursor-pointer">✕ Cancel [Esc]</button>' +
+        '</div>' +
+        '<div class="space-y-1.5">' + rowsHtml + '</div>';
+      itemPickerEl.classList.remove('hidden');
+    }
+  }
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
   if (recallBtn) {
     recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
@@ -64297,6 +65063,7 @@ function syncIntegratedDungeonHud() {
     if (dungeonSpellbookOpen) {
       bodyHtml = renderHeroSpellbookHtml(h, {
         context: 'tactical_dungeon',
+        inPractice: inPractice,
         contextFilter: (simHost.state && simHost.state._spellbookContextFilter) || 'all',
         kindFilter: (simHost.state && simHost.state._spellbookKindFilter) || 'all',
         allowCast: true,
@@ -64305,7 +65072,31 @@ function syncIntegratedDungeonHud() {
     } else {
       bodyHtml = '<div class="space-y-1.5">' + quickSlots.map(function(ab) {
         if (ab.empty) {
-          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities to assign</button>';
+          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities or [H] Use Item to assign</button>';
+        }
+        if (ab.kind === 'item') {
+          const itemQty = typeof ab.quantity === 'number' ? ab.quantity : 0;
+          const itemStatus = ab.ready
+            ? 'Ready'
+            : (ab.unavailableReason === 'depleted'
+              ? 'Depleted'
+              : (ab.unavailableReason === 'full_health'
+                ? 'Full HP'
+                : (ab.unavailableReason === 'disabled_in_practice' ? 'Practice N/A' : 'Unavailable')));
+          const badgeTone = ab.ready ? 'text-[#34d399]' : 'text-[#f87171]';
+          const borderCls = ab.ready
+            ? 'border-[#34d399]/50 bg-[#1a2232] hover:bg-[#283347] cursor-pointer'
+            : 'border-[#283347] bg-[#0f141e] opacity-65 cursor-not-allowed';
+          return '<button type="button" data-quick-slot="' + ab.slotIndex + '" data-slot-kind="item" data-slot-id="' + ab.id + '" title="' + (ab.desc || '') + ' — ' + itemStatus + '" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+            '<div class="flex items-center justify-between gap-1">' +
+              '<span class="font-bold ' + (ab.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
+              '<span class="text-[10px] ' + (itemQty > 0 ? 'text-[#34d399]' : 'text-[#f87171]') + ' shrink-0">×' + itemQty + '</span>' +
+            '</div>' +
+            '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
+              '<span class="uppercase">ITEM • CONSUMABLE</span>' +
+              '<span class="' + badgeTone + '">' + itemStatus + '</span>' +
+            '</div>' +
+          '</button>';
         }
         const isTargeting = manualId === ab.id;
         const rd = evaluateAbilityReadiness(h, ab.id, { context: 'tactical_dungeon' });
@@ -64317,13 +65108,13 @@ function syncIntegratedDungeonHud() {
         const borderCls = isTargeting
           ? 'border-[#fbbf24] bg-[#1e293b]'
           : (rd.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
-        return '<button title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+        return '<button type="button" data-quick-slot="' + ab.slotIndex + '" data-slot-kind="ability" data-slot-id="' + ab.id + '" title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
           '<div class="flex items-center justify-between gap-1">' +
             '<span class="font-bold ' + (rd.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
             '<span class="text-[10px] text-[#fbbf24] shrink-0">' + costText + '</span>' +
           '</div>' +
           '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
-            '<span class="uppercase">' + ab.domain + ' • ' + ab.kind + (ab.timing === 'delayed' ? ' • 1t windup' : '') + '</span>' +
+            '<span class="uppercase">' + ab.domain + ' • ' + (ab.abilityKind || ab.kind) + (ab.timing === 'delayed' ? ' • 1t windup' : '') + '</span>' +
             stateTag +
           '</div>' +
         '</button>';
@@ -64569,6 +65360,7 @@ const appContext = createAppContextController({
     setManualTargetingAbility(null);
     setSkillHover(false);
     dungeonSpellbookOpen = false;
+    dungeonItemPickerOpen = false;
     if (ctx === APP_CONTEXTS.DUNGEON) {
       dungeonInventoryOpen = false;
       updateFOV();
@@ -65111,9 +65903,17 @@ const appCommandRouter = createAppCommandRouter({
         const qSlots = getHeroQuickAccessBar(gameState);
         const slot = qSlots[slotIndex];
         if (!slot || slot.empty || !slot.id) {
-          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
+          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Open [Q] Abilities or [H] Use Item to assign.', 'info');
           syncIntegratedDungeonHud();
           return { ok: false, reason: 'empty_slot' };
+        }
+        if (slot.kind === 'item') {
+          const itemRes = useCarriedItem(slot.itemId || slot.id, gameState);
+          if (itemRes && itemRes.ok) {
+            dungeonItemPickerOpen = false;
+          }
+          syncIntegratedDungeonHud();
+          return itemRes;
         }
         if (!slot.granted) {
           appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
@@ -65132,6 +65932,50 @@ const appCommandRouter = createAppCommandRouter({
           return { ok: false, reason: slot.unavailableReason || 'unavailable' };
         }
         return _wgExecuteDungeonAbilityCore(slot.id);
+      },
+      assignQuickSlot: function(contextId, slotIndex, target) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = assignQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex, target);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      clearQuickSlot: function(contextId, slotIndex) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = clearQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      swapQuickSlots: function(contextId, idxA, idxB) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = swapQuickSlots(gameState.hero, contextId || 'tactical_dungeon', idxA, idxB);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      useItem: function(itemId) {
+        const res = useCarriedItem(itemId, gameState);
+        if (res && res.ok) {
+          dungeonItemPickerOpen = false;
+        }
+        syncIntegratedDungeonHud();
+        return res;
       },
       useAbility: function(abilityId, targetOpts) {
         const res = _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
@@ -66477,49 +67321,106 @@ function handleSpellbookFilter(ctxFilter, kindFilter) {
   else syncWargameUI(simHost);
 }
 
+function handleToggleDungeonItemPicker(forceOpen) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
+  dungeonItemPickerOpen = typeof forceOpen === 'boolean' ? forceOpen : !dungeonItemPickerOpen;
+  syncIntegratedDungeonHud();
+}
+
+function handleDungeonUseItem(itemId) {
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_ITEM,
+    payload: { itemId: itemId }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
+}
+
 function handleAssignQuickSlot(contextId, slotIndex, abilityId) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'ability', id: abilityId }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = assignQuickSlot(hero, contextId, slotIndex, abilityId);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'ability', id: abilityId }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
+}
+
+function handleAssignItemQuickSlot(contextId, slotIndex, itemId) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'item', id: itemId }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
+  const hero = resolveSpellbookHero();
+  if (!hero) return { ok: false, reason: 'no_hero' };
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'item', id: itemId }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
+  }
+  return out;
 }
 
 function handleClearQuickSlot(contextId, slotIndex) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.CLEAR_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = clearQuickSlot(hero, contextId, slotIndex);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
 }
 
 function handleSwapQuickSlots(contextId, idxA, idxB) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.SWAP_QUICK_SLOTS,
+      payload: { contextId: contextId || 'tactical_dungeon', idxA: idxA, idxB: idxB }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = swapQuickSlots(hero, contextId, idxA, idxB);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', idxA: idxA, idxB: idxB }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
 }
 
 function handleSpellbookCast(abilityId, contextId) {
@@ -67014,12 +67915,15 @@ function setupWargameListeners() {
       } else if (e.key === 'Escape' && getManualTargetingAbility()) {
         e.preventDefault();
         handleCancelDungeonTargeting();
+      } else if (e.key === 'Escape' && dungeonItemPickerOpen) {
+        e.preventDefault();
+        handleToggleDungeonItemPicker(false);
       } else if (e.key === 'Escape' && dungeonSpellbookOpen) {
         e.preventDefault();
         handleToggleDungeonSpellbook(false);
       } else if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
-        handleDungeonTonic();
+        handleToggleDungeonItemPicker();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         handleDungeonRecall();
@@ -67273,8 +68177,11 @@ const WargameApp = {
   handleToggleDungeonSpellbook: handleToggleDungeonSpellbook,
   handleSpellbookFilter: handleSpellbookFilter,
   handleAssignQuickSlot: handleAssignQuickSlot,
+  handleAssignItemQuickSlot: handleAssignItemQuickSlot,
   handleClearQuickSlot: handleClearQuickSlot,
   handleSwapQuickSlots: handleSwapQuickSlots,
+  handleToggleDungeonItemPicker: handleToggleDungeonItemPicker,
+  handleDungeonUseItem: handleDungeonUseItem,
   handleSpellbookCast: handleSpellbookCast,
   handleStrategicAbility: handleStrategicAbility,
   handleDungeonTonic: handleDungeonTonic,

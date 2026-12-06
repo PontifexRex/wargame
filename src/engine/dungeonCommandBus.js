@@ -194,8 +194,8 @@ export function dispatchDungeonCommand(normalizedCmd, deps) {
   }
 
   if (t === DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT) {
-    const slotIndex = Number(payload.slotIndex);
-    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
+    const slotIndex = payload.slotIndex;
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_QUICK_SLOT requires integer slotIndex in 0..3.');
     }
     if (typeof handlers.useQuickSlot !== 'function') {
@@ -204,6 +204,74 @@ export function dispatchDungeonCommand(normalizedCmd, deps) {
     const res = handlers.useQuickSlot(slotIndex);
     if (res && res.ok === false) {
       return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, res.reason || 'Quick slot use rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT) {
+    const slotIndex = payload.slotIndex;
+    if (payload.kind !== undefined && payload.kind !== null && payload.kind !== 'ability' && payload.kind !== 'item') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_ASSIGN_QUICK_SLOT received invalid kind "' + String(payload.kind) + '".');
+    }
+    const kind = payload.kind === 'item' ? 'item' : 'ability';
+    const targetId = typeof payload.id === 'string' && payload.id.trim()
+      ? payload.id.trim()
+      : (typeof payload.abilityId === 'string' && payload.abilityId.trim() ? payload.abilityId.trim() : '');
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3 || !targetId) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_ASSIGN_QUICK_SLOT requires integer slotIndex (0..3) and non-empty id.');
+    }
+    if (typeof handlers.assignQuickSlot !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon assignQuickSlot handler unavailable.');
+    }
+    const res = handlers.assignQuickSlot(payload.contextId || 'tactical_dungeon', slotIndex, { kind: kind, id: targetId });
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot assignment rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.CLEAR_QUICK_SLOT) {
+    const slotIndex = payload.slotIndex;
+    if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_CLEAR_QUICK_SLOT requires integer slotIndex in 0..3.');
+    }
+    if (typeof handlers.clearQuickSlot !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon clearQuickSlot handler unavailable.');
+    }
+    const res = handlers.clearQuickSlot(payload.contextId || 'tactical_dungeon', slotIndex);
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot clear rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.SWAP_QUICK_SLOTS) {
+    const idxA = payload.idxA;
+    const idxB = payload.idxB;
+    if (typeof idxA !== 'number' || typeof idxB !== 'number' || !Number.isInteger(idxA) || !Number.isInteger(idxB) || idxA < 0 || idxA > 3 || idxB < 0 || idxB > 3) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_SWAP_QUICK_SLOTS requires integer idxA and idxB in 0..3.');
+    }
+    if (typeof handlers.swapQuickSlots !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon swapQuickSlots handler unavailable.');
+    }
+    const res = handlers.swapQuickSlots(payload.contextId || 'tactical_dungeon', idxA, idxB);
+    if (!res || res.ok === false) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Quick slot swap rejected.');
+    }
+    return _dcbAccept(normalizedCmd, res);
+  }
+
+  if (t === DUNGEON_COMMAND_TYPES.USE_ITEM) {
+    const itemId = typeof payload.itemId === 'string' ? payload.itemId.trim() : '';
+    if (!itemId) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'DNG_USE_ITEM requires non-empty itemId.');
+    }
+    if (typeof handlers.useItem !== 'function') {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.HANDLER_UNAVAILABLE, 'Dungeon useItem handler unavailable.');
+    }
+    const res = handlers.useItem(itemId);
+    if (res === false || (res && res.ok === false)) {
+      return _dcbReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Use item rejected.');
     }
     return _dcbAccept(normalizedCmd, res);
   }

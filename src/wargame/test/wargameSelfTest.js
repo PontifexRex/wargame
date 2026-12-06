@@ -26,9 +26,9 @@ import { APP_CONTEXTS, createAppContextController } from '../../core/appContext.
 import { DEV_CONSOLE_TABS, parseConsoleCommandLine, createDevConsoleController } from '../../core/devConsole.js';
 import { createDefaultGameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../../engine/state.js';
 import { createMonsterEntityFromArchetype, createBossEntityFromArchetype, generateProceduralEquipment } from '../../engine/procedural.js';
-import { normalizeEquipmentItem, getEffectiveItemBonuses, computeItemPowerScore, computeClassItemPreferenceScore, AFFIX_POOL, ITEM_BASE_ARCHETYPES, addHeroConsumable, getHeroConsumableCount, consumeHeroConsumable, normalizeHeroConsumablesFromLegacy, isConsumablePackItem } from '../../data/items.js';
-import { extractToGuild, handleHeroDefeat, useHealingTonic, useRecallScroll, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect, equipItem, unequipItem, addExpeditionTradeItem, activateAstralShrine } from '../../engine/actions.js';
-import { useStairsAtPlayer, executeClassSkill, getSkillTargetingInfo, processTurn, killMonster, attackMonster, clearFloorTelegraphs } from '../../engine/combat.js';
+import { normalizeEquipmentItem, getEffectiveItemBonuses, computeItemPowerScore, computeClassItemPreferenceScore, AFFIX_POOL, ITEM_BASE_ARCHETYPES, addHeroConsumable, getHeroConsumableCount, getHeroUsableCarriedItems, consumeHeroConsumable, normalizeHeroConsumablesFromLegacy, isConsumablePackItem } from '../../data/items.js';
+import { extractToGuild, handleHeroDefeat, useHealingTonic, useRecallScroll, useCarriedItem, traversePortal, applyWargameEntryHandoff, gainExperience, applyStatusEffect, equipItem, unequipItem, addExpeditionTradeItem, activateAstralShrine } from '../../engine/actions.js';
+import { useStairsAtPlayer, executeClassSkill, getSkillTargetingInfo, getHeroQuickAccessBar, executeQuickSlotAbility, processTurn, killMonster, attackMonster, clearFloorTelegraphs } from '../../engine/combat.js';
 import { spawnEntity } from '../../engine/dev.js';
 import { CLASSES, normalizeHeroClassId, isClassDungeonEligible, isHeroDungeonEligible } from '../../data/classes.js';
 import { createPortalInstance, createHazardInstance, canItemsStack } from '../../engine/objects.js';
@@ -231,12 +231,14 @@ import {
   getAbilityTargetingInfo
 } from '../../engine/combat.js';
 import {
+  normalizeActorAbilityState,
   grantAbilityAccess,
   revokeAbilityAccess,
   hasAbilityAccess,
   getAbilityCooldownRemaining,
   getHeroQuickSlots,
   assignQuickSlot,
+  assignItemQuickSlot,
   clearQuickSlot,
   swapQuickSlots,
   QUICK_SLOT_COUNT
@@ -264,6 +266,7 @@ import {
   COMMAND_ERROR_CODES,
   DUNGEON_COMMAND_TYPES,
   PRIVILEGED_COMMAND_TYPES,
+  REMOTE_SAFE_STRATEGY_COMMANDS,
   createTrustedExecutionContext
 } from '../../core/commandContract.js';
 import { createAppCommandRouter } from '../../core/appCommandRouter.js';
@@ -10140,6 +10143,184 @@ export function evaluateWargameSelfTests() {
     detail: t82Pass
       ? 'Additive city/overworld/dungeon projection fields preserve immutability, remote redaction, and strict fog filtering on groundItems'
       : 'Failed additive projection checks (city=' + cityAdditiveOk82 + ', ow=' + owAdditiveOk82 + ', dng=' + dngAdditiveOk82 + ')'
+  });
+
+  // =========================================================================
+  // TEST 83: AE-01 Unified Quick-Slot Contract, Legacy Migration Idempotence,
+  //          Malformed Sanitization & Practice-Only Exclusion
+  // =========================================================================
+  const h83 = createDungeonHeroForClass('bruiser', { id: 'hero_83', name: 'Aldric', classId: 'bruiser' });
+  h83.quickSlots = {
+    tactical_dungeon: [
+      'power_strike',
+      { kind: 'item', id: 'healing_tonic' },
+      { kind: 'item', id: 'iron_ore_not_usable' },
+      { kind: 'bogus', id: 'nope' }
+    ],
+    overworld: ['nonexistent_ab', null, null, null]
+  };
+  h83._quickSlotsCustomized = true;
+  normalizeActorAbilityState(h83);
+  const firstPass83 = JSON.stringify(h83.quickSlots);
+  normalizeActorAbilityState(h83);
+  const secondPass83 = JSON.stringify(h83.quickSlots);
+  const qs83 = getHeroQuickSlots(h83, 'tactical_dungeon');
+
+  // Practice-only trial ability must be rejected; independently learned ability must be assignable
+  grantAbilityAccess(h83, 'cleave', 'practice_trial');
+  const pracReject83 = assignQuickSlot(h83, 'tactical_dungeon', 2, 'cleave');
+  grantAbilityAccess(h83, 'fireball', 'learned');
+  const learnedOk83 = assignQuickSlot(h83, 'tactical_dungeon', 2, 'fireball');
+  // Item assignment requires carried stock at assign time; swap & clear preserve other slots without reorder
+  const itemNotCarried83 = assignItemQuickSlot(h83, 'tactical_dungeon', 3, 'recall_scroll');
+  addHeroConsumable(h83, 'recalls', 1, { isSecured: true });
+  const itemAssignOk83 = assignItemQuickSlot(h83, 'tactical_dungeon', 3, 'recall_scroll');
+  const swapOk83 = swapQuickSlots(h83, 'tactical_dungeon', 1, 3);
+  const clearOk83 = clearQuickSlot(h83, 'tactical_dungeon', 2);
+  const qsAfter83 = getHeroQuickSlots(h83, 'tactical_dungeon');
+
+  const t83Pass = Boolean(
+    firstPass83 === secondPass83 &&
+    qs83[0].kind === 'ability' && qs83[0].abilityId === 'power_strike' &&
+    qs83[1].kind === 'item' && qs83[1].itemId === 'healing_tonic' &&
+    qs83[2].kind === null && qs83[3].kind === null &&
+    !pracReject83.ok && pracReject83.reason === 'practice_trial_not_assignable' &&
+    learnedOk83.ok &&
+    !itemNotCarried83.ok && itemNotCarried83.reason === 'item_not_carried' &&
+    itemAssignOk83.ok && swapOk83.ok && clearOk83.ok &&
+    qsAfter83[0].abilityId === 'power_strike' &&
+    qsAfter83[1].itemId === 'recall_scroll' &&
+    qsAfter83[2].kind === null &&
+    qsAfter83[3].itemId === 'healing_tonic'
+  );
+  results.push({
+    name: '83. AE-01: Unified Quick-Slot Contract, Legacy Migration Idempotence, Malformed Sanitization & Practice-Only Exclusion',
+    pass: t83Pass,
+    detail: t83Pass
+      ? 'Mixed ability+item slots normalize idempotently, sanitize malformed entries, reject practice-only grants, and preserve explicit slot order'
+      : 'AE-01 quick-slot contract or migration check failed'
+  });
+
+  // =========================================================================
+  // TEST 84: AE-01 Generalized Use Item, Single Validated Consumption,
+  //          Depletion/Replenishment & Unsecured-First Policy
+  // =========================================================================
+  const dng84 = createDefaultGameState();
+  dng84.hero = createDungeonHeroForClass('bruiser', { id: 'hero_84', name: 'Aldric', classId: 'bruiser' });
+  dng84.inGuild = false;
+  dng84.hero.expeditionPack = [{ id: 'copper', name: 'Copper Ore', type: 'Ore', qty: 4 }];
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: true });
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: false });
+  addHeroConsumable(dng84.hero, 'recalls', 1, { isSecured: true });
+
+  const usables84 = getHeroUsableCarriedItems(dng84.hero, { context: 'tactical_dungeon', inPractice: false });
+  const onlyUsables84 = usables84.length === 2 && !usables84.some(function(u) { return u.id === 'copper'; });
+
+  assignItemQuickSlot(dng84.hero, 'tactical_dungeon', 2, 'healing_tonic');
+  // Full HP rejection: zero consumption & zero turn advance
+  dng84.hero.hp = dng84.hero.maxHp;
+  const fullHpReject84 = useCarriedItem('healing_tonic', dng84);
+  const badItemReject84 = useCarriedItem('copper', dng84);
+  const qtyAfterReject84 = getHeroConsumableCount(dng84.hero, 'potions');
+
+  // Hurt hero -> activate via Quick Slot [3] -> consumes unsecured stack FIRST, leaves secured stack intact
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const hpBefore84 = dng84.hero.hp;
+  const qsUse1 = executeQuickSlotAbility(2, null, dng84);
+  const hpAfterUse184 = dng84.hero.hp;
+  const unsecLeft84 = getHeroConsumableCount(dng84.hero, 'potions', false);
+  const secLeft84 = getHeroConsumableCount(dng84.hero, 'potions', true);
+
+  // Hurt hero again -> activate via useCarriedItem picker -> depletes to 0, slot PERSISTS at 0 / depleted
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const pickerUse2 = useCarriedItem('healing_tonic', dng84);
+  const qtyAfterUse284 = getHeroConsumableCount(dng84.hero, 'potions');
+  const barDepleted84 = getHeroQuickAccessBar(dng84);
+  const depletedReject84 = executeQuickSlotAbility(2, null, dng84);
+
+  // Replenish 1 tonic -> slot automatically restores Ready
+  addHeroConsumable(dng84.hero, 'potions', 1, { isSecured: true });
+  dng84.hero.hp = Math.max(1, Math.floor(dng84.hero.maxHp * 0.4));
+  const barReplenished84 = getHeroQuickAccessBar(dng84);
+
+  const t84Checks = {
+    onlyUsables: onlyUsables84,
+    fullHpReject: Boolean(!fullHpReject84.ok && fullHpReject84.reason === 'full_health'),
+    badItemReject: Boolean(!badItemReject84.ok && badItemReject84.reason === 'invalid_item'),
+    qtyAfterReject: qtyAfterReject84 === 2,
+    qsUse1Ok: Boolean(qsUse1.ok && hpAfterUse184 > hpBefore84 && unsecLeft84 === 0 && secLeft84 === 1),
+    pickerUse2Ok: Boolean(pickerUse2.ok && qtyAfterUse284 === 0),
+    barDepletedOk: Boolean(barDepleted84[2].kind === 'item' && barDepleted84[2].itemId === 'healing_tonic' && barDepleted84[2].quantity === 0 && !barDepleted84[2].ready && barDepleted84[2].unavailableReason === 'depleted'),
+    depletedRejectOk: Boolean(!depletedReject84.ok && depletedReject84.reason === 'depleted'),
+    barReplenishedOk: Boolean(barReplenished84[2].quantity === 1 && barReplenished84[2].ready === true)
+  };
+  const failed84 = Object.keys(t84Checks).filter(function(k) { return !t84Checks[k]; });
+  const t84Pass = failed84.length === 0;
+  results.push({
+    name: '84. AE-01: Generalized Use Item, Single Validated Consumption, Unsecured-First Policy & Depletion/Replenishment',
+    pass: t84Pass,
+    detail: t84Pass
+      ? 'Carried usable filter excludes non-usables; quick slots and Use Item share single validated consumption (unsecured-first), persist at 0, and restore on replenishment'
+      : 'Failed checks: ' + failed84.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 85: AE-01 Command Boundary Ownership, Default-Deny Remote Policy
+  //          & Per-Hero Quick-Slot Isolation
+  // =========================================================================
+  const host85 = createWargameSimHost();
+  const dng85 = createDefaultGameState();
+  host85.attachDungeonState(dng85);
+  const appCtx85 = createAppContextController({ simHost: host85, dungeonState: dng85 });
+  const router85 = createAppCommandRouter({ simHost: host85, appContext: appCtx85, dungeonState: dng85, allowPrivilegedCommands: true });
+  router85.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Isolation', seedCode: 'STAR-8585' } });
+  router85.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Bastion Keep' } });
+
+  const hA85 = createDungeonHeroForClass('bruiser', { id: 'hero_a_85', name: 'Aurelia', classId: 'bruiser', ownerPlayerId: 'player_1' }, 'player_1');
+  const hB85 = createDungeonHeroForClass('mage', { id: 'hero_b_85', name: 'Lyra', classId: 'mage', ownerPlayerId: 'player_1' }, 'player_1');
+  addHeroConsumable(hA85, 'potions', 2, { isSecured: true });
+  host85.state.world.heroes = [hA85, hB85];
+
+  // Owned hero strategy command succeeds; wrong-owner actor rejected; remote host default-denied
+  const assignA85 = router85.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 2, kind: 'item', id: 'healing_tonic' }
+  });
+  const p2Ctx85 = createTrustedExecutionContext({ playerId: 'player_2', role: ACTOR_ROLES.PLAYER });
+  const wrongOwner85 = router85.dispatch({
+    type: COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 2 }
+  }, p2Ctx85);
+  const remoteCtx85 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: host85.state.world.campaignId, memberships: ['player_1'], remoteHost: true
+  });
+  const remoteDeny85 = router85.dispatch({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 3, kind: 'item', id: 'healing_tonic' }
+  }, remoteCtx85);
+
+  // Per-hero isolation: Hero A has Healing Tonic in slot 2; Hero B is completely untouched
+  const slotsA85 = getHeroQuickSlots(hA85, 'tactical_dungeon');
+  const slotsB85 = getHeroQuickSlots(hB85, 'tactical_dungeon');
+  const defaultDenyOk85 = Boolean(
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) &&
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) &&
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS)
+  );
+  const t85Pass = Boolean(
+    assignA85.ok &&
+    !wrongOwner85.ok &&
+    !remoteDeny85.ok &&
+    defaultDenyOk85 &&
+    slotsA85[2].kind === 'item' && slotsA85[2].itemId === 'healing_tonic' &&
+    slotsB85[2].kind !== 'item'
+  );
+  results.push({
+    name: '85. AE-01: Command Boundary Ownership, Default-Deny Remote Policy & Per-Hero Quick-Slot Isolation',
+    pass: t85Pass,
+    detail: t85Pass
+      ? 'Quick-slot strategy/dungeon commands enforce actor ownership, default-deny remote execution, and isolate per-hero configurations'
+      : 'AE-01 command boundary or per-hero isolation check failed'
   });
 
   return results;

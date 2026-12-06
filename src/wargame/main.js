@@ -89,13 +89,14 @@ import { CLASSES } from '../data/classes.js';
 import { formatAttributeDisplay, normalizeHeroBonusStats, getClassLevelGrowth } from '../core/heroStats.js';
 import { evaluateMonsterKnowledgeReveal } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { getHeroConsumableCount, isRangedWeaponItem } from '../data/items.js';
+import { getHeroConsumableCount, getHeroUsableCarriedItems, isRangedWeaponItem } from '../data/items.js';
 import { gameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../engine/state.js';
 import { isPracticeSession } from '../engine/practiceHall.js';
 import {
   registerActionCallbacks,
   useHealingTonic,
   useRecallScroll,
+  useCarriedItem,
   extractToGuild,
   equipItem,
   unequipItem,
@@ -151,6 +152,7 @@ let levelUpAutoDismissTimer = null;
 let dungeonCanvasWired = false;
 let dungeonInventoryOpen = false;
 let dungeonSpellbookOpen = false;
+let dungeonItemPickerOpen = false;
 let wargameBootstrapped = false;
 
 export function getLevelUpNotificationQueue() {
@@ -513,8 +515,70 @@ function syncIntegratedDungeonHud() {
   }
   const tonicCount = getHeroConsumableCount(h, 'potions');
   const recallCount = getHeroConsumableCount(h, 'recalls');
+  const carriedUsables = getHeroUsableCarriedItems(h, { context: 'tactical_dungeon', inPractice: inPractice });
+  let totalUsableItems = 0;
+  for (let uiIdx = 0; uiIdx < carriedUsables.length; uiIdx++) {
+    totalUsableItems += (carriedUsables[uiIdx].quantity || 0);
+  }
   const tonicBtn = document.getElementById('wgBtnDungeonTonic');
-  if (tonicBtn) tonicBtn.textContent = '🧪 Tonic (' + tonicCount + ') [H]';
+  if (tonicBtn) {
+    tonicBtn.textContent = dungeonItemPickerOpen
+      ? '✕ Close Items [H]'
+      : ('🎒 Use Item (' + totalUsableItems + ') [H]');
+    tonicBtn.title = 'Open carried usable items picker [H] (Use or assign to Quick Slots [1-4])';
+  }
+  const itemPickerEl = document.getElementById('wgDungeonUseItemPanel');
+  if (itemPickerEl) {
+    if (!dungeonItemPickerOpen) {
+      itemPickerEl.classList.add('hidden');
+      itemPickerEl.innerHTML = '';
+    } else {
+      const qBarForPicker = getHeroQuickAccessBar(gameState);
+      const itemSlotMap = {};
+      for (let qi = 0; qi < qBarForPicker.length; qi++) {
+        if (qBarForPicker[qi] && qBarForPicker[qi].kind === 'item' && qBarForPicker[qi].itemId) {
+          itemSlotMap[qBarForPicker[qi].itemId] = qi;
+        }
+      }
+      const rowsHtml = carriedUsables.length === 0
+        ? '<div class="text-[11px] text-[#64748b] py-1">No usable items in carried pack.</div>'
+        : carriedUsables.map(function(it) {
+          const assignBtns = [0, 1, 2, 3].map(function(si) {
+            const isHere = itemSlotMap[it.id] === si;
+            return '<button type="button" onclick="window.WargameApp.handleAssignItemQuickSlot(\'tactical_dungeon\',' + si + ',\'' + it.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+              (isHere ? 'bg-[#34d399]/20 border-[#34d399] text-[#34d399] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+              (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+          }).join('');
+          const statusLbl = it.usableNow
+            ? 'Ready'
+            : (it.unavailableReason === 'full_health' ? 'Full HP' : (it.unavailableReason === 'disabled_in_practice' ? 'Disabled in Practice' : 'Unavailable'));
+          return '<div class="p-2 rounded bg-[#0c121e] border border-[#283347] flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="min-w-0 flex-1">' +
+              '<div class="flex items-center gap-1.5">' +
+                '<span>' + it.icon + '</span>' +
+                '<strong class="text-[#e6edf3]">' + it.name + '</strong>' +
+                '<span class="px-1.5 py-0.5 rounded bg-[#34d399]/15 border border-[#34d399]/40 text-[#34d399] text-[10px]">×' + it.quantity + '</span>' +
+                '<span class="text-[10px] ' + (it.usableNow ? 'text-[#34d399]' : 'text-[#f87171]') + '">' + statusLbl + '</span>' +
+              '</div>' +
+              '<div class="text-[10px] text-[#94a3b8] mt-0.5">' + it.desc + '</div>' +
+              (it.restrictions ? '<div class="text-[9px] text-[#64748b]">' + it.restrictions + '</div>' : '') +
+            '</div>' +
+            '<div class="flex items-center gap-1 shrink-0">' +
+              assignBtns +
+              '<button type="button" data-action="use-item-' + it.id + '" onclick="window.WargameApp.handleDungeonUseItem(\'' + it.id + '\')" ' + (!it.usableNow ? 'disabled' : '') + ' class="px-2.5 py-1 rounded text-[10px] font-bold border ' +
+                (it.usableNow ? 'bg-[#34d399]/20 hover:bg-[#34d399]/30 border-[#34d399]/60 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] cursor-not-allowed') + '">Use</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      itemPickerEl.innerHTML =
+        '<div class="flex items-center justify-between border-b border-[#283347] pb-1.5">' +
+          '<span class="text-[11px] font-bold uppercase tracking-wider text-[#34d399]">🎒 Carried Usable Items</span>' +
+          '<button type="button" data-action="cancel-item-picker" onclick="window.WargameApp.handleToggleDungeonItemPicker(false)" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[10px] text-[#cbd5e1] cursor-pointer">✕ Cancel [Esc]</button>' +
+        '</div>' +
+        '<div class="space-y-1.5">' + rowsHtml + '</div>';
+      itemPickerEl.classList.remove('hidden');
+    }
+  }
   const recallBtn = document.getElementById('wgBtnDungeonRecall');
   if (recallBtn) {
     recallBtn.textContent = '📜 Recall (' + recallCount + ') [R]';
@@ -579,6 +643,7 @@ function syncIntegratedDungeonHud() {
     if (dungeonSpellbookOpen) {
       bodyHtml = renderHeroSpellbookHtml(h, {
         context: 'tactical_dungeon',
+        inPractice: inPractice,
         contextFilter: (simHost.state && simHost.state._spellbookContextFilter) || 'all',
         kindFilter: (simHost.state && simHost.state._spellbookKindFilter) || 'all',
         allowCast: true,
@@ -587,7 +652,31 @@ function syncIntegratedDungeonHud() {
     } else {
       bodyHtml = '<div class="space-y-1.5">' + quickSlots.map(function(ab) {
         if (ab.empty) {
-          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities to assign</button>';
+          return '<button type="button" onclick="window.WargameApp.handleToggleDungeonSpellbook()" class="w-full px-2 py-1.5 rounded border border-dashed border-[#283347] bg-[#080b11] text-left text-[10px] font-mono text-[#64748b] hover:text-[#94a3b8] cursor-pointer">[' + ab.hotkey + '] Empty Slot — Open [Q] Abilities or [H] Use Item to assign</button>';
+        }
+        if (ab.kind === 'item') {
+          const itemQty = typeof ab.quantity === 'number' ? ab.quantity : 0;
+          const itemStatus = ab.ready
+            ? 'Ready'
+            : (ab.unavailableReason === 'depleted'
+              ? 'Depleted'
+              : (ab.unavailableReason === 'full_health'
+                ? 'Full HP'
+                : (ab.unavailableReason === 'disabled_in_practice' ? 'Practice N/A' : 'Unavailable')));
+          const badgeTone = ab.ready ? 'text-[#34d399]' : 'text-[#f87171]';
+          const borderCls = ab.ready
+            ? 'border-[#34d399]/50 bg-[#1a2232] hover:bg-[#283347] cursor-pointer'
+            : 'border-[#283347] bg-[#0f141e] opacity-65 cursor-not-allowed';
+          return '<button type="button" data-quick-slot="' + ab.slotIndex + '" data-slot-kind="item" data-slot-id="' + ab.id + '" title="' + (ab.desc || '') + ' — ' + itemStatus + '" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+            '<div class="flex items-center justify-between gap-1">' +
+              '<span class="font-bold ' + (ab.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
+              '<span class="text-[10px] ' + (itemQty > 0 ? 'text-[#34d399]' : 'text-[#f87171]') + ' shrink-0">×' + itemQty + '</span>' +
+            '</div>' +
+            '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
+              '<span class="uppercase">ITEM • CONSUMABLE</span>' +
+              '<span class="' + badgeTone + '">' + itemStatus + '</span>' +
+            '</div>' +
+          '</button>';
         }
         const isTargeting = manualId === ab.id;
         const rd = evaluateAbilityReadiness(h, ab.id, { context: 'tactical_dungeon' });
@@ -599,13 +688,13 @@ function syncIntegratedDungeonHud() {
         const borderCls = isTargeting
           ? 'border-[#fbbf24] bg-[#1e293b]'
           : (rd.ready ? 'border-[#60a5fa]/40 bg-[#1a2232] hover:bg-[#283347] cursor-pointer' : 'border-[#283347] bg-[#0f141e] opacity-60 cursor-not-allowed');
-        return '<button title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
+        return '<button type="button" data-quick-slot="' + ab.slotIndex + '" data-slot-kind="ability" data-slot-id="' + ab.id + '" title="' + (ab.desc || '') + ' — ' + rd.detailText + '" onmouseenter="window.WargameApp.handleDungeonAbilityHover(true, \'' + ab.id + '\')" onmouseleave="window.WargameApp.handleDungeonAbilityHover(false)" onclick="window.WargameApp.handleDungeonQuickSlot(' + ab.slotIndex + ')" class="w-full px-2 py-1.5 rounded border text-left text-[11px] font-mono transition-colors ' + borderCls + '">' +
           '<div class="flex items-center justify-between gap-1">' +
             '<span class="font-bold ' + (rd.ready ? 'text-[#e6edf3]' : 'text-[#94a3b8]') + ' truncate">[' + ab.hotkey + '] ' + ab.icon + ' ' + ab.name + '</span>' +
             '<span class="text-[10px] text-[#fbbf24] shrink-0">' + costText + '</span>' +
           '</div>' +
           '<div class="flex items-center justify-between text-[9px] text-[#94a3b8] mt-0.5">' +
-            '<span class="uppercase">' + ab.domain + ' • ' + ab.kind + (ab.timing === 'delayed' ? ' • 1t windup' : '') + '</span>' +
+            '<span class="uppercase">' + ab.domain + ' • ' + (ab.abilityKind || ab.kind) + (ab.timing === 'delayed' ? ' • 1t windup' : '') + '</span>' +
             stateTag +
           '</div>' +
         '</button>';
@@ -851,6 +940,7 @@ export const appContext = createAppContextController({
     setManualTargetingAbility(null);
     setSkillHover(false);
     dungeonSpellbookOpen = false;
+    dungeonItemPickerOpen = false;
     if (ctx === APP_CONTEXTS.DUNGEON) {
       dungeonInventoryOpen = false;
       updateFOV();
@@ -1393,9 +1483,17 @@ const appCommandRouter = createAppCommandRouter({
         const qSlots = getHeroQuickAccessBar(gameState);
         const slot = qSlots[slotIndex];
         if (!slot || slot.empty || !slot.id) {
-          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Press [Q] to open Abilities and assign an ability.', 'info');
+          appendUnifiedDungeonLog('Quick Slot [' + (slotIndex + 1) + '] is empty. Open [Q] Abilities or [H] Use Item to assign.', 'info');
           syncIntegratedDungeonHud();
           return { ok: false, reason: 'empty_slot' };
+        }
+        if (slot.kind === 'item') {
+          const itemRes = useCarriedItem(slot.itemId || slot.id, gameState);
+          if (itemRes && itemRes.ok) {
+            dungeonItemPickerOpen = false;
+          }
+          syncIntegratedDungeonHud();
+          return itemRes;
         }
         if (!slot.granted) {
           appendUnifiedDungeonLog(slot.name + ' is currently unavailable (no access).', 'bad');
@@ -1414,6 +1512,50 @@ const appCommandRouter = createAppCommandRouter({
           return { ok: false, reason: slot.unavailableReason || 'unavailable' };
         }
         return _wgExecuteDungeonAbilityCore(slot.id);
+      },
+      assignQuickSlot: function(contextId, slotIndex, target) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = assignQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex, target);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      clearQuickSlot: function(contextId, slotIndex) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = clearQuickSlot(gameState.hero, contextId || 'tactical_dungeon', slotIndex);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      swapQuickSlots: function(contextId, idxA, idxB) {
+        if (!gameState || !gameState.hero) return { ok: false, reason: 'no_hero' };
+        const res = swapQuickSlots(gameState.hero, contextId || 'tactical_dungeon', idxA, idxB);
+        if (res && res.ok) {
+          if (!isPracticeSession(gameState)) {
+            mirrorQuickSlotsToCanonicalHero(gameState.hero);
+            simHost.save();
+          }
+          syncIntegratedDungeonHud();
+        }
+        return res;
+      },
+      useItem: function(itemId) {
+        const res = useCarriedItem(itemId, gameState);
+        if (res && res.ok) {
+          dungeonItemPickerOpen = false;
+        }
+        syncIntegratedDungeonHud();
+        return res;
       },
       useAbility: function(abilityId, targetOpts) {
         const res = _wgExecuteDungeonAbilityCore(abilityId, targetOpts);
@@ -2759,49 +2901,106 @@ export function handleSpellbookFilter(ctxFilter, kindFilter) {
   else syncWargameUI(simHost);
 }
 
+export function handleToggleDungeonItemPicker(forceOpen) {
+  if (appContext.getActiveContext() !== APP_CONTEXTS.DUNGEON) return;
+  dungeonItemPickerOpen = typeof forceOpen === 'boolean' ? forceOpen : !dungeonItemPickerOpen;
+  syncIntegratedDungeonHud();
+}
+
+export function handleDungeonUseItem(itemId) {
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: DUNGEON_COMMAND_TYPES.USE_ITEM,
+    payload: { itemId: itemId }
+  });
+  return (out && out.ok && out.data && typeof out.data === 'object') ? out.data : out;
+}
+
 export function handleAssignQuickSlot(contextId, slotIndex, abilityId) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'ability', id: abilityId }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = assignQuickSlot(hero, contextId, slotIndex, abilityId);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'ability', id: abilityId }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
+}
+
+export function handleAssignItemQuickSlot(contextId, slotIndex, itemId) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'item', id: itemId }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
+  const hero = resolveSpellbookHero();
+  if (!hero) return { ok: false, reason: 'no_hero' };
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex, kind: 'item', id: itemId }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
+  }
+  return out;
 }
 
 export function handleClearQuickSlot(contextId, slotIndex) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.CLEAR_QUICK_SLOT,
+      payload: { contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = clearQuickSlot(hero, contextId, slotIndex);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', slotIndex: slotIndex }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
 }
 
 export function handleSwapQuickSlots(contextId, idxA, idxB) {
+  if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+    const out = appCommandRouter.dispatchAsPlayer({
+      type: DUNGEON_COMMAND_TYPES.SWAP_QUICK_SLOTS,
+      payload: { contextId: contextId || 'tactical_dungeon', idxA: idxA, idxB: idxB }
+    });
+    return (out && out.ok && out.data) ? out.data : out;
+  }
   const hero = resolveSpellbookHero();
   if (!hero) return { ok: false, reason: 'no_hero' };
-  const res = swapQuickSlots(hero, contextId, idxA, idxB);
-  if (res.ok) {
-    if (!isPracticeSession(gameState)) {
-      mirrorQuickSlotsToCanonicalHero(hero);
-      simHost.save();
-    }
-    if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) syncIntegratedDungeonHud();
-    else syncWargameUI(simHost);
+  const out = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS,
+    payload: { heroId: hero.id, contextId: contextId || 'tactical_dungeon', idxA: idxA, idxB: idxB }
+  });
+  if (out && out.ok) {
+    simHost.save();
+    syncWargameUI(simHost);
+    return out.data || out;
   }
-  return res;
+  return out;
 }
 
 export function handleSpellbookCast(abilityId, contextId) {
@@ -3296,12 +3495,15 @@ function setupWargameListeners() {
       } else if (e.key === 'Escape' && getManualTargetingAbility()) {
         e.preventDefault();
         handleCancelDungeonTargeting();
+      } else if (e.key === 'Escape' && dungeonItemPickerOpen) {
+        e.preventDefault();
+        handleToggleDungeonItemPicker(false);
       } else if (e.key === 'Escape' && dungeonSpellbookOpen) {
         e.preventDefault();
         handleToggleDungeonSpellbook(false);
       } else if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
-        handleDungeonTonic();
+        handleToggleDungeonItemPicker();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         handleDungeonRecall();
@@ -3555,8 +3757,11 @@ export const WargameApp = {
   handleToggleDungeonSpellbook: handleToggleDungeonSpellbook,
   handleSpellbookFilter: handleSpellbookFilter,
   handleAssignQuickSlot: handleAssignQuickSlot,
+  handleAssignItemQuickSlot: handleAssignItemQuickSlot,
   handleClearQuickSlot: handleClearQuickSlot,
   handleSwapQuickSlots: handleSwapQuickSlots,
+  handleToggleDungeonItemPicker: handleToggleDungeonItemPicker,
+  handleDungeonUseItem: handleDungeonUseItem,
   handleSpellbookCast: handleSpellbookCast,
   handleStrategicAbility: handleStrategicAbility,
   handleDungeonTonic: handleDungeonTonic,

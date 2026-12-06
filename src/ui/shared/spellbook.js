@@ -3,6 +3,7 @@
 // Derives all costs, cooldowns, requirements, and numeric estimates from authoritative services.
 
 import { getAbilityDefinition } from '../../data/abilities.js';
+import { resolveConsumableDefinition, getHeroUsableCarriedItems } from '../../data/items.js';
 import {
   normalizeActorAbilityState,
   getGrantedAbilityIds,
@@ -266,16 +267,26 @@ export function renderHeroSpellbookHtml(hero, opts) {
     return true;
   });
 
-  // 1. Configurable Quick-Access Slot Strip
+  // 1. Configurable Unified Quick-Access Slot Strip (Abilities + Carried Items)
   const slotCards = quickSlots.map(function(sl) {
-    const def = sl.abilityId ? getAbilityDefinition(sl.abilityId) : null;
-    const isMissing = Boolean(sl.abilityId && (!sl.granted || !sl.availableInContext));
-    const missingLabel = !sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : '');
+    const isItem = sl.kind === 'item';
+    const def = isItem
+      ? (sl.itemId ? resolveConsumableDefinition(sl.itemId) : null)
+      : (sl.abilityId ? getAbilityDefinition(sl.abilityId) : null);
+    const hasEntry = Boolean(sl.kind && sl.id && def);
+    const isDepleted = Boolean(isItem && hasEntry && (sl.quantity || 0) <= 0);
+    const isMissing = Boolean(hasEntry && ((!isItem && !sl.granted) || !sl.availableInContext || isDepleted));
+    const missingLabel = isDepleted
+      ? 'Depleted (×0)'
+      : (!sl.granted ? 'No Access' : (!sl.availableInContext ? 'Wrong Context' : ''));
+    const labelHtml = hasEntry
+      ? ((def.icon || (isItem ? '🧪' : '✦')) + ' ' + sbEscapeHtml(def.name) + (isItem ? (' <span class="text-[#34d399]">×' + (sl.quantity || 0) + '</span>') : ''))
+      : 'Empty Slot';
     return (
-      '<div class="p-1.5 rounded bg-[#080b11] border ' + (isMissing ? 'border-[#f87171]/60 opacity-75' : 'border-[#283347]') + ' flex flex-col justify-between gap-1 text-[10px] font-mono">' +
+      '<div class="p-1.5 rounded bg-[#080b11] border ' + (isMissing ? 'border-[#f87171]/60 opacity-75' : (isItem ? 'border-[#34d399]/50' : 'border-[#283347]')) + ' flex flex-col justify-between gap-1 text-[10px] font-mono">' +
         '<div class="flex items-center justify-between gap-1">' +
           '<span class="text-[#fbbf24] font-bold">[' + sl.hotkey + '] Slot ' + (sl.slotIndex + 1) + '</span>' +
-          (sl.abilityId
+          (hasEntry
             ? '<div class="flex items-center gap-0.5">' +
                 (sl.slotIndex > 0 ? '<button type="button" onclick="' + actionPrefix + '.handleSwapQuickSlots(\'' + currentContext + '\',' + sl.slotIndex + ',' + (sl.slotIndex - 1) + ')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] cursor-pointer" title="Move Left">◀</button>' : '') +
                 (sl.slotIndex < QUICK_SLOT_COUNT - 1 ? '<button type="button" onclick="' + actionPrefix + '.handleSwapQuickSlots(\'' + currentContext + '\',' + sl.slotIndex + ',' + (sl.slotIndex + 1) + ')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#94a3b8] cursor-pointer" title="Move Right">▶</button>' : '') +
@@ -283,8 +294,8 @@ export function renderHeroSpellbookHtml(hero, opts) {
               '</div>'
             : '') +
         '</div>' +
-        '<div class="truncate ' + (def ? (isMissing ? 'text-[#94a3b8] line-through' : 'text-[#e6edf3] font-bold') : 'text-[#64748b] italic') + '">' +
-          (def ? (def.icon + ' ' + sbEscapeHtml(def.name)) : 'Empty Slot') +
+        '<div class="truncate ' + (hasEntry ? (isMissing ? 'text-[#94a3b8]' : 'text-[#e6edf3] font-bold') : 'text-[#64748b] italic') + '">' +
+          labelHtml +
         '</div>' +
         (isMissing ? '<div class="text-[9px] text-[#f87171]">' + missingLabel + '</div>' : '') +
       '</div>'
@@ -327,6 +338,34 @@ export function renderHeroSpellbookHtml(hero, opts) {
       });
     }).join('');
 
+  // 4. Usable Carried Items (for unified quick-slot assignment in tactical_dungeon)
+  const carriedUsables = currentContext === 'tactical_dungeon'
+    ? getHeroUsableCarriedItems(hero, { context: currentContext, inPractice: Boolean(opts && opts.inPractice) })
+    : [];
+  const itemSlotMap = {};
+  for (let qi = 0; qi < quickSlots.length; qi++) {
+    if (quickSlots[qi] && quickSlots[qi].kind === 'item' && quickSlots[qi].itemId) {
+      itemSlotMap[quickSlots[qi].itemId] = qi;
+    }
+  }
+  const usableItemsHtml = carriedUsables.length > 0
+    ? '<div class="space-y-1 pt-1.5 border-t border-[#283347]/70">' +
+        '<div class="text-[10px] font-mono uppercase tracking-wider text-[#34d399]">Usable Carried Items</div>' +
+        carriedUsables.map(function(it) {
+          const assignBtns = [0, 1, 2, 3].map(function(si) {
+            const isHere = itemSlotMap[it.id] === si;
+            return '<button type="button" onclick="' + actionPrefix + '.handleAssignItemQuickSlot(\'' + currentContext + '\',' + si + ',\'' + it.id + '\')" class="px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ' +
+              (isHere ? 'bg-[#34d399]/20 border-[#34d399] text-[#34d399] font-bold' : 'bg-[#1a2232] hover:bg-[#283347] border-[#334155] text-[#cbd5e1]') + '">' +
+              (isHere ? ('★S' + (si + 1)) : ('S' + (si + 1))) + '</button>';
+          }).join('');
+          return '<div class="p-1.5 rounded bg-[#080b11] border border-[#283347] flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono">' +
+            '<div class="min-w-0"><span class="text-[#e6edf3] font-bold">' + it.icon + ' ' + sbEscapeHtml(it.name) + '</span> <span class="text-[#34d399]">×' + it.quantity + '</span><div class="text-[9px] text-[#94a3b8]">' + sbEscapeHtml(it.desc) + '</div></div>' +
+            '<div class="flex items-center gap-1">' + assignBtns + '</div>' +
+          '</div>';
+        }).join('') +
+      '</div>'
+    : '';
+
   return (
     '<div class="space-y-2.5">' +
       '<div class="space-y-1">' +
@@ -335,6 +374,7 @@ export function renderHeroSpellbookHtml(hero, opts) {
       '</div>' +
       '<div class="flex flex-wrap items-center gap-1 pt-1 border-t border-[#283347]/70">' + ctxBtns + ' <span class="text-[#334155]">|</span> ' + kindBtns + '</div>' +
       '<div class="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">' + rowsHtml + '</div>' +
+      usableItemsHtml +
     '</div>'
   );
 }

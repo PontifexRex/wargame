@@ -62,6 +62,7 @@ import {
   getCityAcademyBenefitEffects
 } from '../data/buildings.js';
 import { ensureProgressionState } from '../../progression/progressionState.js';
+import { assignQuickSlot, clearQuickSlot, swapQuickSlots } from '../../core/abilityEngine.js';
 import {
   OWNER_TYPES,
   TRANSACTION_TYPES,
@@ -1832,6 +1833,52 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
     refreshHeroDerivedStats(hero);
     return accept({ heroId: hero.id, slot: slot, unequipped: removed });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9B3. PER-HERO UNIFIED QUICK-SLOT CONFIGURATION (AE-01)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    if (payload.kind !== undefined && payload.kind !== null && payload.kind !== 'ability' && payload.kind !== 'item') {
+      return reject('Invalid quick-slot kind "' + String(payload.kind) + '"');
+    }
+    const ctxId = payload.contextId || 'tactical_dungeon';
+    const target = payload.kind === 'item'
+      ? { kind: 'item', id: payload.id || payload.itemId }
+      : { kind: 'ability', id: payload.id || payload.abilityId };
+    const res = assignQuickSlot(hero, ctxId, payload.slotIndex, target);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot assignment rejected');
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    const res = clearQuickSlot(hero, payload.contextId || 'tactical_dungeon', payload.slotIndex);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot clear rejected');
+    return accept(res);
+  }
+
+  if (cmdType === COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS) {
+    const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
+    if (!hero) return reject('Hero not found');
+    const heroOwner = hero.ownerPlayerId || hero.ownerId || null;
+    if (!heroOwner || (execPlayerId && heroOwner !== execPlayerId)) {
+      return reject('Actor "' + (execPlayerId || 'unknown') + '" does not own hero "' + hero.id + '"');
+    }
+    const res = swapQuickSlots(hero, payload.contextId || 'tactical_dungeon', payload.idxA, payload.idxB);
+    if (!res || !res.ok) return reject((res && res.reason) || 'Quick slot swap rejected');
+    return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.AUTO_EQUIP_HERO) {

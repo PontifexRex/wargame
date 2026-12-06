@@ -566,7 +566,7 @@
           <div class="flex flex-wrap items-center gap-1.5">
             <button id="wgBtnPracticeTrialAbility" type="button" onclick="window.WargameApp.handleTriggerPracticeTrialAbility()" class="hidden px-3 py-1.5 rounded bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] font-bold text-xs font-mono cursor-pointer shadow">⚔️ Use Ability</button>
             <button id="wgBtnDungeonSkill" onclick="window.WargameApp.handleDungeonSkill()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-xs font-mono text-[#60a5fa] cursor-pointer">📖 [Q] Abilities</button>
-            <button id="wgBtnDungeonTonic" onclick="window.WargameApp.handleDungeonTonic()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/40 text-xs font-mono text-[#34d399] cursor-pointer">🧪 Tonic [H]</button>
+            <button id="wgBtnDungeonTonic" onclick="window.WargameApp.handleToggleDungeonItemPicker()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#34d399]/40 text-xs font-mono text-[#34d399] cursor-pointer">🎒 Use Item [H]</button>
             <button id="wgBtnDungeonRecall" onclick="window.WargameApp.handleDungeonRecall()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#c084fc]/40 text-xs font-mono text-[#c084fc] cursor-pointer">📜 Recall [R]</button>
             <button id="wgBtnDungeonStairs" onclick="window.WargameApp.handleDungeonUseStairs()" class="px-2.5 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#38bdf8]/40 text-xs font-mono text-[#38bdf8] cursor-pointer">🪜 Stairs/Portal [E]</button>
           </div>
@@ -578,6 +578,7 @@
             <button onclick="window.WargameApp.handleDungeonMove(0, 1)" class="w-8 h-8 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] font-bold cursor-pointer" title="Move South [S]">▼</button>
           </div>
         </div>
+        <div id="wgDungeonUseItemPanel" class="hidden w-full p-2.5 rounded-lg bg-[#080b11] border border-[#34d399]/50 space-y-2 text-xs font-mono"></div>
         <div id="wgPracticeTrialDetails" class="hidden w-full"></div>
       </section>
 

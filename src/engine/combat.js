@@ -38,7 +38,7 @@ import {
 } from '../core/abilityEngine.js';
 import { grantHeroKnowledge } from '../core/knowledge.js';
 import { ORE_CATALOG } from '../data/ores.js';
-import { addHeroConsumable, isRangedWeaponItem } from '../data/items.js';
+import { addHeroConsumable, isRangedWeaponItem, resolveConsumableDefinition, getHeroConsumableCount } from '../data/items.js';
 import { isPracticeSession, resetPracticeHallFloor, evaluatePracticeActionProgress } from './practiceHall.js';
 import { FIELD_ACTIVITY_TYPES, processHeroFieldActivity } from '../progression/fieldExperienceService.js';
 import { RESEARCH_PROJECTS } from '../data/research.js';
@@ -83,7 +83,8 @@ import {
   extractToGuild,
   handleHeroDefeat,
   pickupGroundObjectsAt,
-  traversePortal
+  traversePortal,
+  useCarriedItem
 } from './actions.js';
 
 export { applyStatusEffect };
@@ -1636,21 +1637,93 @@ export function getHeroQuickAccessBar(state = gameState) {
   if (!state || !state.hero) return [];
   const h = state.hero;
   normalizeActorAbilityState(h);
+  const inPractice = Boolean(isPracticeSession(state));
   const slots = getHeroQuickSlots(h, 'tactical_dungeon');
   const out = [];
   for (let i = 0; i < slots.length; i++) {
     const sl = slots[i];
-    if (!sl.abilityId) {
+    if (!sl || !sl.kind || !sl.id) {
       out.push({
-        slotIndex: sl.slotIndex,
-        hotkey: sl.hotkey,
+        slotIndex: sl ? sl.slotIndex : i,
+        hotkey: sl ? sl.hotkey : String(i + 1),
         empty: true,
+        kind: null,
         id: null,
+        abilityId: null,
+        itemId: null,
         name: 'Empty Slot',
         ready: false
       });
       continue;
     }
+
+    if (sl.kind === 'item') {
+      const itemDef = resolveConsumableDefinition(sl.itemId || sl.id);
+      if (!itemDef) {
+        out.push({
+          slotIndex: sl.slotIndex,
+          hotkey: sl.hotkey,
+          empty: true,
+          kind: null,
+          id: null,
+          abilityId: null,
+          itemId: null,
+          name: 'Empty Slot',
+          ready: false
+        });
+        continue;
+      }
+      const qty = getHeroConsumableCount(h, itemDef.id);
+      let ready = Boolean(sl.availableInContext);
+      let unavailableReason = null;
+      if (!sl.availableInContext) {
+        ready = false;
+        unavailableReason = 'invalid_context';
+      } else if (itemDef.id === 'recall_scroll' && inPractice) {
+        ready = false;
+        unavailableReason = 'disabled_in_practice';
+      } else if (qty <= 0 && !(itemDef.id === 'healing_tonic' && inPractice)) {
+        ready = false;
+        unavailableReason = 'depleted';
+      } else if (itemDef.id === 'healing_tonic' && !inPractice) {
+        const hasNeg = Array.isArray(h.statuses) && h.statuses.some(function(s) { return s && !s.isBuff; });
+        if ((h.hp || 0) >= (h.maxHp || 1) && !hasNeg) {
+          ready = false;
+          unavailableReason = 'full_health';
+        }
+      }
+      out.push({
+        slotIndex: sl.slotIndex,
+        hotkey: sl.hotkey,
+        empty: false,
+        kind: 'item',
+        id: itemDef.id,
+        abilityId: null,
+        itemId: itemDef.id,
+        name: itemDef.name,
+        icon: itemDef.icon || '🧪',
+        domain: 'item',
+        timing: 'instant',
+        desc: itemDef.desc || '',
+        restrictions: itemDef.restrictions || '',
+        quantity: qty,
+        effectiveMp: 0,
+        baseMp: 0,
+        chilledPenalty: 0,
+        cooldown: 0,
+        cooldownRemaining: 0,
+        silenced: false,
+        granted: true,
+        availableInContext: sl.availableInContext,
+        unavailableReason: unavailableReason,
+        canAfford: qty > 0 || (itemDef.id === 'healing_tonic' && inPractice),
+        ready: ready,
+        requiresManualTarget: false,
+        mode: itemDef.targeting || 'self'
+      });
+      continue;
+    }
+
     const def = getAbilityDefinition(sl.abilityId);
     if (!def) continue;
     const val = sl.granted ? validateAbilityActivation(h, def, { context: 'tactical_dungeon' }) : { ok: false, reason: 'not_granted' };
@@ -1662,10 +1735,13 @@ export function getHeroQuickAccessBar(state = gameState) {
       slotIndex: sl.slotIndex,
       hotkey: sl.hotkey,
       empty: false,
+      kind: 'ability',
       id: def.id,
+      abilityId: def.id,
+      itemId: null,
       name: def.name,
       icon: def.icon || '✦',
-      kind: def.kind,
+      abilityKind: def.kind,
       domain: def.domain,
       timing: def.timing,
       desc: def.desc,
@@ -1694,6 +1770,9 @@ export function executeQuickSlotAbility(slotIndex, targetPayload, state = gameSt
   const slot = bar[idx];
   if (!slot || slot.empty || !slot.id) {
     return { ok: false, reason: 'empty_slot' };
+  }
+  if (slot.kind === 'item') {
+    return useCarriedItem(slot.itemId || slot.id, state);
   }
   if (!slot.granted) {
     return { ok: false, reason: 'not_granted' };
