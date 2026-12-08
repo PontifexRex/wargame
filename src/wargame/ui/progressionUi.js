@@ -13,7 +13,7 @@
 //   - All state mutations dispatch strictly through simHost.dispatch(COMMAND_TYPES.*)
 // =============================================================================
 
-import { ensureProgressionState } from '../../progression/progressionState.js';
+import { ensureProgressionState, getPlayerResearchQueue, getPlayerTrainingQueue } from '../../progression/progressionState.js';
 import { createAppCommandRouter } from '../../core/appCommandRouter.js';
 import {
   OWNER_TYPES,
@@ -129,7 +129,9 @@ export function tickWorldProgression(simHost, explicitWallNowMs) {
     const prevAccrual = typeof prog.lastAccrualAtMs === 'number' ? prog.lastAccrualAtMs : 0;
     processPassiveAccrual(prog, pid, prevAccrual + wallDeltaMs, {
       baseRatePerSec: rates.baseGenRate,
-      generationModifiers: { additiveBonus: rates.genAdditive }
+      generationModifiers: { additiveBonus: rates.genAdditive },
+      perPlayerTimestamp: true,
+      syncLegacyTimestamp: true
     });
     prog.lastWallClockAtMs = wallNowMs;
   }
@@ -204,10 +206,13 @@ function _puiBuildUnmetConditionsHtml(unmetList) {
   return `<div class="p-2 rounded bg-red-950/40 border border-red-500/40 text-[11px] text-[#f87171] space-y-0.5">${rows}</div>`;
 }
 
-function _puiRenderResearchQueueBoxHtml(rq) {
+function _puiRenderResearchQueueBoxHtml(rq, citiesMap, selectedCity) {
+  const cMap = citiesMap || {};
   const activeQHtml = rq.activeItems.length > 0
     ? rq.activeItems.map(function(e) {
         const itemDef = PROTOTYPE_RESEARCH_ITEMS[e.researchItemId];
+        const fCityName = (e.fundingCityId && cMap[e.fundingCityId]) ? cMap[e.fundingCityId].name : (e.fundingCityId || null);
+        const cityBadge = fCityName ? `<span class="px-1.5 py-0.5 rounded bg-[#162033] text-[#38bdf8] text-[9px] font-mono">Funded: ${fCityName}</span>` : '';
         const pct = Math.min(100, Math.round((e.elapsedMs / Math.max(1, e.effectiveDurationMs)) * 100));
         const remSec = Math.max(0, Math.ceil((e.effectiveDurationMs - e.elapsedMs) / 1000));
         const toggleBtn = e.status === 'paused'
@@ -216,7 +221,7 @@ function _puiRenderResearchQueueBoxHtml(rq) {
         return `
           <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span class="font-bold text-[#fbbf24]">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span></span>
+              <span class="font-bold text-[#fbbf24] flex flex-wrap items-center gap-1.5">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span> ${cityBadge}</span>
               <div class="flex items-center gap-1.5 font-mono">
                 <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
                 ${toggleBtn}
@@ -232,14 +237,20 @@ function _puiRenderResearchQueueBoxHtml(rq) {
   const pendingHtml = rq.pendingItems.length > 0
     ? `<div class="space-y-1 pt-1">${rq.pendingItems.map(function(p, idx) {
         const pDef = PROTOTYPE_RESEARCH_ITEMS[p.researchItemId];
+        const fCityName = (p.fundingCityId && cMap[p.fundingCityId]) ? cMap[p.fundingCityId].name : (p.fundingCityId || null);
+        const cityTag = fCityName ? ` [${fCityName}]` : '';
         const isBlk = p.status === 'blocked';
-        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
+        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${cityTag}${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
       }).join('')}</div>`
+    : '';
+
+  const selFundingNote = selectedCity
+    ? `<span class="text-[#38bdf8] font-normal normal-case ml-2">• Selected Funding City: <strong>${selectedCity.name}</strong></span>`
     : '';
 
   return `
     <div class="space-y-1.5">
-      <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Active Research Queue (${rq.activeItems.length}/${rq.capacity || 1}${rq.pendingItems.length > 0 ? (' • Pending ' + rq.pendingItems.length) : ''})</div>
+      <div class="text-[10px] font-mono uppercase tracking-wider text-[#fbbf24] font-bold">Shared Player Research Queue (${rq.activeItems.length}/${rq.capacity || 1}${rq.pendingItems.length > 0 ? (' • Pending ' + rq.pendingItems.length) : ''})${selFundingNote}</div>
       ${activeQHtml}
       ${pendingHtml}
     </div>
@@ -432,8 +443,8 @@ export function renderResearchModal(simHost) {
       `;
     }).join('');
 
-    const rq = prog.researchQueue;
-    const queueBoxHtml = _puiRenderResearchQueueBoxHtml(rq);
+    const rq = getPlayerResearchQueue(prog, pid, pid);
+    const queueBoxHtml = _puiRenderResearchQueueBoxHtml(rq, world.cities, city);
 
     const activeTrees = Object.values(PROTOTYPE_RESEARCH_TREES).filter(function(tr) {
       return _puiComputeResearchTreePct(tr, lookup) < 100 && !isTreeCompleted(prog, tr.treeId, pid);
@@ -602,7 +613,7 @@ export function renderResearchModal(simHost) {
     <div class="p-4 space-y-3 overflow-y-auto">
       ${errBanner}
       <div class="p-3 rounded-lg bg-[#080c14] border border-[#1e293b]">
-        ${_puiRenderResearchQueueBoxHtml(rq)}
+        ${_puiRenderResearchQueueBoxHtml(rq, world.cities, city)}
       </div>
       ${graphHtml}
       ${selItem ? `
@@ -738,7 +749,7 @@ export function renderTrainingModal(simHost) {
   }
 
   const allCatalog = getAllTrainingDefinitions();
-  const tq = prog.trainingQueue || { capacity: 1, activeItems: [], pendingItems: [] };
+  const tq = getPlayerTrainingQueue(prog, pid, pid) || { capacity: 1, activeItems: [], pendingItems: [] };
   const heroSummary = getSubjectTrainingSummary(prog, SUBJECT_TYPES.HERO, selHero.id);
   const heroAtCity = Boolean(city && isHeroPresentAtCity(world, city, selHero));
   const heroLock = selHero.development && selHero.development.activityLock ? selHero.development.activityLock : null;
@@ -811,7 +822,7 @@ export function renderTrainingModal(simHost) {
         return `
           <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#34d399]/60 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span class="font-bold text-[#34d399]">✨ ${cDef ? cDef.name : e.trainingDefinitionId} <span class="text-[#e6edf3] font-mono text-[11px]">— ${hObj ? hObj.name : e.subjectId} (Lv ${e.targetLevel})</span></span>
+              <span class="font-bold text-[#34d399]">✨ ${cDef ? cDef.name : e.trainingDefinitionId} <span class="text-[#e6edf3] font-mono text-[11px]">— ${hObj ? hObj.name : e.subjectId} (Lv ${e.targetLevel})</span>${(e.serviceCityId || e.fundingCityId) && world.cities && world.cities[e.serviceCityId || e.fundingCityId] ? (' <span class="px-1.5 py-0.5 rounded bg-[#162033] text-[#38bdf8] text-[9px] font-mono">' + world.cities[e.serviceCityId || e.fundingCityId].name + '</span>') : ''}</span>
               <div class="flex flex-wrap items-center gap-1.5 font-mono">
                 <span class="text-[11px] text-[#fbbf24]">⏱ ${_puiFormatDurationShort(remSec)} (${pct}%)</span>
                 ${cancelControls}
@@ -834,7 +845,7 @@ export function renderTrainingModal(simHost) {
               <div class="min-w-0">
                 <span class="text-[#94a3b8]">#${idx + 1}</span>
                 <strong class="text-[#e6edf3] ml-1">${cDef ? cDef.name : p.trainingDefinitionId}</strong>
-                <span class="text-[#38bdf8] ml-1">(${hObj ? hObj.name : p.subjectId})</span>
+                <span class="text-[#38bdf8] ml-1">(${hObj ? hObj.name : p.subjectId})</span>${(p.serviceCityId || p.fundingCityId) && world.cities && world.cities[p.serviceCityId || p.fundingCityId] ? (' <span class="text-[9px] text-[#94a3b8]">[' + world.cities[p.serviceCityId || p.fundingCityId].name + ']</span>') : ''}
                 ${isBlocked ? `<div class="text-[10px] text-[#fbbf24] mt-0.5">⚠ BLOCKED: ${p.blockedReason || 'Waiting for gold, hero presence, or prerequisites'}</div>` : '<span class="text-[10px] text-[#64748b] ml-1.5">Pay on start</span>'}
               </div>
               <div class="flex items-center gap-1 shrink-0">

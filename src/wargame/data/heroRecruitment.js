@@ -208,7 +208,20 @@ export function evaluateHeroRecruitmentEligibility(city, world, classId) {
   const maxHeroes = (world && world.roster && world.roster.maxHeroes)
     ? world.roster.maxHeroes
     : (BASE_MAX_HERO_ROSTER || 3);
-  const totalActiveAndQueued = heroesList.length + recruitQueue.length;
+  const cityOwner = city.ownerPlayerId || (world && world.player && world.player.id) || null;
+  let totalQueuedAcrossOwned = recruitQueue.length;
+  if (world && world.cities && typeof world.cities === 'object') {
+    totalQueuedAcrossOwned = 0;
+    const cIds = Object.keys(world.cities);
+    for (let ci = 0; ci < cIds.length; ci++) {
+      const oc = world.cities[cIds[ci]];
+      if (!oc) continue;
+      const ocOwner = oc.ownerPlayerId || (world.player && world.player.id) || null;
+      if (cityOwner && ocOwner && ocOwner !== cityOwner) continue;
+      if (Array.isArray(oc.recruitmentQueue)) totalQueuedAcrossOwned += oc.recruitmentQueue.length;
+    }
+  }
+  const totalActiveAndQueued = heroesList.length + totalQueuedAcrossOwned;
   if (totalActiveAndQueued >= maxHeroes) {
     return {
       eligible: false,

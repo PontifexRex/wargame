@@ -347,6 +347,14 @@ function aethelgardPlugin() {
         );
         return next;
       }
+    },
+
+    closeBundle() {
+      const srcRuntimeAssets = resolve(__dirname, 'assets', 'runtime');
+      const dstRuntimeAssets = resolve(__dirname, 'dist-web', 'assets', 'runtime');
+      if (fs.existsSync(srcRuntimeAssets)) {
+        fs.cpSync(srcRuntimeAssets, dstRuntimeAssets, { recursive: true });
+      }
     }
   };
 }

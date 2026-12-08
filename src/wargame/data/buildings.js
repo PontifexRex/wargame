@@ -290,7 +290,7 @@ export const CITY_BUILDINGS_CATALOG = {
     facilities: {
       market: true
     },
-    desc: 'Trade exchange for liquidating dungeon relics and converting surplus city resources into Gold through the Unified Atomic Payment Interface (+5% sell yield per level).'
+    desc: 'Equipment merchant post for purchasing canonical gear into local City Vault Storage and appraising/selling vaulted equipment for local City Gold (+5% appraisal yield per level).'
   },
 
   // ---------------------------------------------------------------------------

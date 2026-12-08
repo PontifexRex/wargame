@@ -241,11 +241,15 @@ export function startOrEnqueueTraining(progression, params) {
   const isSubjectActive = queue.activeItems.some(function(a) {
     return a.subjectType === subjectType && a.subjectId === subjectId;
   });
-  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1) || isSubjectActive;
+  const hasPendingHeadAhead = queue.pendingItems.length > 0 && !ignorePendingId;
+  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1) || isSubjectActive || hasPendingHeadAhead;
 
   if (isQueueFull && !allowPending) {
     return { ok: false, reason: isSubjectActive ? 'subject_already_training' : EVALUATION_STATUS.QUEUE_FULL };
   }
+
+  const fundingCityId = params.fundingCityId ? String(params.fundingCityId) : null;
+  const serviceCityId = params.serviceCityId ? String(params.serviceCityId) : fundingCityId;
 
   // Pending entries do not deduct costs until promoted to active; enforce finite configurable cap
   if (isQueueFull) {
@@ -267,6 +271,8 @@ export function startOrEnqueueTraining(progression, params) {
       guildId: def.guildId || null,
       ownerId: ownerId,
       ownerType: String(ownerType),
+      fundingCityId: fundingCityId,
+      serviceCityId: serviceCityId,
       subjectType: subjectType,
       subjectId: subjectId,
       targetLevel: targetLevel,
@@ -307,6 +313,8 @@ export function startOrEnqueueTraining(progression, params) {
     guildId: def.guildId || null,
     ownerId: ownerId,
     ownerType: String(ownerType),
+    fundingCityId: fundingCityId,
+    serviceCityId: serviceCityId,
     subjectType: subjectType,
     subjectId: subjectId,
     targetLevel: targetLevel,
@@ -511,10 +519,20 @@ export function promotePendingTrainingQueue(progression, nowMs, options) {
     const resolved = typeof opts.resolveTrainingContext === 'function'
       ? (opts.resolveTrainingContext(nextPending) || {})
       : {};
+    if (resolved.rejectPromotion === true) {
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = resolved.blockedCode || 'service_city_unavailable';
+      nextPending.blockedReason = resolved.blockedReason || 'Bound training city or hero is unavailable';
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
+    }
 
     const startRes = startOrEnqueueTraining(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
+      fundingCityId: resolved.fundingCityId !== undefined ? resolved.fundingCityId : (nextPending.fundingCityId || null),
+      serviceCityId: resolved.serviceCityId !== undefined ? resolved.serviceCityId : (nextPending.serviceCityId || nextPending.fundingCityId || null),
       subjectType: nextPending.subjectType,
       subjectId: nextPending.subjectId,
       trainingDefinitionId: nextPending.trainingDefinitionId,

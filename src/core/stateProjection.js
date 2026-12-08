@@ -24,6 +24,10 @@ import { hasLineOfSight } from '../engine/combat.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
 import { isPracticeSession } from '../engine/practiceHall.js';
 import { resolveCityBuildingVisualId } from '../ui/shared/assetRegistry.js';
+import { getPlayerResearchQueue, getPlayerTrainingQueue } from '../progression/progressionState.js';
+import { OWNER_TYPES, DEFAULT_CURRENCY_DEFINITIONS, getCurrencyBalance } from '../progression/currencyService.js';
+import { getConfigValue } from '../progression/configRegistry.js';
+import { getCanonicalPlayerId } from './canonicalIdentity.js';
 
 function _spFail(code, reason) {
   return { ok: false, code: code, reason: reason, data: null };
@@ -636,6 +640,120 @@ export function projectDungeonView(dungeonState, appContext, trustedContext) {
       monsters: monstersOut,
       objects: objectsOut,
       groundItems: groundItemsOut
+    }
+  };
+}
+
+export function projectPlayerProgressionSummary(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+
+  const actorId = ctxCheck.actorId;
+  const primaryPid = getCanonicalPlayerId(simHostState);
+  const prog = world.progression || null;
+  const ownedCities = getOwnedCities(simHostState, actorId, { remoteHost: Boolean(trustedContext.remoteHost) });
+  const ownedCityNameById = {};
+  for (let i = 0; i < ownedCities.length; i++) {
+    ownedCityNameById[ownedCities[i].id] = ownedCities[i].name || ownedCities[i].id;
+  }
+
+  const rpBalances = {};
+  const cKeys = Object.keys(DEFAULT_CURRENCY_DEFINITIONS || {});
+  for (let i = 0; i < cKeys.length; i++) {
+    const cid = cKeys[i];
+    if (cid === 'gold') continue;
+    rpBalances[cid] = (prog && prog.currencyLedger)
+      ? getCurrencyBalance(prog.currencyLedger, actorId, OWNER_TYPES.PLAYER, cid).available
+      : 0;
+  }
+
+  const rqRaw = prog ? getPlayerResearchQueue(prog, actorId, primaryPid) : { queueId: 'q_research_' + actorId, capacity: 1, activeItems: [], pendingItems: [] };
+  const tqRaw = prog ? getPlayerTrainingQueue(prog, actorId, primaryPid) : { queueId: 'q_training_' + actorId, capacity: 1, activeItems: [], pendingItems: [] };
+  const pendingTrainCap = prog ? Math.max(1, Math.floor(Number(getConfigValue(prog, 'training_pending_capacity') || 5))) : 5;
+
+  function mapResearchEntry(e) {
+    const fId = e.fundingCityId || null;
+    return {
+      queueEntryId: e.queueEntryId || null,
+      researchItemId: e.researchItemId,
+      targetLevel: e.targetLevel || 1,
+      status: e.status || 'pending',
+      fundingCityId: fId,
+      fundingCityName: fId ? (ownedCityNameById[fId] || null) : null,
+      elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
+      effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      blockedCode: e.blockedCode || null,
+      blockedReason: e.blockedReason || null
+    };
+  }
+
+  function mapTrainingEntry(e) {
+    const fId = e.fundingCityId || null;
+    const sId = e.serviceCityId || fId;
+    return {
+      queueEntryId: e.queueEntryId || null,
+      trainingDefinitionId: e.trainingDefinitionId,
+      courseName: e.courseName || e.trainingDefinitionId,
+      subjectType: e.subjectType || 'hero',
+      subjectId: e.subjectId || null,
+      targetLevel: e.targetLevel || 1,
+      status: e.status || 'pending',
+      fundingCityId: fId,
+      serviceCityId: sId,
+      cityName: sId ? (ownedCityNameById[sId] || null) : null,
+      elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
+      effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      blockedCode: e.blockedCode || null,
+      blockedReason: e.blockedReason || null
+    };
+  }
+
+  const completedResearch = {};
+  if (prog && prog.researchProgress) {
+    const prefix = String(OWNER_TYPES.PLAYER) + ':' + String(actorId) + ':';
+    const pKeys = Object.keys(prog.researchProgress);
+    for (let i = 0; i < pKeys.length; i++) {
+      if (pKeys[i].indexOf(prefix) !== 0) continue;
+      const itemId = pKeys[i].slice(prefix.length);
+      const inst = prog.researchProgress[pKeys[i]];
+      if (inst) {
+        completedResearch[itemId] = {
+          currentLevel: inst.currentLevel || 0,
+          targetLevel: inst.targetLevel || 0,
+          status: inst.status || 'not_started',
+          completedAt: inst.completedAt || null
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: actorId,
+      simTimeMs: (world.clock && world.clock.simTimeMs) || 0,
+      ownedCityIds: ownedCities.map(function(c) { return c.id; }),
+      researchPoints: rpBalances,
+      researchQueue: {
+        queueId: rqRaw.queueId || null,
+        capacity: rqRaw.capacity || 1,
+        activeItems: (rqRaw.activeItems || []).map(mapResearchEntry),
+        pendingItems: (rqRaw.pendingItems || []).map(mapResearchEntry)
+      },
+      trainingQueue: {
+        queueId: tqRaw.queueId || null,
+        capacity: tqRaw.capacity || 1,
+        pendingCapacity: pendingTrainCap,
+        activeItems: (tqRaw.activeItems || []).map(mapTrainingEntry),
+        pendingItems: (tqRaw.pendingItems || []).map(mapTrainingEntry)
+      },
+      completedResearch: completedResearch
     }
   };
 }

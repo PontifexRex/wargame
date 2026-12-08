@@ -555,8 +555,32 @@ function dcpRenderWorldTab(snap) {
     );
   }).join('');
 
+  const scenarios = Array.isArray(snap.scenarios) ? snap.scenarios : [];
+  const scenarioRowsHtml = scenarios.map(function(sc) {
+    return (
+      '<div class="p-2 rounded bg-[#070b12] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2">' +
+        '<div class="min-w-0 flex-1">' +
+          '<div class="text-[11px] font-bold text-[#c084fc]">' + dcpEscapeHtml(sc.title || sc.id) + ' <code class="text-[10px] text-[#38bdf8] font-normal">(' + dcpEscapeHtml(sc.id) + ')</code></div>' +
+          '<div class="text-[10px] text-[#94a3b8]">' + dcpEscapeHtml(sc.description || '') + '</div>' +
+        '</div>' +
+        '<button type="button" data-dev-act="run-scenario" data-preset-id="' + dcpEscapeHtml(sc.id) + '" class="px-2.5 py-1 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 border border-[#c084fc]/60 text-[#e9d5ff] font-bold text-[10px] cursor-pointer shrink-0">▶ Run</button>' +
+      '</div>'
+    );
+  }).join('');
+
   return (
     '<div class="space-y-3">' +
+      (scenarioRowsHtml
+        ? (
+          '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#a855f7]/40 space-y-2">' +
+            '<div class="flex items-center justify-between border-b border-[#283347] pb-1">' +
+              '<span class="text-[11px] font-bold uppercase text-[#c084fc]">Controlled Playtest Scenarios (Repeat-Safe)</span>' +
+              '<span class="text-[10px] text-[#94a3b8]">Also runnable via Commands: scenario run &lt;id&gt;</span>' +
+            '</div>' +
+            '<div class="space-y-1.5">' + scenarioRowsHtml + '</div>' +
+          '</div>'
+        )
+        : '') +
       '<div class="p-3 rounded-lg bg-[#0b111e] border border-[#fb923c]/40 flex flex-wrap items-center justify-between gap-2">' +
         '<div>' +
           '<div class="text-[11px] font-bold uppercase text-[#fb923c]">City Workshop Playtest Setup</div>' +
@@ -970,6 +994,9 @@ export function attachDevConsolePanelListeners(devConsole, onRender) {
       if (uid) devConsole.execute('equip ' + uid);
     } else if (act === 'setup-forge') {
       devConsole.setupCityForgeWorkflow();
+    } else if (act === 'run-scenario') {
+      const presetId = actBtn.getAttribute('data-preset-id');
+      if (presetId) devConsole.devRunScenario(presetId, {});
     } else if (act === 'resource-delta') {
       devConsole.adjustCityResource(actBtn.getAttribute('data-key'), Number(actBtn.getAttribute('data-val')), null);
     } else if (act === 'resource-set') {

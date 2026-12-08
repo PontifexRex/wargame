@@ -13,7 +13,33 @@ import {
 } from '../constants.js';
 import { createWargameSimHost } from '../engine/simHost.js';
 import { createMinHeapPriorityQueue } from '../engine/scheduler.js';
-import { getPrimaryCity, getOwnedCities, getPlayerConstructionQueue, computeCityStorageCaps, migrateLegacyBuildQueuesToPlayer, getSelectedOverworldUnit, computeCityPopulation, computeCityStorageSlotCapacity, buildSerializableWargameState, collectOverworldDiscoveries, DEFAULT_PERSISTENT_HERO_MAX_XP, normalizePersistentHeroInstance } from '../engine/state.js';
+import {
+  getPrimaryCity,
+  getOwnedCities,
+  getPlayerConstructionQueue,
+  computeCityStorageCaps,
+  validateResourceAmounts,
+  hasCityResources,
+  debitCityResourcesAtomic,
+  creditCityResources,
+  migrateLegacyBuildQueuesToPlayer,
+  getSelectedOverworldUnit,
+  computeCityPopulation,
+  computeCityStorageSlotCapacity,
+  buildSerializableWargameState,
+  collectOverworldDiscoveries,
+  DEFAULT_PERSISTENT_HERO_MAX_XP,
+  normalizePersistentHeroInstance
+} from '../engine/state.js';
+import { runHeadlessMultiCityEconomyScenario } from '../engine/headlessEconomyScenario.js';
+import {
+  MERCHANT_CONFIGS,
+  getMerchantOfferCatalog,
+  sortMerchantEntries,
+  matchesMerchantCategoryFilter,
+  buildItemComparisonRows,
+  formatItemConciseStats
+} from '../data/merchants.js';
 import { createDungeonHeroForClass, bindCanonicalHeroToDungeonState, applyDungeonOutcomeToStrategy } from '../../core/entitySyncAdapter.js';
 import { computeHeroDerivedStats, formatAttributeDisplay, getClassLevelGrowth, computeAutoLevelGrowthDelta } from '../../core/heroStats.js';
 import { KNOWLEDGE_CATEGORIES, grantHeroKnowledge, evaluateMonsterKnowledgeReveal } from '../../core/knowledge.js';
@@ -24,6 +50,7 @@ import {
 } from '../../core/canonicalIdentity.js';
 import { APP_CONTEXTS, createAppContextController } from '../../core/appContext.js';
 import { DEV_CONSOLE_TABS, parseConsoleCommandLine, createDevConsoleController } from '../../core/devConsole.js';
+import { applyScenarioPreset } from '../../core/scenarioService.js';
 import { createDefaultGameState, ensureDungeonFloorHydrated, recomputeHeroDerivedStats } from '../../engine/state.js';
 import { createMonsterEntityFromArchetype, createBossEntityFromArchetype, generateProceduralEquipment } from '../../engine/procedural.js';
 import { normalizeEquipmentItem, getEffectiveItemBonuses, computeItemPowerScore, computeClassItemPreferenceScore, AFFIX_POOL, ITEM_BASE_ARCHETYPES, addHeroConsumable, getHeroConsumableCount, getHeroUsableCarriedItems, consumeHeroConsumable, normalizeHeroConsumablesFromLegacy, isConsumablePackItem } from '../../data/items.js';
@@ -151,7 +178,13 @@ import {
 import { FIELD_ACTIVITY_TYPES, computeFieldDifficultyScale, processHeroFieldActivity } from '../../progression/fieldExperienceService.js';
 import { isPracticeSession, createPracticeHallFloor } from '../../engine/practiceHall.js';
 import { getEffectiveAbilityCost, computeAbilityDamage, computeAbilityHealAmount, getGrantedAbilitySources, hasNonPracticeAbilityAccess, evaluateAbilityReadiness, formatCooldownDurationMs } from '../../core/abilityEngine.js';
-import { createDefaultProgressionState, ensureProgressionState } from '../../progression/progressionState.js';
+import {
+  createDefaultProgressionState,
+  ensureProgressionState,
+  getPlayerResearchQueue,
+  getPlayerTrainingQueue,
+  migrateProgressionToPerPlayerQueues
+} from '../../progression/progressionState.js';
 import { processPassiveAccrual, awardActivityResearchPoints } from '../../progression/accrualService.js';
 import {
   startOrEnqueueResearch,
@@ -223,7 +256,7 @@ import {
 } from '../ui/devPortal.js';
 import { createHostRuntime, createMemoryStorage } from '../../core/hostRuntime.js';
 import { createFeatureFlagStore, FEATURE_FLAG_REGISTRY } from '../../core/featureFlags.js';
-import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView } from '../../core/stateProjection.js';
+import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView, projectPlayerProgressionSummary } from '../../core/stateProjection.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../../constants.js';
 import {
   executeAbility,
@@ -1885,7 +1918,7 @@ export function evaluateWargameSelfTests() {
 
   // Blocked before buildings exist
   const blockedBefore98 = !host22.dispatch({ type: COMMAND_TYPES.ACADEMY_STUDY_SESSION, payload: {} }).ok &&
-    !host22.dispatch({ type: COMMAND_TYPES.MARKET_TRADE, payload: { resourceId: 'wood', side: 'sell' } }).ok;
+    !host22.dispatch({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, payload: { itemId: 'buy_pick_1' } }).ok;
 
   // Establish Lv 2 Arcane Academy & Lv 2 Market Trade Post
   city22.buildings.arcane_academy = 2;
@@ -1905,11 +1938,18 @@ export function evaluateWargameSelfTests() {
     studyRes22.ok && studyRes22.data.rpAwarded === 0.1 &&
     studyRpBal === 0.1 && city22.stockpile.gold === 175 && city22.stockpile.food === 90;
 
-  // 2. Market Sell & Buy via Unified Atomic Payment Interface
-  const sellWoodRes = host22.dispatch({ type: COMMAND_TYPES.MARKET_TRADE, payload: { resourceId: 'wood', side: 'sell' } });
-  const buyOreRes = host22.dispatch({ type: COMMAND_TYPES.MARKET_TRADE, payload: { resourceId: 'ore', side: 'buy' } });
-  const marketTradeOk = sellWoodRes.ok && sellWoodRes.data.goldEarned === 13 && city22.stockpile.wood === 80 &&
-    buyOreRes.ok && buyOreRes.data.goldSpent === 45 && city22.stockpile.ore === 20 && city22.stockpile.gold === 143;
+  // 2. Market Equipment Purchase (D02: obsolete bulk resource MARKET_TRADE denied; canonical SHOP_ITEMS gear purchased to Vault)
+  const denyBulkRes22 = host22.dispatch({ type: COMMAND_TYPES.MARKET_TRADE, payload: { resourceId: 'wood', side: 'sell' } });
+  const buyWepRes22 = host22.dispatch({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, payload: { itemId: 'buy_wep_1' } });
+  // Reselling Market-purchased item must be capped below purchasePrice (0.6x = 69g, zero infinite-gold arbitrage)
+  const resellWepRes22 = buyWepRes22.ok
+    ? host22.dispatch({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, payload: { itemUid: buyWepRes22.data.item.uid } })
+    : { ok: false };
+  const marketTradeOk = Boolean(
+    !denyBulkRes22.ok && city22.stockpile.wood === 100 &&
+    buyWepRes22.ok && buyWepRes22.data.goldSpent === 115 && buyWepRes22.data.item.isSecured === true &&
+    resellWepRes22.ok && resellWepRes22.data.payoutGold === 69 && city22.stockpile.gold === 129
+  );
 
   // 3. Market Relic Liquidation consuming Track F BenefitService (ADV_TREASURE_001 Lv 1 = +12% relic_gold_mult + 5% Market Lv 2 = 1.17x)
   host22.state.world.progression.researchProgress['player:player_1:ADV_TREASURE_001'] = {
@@ -1921,8 +1961,8 @@ export function evaluateWargameSelfTests() {
   };
   city22.storage.items.push({ uid: 'relic_test_98', name: 'Starfall Astrolabe', slot: 'accessory', rarity: 'rare' });
   const liqRes22 = host22.dispatch({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, payload: { itemUid: 'relic_test_98' } });
-  // 110 * (1.05 + 0.12) = 128.7 -> 129g
-  const liquidateOk = liqRes22.ok && liqRes22.data.payoutGold === 129 && city22.storage.items.length === 0 && city22.stockpile.gold === 272;
+  // 110 * (1.05 + 0.12) = 128.7 -> 129g (129 + 129 = 258g)
+  const liquidateOk = liqRes22.ok && liqRes22.data.payoutGold === 129 && city22.storage.items.length === 0 && city22.stockpile.gold === 258;
 
   const t22Checks = {
     catalogHas98: catalogHas98,
@@ -9749,7 +9789,7 @@ export function evaluateWargameSelfTests() {
   });
 
   // Positive execution: player_2 acts on owned non-primary city_p2_78 while activeCityId === city_1
-  c2_78.buildings.market_post = 1;
+  c2_78.buildings.apothecary = 1;
   const p2Smelt78 = router78.dispatch({
     type: COMMAND_TYPES.SMELT_INGOTS,
     scope: { cityId: c2_78.id },
@@ -9760,12 +9800,12 @@ export function evaluateWargameSelfTests() {
     scope: { cityId: c2_78.id },
     payload: { cityId: c2_78.id, plotIndex: 1, buildingId: 'hut' }
   }, p2RemoteCtx78);
-  const c2GoldPreMarket78 = c2_78.stockpile.gold;
-  const c1GoldPreMarket78 = c1_78.stockpile.gold;
-  const p2Market78 = router78.dispatch({
-    type: COMMAND_TYPES.MARKET_TRADE,
+  const c2GoldPreBrew78 = c2_78.stockpile.gold;
+  const c1GoldPreBrew78 = c1_78.stockpile.gold;
+  const p2Brew78 = router78.dispatch({
+    type: COMMAND_TYPES.BREW_PROVISION,
     scope: { cityId: c2_78.id },
-    payload: { cityId: c2_78.id, resourceId: 'wood', side: 'sell' }
+    payload: { cityId: c2_78.id, kind: 'potions' }
   }, p2RemoteCtx78);
   const p1Smelt78 = router78.dispatch({
     type: COMMAND_TYPES.SMELT_INGOTS,
@@ -9777,7 +9817,7 @@ export function evaluateWargameSelfTests() {
   const dualPositiveOk78 = Boolean(
     p2Smelt78.ok && c2_78.stockpile.ingots === 2 && c2_78.stockpile.ore === 45 &&
     p2Queue78.ok && c2_78.buildQueue.length === 1 && c1_78.buildQueue.length === 0 &&
-    p2Market78.ok && c2_78.stockpile.gold > c2GoldPreMarket78 && c1_78.stockpile.gold === c1GoldPreMarket78 &&
+    p2Brew78.ok && c2_78.stockpile.gold < c2GoldPreBrew78 && c1_78.stockpile.gold === c1GoldPreBrew78 &&
     p1RpAfter78 === p1RpBefore78 &&
     p1Smelt78.ok && c1_78.stockpile.ingots === 2
   );
@@ -10605,6 +10645,620 @@ export function evaluateWargameSelfTests() {
     detail: t88Pass
       ? 'Legacy city.buildQueue migrates idempotently to canonical player queue, grandfathers multi-active paid jobs without altering due times, and never double-charges'
       : 'MCF-01 legacy migration or grandfathering check failed'
+  });
+
+  // =========================================================================
+  // TEST 89: MCF-02A Canonical City-Local Resource Helpers, Cap Isolation,
+  //          Atomic Multi-Input Failure & Fail-Closed Targets
+  // =========================================================================
+  const rt89 = createHostRuntime({ seed: 8901, startWallMs: 1700003000000, storage: createMemoryStorage() });
+  const host89 = createWargameSimHost(null, { runtime: rt89 });
+  const router89 = createAppCommandRouter({ simHost: host89, allowPrivilegedCommands: true });
+  router89.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Economy', seedCode: 'STAR-8901' } });
+  router89.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Amber Capital' } });
+  const scen89 = router89.dispatchAsDevOperator({
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+    payload: { presetId: 'setup_multi_city_economy', params: { resetControlledStocks: true } }
+  });
+  const c89A1 = host89.state.world.cities[scen89.data.cityA1Id];
+  const c89A2 = host89.state.world.cities[scen89.data.cityA2Id];
+  const c89B1 = host89.state.world.cities[scen89.data.foreignCityB1Id];
+
+  // Validate helper rejections: negative, NaN, Infinity, unknown resource
+  const valNeg = validateResourceAmounts({ wood: -5 });
+  const valNaN = validateResourceAmounts({ gold: NaN });
+  const valInf = validateResourceAmounts({ stone: Infinity });
+  const valUnknown = validateResourceAmounts({ unobtanium: 10 });
+  const valHelpersOk = Boolean(!valNeg.ok && !valNaN.ok && !valInf.ok && !valUnknown.ok);
+
+  // Atomic multi-input debit: A2 has 20 ore, 45 wood -> debit { ore: 10, wood: 100 } must fail with ZERO mutation
+  const a2OreBefore89 = c89A2.stockpile.ore;
+  const a2WoodBefore89 = c89A2.stockpile.wood;
+  const atomicFail89 = debitCityResourcesAtomic(c89A2, { ore: 10, wood: 100 });
+  const atomicZeroMutOk = Boolean(!atomicFail89.ok && c89A2.stockpile.ore === a2OreBefore89 && c89A2.stockpile.wood === a2WoodBefore89);
+
+  // Capped resource credit must not block uncapped resource in same credit call
+  const a2Caps89 = computeCityStorageCaps(c89A2);
+  c89A2.stockpile.wood = a2Caps89.wood;
+  const a2StoneBefore89 = c89A2.stockpile.stone;
+  const capCredit89 = creditCityResources(c89A2, { wood: 10, stone: 5 }, { respectCaps: true });
+  const capIndependentOk = Boolean(capCredit89.ok && c89A2.stockpile.wood === a2Caps89.wood && c89A2.stockpile.stone === a2StoneBefore89 + 5);
+  c89A2.stockpile.wood = a2WoodBefore89;
+  c89A2.stockpile.stone = a2StoneBefore89;
+
+  // Insufficient A2 cannot spend A1 or empire aggregate; cross-owner, wrong-campaign & missing cityId fail closed with zero mutation
+  const snapBeforeDeny89 = JSON.stringify({ a1: c89A1.stockpile, a2: c89A2.stockpile, b1: c89B1.stockpile });
+  const denyAggSmelt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 10 } });
+  const denyBulkResourceMkt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_TRADE, scope: { cityId: c89A1.id }, payload: { resourceId: 'wood', side: 'sell' } });
+  const denyMissingCity = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, payload: { itemId: 'buy_pick_1' } });
+  const denyForeignB1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89B1.id }, payload: { itemId: 'buy_pick_1' } });
+  const wrongCampCtx89 = createTrustedExecutionContext({
+    playerId: CANONICAL_PLAYER_ID,
+    accountId: 'acct_89',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: 'wrong_campaign_id',
+    memberships: [CANONICAL_PLAYER_ID],
+    remoteHost: true,
+    allowLocalSinglePlayerFallback: false
+  });
+  const denyWrongCampaign = router89.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A1.id }, payload: { batches: 1 } }, wrongCampCtx89);
+  const snapAfterDeny89 = JSON.stringify({ a1: c89A1.stockpile, a2: c89A2.stockpile, b1: c89B1.stockpile });
+  const failClosedZeroMutOk = Boolean(
+    !denyAggSmelt.ok && !denyBulkResourceMkt.ok && !denyMissingCity.ok && !denyForeignB1.ok && !denyWrongCampaign.ok &&
+    snapBeforeDeny89 === snapAfterDeny89
+  );
+
+  const t89Pass = Boolean(valHelpersOk && atomicZeroMutOk && capIndependentOk && failClosedZeroMutOk);
+  results.push({
+    name: '89. MCF-02A: Canonical Local Resource Helpers, Cap Isolation, Atomic Failure & Fail-Closed Targets',
+    pass: t89Pass,
+    detail: t89Pass
+      ? 'Rejected negative/NaN/Infinity/unknown resources, proved atomic multi-input rollback, cap-independent credits, and zero-mutation fail-closed cross-owner/campaign/missing-city checks'
+      : 'WP-A resource helper or isolation check failed'
+  });
+
+  // =========================================================================
+  // TEST 90: MCF-02A Local City Services Transactions, Facility Eligibility
+  //          & Physical Hero Presence (Selection Never Relocates Hero)
+  // =========================================================================
+  const a1Wood90 = c89A1.stockpile.wood;
+  const a1Gold90 = c89A1.stockpile.gold;
+  const a2Wood90 = c89A2.stockpile.wood;
+  const a2Ore90 = c89A2.stockpile.ore;
+  const a2Ingots90 = c89A2.stockpile.ingots;
+
+  // 1. Market Equipment Buy + Sell in A1, Smeltery in A2, locked/foreign/insufficient/capacity checks
+  const mktBuyA1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A1.id }, payload: { itemId: 'buy_wep_1' } });
+  const mktSellA1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, scope: { cityId: c89A1.id }, payload: { itemUid: 'relic_scen_a1_blade' } });
+  // Cannot sell A1's item from A2, cannot sell locked gear, cannot buy in A2 with insufficient gold (40 < 65), cannot buy tier-locked item in A2 Lv1
+  const denyCrossCitySell = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, scope: { cityId: c89A2.id }, payload: { itemUid: mktBuyA1.ok ? mktBuyA1.data.item.uid : 'missing' } });
+  if (mktBuyA1.ok) mktBuyA1.data.item.locked = true;
+  const denyLockedSell = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, scope: { cityId: c89A1.id }, payload: { itemUid: mktBuyA1.ok ? mktBuyA1.data.item.uid : 'missing' } });
+  if (mktBuyA1.ok) mktBuyA1.data.item.locked = false;
+  const denyInsuffBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_pick_1' } });
+  const denyTierBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_wep_1' } });
+  const smeltA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 1 } });
+  const localServicesExactOk = Boolean(
+    mktBuyA1.ok && mktBuyA1.data.goldSpent === 115 && mktBuyA1.data.item.isSecured === true &&
+    mktSellA1.ok && mktSellA1.data.payoutGold === 58 &&
+    !denyCrossCitySell.ok && !denyLockedSell.ok && !denyInsuffBuyA2.ok && !denyTierBuyA2.ok &&
+    smeltA2.ok &&
+    c89A1.stockpile.wood === a1Wood90 &&
+    c89A1.stockpile.gold === a1Gold90 - 115 + 58 &&
+    c89A1.stockpile.ingots === 4 &&
+    c89A2.stockpile.wood === a2Wood90 - 5 &&
+    c89A2.stockpile.ore === a2Ore90 - 5 &&
+    c89A2.stockpile.ingots === a2Ingots90 + 2
+  );
+
+  // 2. Missing facility rejected cleanly in A2 (no Blacksmith / no Apothecary in A2)
+  const denyForgeA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.FORGE_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { slot: 'weapon' } });
+  const denyBrewA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.BREW_PROVISION, scope: { cityId: c89A2.id }, payload: { kind: 'potions' } });
+  const missingFacRejectOk = Boolean(!denyForgeA2.ok && !denyBrewA2.ok);
+
+  // 3. Select City A2 -> MUST NOT relocate Trial Mage stationed at A1
+  const hero90 = host89.state.world.heroes.find(function(h) { return h && h.id === scen89.data.heroId; });
+  const testLoot90 = normalizeEquipmentItem({ uid: 'loot_mcf90_1', name: 'Starfall Dagger', slot: 'weapon', rarity: 'rare', atk: 5, value: 40, isSecured: false });
+  hero90.bagGear.push(testLoot90);
+  router89.dispatchAsPlayer({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: c89A2.id }, payload: { cityId: c89A2.id } });
+
+  const denyProvAtA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, scope: { cityId: c89A2.id }, payload: { heroId: hero90.id, kind: 'potions', quantity: 1, direction: 'to_hero' } });
+  const denyDepositAtA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE, scope: { cityId: c89A2.id }, payload: { heroId: hero90.id, itemUid: testLoot90.uid } });
+  const denyTrainAtA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.START_HERO_TRAINING, scope: { cityId: c89A2.id }, payload: { heroId: hero90.id, trainingDefinitionId: 'course_lore_weapon' } });
+
+  // 4. At A1 (where hero IS physically present), deposit & provision transfer succeed, preserving isSecured & consumable conservation
+  const a1PotBefore90 = c89A1.provisions.potions;
+  const heroPotBefore90 = getHeroConsumableCount(hero90, 'potions');
+  const depA1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE, scope: { cityId: c89A1.id }, payload: { heroId: hero90.id, itemUid: testLoot90.uid } });
+  const provA1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.TRANSFER_CITY_PROVISION, scope: { cityId: c89A1.id }, payload: { heroId: hero90.id, kind: 'potions', quantity: 1, direction: 'to_hero' } });
+  const depositedItem90 = c89A1.storage.items.find(function(it) { return it && it.uid === testLoot90.uid; });
+  const denyWithdrawAtA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, scope: { cityId: c89A1.id }, payload: { heroId: hero90.id, itemUid: testLoot90.uid } });
+  // Note: hero IS at A1 so withdraw at A1 succeeds; move unit to verify remote withdraw blocked in multi-city mode
+  const unit90 = host89.state.world.overworld.units.find(function(u) { return u && u.leaderHeroId === hero90.id; });
+  if (unit90) { unit90.x = c89A2.x; unit90.y = c89A2.y; }
+  const reDepA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE, scope: { cityId: c89A2.id }, payload: { heroId: hero90.id, itemUid: testLoot90.uid } });
+  if (unit90) { unit90.x = c89A1.x; unit90.y = c89A1.y; }
+  const remoteWithdrawBlockedMultiCity = Boolean(reDepA2.ok && !router89.dispatchAsPlayer({ type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE, scope: { cityId: c89A2.id }, payload: { heroId: hero90.id, itemUid: testLoot90.uid } }).ok);
+
+  const presenceAndSecurityOk = Boolean(
+    !denyProvAtA2.ok && !denyDepositAtA2.ok && !denyTrainAtA2.ok &&
+    depA1.ok && depositedItem90 && depositedItem90.isSecured === true &&
+    provA1.ok && c89A1.provisions.potions === a1PotBefore90 - 1 && getHeroConsumableCount(hero90, 'potions') === heroPotBefore90 + 1 &&
+    denyWithdrawAtA2.ok && remoteWithdrawBlockedMultiCity
+  );
+
+  const t90Pass = Boolean(localServicesExactOk && missingFacRejectOk && presenceAndSecurityOk);
+  results.push({
+    name: '90. MCF-02A: Local City Services Transactions, Facility Eligibility & Physical Hero Presence',
+    pass: t90Pass,
+    detail: t90Pass
+      ? 'A1 Market and A2 Smeltery operated locally once; missing facilities rejected; selecting A2 never relocated hero; vault security & consumable conservation preserved'
+      : 'WP-A local service or physical presence check failed'
+  });
+
+  // =========================================================================
+  // TEST 91: MCF-02A Player-Level Research & Training Isolation, Bound Funding,
+  //          Blocked-Head Auto-Retry, Cancel Refund City & Save Migration
+  // =========================================================================
+  const rt91 = createHostRuntime({ seed: 9101, startWallMs: 1700004000000, storage: createMemoryStorage() });
+  const host91 = createWargameSimHost(null, { runtime: rt91 });
+  const router91 = createAppCommandRouter({ simHost: host91, allowPrivilegedCommands: true });
+  router91.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Scholars', seedCode: 'STAR-9101' } });
+  router91.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Solstice Spire' } });
+  const scen91 = router91.dispatchAsDevOperator({
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+    payload: { presetId: 'setup_multi_city_economy', params: { resetControlledStocks: true } }
+  });
+  const c91A1 = host91.state.world.cities[scen91.data.cityA1Id];
+  const c91A2 = host91.state.world.cities[scen91.data.cityA2Id];
+  const c91B1 = host91.state.world.cities[scen91.data.foreignCityB1Id];
+  const ctx91A = router91.buildPlayerContext();
+  const ctx91B = createTrustedExecutionContext({
+    playerId: 'player_rival_b',
+    role: ACTOR_ROLES.PLAYER,
+    campaignId: host91.state.world.campaignId,
+    allowLocalSinglePlayerFallback: false
+  });
+
+  // 1. Two cities do not multiply concurrency; Player B has independent queue & RP
+  const rA1Start = router91.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c91A1.id }, payload: { researchItemId: 'GEN_SCHOLAR_001' } }, ctx91A);
+  // Make A2 temporarily short of gold (< 30) so ADV_SURVIVAL_001 blocks at head when GEN_SCHOLAR_001 finishes
+  c91A2.stockpile.gold = 10;
+  const rA2Pend = router91.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c91A2.id }, payload: { researchItemId: 'ADV_SURVIVAL_001' } }, ctx91A);
+  const rB1Start = router91.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c91B1.id }, payload: { researchItemId: 'GEN_SCHOLAR_001' } }, ctx91B);
+
+  const proj91AInit = projectPlayerProgressionSummary(host91.state, ctx91A);
+  const proj91BInit = projectPlayerProgressionSummary(host91.state, ctx91B);
+  const perPlayerIsolationOk = Boolean(
+    rA1Start.ok && rA1Start.data.queuedAs === 'active' &&
+    rA2Pend.ok && rA2Pend.data.queuedAs === 'pending' && c91A2.stockpile.gold === 10 &&
+    rB1Start.ok && rB1Start.data.queuedAs === 'active' &&
+    proj91AInit.ok && proj91AInit.data.researchQueue.capacity === 1 && proj91AInit.data.researchQueue.activeItems.length === 1 && proj91AInit.data.researchQueue.pendingItems.length === 1 &&
+    proj91BInit.ok && proj91BInit.data.researchQueue.activeItems.length === 1 && proj91BInit.data.researchQueue.pendingItems.length === 0 &&
+    proj91BInit.data.ownedCityIds.length === 1 && proj91BInit.data.ownedCityIds[0] === c91B1.id
+  );
+
+  // 2. Step clock 30s -> GEN_SCHOLAR_001 completes for A & B; A's pending ADV_SURVIVAL_001 bound to A2 BLOCKS (A2 has 16g < 30g, MUST NOT debit A1!)
+  const a1GoldBeforeStep91 = c91A1.stockpile.gold;
+  host91.stepClock(30000);
+  const rqA91 = getPlayerResearchQueue(host91.state.world.progression, CANONICAL_PLAYER_ID, CANONICAL_PLAYER_ID);
+  const blockedHeadOk = Boolean(
+    rqA91.activeItems.length === 0 &&
+    rqA91.pendingItems.length === 1 &&
+    rqA91.pendingItems[0].status === 'blocked' &&
+    Boolean(rqA91.pendingItems[0].blockedReason) &&
+    rqA91.pendingItems[0].fundingCityId === c91A2.id &&
+    c91A1.stockpile.gold >= a1GoldBeforeStep91
+  );
+
+  // 3. Reorder blocked head clears stale blocked metadata on displaced item, and funding A2 auto-retries blocked head
+  const rA1PendBehind = router91.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c91A1.id }, payload: { researchItemId: 'GEN_SPEED_001' } }, ctx91A);
+  // Move funded GEN_SPEED_001 ahead of blocked ADV_SURVIVAL_001 -> GEN_SPEED_001 promotes and ADV_SURVIVAL_001 must NOT retain stale blockedReason while active runs
+  const reorderRes91 = router91.dispatch({ type: COMMAND_TYPES.REORDER_RESEARCH_QUEUE, payload: { fromIdx: 1, toIdx: 0 } }, ctx91A);
+  const reorderClearedStaleBlockedOk = Boolean(
+    rA1PendBehind.ok &&
+    reorderRes91.ok &&
+    rqA91.activeItems.length === 1 && rqA91.activeItems[0].researchItemId === 'GEN_SPEED_001' &&
+    rqA91.pendingItems.length === 1 && rqA91.pendingItems[0].status === 'pending' && rqA91.pendingItems[0].blockedReason === null
+  );
+  // Cancel GEN_SPEED_001 so ADV_SURVIVAL_001 returns to head & blocks again, then fund A2 via Market Sell Vault Equipment (+25g -> 41g >= 30g) -> auto-retries & promotes funded by A2!
+  router91.dispatch({ type: COMMAND_TYPES.CANCEL_RESEARCH, payload: { researchItemId: 'GEN_SPEED_001' } }, ctx91A);
+  router91.dispatch({ type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM, scope: { cityId: c91A2.id }, payload: { itemUid: 'relic_scen_a2_charm' } }, ctx91A);
+  const autoRetryOk = Boolean(
+    reorderClearedStaleBlockedOk &&
+    rqA91.activeItems.length === 1 &&
+    rqA91.activeItems[0].researchItemId === 'ADV_SURVIVAL_001' &&
+    rqA91.activeItems[0].fundingCityId === c91A2.id &&
+    rqA91.pendingItems.length === 0
+  );
+
+  // 4. Cancel active research funded by A2 while A1 is selected -> refunds A2 (NOT A1!)
+  router91.dispatch({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: c91A1.id }, payload: { cityId: c91A1.id } }, ctx91A);
+  const a1GoldPreCancel = c91A1.stockpile.gold;
+  const a2GoldPreCancel = c91A2.stockpile.gold;
+  const cancelRes91 = router91.dispatch({ type: COMMAND_TYPES.CANCEL_RESEARCH, payload: { researchItemId: 'ADV_SURVIVAL_001' } }, ctx91A);
+  const refundBoundCityOk = Boolean(
+    cancelRes91.ok &&
+    cancelRes91.data.refundCityId === c91A2.id &&
+    c91A1.stockpile.gold === a1GoldPreCancel &&
+    c91A2.stockpile.gold > a2GoldPreCancel
+  );
+
+  // 5. Legacy save migration with grandfathered 2 active paid research jobs + saved hero quick slots + bound training lock across reload + idempotency
+  const hero91 = host91.state.world.heroes.find(function(h) { return h && h.id === scen91.data.heroId; });
+  const testAbilId91 = 'fireball';
+  grantAbilityAccess(hero91, testAbilId91, 'learned');
+  assignQuickSlot(hero91, 'tactical_dungeon', 0, testAbilId91);
+  // Start active training at A1, then switch selected city to A2 before saving -> reload must preserve lock.cityId === A1!
+  router91.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, scope: { cityId: c91A1.id }, payload: { heroId: hero91.id, trainingDefinitionId: 'course_lore_weapon' } }, ctx91A);
+  router91.dispatch({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: c91A2.id }, payload: { cityId: c91A2.id } }, ctx91A);
+  const prog91 = host91.state.world.progression;
+  delete prog91.researchQueues;
+  delete prog91.trainingQueues;
+  prog91.researchQueue = {
+    queueId: 'q_research_personal',
+    queueType: 'research',
+    capacity: 1,
+    activeItems: [
+      { queueEntryId: 'leg_r1', researchItemId: 'GEN_SPEED_001', ownerId: CANONICAL_PLAYER_ID, ownerType: OWNER_TYPES.PLAYER, targetLevel: 1, status: 'active', startedAt: 30000, lastTickAt: 30000, elapsedMs: 10000, effectiveDurationMs: 90000, snapshot: { definitionVersion: '1.0.0', durationSec: 90, costs: [], benefits: [] } },
+      { queueEntryId: 'leg_r2', researchItemId: 'ADV_SURVIVAL_001', ownerId: CANONICAL_PLAYER_ID, ownerType: OWNER_TYPES.PLAYER, targetLevel: 1, status: 'active', startedAt: 30000, lastTickAt: 30000, elapsedMs: 5000, effectiveDurationMs: 45000, snapshot: { definitionVersion: '1.0.0', durationSec: 45, costs: [], benefits: [] } }
+    ],
+    pendingItems: [],
+    enabled: true
+  };
+  host91.save();
+
+  const host91Reload = createWargameSimHost(null, { runtime: rt91 });
+  const loaded91 = host91Reload.load();
+  migrateProgressionToPerPlayerQueues(host91Reload.state.world, CANONICAL_PLAYER_ID);
+  const rqReload91 = getPlayerResearchQueue(host91Reload.state.world.progression, CANONICAL_PLAYER_ID, CANONICAL_PLAYER_ID);
+  const heroReload91 = host91Reload.state.world.heroes.find(function(h) { return h && h.id === hero91.id; });
+  const qsReload91 = getHeroQuickSlots(heroReload91, 'tactical_dungeon');
+  const lockCityPreservedOk = Boolean(
+    heroReload91 && heroReload91.development && heroReload91.development.activityLock &&
+    heroReload91.development.activityLock.cityId === c91A1.id &&
+    host91Reload.state.world.activeCityId === c91A2.id
+  );
+  const migrationAndQuickSlotsOk = Boolean(
+    loaded91 &&
+    rqReload91.activeItems.length === 2 &&
+    rqReload91.activeItems[0].elapsedMs === 10000 &&
+    rqReload91.activeItems[1].elapsedMs === 5000 &&
+    qsReload91 && qsReload91[0] && qsReload91[0].abilityId === testAbilId91 &&
+    lockCityPreservedOk
+  );
+
+  const t91Checks = {
+    perPlayerIsolationOk: perPlayerIsolationOk,
+    blockedHeadOk: blockedHeadOk,
+    autoRetryOk: autoRetryOk,
+    refundBoundCityOk: refundBoundCityOk,
+    migrationAndQuickSlotsOk: migrationAndQuickSlotsOk
+  };
+  const failed91 = Object.keys(t91Checks).filter(function(k) { return !t91Checks[k]; });
+  const t91Pass = failed91.length === 0;
+  results.push({
+    name: '91. MCF-02A: Player-Level Research & Training Isolation, Bound Funding, Blocked-Head Retry & Save Migration',
+    pass: t91Pass,
+    detail: t91Pass
+      ? 'Isolated Player A/B queues & RP, bound fundingCityId, blocked-head hold + auto-retry on Market income, bound-city cancel refund, and idempotent grandfathered migration verified'
+      : 'Failed checks: ' + failed91.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 92: MCF-02A Repeat-Safe setup_multi_city_economy & Deterministic
+  //          Same-Rules Headless Economy Scenario (MC-035)
+  // =========================================================================
+  const econRun1 = runHeadlessMultiCityEconomyScenario({ seed: 20261207 });
+  const econRun2 = runHeadlessMultiCityEconomyScenario({ seed: 20261207 });
+  const t92Pass = Boolean(
+    econRun1.ok &&
+    econRun2.ok &&
+    econRun1.invariantFailures.length === 0 &&
+    JSON.stringify(econRun1) === JSON.stringify(econRun2) &&
+    econRun1.deniedActions.length >= 5 &&
+    econRun1.players.playerA.researchPoints.rp_general === econRun1.players.playerB.researchPoints.rp_general
+  );
+  results.push({
+    name: '92. MCF-02A: Repeat-Safe setup_multi_city_economy & Deterministic Same-Rules Headless Economy Scenario',
+    pass: t92Pass,
+    detail: t92Pass
+      ? 'Two identical-seed headless runs matched byte-for-byte with 0 invariant failures, repeat-safe setup, isolated Player A/B accrual, and real command/scheduler parity'
+      : 'Headless economy scenario failed: ' + JSON.stringify(econRun1.invariantFailures)
+  });
+
+  // =========================================================================
+  // TEST 93: MCF-02A.2 Reusable Multi-Merchant Architecture, Hero-Default /
+  //          Vault-Explicit Inventory (Zero Silent Redirect) & Presentation Helpers
+  // =========================================================================
+  const host93 = createWargameSimHost();
+  host93.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Merchant', worldName: 'Merchant Test', seedCode: 'MCH-93' } });
+  host93.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { name: 'Tradeport' } });
+  const c93 = getPrimaryCity(host93.state);
+  c93.buildings.meeting_hall = 3;
+  c93.buildings.market_post = 2;
+  c93.buildings.apothecary = 3;
+  c93.stockpile.gold = 600;
+  c93.storage.items = [
+    normalizeEquipmentItem({ uid: 'vault_sword_93', name: 'Vault Claymore', slot: 'weapon', rarity: 'rare', atk: 12, value: 90, isSecured: true }),
+    normalizeEquipmentItem({ uid: 'vault_ring_93', name: 'Vault Signet', slot: 'accessory', rarity: 'uncommon', crit: 4, value: 50, isSecured: true })
+  ];
+  const hero93 = {
+    id: 'hero_mch_93',
+    name: 'Aldric',
+    classId: 'bruiser',
+    ownerPlayerId: CANONICAL_PLAYER_ID,
+    level: 2,
+    bagCapacity: 2,
+    equipment: {
+      weapon: normalizeEquipmentItem({ uid: 'eq_wep_93', name: 'Rusty Blade', slot: 'weapon', rarity: 'common', atk: 6, crit: 2, isSecured: true })
+    },
+    bagGear: [
+      normalizeEquipmentItem({ uid: 'bag_ring_93', name: 'Traveler Band', slot: 'accessory', rarity: 'uncommon', crit: 3, value: 45, isSecured: true })
+    ],
+    carriedPack: []
+  };
+  host93.state.world.heroes = [hero93];
+  host93.state.world.parties = [{ id: 'party_93', name: 'Vanguard', memberIds: [hero93.id], unitId: 'unit_93', status: 'garrisoned', cityId: c93.id }];
+  if (!host93.state.world.overworld) host93.state.world.overworld = { units: [] };
+  if (!Array.isArray(host93.state.world.overworld.units)) host93.state.world.overworld.units = [];
+  const unit93 = { id: 'unit_93', partyId: 'party_93', leaderHeroId: hero93.id, alive: true, x: c93.x, y: c93.y };
+  host93.state.world.overworld.units.push(unit93);
+
+  // Two independently configured merchants injected via trusted runtime.merchantRegistry
+  // (never via untrusted payload.merchantConfig!)
+  const armoryMerchant93 = {
+    id: 'test_armory_merchant',
+    name: 'Armory Quartermaster',
+    facilityId: 'market_post',
+    currencyResource: 'gold',
+    offers: { itemIds: null, categories: ['weapon', 'armor'] },
+    accepts: { itemIds: null, categories: ['weapon', 'armor'], allowLocked: false },
+    availability: { minFacilityLevel: 1, itemLevelOffset: 1 },
+    pricing: { buyPriceMultiplier: 0.9, sellBonusPerFacilityLevel: 0.05, purchaseResaleCapRatio: 0.6 },
+    inventoryPolicy: { defaultSource: 'hero', allowedSources: ['hero', 'vault'], requireHeroPresence: true }
+  };
+  const apothecaryMerchant93 = {
+    id: 'test_apothecary_merchant',
+    name: 'Apothecary Purveyor',
+    facilityId: 'apothecary',
+    currencyResource: 'gold',
+    offers: { itemIds: null, categories: ['consumable', 'accessory'] },
+    accepts: { itemIds: null, categories: ['consumable', 'accessory'], allowLocked: false },
+    availability: { minFacilityLevel: 1, itemLevelOffset: 1 },
+    pricing: { buyPriceMultiplier: 1.0, sellBonusPerFacilityLevel: 0.1, purchaseResaleCapRatio: 0.6 },
+    inventoryPolicy: { defaultSource: 'hero', allowedSources: ['hero', 'vault'], requireHeroPresence: true }
+  };
+  host93.runtime.merchantRegistry = {
+    test_armory_merchant: armoryMerchant93,
+    test_apothecary_merchant: apothecaryMerchant93
+  };
+
+  // 1. Armory Merchant offers weapon at 0.9x (115 * 0.9 = 104g) into Hero pack; rejects consumable & accessory
+  const armBuyWep = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_wep_1', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const armDenyCons = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_heal', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const armDenyAcc = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_acc_2', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  // Untrusted forged payload.merchantConfig MUST be ignored (unknown merchantId fails closed)
+  const forgedCfgDeny = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'forged_free_merchant', merchantConfig: { id: 'forged_free_merchant', facilityId: 'market_post', pricing: { buyPriceMultiplier: 0.01 } }, itemId: 'buy_wep_1', inventoryTarget: 'vault' }
+  });
+
+  // 2. Hero pack is now full (2/2: bag_ring_93 + bought Vespera Runeblade) -> buying armor into Hero MUST REJECT (NO silent redirect to Vault!)
+  const goldBeforeFull93 = c93.stockpile.gold;
+  const vaultLenBeforeFull93 = c93.storage.items.length;
+  const heroFullDeny = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_arm_1', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const heroFullUnchanged93 = Boolean(
+    !heroFullDeny.ok &&
+    c93.stockpile.gold === goldBeforeFull93 &&
+    c93.storage.items.length === vaultLenBeforeFull93
+  );
+
+  // 3. Explicit Vault target succeeds without touching Hero pack
+  const vaultBuyArm = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_arm_1', inventoryTarget: 'vault' }
+  });
+
+  // 4. Apothecary Merchant offers consumable into Hero pack & rejects weapon
+  const apoBuyHeal = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_apothecary_merchant', itemId: 'buy_heal', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const apoDenyWep = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_apothecary_merchant', itemId: 'buy_wep_1', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+
+  // 5. Category acceptance + zero silent cross-inventory lookup on Sell + Keep Lock
+  const armDenySellRing = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemUid: 'bag_ring_93', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const heroSellVaultItemDeny = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemUid: 'vault_sword_93', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const apoSellRing = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_apothecary_merchant', itemUid: 'bag_ring_93', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const apoSellHeal = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_apothecary_merchant', itemUid: 'healing_tonic', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  // Lock bought weapon in hero bag -> cannot sell until unlocked
+  const boughtWepUid93 = armBuyWep.ok && armBuyWep.data && armBuyWep.data.item ? armBuyWep.data.item.uid : null;
+  const lockOn93 = host93.dispatch({
+    type: COMMAND_TYPES.TOGGLE_ITEM_LOCK,
+    scope: { cityId: c93.id },
+    payload: { itemUid: boughtWepUid93, inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const lockedSellDeny93 = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemUid: boughtWepUid93, inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  const lockOff93 = host93.dispatch({
+    type: COMMAND_TYPES.TOGGLE_ITEM_LOCK,
+    scope: { cityId: c93.id },
+    payload: { itemUid: boughtWepUid93, inventoryTarget: 'hero', heroId: hero93.id }
+  });
+  // Absent hero check: move party unit away -> Hero purchase MUST REJECT (no silent redirect to Vault)
+  unit93.x = c93.x + 4;
+  host93.state.world.parties[0].status = 'marching';
+  const awayHeroBuyDeny = host93.dispatch({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: { cityId: c93.id },
+    payload: { merchantId: 'test_armory_merchant', itemId: 'buy_wep_1', inventoryTarget: 'hero', heroId: hero93.id }
+  });
+
+  // 6. Presentation helpers: sort (Type/Rarity/Value), category filter, concise stats & comparison deltas
+  const stdOffers93 = getMerchantOfferCatalog(MERCHANT_CONFIGS.market_equipment_merchant, { facilityLevel: 4 });
+  const sortedByRarity93 = sortMerchantEntries(stdOffers93, 'rarity');
+  const sortedByValue93 = sortMerchantEntries(stdOffers93, 'value');
+  const armorOnly93 = stdOffers93.filter(function(e) { return matchesMerchantCategoryFilter(e.shopItem, 'armor'); });
+  const compRows93 = buildItemComparisonRows(armBuyWep.data.item, hero93.equipment.weapon);
+  const atkRow93 = compRows93.find(function(r) { return r.key === 'atk'; });
+  const concise93 = formatItemConciseStats(armBuyWep.data.item);
+
+  const t93Checks = {
+    armBuyWep: Boolean(armBuyWep.ok && armBuyWep.data.goldSpent === 104 && armBuyWep.data.inventoryTarget === 'hero'),
+    armDenies: Boolean(!armDenyCons.ok && !armDenyAcc.ok && !forgedCfgDeny.ok),
+    heroFullDeny: heroFullUnchanged93,
+    vaultBuyArm: Boolean(vaultBuyArm.ok && vaultBuyArm.data.inventoryTarget === 'vault'),
+    apoBuyHeal: Boolean(apoBuyHeal.ok && getHeroConsumableCount(hero93, 'healing_tonic') === 0),
+    apoDenyWep: Boolean(!apoDenyWep.ok),
+    sellDenies: Boolean(!armDenySellRing.ok && !heroSellVaultItemDeny.ok),
+    apoSells: Boolean(apoSellRing.ok && apoSellHeal.ok),
+    locks: Boolean(lockOn93.ok && lockOn93.data.locked === true && !lockedSellDeny93.ok && lockOff93.ok && lockOff93.data.locked === false),
+    awayHeroDeny: Boolean(!awayHeroBuyDeny.ok),
+    presentation: Boolean(
+      sortedByRarity93[0].rarity === 'relic' &&
+      sortedByValue93[0].price >= sortedByValue93[sortedByValue93.length - 1].price &&
+      armorOnly93.length === 1 && armorOnly93[0].id === 'buy_arm_1' &&
+      atkRow93 && atkRow93.newVal === 14 && atkRow93.oldVal === 6 && atkRow93.diff === 8 &&
+      concise93.indexOf('+14 ATK') !== -1
+    )
+  };
+  const t93Failed = Object.keys(t93Checks).filter(function(k) { return !t93Checks[k]; });
+  const t93Pass = t93Failed.length === 0;
+  results.push({
+    name: '93. MCF-02A.2: Reusable Multi-Merchant Architecture, Hero-Default/Vault-Explicit Inventory & Presentation Helpers',
+    pass: t93Pass,
+    detail: t93Pass
+      ? 'Two distinct merchant configs enforced separate offer/accept categories & pricing; Hero-default vs Vault-explicit targeting blocked silent redirects on full/away hero; Keep-Lock, sort/filter & equipped stat deltas verified'
+      : 'Merchant architecture test failed checks: ' + t93Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 94: MCF-02A.2 Multi-City Guild Hero Recruitment Scope & Canonical
+  //          Scenario Hero Metadata / Backfill
+  // =========================================================================
+  const host94 = createWargameSimHost();
+  host94.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Guilds', worldName: 'Recruit World', seedCode: 'REC-94' } });
+  host94.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { name: 'Oakhaven' } });
+  const scenRes94 = applyScenarioPreset('setup_multi_city_economy', {}, { simHost: host94 });
+  const scenHero94 = (host94.state.world.heroes || []).find(function(h) { return h && h.name === 'Trial Mage'; }) || null;
+  const legacyHero94 = normalizePersistentHeroInstance({ id: 'hero_legacy_94', classId: 'mage', name: 'Legacy Mage' });
+
+  const cA1_94 = host94.state.world.cities['city_1'];
+  const cA2_94 = host94.state.world.cities['city_mcf_a2'];
+  const a2GoldBefore94 = cA2_94.stockpile.gold;
+  const a2FoodBefore94 = cA2_94.stockpile.food;
+
+  // Ambiguous multi-city recruitment without cityId MUST fail closed
+  const ambigRec94 = host94.dispatch({
+    type: COMMAND_TYPES.RECRUIT_HERO,
+    payload: { classId: 'bruiser', heroName: 'Ambiguous Fail' }
+  });
+  // Explicit city_1 scope succeeds at Fighters Guild Lv1 & debits only city_1
+  const validRec94 = host94.dispatch({
+    type: COMMAND_TYPES.RECRUIT_HERO,
+    scope: { cityId: 'city_1' },
+    payload: { cityId: 'city_1', classId: 'bruiser', heroName: 'Bram Ironfist' }
+  });
+  const a2UntouchedOnRecruit94 = Boolean(cA2_94.stockpile.gold === a2GoldBefore94 && cA2_94.stockpile.food === a2FoodBefore94);
+  // Cancel recruitment with explicit city_1 scope succeeds & refunds
+  const cancelQueueId94 = validRec94.ok && validRec94.data && validRec94.data.queueItem ? validRec94.data.queueItem.queueItemId : null;
+  const cancelRec94 = host94.dispatch({
+    type: COMMAND_TYPES.CANCEL_RECRUITMENT,
+    scope: { cityId: 'city_1' },
+    payload: { cityId: 'city_1', queueItemId: cancelQueueId94 }
+  });
+  // Re-recruit and advance 65s to complete normal hero creation
+  const recCompleteStart94 = host94.dispatch({
+    type: COMMAND_TYPES.RECRUIT_HERO,
+    scope: { cityId: 'city_1' },
+    payload: { cityId: 'city_1', classId: 'bruiser', heroName: 'Bram Ironfist' }
+  });
+  host94.stepClock(65000);
+  const recruitedHero94 = (host94.state.world.heroes || []).find(function(h) { return h && h.name === 'Bram Ironfist'; }) || null;
+
+  const t94Checks = {
+    scenOk: Boolean(scenRes94 && scenRes94.ok),
+    scenHeroCanonical: Boolean(
+      scenHero94 &&
+      scenHero94.classId === 'mage' &&
+      scenHero94.className === 'Mage' &&
+      typeof scenHero94.title === 'string' && scenHero94.title.length > 0 &&
+      scenHero94.icon === '✨' &&
+      typeof scenHero94.color === 'string' && scenHero94.color.length > 0 &&
+      scenHero94.stats && scenHero94.stats.hp > 0 && scenHero94.stats.atk > 0
+    ),
+    legacyBackfill: Boolean(
+      legacyHero94 &&
+      legacyHero94.className === 'Mage' &&
+      legacyHero94.icon === '✨' &&
+      typeof legacyHero94.title === 'string' && legacyHero94.title.length > 0 &&
+      typeof legacyHero94.color === 'string' && legacyHero94.color.length > 0
+    ),
+    ambigDenied: Boolean(!ambigRec94.ok),
+    explicitRecruitAndCancel: Boolean(validRec94.ok && cancelRec94.ok && recCompleteStart94.ok),
+    a2Untouched: a2UntouchedOnRecruit94,
+    recruitedHeroCanonical: Boolean(
+      recruitedHero94 &&
+      recruitedHero94.classId === 'bruiser' &&
+      recruitedHero94.className === 'Bruiser' &&
+      recruitedHero94.icon === '🛡️' &&
+      typeof recruitedHero94.color === 'string' && recruitedHero94.color.length > 0 &&
+      recruitedHero94.stats && recruitedHero94.stats.hp > 0
+    )
+  };
+  const t94Failed = Object.keys(t94Checks).filter(function(k) { return !t94Checks[k]; });
+  const t94Pass = t94Failed.length === 0;
+  results.push({
+    name: '94. MCF-02A.2: Multi-City Guild Hero Recruitment Scope & Canonical Scenario Hero Metadata',
+    pass: t94Pass,
+    detail: t94Pass
+      ? 'Scenario Trial Mage & legacy backfill carry canonical className/title/icon/color; multi-city RECRUIT_HERO & CANCEL_RECRUITMENT enforce explicit city scope, isolate stockpiles, and spawn canonical heroes'
+      : 'Hero recruitment / metadata test failed checks: ' + t94Failed.join(', ')
   });
 
   return results;

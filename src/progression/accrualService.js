@@ -112,12 +112,22 @@ export function computeEffectiveGenerationMultiplier(modifiers) {
 export function processPassiveAccrual(progression, ownerId, nowMs, options) {
   if (!progression || !progression.currencyLedger) return { ok: false, reason: 'missing_progression' };
   const opts = options || {};
+  const pid = String(ownerId || 'player_1');
   const currencyId = opts.currencyId || DEFAULT_ACCRUAL_CONFIG.passiveCurrencyId;
   const baseRate = typeof opts.baseRatePerSec === 'number' ? opts.baseRatePerSec : DEFAULT_ACCRUAL_CONFIG.passiveBaseRatePerSec;
-  const lastMs = typeof progression.lastAccrualAtMs === 'number' ? progression.lastAccrualAtMs : nowMs;
+  if (!progression.lastAccrualAtMsByPlayer || typeof progression.lastAccrualAtMsByPlayer !== 'object') {
+    progression.lastAccrualAtMsByPlayer = {};
+  }
+  const usePerPlayerTs = opts.perPlayerTimestamp === true;
+  const lastMs = usePerPlayerTs
+    ? (typeof progression.lastAccrualAtMsByPlayer[pid] === 'number' ? progression.lastAccrualAtMsByPlayer[pid] : nowMs)
+    : (typeof progression.lastAccrualAtMs === 'number' ? progression.lastAccrualAtMs : nowMs);
   const elapsedMs = Math.max(0, nowMs - lastMs);
 
   if (elapsedMs <= 0) {
+    if (usePerPlayerTs && typeof progression.lastAccrualAtMsByPlayer[pid] !== 'number') {
+      progression.lastAccrualAtMsByPlayer[pid] = nowMs;
+    }
     return { ok: true, elapsedSec: 0, awardedScaled: 0, awarded: 0 };
   }
 
@@ -132,19 +142,28 @@ export function processPassiveAccrual(progression, ownerId, nowMs, options) {
     return { ok: true, elapsedSec: elapsedSec, awardedScaled: 0, awarded: 0 };
   }
 
-  // Only advance lastAccrualAtMs by the exact time consumed so sub-unit remainders are never lost
+  // Only advance timestamp by the exact time consumed so sub-unit remainders are never lost
   const consumedSec = (awardedScaled / Math.pow(10, precision)) / (baseRate * mult);
-  progression.lastAccrualAtMs = lastMs + Math.floor(consumedSec * 1000);
+  const nextAccrualMs = lastMs + Math.floor(consumedSec * 1000);
+  if (usePerPlayerTs) {
+    progression.lastAccrualAtMsByPlayer[pid] = nextAccrualMs;
+    if (opts.syncLegacyTimestamp === true) {
+      progression.lastAccrualAtMs = nextAccrualMs;
+    }
+  } else {
+    progression.lastAccrualAtMs = nextAccrualMs;
+    progression.lastAccrualAtMsByPlayer[pid] = nextAccrualMs;
+  }
 
   const txRes = recordCurrencyTransaction(progression.currencyLedger, {
-    ownerId: ownerId || 'player_1',
+    ownerId: pid,
     ownerType: opts.ownerType || OWNER_TYPES.PLAYER,
     currencyId: currencyId,
     amountScaled: awardedScaled,
     transactionType: TRANSACTION_TYPES.AWARD,
     source: 'passive_accrual',
     referenceId: 'passive_' + String(lastMs) + '_' + String(nowMs),
-    idempotencyKey: 'passive:' + String(ownerId || 'player_1') + ':' + String(lastMs) + ':' + String(nowMs),
+    idempotencyKey: 'passive:' + pid + ':' + String(lastMs) + ':' + String(nowMs),
     nowMs: nowMs
   });
 

@@ -491,6 +491,7 @@ export function renderCityIsoCanvas(simHost) {
   // 2. Back-to-Front Painter's Order across all 64 (8x8) Spatial Plots
   const drawOrder = cityIsoAdapter.getDrawOrder(8, 8);
   const repaintFn = function() { renderCityIsoCanvas(simHost); };
+  const pendingLabels = [];
 
   for (let i = 0; i < drawOrder.length; i++) {
     const cell = drawOrder[i];
@@ -533,22 +534,43 @@ export function renderCityIsoCanvas(simHost) {
     if (bDef) {
       drawArchitecturalBuilding(ctx, vp, cell, bDef, plot, repaintFn);
 
-      // Subtle Level Pill on hover/select only (keeps cityscape clean & architectural!)
+      // Defer building name pills to a dedicated top overlay pass AFTER all ground tiles & buildings
+      // so foreground terrain never occludes the label (D04 fix).
       if (isSelected || isHovered) {
         const center = vp.tileToScreen(cell);
-        const label = bDef.name + ' Lv ' + (plot.level || 1);
-        ctx.font = 'bold ' + Math.max(9, Math.round(10 * z)) + 'px monospace';
-        const tw = Math.max(64, label.length * 6.2) * z;
-        ctx.fillStyle = 'rgba(8, 11, 17, 0.88)';
-        ctx.fillRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(center.sx - tw * 0.5, center.sy + 9 * z, tw, 14 * z);
-        ctx.fillStyle = '#fbbf24';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, center.sx, center.sy + 16 * z);
+        pendingLabels.push({
+          sx: center.sx,
+          sy: center.sy,
+          label: bDef.name + ' Lv ' + (plot.level || 1),
+          isSelected: isSelected
+        });
       }
     }
+  }
+
+  // 3. Dedicated Top Overlay Pass for Building Labels (guaranteed above all ground tiles & structures)
+  for (let li = 0; li < pendingLabels.length; li++) {
+    const item = pendingLabels[li];
+    ctx.save();
+    const fontSize = Math.max(13, Math.round(14 * z));
+    ctx.font = 'bold ' + fontSize + 'px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    const measured = typeof ctx.measureText === 'function' ? ctx.measureText(item.label).width : (item.label.length * 8.2 * z);
+    const pillW = Math.max(96 * z, measured + 18 * z);
+    const pillH = Math.max(22, Math.round(23 * z));
+    // Anchor cleanly below the building base and clamp strictly inside the canvas viewport
+    const rawX = item.sx - pillW * 0.5;
+    const rawY = item.sy + 8 * z;
+    const bx = Math.max(8, Math.min(w - pillW - 8, rawX));
+    const by = Math.max(8, Math.min(h - pillH - 8, rawY));
+    ctx.fillStyle = 'rgba(8, 11, 17, 0.94)';
+    ctx.fillRect(bx, by, pillW, pillH);
+    ctx.strokeStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, by, pillW, pillH);
+    ctx.fillStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(item.label, bx + pillW * 0.5, by + pillH * 0.5 + 0.5);
+    ctx.restore();
   }
 }

@@ -138,6 +138,13 @@ export function renderDevPortalModal(simHost, forceRender) {
 
   bodyEl.innerHTML = `
     <div class="space-y-4">
+      <div class="p-3 rounded-lg bg-[#0b111e] border border-[#a855f7]/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="min-w-0">
+          <div class="font-bold text-[#c084fc]">Need Multi-City Scenarios (setup_multi_city_economy) or Command Terminal?</div>
+          <div class="text-[10px] font-mono text-[#94a3b8]">This modal is the legacy Config/Currency Portal. Open the Developer Console (&gt;_ Console / [\`]) for Commands, World Scenarios, and Hero/Training tools.</div>
+        </div>
+        <button type="button" data-action="switch-to-dev-console" onclick="window.WargameApp.handleCloseDevPortal(); window.WargameApp.handleToggleDevConsole(true);" class="px-3 py-1.5 rounded bg-[#a855f7] hover:bg-[#9333ea] text-white text-[10px] font-mono font-bold uppercase cursor-pointer shrink-0">&gt;_ Open Developer Console</button>
+      </div>
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#ef4444]/50 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>

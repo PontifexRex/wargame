@@ -159,10 +159,10 @@
         <button id="wgBtnTrainingHub" onclick="window.WargameApp.handleOpenTrainingHub()" title="Open Hero Training Grounds" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>🎯</span><span class="hidden sm:inline">Training</span>
         </button>
-        <button id="wgBtnDevPortal" onclick="window.WargameApp.handleOpenDevPortal()" title="Open Developer Portal (Currencies &amp; Configs)" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#38bdf8] hover:text-[#080b11] border border-[#38bdf8]/40 text-[#38bdf8] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
+        <button id="wgBtnDevPortal" onclick="window.WargameApp.handleOpenDevPortal()" title="Open Legacy Developer Portal (Currencies &amp; Configs — use &gt;_ Console for Commands &amp; Scenarios)" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#38bdf8] hover:text-[#080b11] border border-[#38bdf8]/40 text-[#38bdf8] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>🛠️</span><span class="hidden lg:inline">Dev</span>
         </button>
-        <button id="wgBtnDevConsole" onclick="window.WargameApp.handleToggleDevConsole()" title="Toggle Developer Console [`]" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#a855f7] hover:text-[#080b11] border border-[#a855f7]/50 text-[#c084fc] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
+        <button id="wgBtnDevConsole" onclick="window.WargameApp.handleToggleDevConsole()" title="Open Developer Console — Commands, Scenarios &amp; Playtest Tools [`]" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#a855f7] hover:text-[#080b11] border border-[#a855f7]/50 text-[#c084fc] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>&gt;_</span><span class="hidden lg:inline">Console</span>
         </button>
         <button id="wgBtnMobilePreview" onclick="window.WargameApp.handleToggleMobilePreview()" title="Toggle Mobile Phone Preview Mode (430px)" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#38bdf8] hover:text-[#080b11] border border-[#38bdf8]/50 text-[#38bdf8] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
@@ -216,7 +216,7 @@
       </aside>
 
       <!-- CENTER WORKSPACE: MAP / CITY BUILDER / GUILD (6 COLS) -->
-      <section class="lg:col-span-6 flex flex-col gap-3">
+      <section class="lg:col-span-6 min-w-0 flex flex-col gap-3">
 
         <!-- VIEW 1: OVERWORLD CANVAS PANEL -->
         <div id="wgPanelOverworld" class="card-surface p-3 md:p-4 flex flex-col gap-3">

@@ -98,7 +98,8 @@ export function startOrEnqueueResearch(progression, params) {
     return { ok: false, reason: EVALUATION_STATUS.MAX_LEVEL };
   }
 
-  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1);
+  const hasPendingHeadAhead = queue.pendingItems.length > 0 && !ignorePendingId;
+  const isQueueFull = queue.activeItems.length >= (queue.capacity || 1) || hasPendingHeadAhead;
   const eligCtx = Object.assign({}, params.eligibilityCtx || {}, {
     ownerId: ownerId,
     ownerType: ownerType,
@@ -115,15 +116,19 @@ export function startOrEnqueueResearch(progression, params) {
   }
 
   // If active queue is full and pending is allowed, enqueue WITHOUT deducting costs yet (Spec §10.4)
+  const fundingCityId = params.fundingCityId ? String(params.fundingCityId) : null;
   if (isQueueFull) {
     const pendingEntry = {
-      queueEntryId: 'qpend_' + researchItemId + '_' + targetLevel + '_' + nowMs,
+      queueEntryId: 'qpend_' + researchItemId + '_' + targetLevel + '_' + nowMs + '_' + queue.pendingItems.length,
       researchItemId: researchItemId,
       ownerId: String(ownerId),
       ownerType: String(ownerType),
+      fundingCityId: fundingCityId,
       targetLevel: targetLevel,
       enqueuedAt: nowMs,
-      status: 'pending'
+      status: 'pending',
+      blockedReason: null,
+      blockedCode: null
     };
     queue.pendingItems.push(pendingEntry);
     return { ok: true, queuedAs: 'pending', entry: pendingEntry };
@@ -157,6 +162,7 @@ export function startOrEnqueueResearch(progression, params) {
     researchItemId: researchItemId,
     ownerId: String(ownerId),
     ownerType: String(ownerType),
+    fundingCityId: fundingCityId,
     targetLevel: targetLevel,
     status: 'active',
     startedAt: nowMs,
@@ -320,18 +326,30 @@ export function advanceResearchProgress(progression, nowMs, options) {
   // Auto-promote eligible pending items into freed active queue slots (peek head — NEVER shift-and-drop!)
   while (queue.activeItems.length < (queue.capacity || 1) && queue.pendingItems.length > 0) {
     const nextPending = queue.pendingItems[0];
+    const resolved = typeof opts.resolveResearchContext === 'function'
+      ? (opts.resolveResearchContext(nextPending) || {})
+      : {};
+    if (resolved.rejectPromotion === true) {
+      nextPending.status = 'blocked';
+      nextPending.blockedCode = resolved.blockedCode || 'funding_city_unavailable';
+      nextPending.blockedReason = resolved.blockedReason || 'Bound funding city is unavailable or not owned';
+      nextPending.blockedAt = nowMs;
+      blockedItems.push(nextPending);
+      break;
+    }
     const startRes = startOrEnqueueResearch(progression, {
       ownerId: nextPending.ownerId,
       ownerType: nextPending.ownerType,
       researchItemId: nextPending.researchItemId,
+      fundingCityId: resolved.fundingCityId !== undefined ? resolved.fundingCityId : (nextPending.fundingCityId || null),
       nowMs: nowMs,
       queue: queue,
       allowPending: false,
       ignorePendingEntryId: nextPending.queueEntryId,
-      stockpile: opts.stockpile || null,
-      goldTreasury: opts.goldTreasury || null,
-      eligibilityCtx: opts.eligibilityCtx || {},
-      speedBonus: opts.speedBonus || 0,
+      stockpile: resolved.stockpile !== undefined ? resolved.stockpile : (opts.stockpile || null),
+      goldTreasury: resolved.goldTreasury !== undefined ? resolved.goldTreasury : (opts.goldTreasury || null),
+      eligibilityCtx: resolved.eligibilityCtx || opts.eligibilityCtx || {},
+      speedBonus: typeof resolved.speedBonus === 'number' ? resolved.speedBonus : (opts.speedBonus || 0),
       catalog: opts.catalog
     });
     if (startRes.ok) {

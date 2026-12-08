@@ -23,11 +23,13 @@ import { generateOverworldMap, isOverworldTilePassable, createDefaultMilitaryTar
 import { isInOverworldBounds, areHexesAdjacent } from './hexSpatial.js';
 import { createInitialTasksState } from './taskEngine.js';
 import { CITY_PLOT_SLOTS, CITY_BUILDINGS_CATALOG, normalizeBuildingId } from '../data/buildings.js';
+import { HERO_RECRUITMENT_CATALOG } from '../data/heroRecruitment.js';
 import { normalizeEquipmentItem, isItemSecured, normalizeHeroConsumablesFromLegacy, syncHeroConsumablesMirror } from '../../data/items.js';
 import { CLASSES, isClassDungeonEligible, normalizeHeroClassId } from '../../data/classes.js';
 import { computeHeroDerivedStats, normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
 import { normalizeActorAbilityState } from '../../core/abilityEngine.js';
+import { migrateProgressionToPerPlayerQueues } from '../../progression/progressionState.js';
 import {
   getTroopDefinition,
   normalizeLegacyTroopDefId,
@@ -224,6 +226,128 @@ export function getSelectedOwnedCity(state, actorPlayerId) {
     if (match) return match;
   }
   return owned[0];
+}
+
+export const KNOWN_STOCKPILE_RESOURCES = Object.freeze(['wood', 'stone', 'food', 'gold', 'water', 'ore', 'ingots']);
+
+/**
+ * Validates a resource map against known stockpile resource IDs and finite non-negative numbers.
+ * Rejects NaN, Infinity, negative numbers, and unknown resource keys (zero silent coercion).
+ */
+export function validateResourceAmounts(amounts) {
+  if (!amounts || typeof amounts !== 'object' || Array.isArray(amounts)) {
+    return { ok: false, reason: 'Resource amounts must be a plain object.' };
+  }
+  const keys = Object.keys(amounts);
+  const normalized = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (KNOWN_STOCKPILE_RESOURCES.indexOf(k) === -1) {
+      return { ok: false, reason: 'Unknown stockpile resource "' + k + '".' };
+    }
+    const raw = amounts[k];
+    if (raw === undefined || raw === null || raw === 0) continue;
+    if (typeof raw !== 'number' || !isFinite(raw) || raw < 0) {
+      return { ok: false, reason: 'Invalid amount for resource "' + k + '": must be a finite non-negative number.' };
+    }
+    normalized[k] = raw;
+  }
+  return { ok: true, amounts: normalized };
+}
+
+/**
+ * Checks whether a single city's local stockpile satisfies all required resource costs.
+ */
+export function hasCityResources(city, costs) {
+  if (!city || !city.stockpile || typeof city.stockpile !== 'object') {
+    return { ok: false, reason: 'City stockpile is unavailable.', shortfalls: [] };
+  }
+  const val = validateResourceAmounts(costs);
+  if (!val.ok) {
+    return { ok: false, reason: val.reason, shortfalls: [] };
+  }
+  const keys = Object.keys(val.amounts);
+  const shortfalls = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const req = val.amounts[k];
+    const cur = Number(city.stockpile[k] || 0);
+    if (!isFinite(cur) || cur < req) {
+      shortfalls.push({ resourceId: k, available: isFinite(cur) ? cur : 0, required: req });
+    }
+  }
+  if (shortfalls.length > 0) {
+    return {
+      ok: false,
+      reason: 'Insufficient local stockpiles in ' + (city.name || city.id) + ': ' + shortfalls.map(function(s) {
+        return s.resourceId + ' (' + s.available + '/' + s.required + ')';
+      }).join(', '),
+      shortfalls: shortfalls
+    };
+  }
+  return { ok: true, amounts: val.amounts, shortfalls: [] };
+}
+
+/**
+ * Atomic all-or-nothing deduction from a single city's local stockpile.
+ * Never borrows from other cities or mutates on validation/shortfall failure.
+ */
+export function debitCityResourcesAtomic(city, costs) {
+  const check = hasCityResources(city, costs);
+  if (!check.ok) return check;
+  const keys = Object.keys(check.amounts);
+  const debited = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const amt = check.amounts[k];
+    const prev = Number(city.stockpile[k] || 0);
+    const next = prev - amt;
+    // Guard against floating-point epsilon below zero
+    city.stockpile[k] = next < 0 && next > -1e-9 ? 0 : next;
+    debited[k] = amt;
+  }
+  return { ok: true, cityId: city.id, debited: debited, shortfalls: [] };
+}
+
+/**
+ * Credits validated resource amounts to a single city's local stockpile.
+ * When `options.respectCaps === true`, enforces independent per-resource caps
+ * without truncating preexisting balances above cap or blocking other resources.
+ */
+export function creditCityResources(city, gains, options) {
+  if (!city || !city.stockpile || typeof city.stockpile !== 'object') {
+    return { ok: false, reason: 'City stockpile is unavailable.' };
+  }
+  const val = validateResourceAmounts(gains);
+  if (!val.ok) return val;
+  const opts = options || {};
+  const respectCaps = Boolean(opts.respectCaps);
+  const caps = respectCaps ? (opts.caps || computeCityStorageCaps(city)) : null;
+  const keys = Object.keys(val.amounts);
+  const credited = {};
+  const capped = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const amt = val.amounts[k];
+    const prev = Number(city.stockpile[k] || 0);
+    const base = isFinite(prev) ? prev : 0;
+    if (respectCaps && caps && typeof caps[k] === 'number' && isFinite(caps[k])) {
+      const cap = caps[k];
+      if (base >= cap) {
+        credited[k] = 0;
+        capped[k] = amt;
+      } else {
+        const next = Math.min(cap, base + amt);
+        city.stockpile[k] = next;
+        credited[k] = next - base;
+        if (next - base < amt) capped[k] = amt - (next - base);
+      }
+    } else {
+      city.stockpile[k] = base + amt;
+      credited[k] = amt;
+    }
+  }
+  return { ok: true, cityId: city.id, credited: credited, capped: capped };
 }
 
 export function computeEmpireAggregateStockpile(state, actorPlayerId) {
@@ -696,6 +820,25 @@ export function normalizePersistentHeroInstance(hero) {
     }
   }
 
+  // Canonical class identity & presentation metadata backfill (MCF-02A.2):
+  // Ensures both scenario-created and legacy/normal heroes always carry canonical className, title, icon, color.
+  const canonicalCls = (hero.classId && CLASSES[hero.classId]) ? CLASSES[hero.classId] : null;
+  const canonicalRec = (hero.classId && HERO_RECRUITMENT_CATALOG[hero.classId]) ? HERO_RECRUITMENT_CATALOG[hero.classId] : null;
+  if (canonicalCls) {
+    if (typeof hero.className !== 'string' || !hero.className.trim()) {
+      hero.className = canonicalCls.name;
+    }
+    if (typeof hero.title !== 'string' || !hero.title.trim()) {
+      hero.title = canonicalCls.title || canonicalCls.name;
+    }
+    if (typeof hero.color !== 'string' || !hero.color.trim()) {
+      hero.color = canonicalCls.color || '#e6edf3';
+    }
+  }
+  if (typeof hero.icon !== 'string' || !hero.icon.trim()) {
+    hero.icon = (canonicalRec && canonicalRec.icon) ? canonicalRec.icon : '⚔️';
+  }
+
   if (typeof hero.level !== 'number' || !isFinite(hero.level) || hero.level < 1) {
     hero.level = 1;
   }
@@ -1121,6 +1264,11 @@ export function reconcileLoadedWorldIntegrity(parsed) {
   // 5B. Migrate legacy city.buildQueue[] into canonical player-level constructionQueues (MCF-01)
   migrateLegacyBuildQueuesToPlayer(parsed);
 
+  // 5C. Migrate progression research/training queues to per-player isolated containers (MCF-02A)
+  if (w.progression) {
+    migrateProgressionToPerPlayerQueues(w, getCanonicalPlayerId(parsed));
+  }
+
   // Ensure activeCityId points to a valid owned city (never a foreign city)
   if (w.activeCityId && (!w.cities[w.activeCityId] || getCityOwnerPlayerId(w.cities[w.activeCityId], parsed) !== getCanonicalPlayerId(parsed))) {
     const firstOwned = getOwnedCities(parsed, getCanonicalPlayerId(parsed))[0] || null;
@@ -1407,11 +1555,21 @@ export function reconcileLoadedWorldIntegrity(parsed) {
     }
   }
 
-  // 8. Reconcile Hero Development, Training Queue & Activity Locks (TR-02)
+  // 8. Reconcile Hero Development, Training Queues (All Players) & Activity Locks (TR-02 / MCF-02A)
   const prog = ensureProgressionState(w);
-  const tq = prog && prog.trainingQueue ? prog.trainingQueue : null;
+  const allTrainQueues = [];
+  if (prog && prog.trainingQueues && typeof prog.trainingQueues === 'object') {
+    const tqKeys = Object.keys(prog.trainingQueues);
+    for (let qi = 0; qi < tqKeys.length; qi++) {
+      if (prog.trainingQueues[tqKeys[qi]]) allTrainQueues.push(prog.trainingQueues[tqKeys[qi]]);
+    }
+  }
+  if (prog && prog.trainingQueue && allTrainQueues.indexOf(prog.trainingQueue) === -1) {
+    allTrainQueues.push(prog.trainingQueue);
+  }
   const activeTrainingByHero = {};
-  if (tq) {
+  for (let qi = 0; qi < allTrainQueues.length; qi++) {
+    const tq = allTrainQueues[qi];
     if (Array.isArray(tq.activeItems)) {
       tq.activeItems = tq.activeItems.filter(function(item) {
         if (!item) return false;
@@ -1437,12 +1595,15 @@ export function reconcileLoadedWorldIntegrity(parsed) {
     normalizeHeroDevelopment(h);
     const activeEntry = activeTrainingByHero[h.id] || null;
     if (activeEntry) {
+      const existingLockCityId = (h.development.activityLock && h.development.activityLock.cityId) || null;
+      const boundLockCityId = activeEntry.serviceCityId || activeEntry.fundingCityId || existingLockCityId || (cityIds.length === 1 ? w.activeCityId : null);
       h.development.activityLock = {
         type: 'formal_training',
         queueEntryId: activeEntry.queueEntryId || null,
         courseId: activeEntry.trainingDefinitionId,
         courseName: activeEntry.courseName || activeEntry.trainingDefinitionId,
-        cityId: w.activeCityId || null,
+        guildId: activeEntry.guildId || (h.development.activityLock ? h.development.activityLock.guildId : null),
+        cityId: boundLockCityId,
         startedAtSimMs: activeEntry.startedAt || simTimeMs
       };
     } else if (h.development.activityLock && h.development.activityLock.type === 'formal_training') {

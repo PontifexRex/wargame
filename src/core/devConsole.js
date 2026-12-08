@@ -1697,9 +1697,16 @@ export function createDevConsoleController(options) {
       usage: 'scenario <list|run> [presetId]',
       params: [
         { name: 'action', required: true, desc: 'list (show available controlled scenario presets) or run (apply preset idempotently).' },
-        { name: 'presetId', required: false, desc: 'Preset ID (setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
+        { name: 'presetId', required: false, desc: 'Preset ID (setup_multi_city_economy, setup_multi_city_foundation, setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
       ],
-      examples: ['scenario list', 'scenario run setup_training_guild', 'scenario run prepare_dungeon_entry', 'scenario run setup_research_ready'],
+      examples: [
+        'scenario list',
+        'scenario run setup_multi_city_economy',
+        'scenario run setup_multi_city_foundation',
+        'scenario run setup_training_guild',
+        'scenario run prepare_dungeon_entry',
+        'scenario run setup_research_ready'
+      ],
       aliases: ['scenarios'],
       contexts: ['strategy'],
       desc: 'Inspect or execute repeat-safe controlled scenario presets through the privileged command boundary.',
@@ -2149,7 +2156,8 @@ export function createDevConsoleController(options) {
           inPracticeHall: inPractice,
           practiceSession: (inPractice && dng && dng.practiceSession) ? Object.assign({}, dng.practiceSession) : null
         };
-      })()
+      })(),
+      scenarios: listScenarioPresets()
     };
   }
 

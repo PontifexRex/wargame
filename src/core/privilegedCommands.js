@@ -610,14 +610,24 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     const prog = ensureProgressionState(w);
     const clock = w.clock;
     let maxRemMs = 0;
-    const rAct = (prog.researchQueue && prog.researchQueue.activeItems) || [];
-    for (let i = 0; i < rAct.length; i++) {
-      maxRemMs = Math.max(maxRemMs, Math.max(0, (rAct[i].effectiveDurationMs || 0) - (rAct[i].elapsedMs || 0)));
-    }
-    const tAct = (prog.trainingQueue && prog.trainingQueue.activeItems) || [];
-    for (let i = 0; i < tAct.length; i++) {
-      maxRemMs = Math.max(maxRemMs, Math.max(0, (tAct[i].effectiveDurationMs || 0) - (tAct[i].elapsedMs || 0)));
-    }
+    const scanQueueMap = function(qMap, fallbackQ) {
+      const seen = [];
+      if (qMap && typeof qMap === 'object') {
+        const keys = Object.keys(qMap);
+        for (let qi = 0; qi < keys.length; qi++) {
+          if (qMap[keys[qi]]) seen.push(qMap[keys[qi]]);
+        }
+      }
+      if (fallbackQ && seen.indexOf(fallbackQ) === -1) seen.push(fallbackQ);
+      for (let qi = 0; qi < seen.length; qi++) {
+        const act = Array.isArray(seen[qi].activeItems) ? seen[qi].activeItems : [];
+        for (let i = 0; i < act.length; i++) {
+          maxRemMs = Math.max(maxRemMs, Math.max(0, (act[i].effectiveDurationMs || 0) - (act[i].elapsedMs || 0)));
+        }
+      }
+    };
+    scanQueueMap(prog.researchQueues, prog.researchQueue);
+    scanQueueMap(prog.trainingQueues, prog.trainingQueue);
     const stepTargetMs = Math.max(1000, maxRemMs + 1000);
     const wasPaused = Boolean(clock && clock.paused);
     if (wasPaused && clock) clock.paused = false;

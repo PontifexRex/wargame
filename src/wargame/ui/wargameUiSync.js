@@ -8,13 +8,13 @@ import {
 import {
   OVERWORLD_TERRAIN_DEFS
 } from '../data/terrain.js';
-import { getRecruitableHeroEntry } from '../data/heroRecruitment.js';
+import { getRecruitableHeroEntry, evaluateHeroRecruitmentEligibility } from '../data/heroRecruitment.js';
 import { getHexDistance } from '../engine/hexSpatial.js';
 import {
   CITY_BUILDINGS_CATALOG,
   CITY_PLOT_SLOTS,
   GUILD_SERVICE_CATALOGS,
-  MARKET_EXCHANGE_RATES,
+  MARKET_RARITY_BASE_VALUES,
   computeBuildingUpgradeCost,
   computeBuildingDurationMs,
   isBuildingPrerequisiteMet,
@@ -89,7 +89,7 @@ import {
 import { getActiveRenderAdapter } from '../../ui/shared/renderAdapter.js';
 import { renderCityIsoCanvas } from './cityIsoCanvas.js';
 import { RARITY } from '../../constants.js';
-import { getItemTypeIcon, getHeroConsumableCount, isConsumablePackItem } from '../../data/items.js';
+import { SHOP_ITEMS, getItemTypeIcon, getHeroConsumableCount, isConsumablePackItem } from '../../data/items.js';
 import { formatCooldownDurationMs } from '../../core/abilityEngine.js';
 import { computeHeroDerivedStats } from '../../core/heroStats.js';
 import {
@@ -101,6 +101,8 @@ import {
 } from '../../progression/heroDevelopment.js';
 import { getAllTrainingDefinitions } from '../../progression/researchCatalog.js';
 import { getConfigValue } from '../../progression/configRegistry.js';
+import { getMerchantForFacility } from '../data/merchants.js';
+import { renderMerchantPanelHtml } from './merchantUi.js';
 
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
@@ -762,11 +764,23 @@ export function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, act
 
   // Dedicated Sub-Pages: Recruit / Quest Board / Shop (opened from the clean action row)
   if (subPage === 'recruit' && fac.recruitment && Array.isArray(fac.recruitment.classes)) {
+    const rawRecFb = simHost && simHost.state && simHost.state._recruitFeedback ? simHost.state._recruitFeedback : null;
+    const recFb = (rawRecFb && (!rawRecFb.cityId || rawRecFb.cityId === city.id)) ? rawRecFb : null;
+    const recFbHtml = recFb
+      ? `<div data-recruit-feedback="1" class="text-[10px] font-mono px-2.5 py-1.5 rounded ${recFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${recFb.text}</div>`
+      : '';
     const classCards = fac.recruitment.classes.map(function(entry) {
       const cDef = getRecruitableHeroEntry(entry.classId);
       if (!cDef) return '';
       const unlocked = lvl >= (entry.minLevel || 1);
-      const canAfford = unlocked && (city.stockpile.gold || 0) >= cDef.costGold && (city.stockpile.food || 0) >= cDef.costFood;
+      const elig = evaluateHeroRecruitmentEligibility(city, simHost.state.world, cDef.classId);
+      const canRecruit = Boolean(unlocked && elig.eligible);
+      let btnLabel = unlocked ? '⚔️ Recruit (60s)' : ('Lv ' + entry.minLevel);
+      if (unlocked && !elig.eligible) {
+        if (elig.status === 'roster_full') btnLabel = 'Roster Full';
+        else if (elig.status === 'queue_full') btnLabel = 'Queue Full';
+        else if (elig.status === 'insufficient_resources') btnLabel = 'Need Gold/Food';
+      }
       const portraitSrc = getProductionImageSrc(getHeroPortraitAssetId(cDef.classId));
       const portraitHtml = portraitSrc
         ? `<img src="${portraitSrc}" alt="${cDef.name}" class="w-16 h-16 rounded-lg object-cover border border-[#fbbf24]/50 shadow shrink-0 bg-[#080b11]" />`
@@ -788,8 +802,8 @@ export function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, act
               <div class="text-[10px] font-mono text-[#fbbf24]">${unlocked ? ('Recruit Cost: ' + cDef.costGold + 'g • ' + cDef.costFood + ' Food') : ('Unlocks at ' + bDef.name + ' Lv ' + entry.minLevel)}</div>
             </div>
           </div>
-          <button onclick="window.WargameApp.handleRecruitHero('${cDef.classId}')" ${!canAfford ? 'disabled' : ''} class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase whitespace-nowrap ${canAfford ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-            ${unlocked ? '⚔️ Recruit (60s)' : ('Lv ' + entry.minLevel)}
+          <button type="button" data-action="recruit-hero" data-class-id="${cDef.classId}" onclick="window.WargameApp.handleRecruitHero('${cDef.classId}')" ${!canRecruit ? 'disabled' : ''} title="${!canRecruit && elig.reason ? elig.reason : ('Recruit ' + cDef.name)}" class="px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase whitespace-nowrap ${canRecruit ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+            ${btnLabel}
           </button>
         </div>
       `;
@@ -798,9 +812,10 @@ export function buildUnifiedGuildServicesHtml(simHost, bId, city, bDef, lvl, act
     return `
       <div class="p-3.5 rounded-xl bg-[#080b11]/90 border border-[#fbbf24]/50 space-y-2.5">
         <div class="flex items-center justify-between">
-          <span class="font-display text-sm font-bold text-[#fbbf24]">⚔️ Recruit Heroes — ${bDef.name}</span>
-          <button onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
+          <span class="font-display text-sm font-bold text-[#fbbf24]">⚔️ Recruit Heroes — ${bDef.name} (${city.name})</span>
+          <button type="button" onclick="window.WargameApp.handleSwitchFacilityTab('')" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">← Back</button>
         </div>
+        ${recFbHtml}
         <div class="space-y-2">${classCards}</div>
       </div>
     `;
@@ -995,13 +1010,18 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   }
 
   if (fac.smelting) {
+    const smeltFb = simHost.state && simHost.state._smelteryFeedback ? simHost.state._smelteryFeedback : null;
+    const smeltFbHtml = smeltFb
+      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${smeltFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${smeltFb.text}</div>`
+      : '';
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
         <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace</span>
+          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace — ${city.name}</span>
           <span class="text-[#e6edf3]">Ore: ${city.stockpile.ore || 0} • Wood: ${city.stockpile.wood || 0} • <strong class="text-[#fbbf24]">Ingots: ${city.stockpile.ingots || 0}</strong></span>
         </div>
-        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots.</p>
+        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots (local stockpile only).</p>
+        ${smeltFbHtml}
         <div class="flex gap-2">
           <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
           <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
@@ -1259,51 +1279,8 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   }
 
   if (fac.market) {
-    const sellBonusPct = Math.max(0, lvl - 1) * 5;
-    const resKeys = Object.keys(MARKET_EXCHANGE_RATES);
-    const tradeRows = resKeys.map(function(rk) {
-      const r = MARKET_EXCHANGE_RATES[rk];
-      const sellVal = Math.round(r.sellGold * (1 + (sellBonusPct / 100)));
-      const owned = city.stockpile[rk] || 0;
-      return `
-        <div class="p-2 rounded bg-[#111722] border border-[#283347] flex items-center justify-between gap-2 text-xs font-mono">
-          <div>
-            <span class="font-bold text-[#e6edf3]">${r.icon} ${r.label}</span>
-            <span class="text-[10px] text-[#94a3b8] ml-1.5">(Have: ${owned})</span>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'sell')" class="px-2 py-1 rounded bg-[#34d399]/20 hover:bg-[#34d399] hover:text-[#080b11] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">Sell ${r.lotSize} → +${sellVal}g</button>
-            <button onclick="window.WargameApp.handleMarketTrade('${rk}', 'buy')" class="px-2 py-1 rounded bg-[#fbbf24]/20 hover:bg-[#fbbf24] hover:text-[#080b11] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">Buy ${r.lotSize} (-${r.buyGold}g)</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    const vaultItems = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.slice(0, 6) : [];
-    const liqHtml = vaultItems.length === 0
-      ? `<div class="text-[11px] text-[#64748b] italic">Deposit dungeon relics or gear into City Vault Storage to appraise &amp; liquidate them here.</div>`
-      : vaultItems.map(function(it) {
-          return `
-            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] flex items-center justify-between text-xs">
-              <span class="font-bold text-[#e6edf3]">${getItemTypeIcon(it.slot)} ${it.name} <span class="text-[10px] font-mono text-[#94a3b8]">(${it.rarity || 'common'})</span></span>
-              <button onclick="window.WargameApp.handleMarketLiquidateItem('${it.uid}')" class="px-2 py-0.5 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">💰 Appraise &amp; Sell</button>
-            </div>
-          `;
-        }).join('');
-
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/50 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span class="text-[#fbbf24] font-bold">⚖️ Market &amp; Trade Exchange (Lv ${lvl})</span>
-          <span class="text-[#34d399]">Gold: <strong>${city.stockpile.gold || 0}g</strong> • Sell Bonus: +${sellBonusPct}%</span>
-        </div>
-        <div class="space-y-1.5">${tradeRows}</div>
-        <div class="pt-2 border-t border-[#1e293b] space-y-1.5">
-          <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">💎 Relic Appraisal &amp; Liquidation (City Vault)</div>
-          ${liqHtml}
-        </div>
-      </div>
-    `);
+    const resolvedMerchant = getMerchantForFacility(bId) || getMerchantForFacility('market_post');
+    sections.push(renderMerchantPanelHtml(simHost, city, resolvedMerchant, lvl));
   }
 
   if (fac.partyManagement) {
@@ -1697,17 +1674,17 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   ` : '';
 
   return `
-    <div class="relative min-h-[540px] rounded-xl overflow-hidden border border-[#fbbf24]/50 bg-gradient-to-br from-[#161e2e] via-[#0f1520] to-[#080b11] shadow-2xl flex flex-col justify-between">
-      ${interiorSrc ? `<img src="${interiorSrc}" alt="${bDef.name} Interior" class="absolute inset-0 w-full h-full object-cover object-center" />` : `<div class="absolute inset-0 flex items-center justify-center opacity-10 text-[140px] select-none pointer-events-none">${bDef.icon || '🏛️'}</div>`}
-      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/15 to-[#080b11]/90"></div>
-      <div class="relative z-10 p-4 flex items-start justify-between gap-2">
-        <div class="space-y-1">
-          <div class="px-3.5 py-2 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40 inline-block">
-            <div class="text-sm font-display font-bold text-[#fbbf24]">${bDef.icon || '🏛️'} ${bDef.name} <span class="text-[10px] font-mono text-[#e6edf3]/85">• Lv ${lvl} (${city.name})</span></div>
+    <div data-building-stage="${bId}" class="relative h-[620px] max-h-[82dvh] rounded-xl overflow-hidden border border-[#fbbf24]/50 bg-gradient-to-br from-[#161e2e] via-[#0f1520] to-[#080b11] shadow-2xl flex flex-col justify-between">
+      ${interiorSrc ? `<img src="${interiorSrc}" alt="${bDef.name} Interior" class="absolute inset-0 w-full h-full object-cover object-center pointer-events-none" />` : `<div class="absolute inset-0 flex items-center justify-center opacity-10 text-[140px] select-none pointer-events-none">${bDef.icon || '🏛️'}</div>`}
+      <div class="absolute inset-0 bg-gradient-to-b from-[#080b11]/55 via-[#080b11]/15 to-[#080b11]/90 pointer-events-none"></div>
+      <div class="relative z-10 p-4 flex items-start justify-between gap-2 shrink-0">
+        <div class="space-y-1 min-w-0">
+          <div class="px-3.5 py-2 rounded-lg bg-[#080b11]/75 backdrop-blur-md border border-[#fbbf24]/40 inline-block max-w-full">
+            <div class="text-sm font-display font-bold text-[#fbbf24] truncate">${bDef.icon || '🏛️'} ${bDef.name} <span class="text-[10px] font-mono text-[#e6edf3]/85">• Lv ${lvl} (${city.name})</span></div>
           </div>
           ${netOverlayText ? `<div class="px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#34d399] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">${netOverlayText}</div>` : ''}
         </div>
-        <div class="flex items-start gap-2">
+        <div class="flex items-start gap-2 shrink-0">
           <div class="flex flex-col items-center gap-1.5">
             <button onclick="window.WargameApp.handleToggleFacilityInfo()" title="Building Info" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md border border-[#fbbf24]/50 text-[#fbbf24] font-bold text-xs flex items-center justify-center cursor-pointer transition">ⓘ</button>
             <button onclick="window.WargameApp.handleToggleBuildingLevels()" title="View All Building Levels" class="w-8 h-8 rounded-full bg-[#080b11]/80 hover:bg-[#38bdf8] hover:text-[#080b11] backdrop-blur-md border border-[#38bdf8]/50 text-[#38bdf8] text-xs flex items-center justify-center cursor-pointer transition">📊</button>
@@ -1716,11 +1693,11 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
           <button onclick="window.WargameApp.handleSwitchView('city')" class="px-3 py-1.5 rounded-lg bg-[#080b11]/80 hover:bg-[#fbbf24] hover:text-[#080b11] backdrop-blur-md text-[#fbbf24] border border-[#fbbf24]/50 text-[11px] font-mono font-bold uppercase cursor-pointer transition whitespace-nowrap">🏰 Exit to City</button>
         </div>
       </div>
-      ${infoPopoverHtml ? `<div class="relative z-20">${infoPopoverHtml}</div>` : ''}
-      ${levelsTableHtml ? `<div class="relative z-20">${levelsTableHtml}</div>` : ''}
-      ${demolishPopoverHtml ? `<div class="relative z-20">${demolishPopoverHtml}</div>` : ''}
-      <div class="relative z-10 flex-1 min-h-[160px]"></div>
-      ${innerHtml ? `<div class="relative z-10 p-4 space-y-2">${innerHtml}</div>` : ''}
+      ${infoPopoverHtml ? `<div class="relative z-20 shrink-0">${infoPopoverHtml}</div>` : ''}
+      ${levelsTableHtml ? `<div class="relative z-20 shrink-0">${levelsTableHtml}</div>` : ''}
+      ${demolishPopoverHtml ? `<div class="relative z-20 shrink-0">${demolishPopoverHtml}</div>` : ''}
+      <div class="relative z-10 flex-1 min-h-[24px]"></div>
+      ${innerHtml ? `<div class="relative z-10 p-4 pt-2 space-y-2 overflow-y-auto min-h-0">${innerHtml}</div>` : ''}
     </div>
   `;
 }
@@ -2106,7 +2083,7 @@ export function renderLeftCommandSidebar(simHost) {
                   <span class="text-[#60a5fa] font-bold">⚔️ Training: ${item.heroName || item.className}</span>
                   <div class="flex items-center gap-1.5">
                     <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
+                    <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}', '${city.id}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
                   </div>
                 </div>
                 <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
@@ -2118,7 +2095,7 @@ export function renderLeftCommandSidebar(simHost) {
             recruitItems.push(`
               <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
                 <span class="text-[#8b949e]">⏳ Queued: ${item.heroName || item.className}</span>
-                <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
+                <button data-action="cancel-recruitment" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelRecruitment('${item.queueItemId}', '${city.id}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
               </div>
             `);
           }
@@ -2284,16 +2261,32 @@ export function renderLeftCommandSidebar(simHost) {
       `;
     } else {
       newHeroesHtml = heroes.map(function(h) {
+        const recDef = getRecruitableHeroEntry(h.classId);
+        const displayClass = (typeof h.className === 'string' && h.className.trim())
+          ? h.className
+          : ((recDef && recDef.name) || h.classId || 'Hero');
+        const displayIcon = (typeof h.icon === 'string' && h.icon.trim())
+          ? h.icon
+          : ((recDef && recDef.icon) || '⚔️');
+        const displayColor = (typeof h.color === 'string' && h.color.trim())
+          ? h.color
+          : ((recDef && recDef.color) || '#e6edf3');
+        const portraitSrc = getProductionImageSrc(getHeroPortraitAssetId(h.classId));
+        const avatarHtml = portraitSrc
+          ? `<img data-hero-avatar="img" src="${portraitSrc}" alt="${displayClass}" class="w-9 h-9 rounded-md object-cover border border-[#fbbf24]/40 shrink-0 bg-[#111722]" />`
+          : `<span data-hero-avatar="badge" title="${displayClass}" class="w-9 h-9 rounded-md bg-[#111722] border flex items-center justify-center text-base shrink-0" style="border-color:${displayColor}80;color:${displayColor}">${displayIcon}</span>`;
+        const hpVal = (h.stats && typeof h.stats.hp === 'number') ? h.stats.hp : (h.maxHp || 100);
+        const atkVal = (h.stats && typeof h.stats.atk === 'number') ? h.stats.atk : 10;
         return `
-          <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between text-xs">
-            <div class="flex items-center gap-2">
-              <span>${h.icon}</span>
-              <div>
-                <div class="font-bold" style="color:${h.color}">${h.name}</div>
-                <div class="text-[10px] font-mono text-[#8b949e]">Lv ${h.level} ${h.className} • HP ${h.stats.hp} • ATK ${h.stats.atk}</div>
+          <div data-hero-roster-card="${h.id}" class="p-2 rounded bg-[#080b11] border border-[#283347] flex items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              ${avatarHtml}
+              <div class="min-w-0">
+                <div class="font-bold truncate" style="color:${displayColor}">${h.name}</div>
+                <div class="text-[10px] font-mono text-[#8b949e] truncate">Lv ${h.level} ${displayClass} • HP ${hpVal} • ATK ${atkVal}</div>
               </div>
             </div>
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1 shrink-0">
               <button data-action="open-hero-sheet" data-hero-id="${h.id}" onclick="window.WargameApp.handleOpenHeroSheet('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/30 text-[10px] font-mono font-bold cursor-pointer" title="View Hero">View</button>
               <button data-action="select-party" data-hero-id="${h.id}" onclick="window.WargameApp.handleSelectPartyByHero('${h.id}')" class="px-2 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#60a5fa] text-[10px] font-mono font-bold cursor-pointer">Select</button>
             </div>
@@ -3056,8 +3049,9 @@ export function formatEventSummary(ev) {
     return '— Crafted ' + (p.qty || 1) + 'x ' + p.itemName + ' at ' + p.facility + '!';
   }
   if (ev.topic === STREAM_TOPICS.MARKET_TRADE) {
-    if (p.side === 'liquidate') return '— Liquidated ' + p.itemName + ' at Market (+' + p.goldDelta + 'g)';
-    return '— Market ' + p.side + ' ' + p.qty + ' ' + p.resourceId + ' (' + (p.goldDelta >= 0 ? ('+' + p.goldDelta) : p.goldDelta) + 'g)';
+    if (p.side === 'buy_equipment') return '— Purchased ' + (p.itemName || p.itemId || 'Equipment') + ' at Market (' + p.goldDelta + 'g)';
+    if (p.side === 'liquidate') return '— Sold ' + (p.itemName || 'Equipment') + ' at Market (+' + p.goldDelta + 'g)';
+    return '— Market ' + p.side + ' (' + (p.goldDelta >= 0 ? ('+' + p.goldDelta) : p.goldDelta) + 'g)';
   }
   if (ev.topic === STREAM_TOPICS.ACADEMY_STUDY) {
     return '— Arcane Academy Study Session granted +' + p.rpAwarded + ' General RP!';

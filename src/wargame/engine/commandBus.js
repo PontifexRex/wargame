@@ -33,6 +33,7 @@ import {
   isHeroDungeonEligible
 } from '../../data/classes.js';
 import {
+  SHOP_ITEMS,
   normalizeEquipmentItem,
   computeClassItemPreferenceScore,
   isItemSecured,
@@ -61,7 +62,22 @@ import {
   isHeroPresentAtCity,
   getCityAcademyBenefitEffects
 } from '../data/buildings.js';
-import { ensureProgressionState } from '../../progression/progressionState.js';
+import {
+  DEFAULT_HERO_BAG_CAPACITY,
+  MERCHANT_ITEM_CATEGORIES,
+  getMerchantConfig,
+  classifyMerchantItemCategory,
+  isItemOfferedByMerchant,
+  isItemAcceptedByMerchant,
+  getMerchantItemUnlockLevel,
+  computeMerchantBuyPrice,
+  computeMerchantSellPrice
+} from '../data/merchants.js';
+import {
+  ensureProgressionState,
+  getPlayerResearchQueue,
+  getPlayerTrainingQueue
+} from '../../progression/progressionState.js';
 import { assignQuickSlot, clearQuickSlot, swapQuickSlots } from '../../core/abilityEngine.js';
 import {
   OWNER_TYPES,
@@ -168,8 +184,12 @@ import {
   createDefaultCityPlots,
   createInventoryContainer,
   getPrimaryCity,
+  getOwnedCities,
   resolveAuthoritativeCity,
   getCityOwnerPlayerId,
+  debitCityResourcesAtomic,
+  creditCityResources,
+  computeCityStorageSlotCapacity,
   ensurePlayerConstructionQueue,
   getPlayerConstructionQueueConfig,
   syncAllCityBuildQueueMirrors,
@@ -206,6 +226,14 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   function resolveExecCity(explicitOverrideCityId) {
     const res = resolveExecCityResult(explicitOverrideCityId);
     return res.ok ? res.city : null;
+  }
+
+  function isOwnedHero(hero) {
+    if (!hero) return false;
+    const explicitOwner = hero.ownerPlayerId !== undefined ? hero.ownerPlayerId : hero.ownerId;
+    if (explicitOwner === null) return false;
+    const effective = explicitOwner || (world && world.player && world.player.id) || getCanonicalPlayerId(state);
+    return effective === execPlayerId;
   }
 
   function reject(reason) {
@@ -1928,6 +1956,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   if (cmdType === COMMAND_TYPES.EQUIP_HERO_ITEM) {
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
     if (!hero.equipment) hero.equipment = { weapon: null, armor: null, helm: null, boots: null, accessory: null, pickaxe: null };
 
@@ -1952,6 +1981,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   if (cmdType === COMMAND_TYPES.UNEQUIP_HERO_ITEM) {
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     const slot = payload.slot;
     if (slot === 'pickaxe') return reject('Pickaxe cannot be unequipped directly');
     if (!hero.equipment || !hero.equipment[slot]) return reject('No item equipped in ' + slot);
@@ -2018,6 +2048,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   if (cmdType === COMMAND_TYPES.AUTO_EQUIP_HERO) {
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
     if (!hero.equipment) hero.equipment = { weapon: null, armor: null, helm: null, boots: null, accessory: null, pickaxe: null };
 
@@ -2055,14 +2086,30 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const heroIdx = (world.heroes || []).findIndex(function(h) { return h.id === payload.heroId; });
     if (heroIdx === -1) return reject('Hero not found in roster');
     const hero = world.heroes[heroIdx];
-    const city = getPrimaryCity(state);
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
+    const ownedCitiesDismiss = getOwnedCities(state, execPlayerId);
+    let city = null;
+    if (execCityId) {
+      const explicitCityRes = resolveExecCityResult();
+      if (!explicitCityRes.ok) return reject(explicitCityRes.reason);
+      city = explicitCityRes.city;
+    } else {
+      city = ownedCitiesDismiss.find(function(c) { return isHeroPresentAtCity(world, c, hero); })
+        || (hero.homeCityId && ownedCitiesDismiss.find(function(c) { return c.id === hero.homeCityId; }))
+        || ownedCitiesDismiss[0]
+        || null;
+    }
     const activeLock = _cbGetHeroActivityLock(world, hero);
     if (activeLock && payload.confirmCancelTraining !== true) {
       return reject(hero.name + ' is currently committed to active training (' + (activeLock.courseName || activeLock.courseId) + '). Confirm training cancellation (0% refund) before dismissing.');
     }
     const progDismiss = ensureProgressionState(world);
-    if (activeLock && progDismiss && progDismiss.trainingQueue) {
+    const primaryPidDismiss = getCanonicalPlayerId(state);
+    const dismissHeroOwner = hero.ownerPlayerId || hero.ownerId || primaryPidDismiss;
+    const dismissTrainQ = progDismiss ? getPlayerTrainingQueue(progDismiss, dismissHeroOwner, primaryPidDismiss) : null;
+    if (activeLock && progDismiss && dismissTrainQ) {
       cancelTrainingItem(progDismiss, hero.id, activeLock.courseId, {
+        queue: dismissTrainQ,
         queueEntryId: activeLock.queueEntryId || null,
         nowMs: simTimeMs,
         refundPolicy: REFUND_POLICIES.NONE,
@@ -2072,8 +2119,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       });
       if (hero.development) hero.development.activityLock = null;
     }
-    if (progDismiss && progDismiss.trainingQueue && Array.isArray(progDismiss.trainingQueue.pendingItems)) {
-      progDismiss.trainingQueue.pendingItems = progDismiss.trainingQueue.pendingItems.filter(function(p) {
+    if (dismissTrainQ && Array.isArray(dismissTrainQ.pendingItems)) {
+      dismissTrainQ.pendingItems = dismissTrainQ.pendingItems.filter(function(p) {
         return !(p && p.subjectType === 'hero' && p.subjectId === hero.id);
       });
     }
@@ -2196,13 +2243,15 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B4. CITY VAULT STORAGE CONTAINER (Deposit, Withdraw, Dump Bag — ADR-0012)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
     }
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero || !Array.isArray(hero.bagGear)) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     if (city.storage.items.length >= (city.storage.capacity || 200)) {
       return reject('City Vault Storage is full');
     }
@@ -2210,9 +2259,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (idx === -1) return reject('Item not found in hero pack');
     const candidate = hero.bagGear[idx];
     const atCity = isHeroPresentAtCity(world, city, hero);
-    // AR-02.2: Contain remote vault security bypass — unsecured dungeon loot cannot be remotely banked/secured away from a City
-    if (!isItemSecured(candidate) && !atCity) {
-      return reject(hero.name + ' must return to ' + city.name + ' to bank unsecured dungeon loot');
+    // AR-02.2 + MCF-02A: Unsecured dungeon loot always requires physical presence; in multi-city mode, all vault transfers require physical presence
+    if ((!isItemSecured(candidate) || getOwnedCities(state, execPlayerId).length > 1) && !atCity) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to deposit items into its Vault');
     }
     const item = hero.bagGear.splice(idx, 1)[0];
     if (atCity) {
@@ -2222,14 +2271,20 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'deposit', itemName: item.name }, simTimeMs);
     }
-    return accept({ item: item, storageCount: city.storage.items.length });
+    return accept({ item: item, cityId: city.id, storageCount: city.storage.items.length });
   }
 
   if (cmdType === COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE) {
-    const city = resolveExecCity();
-    if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
+    if (!city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
+    if (getOwnedCities(state, execPlayerId).length > 1 && !isHeroPresentAtCity(world, city, hero)) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to withdraw items from its Vault');
+    }
     if (!Array.isArray(hero.bagGear)) hero.bagGear = [];
     const idx = city.storage.items.findIndex(function(it) { return it.uid === payload.itemUid; });
     if (idx === -1) return reject('Item not found in City Vault Storage');
@@ -2238,12 +2293,13 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'withdraw', itemName: item.name }, simTimeMs);
     }
-    return accept({ item: item, storageCount: city.storage.items.length });
+    return accept({ item: item, cityId: city.id, storageCount: city.storage.items.length });
   }
 
   if (cmdType === COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
     }
@@ -2251,8 +2307,12 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!hero || !Array.isArray(hero.bagGear) || hero.bagGear.length === 0) {
       return reject('Hero pack is already empty');
     }
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     const cap = city.storage.capacity || 200;
     const atCity = isHeroPresentAtCity(world, city, hero);
+    if (getOwnedCities(state, execPlayerId).length > 1 && !atCity) {
+      return reject(hero.name + ' must be physically present at ' + city.name + ' to store pack items in its Vault');
+    }
     let movedCount = 0;
     let skippedUnsecuredCount = 0;
     const remainingBag = [];
@@ -2281,29 +2341,33 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.STORAGE_UPDATED, { cityId: city.id, action: 'dump', count: movedCount }, simTimeMs);
     }
-    return accept({ movedCount: movedCount, skippedUnsecuredCount: skippedUnsecuredCount, storageCount: city.storage.items.length });
+    return accept({ cityId: city.id, movedCount: movedCount, skippedUnsecuredCount: skippedUnsecuredCount, storageCount: city.storage.items.length });
   }
 
   // ---------------------------------------------------------------------------
   // 9B5. TIER 2 CITY INDUSTRY (Smeltery Ingots & Apothecary Provisions — Inc 9.6)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.SMELT_INGOTS) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const smelteryLvl = (city.buildings && city.buildings.smeltery) || 0;
     if (smelteryLvl < 1) return reject('Construct a Dwarven Smeltery before smelting ingots');
 
-    const batches = Math.max(1, Math.min(10, Math.round(Number(payload.batches) || 1)));
+    const rawBatches = payload.batches === undefined ? 1 : payload.batches;
+    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < 1 || rawBatches > 10) {
+      return reject('Smelting batches must be a whole number between 1 and 10');
+    }
+    const batches = Math.floor(rawBatches);
     const oreCost = 5 * batches;
     const woodCost = 5 * batches;
     const yieldIngots = 2 * batches;
 
-    if ((city.stockpile.ore || 0) < oreCost || (city.stockpile.wood || 0) < woodCost) {
-      return reject('Insufficient materials (Need ' + oreCost + ' Ore and ' + woodCost + ' Wood)');
+    const debitRes = debitCityResourcesAtomic(city, { ore: oreCost, wood: woodCost });
+    if (!debitRes.ok) {
+      return reject('Insufficient materials in ' + city.name + ' (Need ' + oreCost + ' Ore and ' + woodCost + ' Wood)');
     }
-    city.stockpile.ore -= oreCost;
-    city.stockpile.wood -= woodCost;
-    city.stockpile.ingots = (city.stockpile.ingots || 0) + yieldIngots;
+    creditCityResources(city, { ingots: yieldIngots });
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.CRAFTING_COMPLETED, {
@@ -2313,31 +2377,32 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         qty: yieldIngots
       }, simTimeMs);
     }
-    return accept({ ingotsAdded: yieldIngots, totalIngots: city.stockpile.ingots });
+    return accept({ cityId: city.id, ingotsAdded: yieldIngots, totalIngots: city.stockpile.ingots });
   }
 
   if (cmdType === COMMAND_TYPES.BREW_PROVISION) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const apothLvl = (city.buildings && city.buildings.apothecary) || 0;
     if (apothLvl < 1) return reject('Construct an Alchemist Apothecary before brewing provisions');
     if (!city.provisions) city.provisions = { potions: 0, recalls: 0 };
 
+    if (payload.kind !== undefined && payload.kind !== 'potions' && payload.kind !== 'recalls') {
+      return reject('Unsupported provision kind: ' + String(payload.kind));
+    }
     const kind = payload.kind === 'recalls' ? 'recalls' : 'potions';
     if (kind === 'potions') {
-      if ((city.stockpile.food || 0) < 10 || (city.stockpile.water || 0) < 10 || (city.stockpile.gold || 0) < 10) {
-        return reject('Need 10 Food, 10 Water, and 10 Gold to brew a Healing Tonic');
+      const debitRes = debitCityResourcesAtomic(city, { food: 10, water: 10, gold: 10 });
+      if (!debitRes.ok) {
+        return reject('Need 10 Food, 10 Water, and 10 Gold in ' + city.name + ' to brew a Healing Tonic');
       }
-      city.stockpile.food -= 10;
-      city.stockpile.water -= 10;
-      city.stockpile.gold -= 10;
       city.provisions.potions = (city.provisions.potions || 0) + 1;
     } else {
-      if ((city.stockpile.gold || 0) < 25 || (city.stockpile.ore || 0) < 5) {
-        return reject('Need 25 Gold and 5 Ore to scribe an Astral Recall Scroll');
+      const debitRes = debitCityResourcesAtomic(city, { gold: 25, ore: 5 });
+      if (!debitRes.ok) {
+        return reject('Need 25 Gold and 5 Ore in ' + city.name + ' to scribe an Astral Recall Scroll');
       }
-      city.stockpile.gold -= 25;
-      city.stockpile.ore -= 5;
       city.provisions.recalls = (city.provisions.recalls || 0) + 1;
     }
 
@@ -2349,7 +2414,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         qty: 1
       }, simTimeMs);
     }
-    return accept({ kind: kind, provisions: Object.assign({}, city.provisions) });
+    return accept({ cityId: city.id, kind: kind, provisions: Object.assign({}, city.provisions) });
   }
 
   // AR-02.3: Explicit authorized City <-> Hero consumable resupply transfer (zero free refills, no remote transfer)
@@ -2363,6 +2428,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; });
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     if (!isHeroDungeonEligible(hero)) {
       return reject(hero.name + ' is not eligible to carry dungeon provisions');
     }
@@ -2459,23 +2525,26 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B6. CITY BLACKSMITH (Star-Forge) & LAPIDARY WORKSHOP (Inc 9.7)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.FORGE_EQUIPMENT) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Construct a Blacksmith & Star-Forge before forging equipment');
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
+    }
+    if (city.storage.items.length >= (city.storage.capacity || 200)) {
+      return reject(city.name + ' Vault Storage is full');
     }
 
     const slot = payload.slot || 'weapon';
     if (BLACKSMITH_FORGE_SLOTS.indexOf(slot) === -1) return reject('Invalid equipment slot: ' + slot);
 
     const recipe = getBlacksmithForgeRecipePreview(slot, bsLvl);
-    if ((city.stockpile.ingots || 0) < recipe.ingotCost || (city.stockpile.gold || 0) < recipe.goldCost) {
-      return reject('Need ' + recipe.ingotCost + ' Forged Ingots and ' + recipe.goldCost + ' Gold to forge ' + recipe.name);
+    const debitRes = debitCityResourcesAtomic(city, { ingots: recipe.ingotCost, gold: recipe.goldCost });
+    if (!debitRes.ok) {
+      return reject('Need ' + recipe.ingotCost + ' Forged Ingots and ' + recipe.goldCost + ' Gold in ' + city.name + ' to forge ' + recipe.name);
     }
-    city.stockpile.ingots -= recipe.ingotCost;
-    city.stockpile.gold -= recipe.goldCost;
 
     const existingForgeUids = {};
     for (let fi = 0; fi < city.storage.items.length; fi++) {
@@ -2516,8 +2585,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.TEMPER_EQUIPMENT) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const bsLvl = (city.buildings && city.buildings.blacksmith) || 0;
     if (bsLvl < 1) return reject('Requires Blacksmith & Star-Forge');
 
@@ -2533,6 +2603,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     } else if (source === 'carried' || source === 'equipped') {
       targetHero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
       if (!targetHero) return reject('Hero not found');
+      if (!isOwnedHero(targetHero)) return reject('Actor does not own hero "' + targetHero.id + '"');
       if (!isHeroPresentAtCity(world, city, targetHero)) {
         return reject(targetHero.name + ' must be at ' + city.name + ' to temper gear');
       }
@@ -2562,11 +2633,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return reject(preview.reason || 'Item cannot be tempered');
     }
 
-    if ((city.stockpile.ingots || 0) < preview.ingotCost || (city.stockpile.gold || 0) < preview.goldCost) {
-      return reject('Need ' + preview.ingotCost + ' Forged Ingots and ' + preview.goldCost + ' Gold to temper equipment');
+    const temperDebit = debitCityResourcesAtomic(city, { ingots: preview.ingotCost, gold: preview.goldCost });
+    if (!temperDebit.ok) {
+      return reject('Need ' + preview.ingotCost + ' Forged Ingots and ' + preview.goldCost + ' Gold in ' + city.name + ' to temper equipment');
     }
-    city.stockpile.ingots -= preview.ingotCost;
-    city.stockpile.gold -= preview.goldCost;
 
     item.temperRank = preview.nextRank;
     item[preview.statKey] = preview.nextStat;
@@ -2611,11 +2681,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const curMaxSockets = item.maxSockets || 0;
     if (curMaxSockets >= 2) return reject(item.name + ' already has the maximum 2 Gem Sockets');
 
-    if ((city.stockpile.ingots || 0) < 2 || (city.stockpile.gold || 0) < 35) {
-      return reject('Need 2 Forged Ingots and 35 Gold to punch a Gem Socket');
+    const punchDebit = debitCityResourcesAtomic(city, { ingots: 2, gold: 35 });
+    if (!punchDebit.ok) {
+      return reject('Need 2 Forged Ingots and 35 Gold in ' + city.name + ' to punch a Gem Socket');
     }
-    city.stockpile.ingots -= 2;
-    city.stockpile.gold -= 35;
 
     item.maxSockets = curMaxSockets + 1;
     if (!Array.isArray(item.sockets)) item.sockets = [];
@@ -2677,9 +2746,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!item) return reject('Item not found in City Vault Storage');
     normalizeEquipmentItem(item);
     if (!Array.isArray(item.sockets) || item.sockets.length === 0) return reject('No socketed gems to extract');
-    if ((city.stockpile.gold || 0) < 20) return reject('Need 20 Gold to safely extract a gem');
-
-    city.stockpile.gold -= 20;
+    const unsocketDebit = debitCityResourcesAtomic(city, { gold: 20 });
+    if (!unsocketDebit.ok) return reject('Need 20 Gold in ' + city.name + ' to safely extract a gem');
     const removedGemId = item.sockets.pop();
     city.gems[removedGemId] = (city.gems[removedGemId] || 0) + 1;
 
@@ -2687,115 +2755,390 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
-  // 9B7. ARCANE ACADEMY & MARKET TRADE POST (Inc 9.8 — Consumes Track F Engines)
+  // 9B7. REUSABLE MERCHANT COMMERCE & LOCK PROTECTION (MCF-02A.1 D02 + MCF-02A.2)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.MARKET_TRADE) {
-    const city = resolveExecCity();
-    if (!city) return reject('No City founded');
-    const mktLvl = (city.buildings && city.buildings.market_post) || 0;
-    if (mktLvl < 1) return reject('Construct a Market & Trade Post before trading resources');
+    return reject('Bulk resource trading is disabled at the Market; the Market deals exclusively in buying and selling equipment.');
+  }
 
-    const resId = String(payload.resourceId || '');
-    const rate = MARKET_EXCHANGE_RATES[resId];
-    if (!rate) return reject('Unsupported market resource: ' + resId);
+  if (cmdType === COMMAND_TYPES.MARKET_BUY_EQUIPMENT) {
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
+    // Resolve strictly by merchantId against canonical/runtime-injected registry (never trust inline payload.merchantConfig)
+    const merchantId = (typeof payload.merchantId === 'string' && payload.merchantId.trim())
+      ? payload.merchantId.trim()
+      : 'market_equipment_merchant';
+    const merchant = getMerchantConfig(merchantId, runtime && runtime.merchantRegistry);
+    if (!merchant) return reject('Unknown merchant configuration: ' + merchantId);
 
-    const side = payload.side === 'buy' ? 'buy' : 'sell';
-    const prog = ensureProgressionState(world);
-    const pid = execPlayerId;
+    const facilityId = merchant.facilityId || 'market_post';
+    const facilityDef = CITY_BUILDINGS_CATALOG[facilityId] || { name: merchant.name || 'Market & Trade Post' };
+    const facilityLvl = (city.buildings && city.buildings[facilityId]) || 0;
+    const minFacilityLvl = (merchant.availability && typeof merchant.availability.minFacilityLevel === 'number')
+      ? merchant.availability.minFacilityLevel
+      : 1;
+    if (facilityLvl < minFacilityLvl) {
+      return reject('Construct ' + facilityDef.name + ' (Lv ' + minFacilityLvl + '+) before trading with ' + merchant.name);
+    }
 
-    if (side === 'sell') {
-      const payRes = executeAtomicPayment(prog.currencyLedger, [
-        { kind: 'stockpile', resourceId: resId, amount: rate.lotSize }
-      ], {
-        ownerId: pid,
-        ownerType: OWNER_TYPES.PLAYER,
-        stockpile: city.stockpile,
-        nowMs: simTimeMs,
-        source: 'market_sell:' + resId,
-        referenceId: city.id
+    const itemId = String(payload.itemId || '');
+    const shopItem = SHOP_ITEMS.find(function(s) { return s && s.id === itemId; }) || null;
+    if (!shopItem || !isItemOfferedByMerchant(merchant, shopItem)) {
+      return reject(merchant.name + ' does not offer item: ' + itemId);
+    }
+
+    const requiredLvl = getMerchantItemUnlockLevel(merchant, shopItem);
+    if (facilityLvl < requiredLvl) {
+      return reject(shopItem.name + ' requires ' + facilityDef.name + ' Level ' + requiredLvl + ' in ' + city.name);
+    }
+
+    // Explicit inventory target policy: default to 'hero' when heroId is supplied, 'vault' for legacy
+    // Vault-scoped callers omitting both. Never silently redirect between inventories.
+    const rawTarget = (payload.inventoryTarget !== undefined && payload.inventoryTarget !== null)
+      ? String(payload.inventoryTarget)
+      : (payload.heroId ? 'hero' : 'vault');
+    if (rawTarget !== 'hero' && rawTarget !== 'vault') {
+      return reject('Unsupported inventory target: ' + rawTarget);
+    }
+    const allowedSources = (merchant.inventoryPolicy && Array.isArray(merchant.inventoryPolicy.allowedSources))
+      ? merchant.inventoryPolicy.allowedSources
+      : ['hero', 'vault'];
+    if (allowedSources.indexOf(rawTarget) === -1) {
+      return reject(merchant.name + ' does not support inventory target "' + rawTarget + '"');
+    }
+
+    const itemCat = classifyMerchantItemCategory(shopItem);
+    let targetHero = null;
+    if (rawTarget === 'hero') {
+      if (!payload.heroId) return reject('Select an eligible hero physically present at ' + city.name + ' or switch to City Vault');
+      targetHero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+      if (!targetHero) return reject('Target hero not found');
+      if (!isOwnedHero(targetHero)) return reject('Actor does not own hero "' + targetHero.id + '"');
+      const requirePresence = !merchant.inventoryPolicy || merchant.inventoryPolicy.requireHeroPresence !== false;
+      if (requirePresence && !isHeroPresentAtCity(world, city, targetHero)) {
+        return reject(targetHero.name + ' must be physically present at ' + city.name + ' to purchase into their pack');
+      }
+      if (itemCat === MERCHANT_ITEM_CATEGORIES.CONSUMABLE) {
+        const cDef = resolveConsumableDefinition(shopItem.id);
+        if (!cDef || !canAddHeroConsumable(targetHero, cDef.id, 1)) {
+          return reject(targetHero.name + ' cannot carry any more ' + shopItem.name);
+        }
+      } else {
+        if (!Array.isArray(targetHero.bagGear)) targetHero.bagGear = [];
+        const heroCap = (typeof targetHero.bagCapacity === 'number' && targetHero.bagCapacity > 0)
+          ? targetHero.bagCapacity
+          : DEFAULT_HERO_BAG_CAPACITY;
+        if (targetHero.bagGear.length >= heroCap) {
+          return reject(targetHero.name + '\'s pack is full (' + targetHero.bagGear.length + '/' + heroCap + ')');
+        }
+      }
+    } else {
+      if (itemCat === MERCHANT_ITEM_CATEGORIES.CONSUMABLE) {
+        return reject('Consumables must be purchased into a physically present Hero\'s pack');
+      }
+      if (!city.storage || !Array.isArray(city.storage.items)) {
+        city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
+      }
+      const slotCap = computeCityStorageSlotCapacity(city);
+      if (city.storage.items.length >= slotCap) {
+        return reject(city.name + ' Vault Storage is full (' + city.storage.items.length + '/' + slotCap + ')');
+      }
+    }
+
+    const currencyKey = merchant.currencyResource || 'gold';
+    const buyPrice = computeMerchantBuyPrice(merchant, shopItem);
+    const debitSpec = {};
+    debitSpec[currencyKey] = buyPrice;
+    const debitRes = debitCityResourcesAtomic(city, debitSpec);
+    if (!debitRes.ok) {
+      return reject('Need ' + buyPrice + ' ' + (currencyKey.charAt(0).toUpperCase() + currencyKey.slice(1)) + ' in ' + city.name + ' to purchase ' + shopItem.name);
+    }
+
+    let boughtItem = null;
+    if (itemCat === MERCHANT_ITEM_CATEGORIES.CONSUMABLE) {
+      const cDef = resolveConsumableDefinition(shopItem.id);
+      addHeroConsumable(targetHero, cDef.id, 1, { isSecured: true });
+      boughtItem = {
+        uid: cDef.id,
+        id: cDef.id,
+        catalogId: shopItem.id,
+        name: shopItem.name,
+        type: 'Consumable',
+        itemType: 'consumable',
+        purchasePrice: buyPrice,
+        isSecured: true
+      };
+    } else {
+      const existingUids = {};
+      const vaultList = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
+      for (let i = 0; i < vaultList.length; i++) {
+        if (vaultList[i] && vaultList[i].uid) existingUids[vaultList[i].uid] = true;
+      }
+      if (targetHero && Array.isArray(targetHero.bagGear)) {
+        for (let hi = 0; hi < targetHero.bagGear.length; hi++) {
+          if (targetHero.bagGear[hi] && targetHero.bagGear[hi].uid) existingUids[targetHero.bagGear[hi].uid] = true;
+        }
+      }
+      const boughtUid = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+        ? runtime.idGen.nextId('mkt_' + shopItem.id, existingUids)
+        : ('mkt_' + shopItem.id + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000));
+
+      boughtItem = normalizeEquipmentItem({
+        uid: boughtUid,
+        catalogId: shopItem.id,
+        name: shopItem.name,
+        slot: shopItem.slot,
+        rarity: shopItem.rarity || 'uncommon',
+        atk: shopItem.atk || 0,
+        def: shopItem.def || 0,
+        str: shopItem.str || 0,
+        dex: shopItem.dex || 0,
+        int: shopItem.int || 0,
+        vit: shopItem.vit || 0,
+        spi: shopItem.spi || 0,
+        crit: shopItem.crit || 0,
+        dodge: shopItem.dodge || 0,
+        magicPower: shopItem.magicPower || 0,
+        maxHp: shopItem.maxHp || 0,
+        maxMp: shopItem.maxMp || 0,
+        maxDur: shopItem.maxDur || 0,
+        curDur: shopItem.maxDur || 0,
+        weaponFamily: shopItem.weaponFamily || undefined,
+        handedness: shopItem.handedness || undefined,
+        armorClass: shopItem.armorClass || undefined,
+        weightClass: shopItem.weightClass || undefined,
+        desc: shopItem.desc || undefined,
+        value: Math.round(buyPrice * 0.6),
+        purchasePrice: buyPrice,
+        affixes: [],
+        maxSockets: 0,
+        sockets: [],
+        isSecured: true
       });
-      if (!payRes.ok) {
-        return reject('Need at least ' + rate.lotSize + ' ' + rate.label + ' to sell at the Market');
+
+      if (rawTarget === 'hero') {
+        targetHero.bagGear.push(boughtItem);
+      } else {
+        city.storage.items.push(boughtItem);
       }
-      const levelMult = 1 + (Math.max(0, mktLvl - 1) * 0.05);
-      const goldEarned = Math.round(rate.sellGold * levelMult);
-      // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
-      city.stockpile.gold = (city.stockpile.gold || 0) + goldEarned;
-      if (eventStream) {
-        eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
-          cityId: city.id,
-          side: 'sell',
-          resourceId: resId,
-          qty: rate.lotSize,
-          goldDelta: goldEarned
-        }, simTimeMs);
-      }
-      return accept({ side: 'sell', resourceId: resId, qty: rate.lotSize, goldEarned: goldEarned });
     }
 
-    // Buy resource lot with City Gold through atomic payment validation
-    const buyPayRes = executeAtomicPayment(prog.currencyLedger, [
-      { kind: 'stockpile', resourceId: 'gold', amount: rate.buyGold }
-    ], {
-      ownerId: pid,
-      ownerType: OWNER_TYPES.PLAYER,
-      stockpile: city.stockpile,
-      nowMs: simTimeMs,
-      source: 'market_buy:' + resId,
-      referenceId: city.id
-    });
-    if (!buyPayRes.ok) {
-      return reject('Need ' + rate.buyGold + ' Gold to purchase ' + rate.lotSize + ' ' + rate.label);
-    }
-    city.stockpile[resId] = (city.stockpile[resId] || 0) + rate.lotSize;
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
         cityId: city.id,
-        side: 'buy',
-        resourceId: resId,
-        qty: rate.lotSize,
-        goldDelta: -rate.buyGold
+        merchantId: merchant.id,
+        inventoryTarget: rawTarget,
+        heroId: targetHero ? targetHero.id : null,
+        side: 'buy_equipment',
+        itemId: shopItem.id,
+        itemUid: boughtItem.uid,
+        itemName: boughtItem.name,
+        goldDelta: currencyKey === 'gold' ? -buyPrice : 0,
+        currencyResource: currencyKey,
+        pricePaid: buyPrice
       }, simTimeMs);
     }
-    return accept({ side: 'buy', resourceId: resId, qty: rate.lotSize, goldSpent: rate.buyGold });
+
+    return accept({
+      cityId: city.id,
+      merchantId: merchant.id,
+      inventoryTarget: rawTarget,
+      heroId: targetHero ? targetHero.id : null,
+      item: boughtItem,
+      goldSpent: buyPrice,
+      currencyResource: currencyKey,
+      storageCount: (city.storage && Array.isArray(city.storage.items)) ? city.storage.items.length : 0,
+      heroBagCount: (targetHero && Array.isArray(targetHero.bagGear)) ? targetHero.bagGear.length : null
+    });
   }
 
   if (cmdType === COMMAND_TYPES.MARKET_LIQUIDATE_ITEM) {
     const cRes = resolveExecCityResult();
     if (!cRes.ok) return reject(cRes.reason);
     const city = cRes.city;
-    if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
-    const mktLvl = (city.buildings && city.buildings.market_post) || 0;
-    if (mktLvl < 1) return reject('Construct a Market & Trade Post before appraising relics');
+    // Resolve strictly by merchantId against canonical/runtime-injected registry (never trust inline payload.merchantConfig)
+    const merchantId = (typeof payload.merchantId === 'string' && payload.merchantId.trim())
+      ? payload.merchantId.trim()
+      : 'market_equipment_merchant';
+    const merchant = getMerchantConfig(merchantId, runtime && runtime.merchantRegistry);
+    if (!merchant) return reject('Unknown merchant configuration: ' + merchantId);
 
-    const idx = city.storage.items.findIndex(function(it) { return it.uid === payload.itemUid; });
-    if (idx === -1) return reject('Item not found in City Vault Storage');
-    const item = city.storage.items.splice(idx, 1)[0];
+    const facilityId = merchant.facilityId || 'market_post';
+    const facilityDef = CITY_BUILDINGS_CATALOG[facilityId] || { name: merchant.name || 'Market & Trade Post' };
+    const facilityLvl = (city.buildings && city.buildings[facilityId]) || 0;
+    const minFacilityLvl = (merchant.availability && typeof merchant.availability.minFacilityLevel === 'number')
+      ? merchant.availability.minFacilityLevel
+      : 1;
+    if (facilityLvl < minFacilityLvl) {
+      return reject('Construct ' + facilityDef.name + ' (Lv ' + minFacilityLvl + '+) before selling to ' + merchant.name);
+    }
+
+    if (typeof payload.itemUid !== 'string' || !payload.itemUid.trim()) {
+      return reject('A valid equipment itemUid is required');
+    }
+
+    // Strict inventory target resolution: never silently redirect between Hero pack and City Vault.
+    const rawTarget = (payload.inventoryTarget !== undefined && payload.inventoryTarget !== null)
+      ? String(payload.inventoryTarget)
+      : (payload.heroId ? 'hero' : 'vault');
+    if (rawTarget !== 'hero' && rawTarget !== 'vault') {
+      return reject('Unsupported inventory target: ' + rawTarget);
+    }
+    const allowedSources = (merchant.inventoryPolicy && Array.isArray(merchant.inventoryPolicy.allowedSources))
+      ? merchant.inventoryPolicy.allowedSources
+      : ['hero', 'vault'];
+    if (allowedSources.indexOf(rawTarget) === -1) {
+      return reject(merchant.name + ' does not support inventory target "' + rawTarget + '"');
+    }
+
+    let targetHero = null;
+    let candidate = null;
+    let sourceIdx = -1;
+    let isHeroConsumableSale = false;
+    let consumableDef = null;
+
+    if (rawTarget === 'hero') {
+      if (!payload.heroId) return reject('Select an eligible hero physically present at ' + city.name + ' or switch to City Vault');
+      targetHero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+      if (!targetHero) return reject('Target hero not found');
+      if (!isOwnedHero(targetHero)) return reject('Actor does not own hero "' + targetHero.id + '"');
+      const requirePresence = !merchant.inventoryPolicy || merchant.inventoryPolicy.requireHeroPresence !== false;
+      if (requirePresence && !isHeroPresentAtCity(world, city, targetHero)) {
+        return reject(targetHero.name + ' must be physically present at ' + city.name + ' to sell from their pack');
+      }
+      const bag = Array.isArray(targetHero.bagGear) ? targetHero.bagGear : [];
+      sourceIdx = bag.findIndex(function(it) { return it && it.uid === payload.itemUid; });
+      if (sourceIdx !== -1) {
+        candidate = bag[sourceIdx];
+      } else {
+        const cDef = resolveConsumableDefinition(payload.itemUid);
+        if (cDef && getHeroConsumableCount(targetHero, cDef.id) > 0) {
+          isHeroConsumableSale = true;
+          consumableDef = cDef;
+          candidate = {
+            uid: cDef.id,
+            id: cDef.id,
+            definitionId: cDef.definitionId,
+            name: cDef.name,
+            type: 'Consumable',
+            itemType: 'consumable',
+            val: cDef.val
+          };
+        }
+      }
+      if (!candidate) {
+        return reject('Item not found in ' + targetHero.name + '\'s pack');
+      }
+    } else {
+      if (!city || !city.storage || !Array.isArray(city.storage.items)) {
+        return reject('City Vault Storage unavailable');
+      }
+      sourceIdx = city.storage.items.findIndex(function(it) { return it && it.uid === payload.itemUid; });
+      if (sourceIdx === -1) return reject('Item not found in ' + city.name + ' Vault Storage');
+      candidate = city.storage.items[sourceIdx];
+    }
+
+    if (candidate.locked === true) {
+      return reject(candidate.name + ' is locked and cannot be sold at the ' + merchant.name);
+    }
+    if (!isItemAcceptedByMerchant(merchant, candidate)) {
+      return reject(merchant.name + ' does not accept ' + classifyMerchantItemCategory(candidate) + ' items');
+    }
 
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
-    const baseVal = MARKET_RARITY_BASE_VALUES[item.rarity || 'common'] || 25;
-    const temperBonus = (item.temperRank || 0) * 20;
-    const gemBonus = Array.isArray(item.sockets) ? item.sockets.length * 30 : (Array.isArray(item.gems) ? item.gems.length * 30 : 0);
+    const pid = execPlayerId;
+    const pricing = merchant.pricing || {};
+    const bonusPerLvl = typeof pricing.sellBonusPerFacilityLevel === 'number' ? pricing.sellBonusPerFacilityLevel : 0.05;
+    const baseMult = 1 + (Math.max(0, facilityLvl - 1) * bonusPerLvl);
+    let appraisalMult = baseMult;
+    if (pricing.benefitModifierKey) {
+      const activeEffs = collectActiveEffects(prog, { playerId: pid });
+      appraisalMult = resolveNumericStat(baseMult, pricing.benefitModifierKey, activeEffs.modifiers).finalValue;
+    }
+    const payoutGold = computeMerchantSellPrice(merchant, candidate, {
+      facilityLevel: facilityLvl,
+      appraisalMult: appraisalMult
+    });
 
-    // Consume Track F BenefitService relic_gold_mult (e.g. ADV_TREASURE_001) + Market level bonus
-    const activeEffs = collectActiveEffects(prog, { playerId: pid });
-    const appraisalMult = resolveNumericStat(1 + (Math.max(0, mktLvl - 1) * 0.05), 'relic_gold_mult', activeEffs.modifiers).finalValue;
-    const payoutGold = Math.max(1, Math.round((baseVal + temperBonus + gemBonus) * appraisalMult));
+    let soldItem = candidate;
+    if (isHeroConsumableSale) {
+      const cResConsume = consumeHeroConsumable(targetHero, consumableDef.id, 1);
+      if (!cResConsume || !cResConsume.ok) {
+        return reject('Could not consume ' + candidate.name + ' from ' + targetHero.name + '\'s pack');
+      }
+    } else if (rawTarget === 'hero') {
+      soldItem = targetHero.bagGear.splice(sourceIdx, 1)[0];
+    } else {
+      soldItem = city.storage.items.splice(sourceIdx, 1)[0];
+    }
 
-    // City stockpile gold is the sole gameplay treasury (TR-02 — zero dual ledger writes)
-    city.stockpile.gold = (city.stockpile.gold || 0) + payoutGold;
+    // City stockpile currency is the sole gameplay treasury (TR-02 — zero dual ledger writes)
+    const currencyKey = merchant.currencyResource || 'gold';
+    const creditSpec = {};
+    creditSpec[currencyKey] = payoutGold;
+    creditCityResources(city, creditSpec);
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.MARKET_TRADE, {
         cityId: city.id,
+        merchantId: merchant.id,
+        inventoryTarget: rawTarget,
+        heroId: targetHero ? targetHero.id : null,
         side: 'liquidate',
-        itemName: item.name,
-        goldDelta: payoutGold,
+        itemName: soldItem.name,
+        goldDelta: currencyKey === 'gold' ? payoutGold : 0,
+        currencyResource: currencyKey,
         appraisalMult: appraisalMult
       }, simTimeMs);
     }
-    return accept({ item: item, payoutGold: payoutGold, appraisalMult: appraisalMult });
+    _cbRetryBlockedProgressionHeads(state, eventStream);
+    return accept({
+      cityId: city.id,
+      merchantId: merchant.id,
+      inventoryTarget: rawTarget,
+      heroId: targetHero ? targetHero.id : null,
+      item: soldItem,
+      payoutGold: payoutGold,
+      currencyResource: currencyKey,
+      appraisalMult: appraisalMult
+    });
+  }
+
+  if (cmdType === COMMAND_TYPES.TOGGLE_ITEM_LOCK) {
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
+    if (typeof payload.itemUid !== 'string' || !payload.itemUid.trim()) {
+      return reject('A valid equipment itemUid is required');
+    }
+    const rawTarget = (payload.inventoryTarget !== undefined && payload.inventoryTarget !== null)
+      ? String(payload.inventoryTarget)
+      : (payload.heroId ? 'hero' : 'vault');
+    if (rawTarget !== 'hero' && rawTarget !== 'vault') {
+      return reject('Unsupported inventory target: ' + rawTarget);
+    }
+    let item = null;
+    if (rawTarget === 'hero') {
+      const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
+      if (!hero) return reject('Hero not found');
+      if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
+      const bag = Array.isArray(hero.bagGear) ? hero.bagGear : [];
+      item = bag.find(function(it) { return it && it.uid === payload.itemUid; }) || null;
+      if (!item) return reject('Item not found in ' + hero.name + '\'s pack');
+    } else {
+      const vault = (city.storage && Array.isArray(city.storage.items)) ? city.storage.items : [];
+      item = vault.find(function(it) { return it && it.uid === payload.itemUid; }) || null;
+      if (!item) return reject('Item not found in ' + city.name + ' Vault Storage');
+    }
+    item.locked = !item.locked;
+    return accept({
+      cityId: city.id,
+      inventoryTarget: rawTarget,
+      itemUid: item.uid,
+      itemName: item.name,
+      locked: item.locked
+    });
   }
 
   if (cmdType === COMMAND_TYPES.ACADEMY_STUDY_SESSION) {
@@ -2807,7 +3150,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (acadLvl < 1) return reject('Construct an Arcane Academy & Library before funding study sessions');
 
     const prog = ensureProgressionState(world);
-    const pid = getCanonicalPlayerId(state);
+    const pid = execPlayerId;
     const payRes = executeAtomicPayment(prog.currencyLedger, [
       { kind: 'stockpile', resourceId: 'gold', amount: 25 },
       { kind: 'stockpile', resourceId: 'food', amount: 10 }
@@ -2842,6 +3185,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         rpAwarded: rpAward
       }, simTimeMs);
     }
+    _cbRetryBlockedProgressionHeads(state, eventStream);
     return accept({ academyLevel: acadLvl, rpAwarded: rpAward });
   }
 
@@ -3346,20 +3690,26 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
-  // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02)
+  // 10B. AUTHORITATIVE PERSONAL RESEARCH & HERO TRAINING COMMANDS (TR-02 / MCF-02A)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.START_RESEARCH) {
-    const city = resolveExecCity();
-    if (!city) return reject('Establish a Bastion City before conducting Personal Research');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const prog = ensureProgressionState(world);
+    const primaryPid = getCanonicalPlayerId(state);
     const pid = execPlayerId;
+    const playerResearchQ = getPlayerResearchQueue(prog, pid, primaryPid);
     const researchItemId = String(payload.researchItemId || '');
     const itemDef = PROTOTYPE_RESEARCH_ITEMS[researchItemId] || null;
     if (!itemDef) return reject('Unknown research project: ' + researchItemId);
     if (itemDef.deprecated === true && payload.allowDeprecated !== true) {
       return reject(itemDef.name + ' is retired from active research');
     }
-    const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+    const maxHeroLvl = (world.heroes || []).reduce(function(m, h) {
+      if (!h || !isOwnedHero(h)) return m;
+      return Math.max(m, h.level || 1);
+    }, 1);
     const acadEffects = getCityAcademyBenefitEffects(city);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
@@ -3369,6 +3719,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       ownerId: pid,
       ownerType: OWNER_TYPES.PLAYER,
       researchItemId: researchItemId,
+      fundingCityId: city.id,
+      queue: playerResearchQ,
       nowMs: simTimeMs,
       stockpile: city.stockpile,
       goldTreasury: 'stockpile',
@@ -3384,60 +3736,82 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       const msg = (Array.isArray(res.unmetConditions) && res.unmetConditions[0] && res.unmetConditions[0].reason)
         ? res.unmetConditions[0].reason
         : (res.reason === 'unaffordable' && Array.isArray(res.shortfalls) && res.shortfalls.length > 0
-          ? ('Insufficient funds: ' + res.shortfalls.map(function(s) { return (s.resourceId || s.currencyId) + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          ? ('Insufficient funds in ' + city.name + ': ' + res.shortfalls.map(function(s) { return (s.resourceId || s.currencyId) + ' ' + Math.ceil(s.required || 0); }).join(', '))
           : ('Cannot start research: ' + res.reason));
       return reject(msg);
     }
-    return accept({ queuedAs: res.queuedAs, entry: res.entry });
+    return accept({ queuedAs: res.queuedAs, entry: res.entry, fundingCityId: city.id });
   }
 
   if (cmdType === COMMAND_TYPES.PAUSE_RESEARCH) {
     const prog = ensureProgressionState(world);
-    const res = pauseResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, getCanonicalPlayerId(state));
+    const res = pauseResearchItem(prog, String(payload.researchItemId || ''), simTimeMs, playerResearchQ);
     if (!res.ok) return reject('Cannot pause research: ' + res.reason);
     return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.RESUME_RESEARCH) {
     const prog = ensureProgressionState(world);
-    const res = resumeResearchItem(prog, String(payload.researchItemId || ''), simTimeMs);
+    const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, getCanonicalPlayerId(state));
+    const res = resumeResearchItem(prog, String(payload.researchItemId || ''), simTimeMs, playerResearchQ);
     if (!res.ok) return reject('Cannot resume research: ' + res.reason);
     return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_RESEARCH) {
-    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
+    const primaryPid = getCanonicalPlayerId(state);
+    const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, primaryPid);
+    const rId = String(payload.researchItemId || '');
+    const activeMatch = (playerResearchQ.activeItems || []).find(function(a) { return a && a.researchItemId === rId; }) || null;
+    let refundCity = null;
+    if (activeMatch && activeMatch.fundingCityId && world.cities && world.cities[activeMatch.fundingCityId]) {
+      const cand = world.cities[activeMatch.fundingCityId];
+      if (getCityOwnerPlayerId(cand, state) === execPlayerId) refundCity = cand;
+    }
+    if (!refundCity && activeMatch) {
+      const owned = getOwnedCities(state, execPlayerId);
+      if (owned.length === 1) refundCity = owned[0];
+    }
     const refundRatio = getConfigValue(prog, 'cancel_refund_ratio');
-    const res = cancelResearchItem(prog, String(payload.researchItemId || ''), {
+    const res = cancelResearchItem(prog, rId, {
+      queue: playerResearchQ,
       nowMs: simTimeMs,
       refundPolicy: REFUND_POLICIES.FIXED_PERCENT,
       refundRatio: typeof refundRatio === 'number' ? refundRatio : 0.5,
-      stockpile: city ? city.stockpile : null,
+      stockpile: refundCity ? refundCity.stockpile : null,
       goldTreasury: 'stockpile'
     });
     if (!res.ok) return reject('Cannot cancel research: ' + res.reason);
     advanceSimClockProgression(state, eventStream);
-    return accept(res);
+    return accept(Object.assign({}, res, { refundCityId: refundCity ? refundCity.id : null }));
   }
 
   if (cmdType === COMMAND_TYPES.REORDER_RESEARCH_QUEUE) {
     const prog = ensureProgressionState(world);
-    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.researchQueue);
+    const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, getCanonicalPlayerId(state));
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), playerResearchQ);
     if (!res.ok) return reject('Cannot reorder research queue: ' + res.reason);
-    if (prog.researchQueue && prog.researchQueue.pendingItems[0]) {
-      prog.researchQueue.pendingItems[0].status = 'pending';
-      prog.researchQueue.pendingItems[0].blockedReason = null;
+    if (playerResearchQ && Array.isArray(playerResearchQ.pendingItems)) {
+      for (let pi = 0; pi < playerResearchQ.pendingItems.length; pi++) {
+        if (!playerResearchQ.pendingItems[pi]) continue;
+        playerResearchQ.pendingItems[pi].status = 'pending';
+        playerResearchQ.pendingItems[pi].blockedReason = null;
+        playerResearchQ.pendingItems[pi].blockedCode = null;
+      }
     }
     advanceSimClockProgression(state, eventStream);
     return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.START_HERO_TRAINING) {
-    const city = resolveExecCity();
-    if (!city) return reject('Establish a Bastion City before enrolling a Hero in formal training');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     normalizeHeroDevelopment(hero);
 
     const courseId = String(payload.trainingDefinitionId || payload.courseId || '');
@@ -3454,7 +3828,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     const prog = ensureProgressionState(world);
+    const primaryPid = getCanonicalPlayerId(state);
     const pid = execPlayerId;
+    const playerTrainingQ = getPlayerTrainingQueue(prog, pid, primaryPid);
     const acadEffects = getCityAcademyBenefitEffects(city);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
@@ -3474,6 +3850,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const startRes = startOrEnqueueTraining(prog, {
       ownerId: pid,
       ownerType: OWNER_TYPES.PLAYER,
+      fundingCityId: city.id,
+      serviceCityId: city.id,
+      queue: playerTrainingQ,
       subjectType: SUBJECT_TYPES.HERO,
       subjectId: hero.id,
       trainingDefinitionId: courseId,
@@ -3491,7 +3870,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       const msg = (Array.isArray(startRes.unmetConditions) && startRes.unmetConditions[0] && startRes.unmetConditions[0].reason)
         ? startRes.unmetConditions[0].reason
         : (startRes.reason === 'unaffordable' && Array.isArray(startRes.shortfalls) && startRes.shortfalls.length > 0
-          ? ('Insufficient funds: ' + startRes.shortfalls.map(function(s) { return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0); }).join(', '))
+          ? ('Insufficient funds in ' + city.name + ': ' + startRes.shortfalls.map(function(s) { return (s.resourceId || s.currencyId || 'gold') + ' ' + Math.ceil(s.required || 0); }).join(', '))
           : (startRes.reason === 'already_in_training_queue'
             ? (hero.name + ' already has ' + courseDef.name + ' in the Training Queue')
             : ('Cannot enroll ' + courseDef.name + ': ' + startRes.reason)));
@@ -3512,6 +3891,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
           heroId: hero.id,
           heroName: hero.name,
+          cityId: city.id,
           courseId: courseId,
           courseName: courseDef.name,
           guildId: courseDef.guildId || null,
@@ -3523,6 +3903,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
         heroId: hero.id,
         heroName: hero.name,
+        cityId: city.id,
         courseId: courseId,
         courseName: courseDef.name,
         guildId: courseDef.guildId || null,
@@ -3530,28 +3911,31 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }, simTimeMs);
     }
 
-    return accept({ queuedAs: startRes.queuedAs, entry: startRes.entry, goldRemaining: city.stockpile.gold });
+    return accept({ queuedAs: startRes.queuedAs, entry: startRes.entry, fundingCityId: city.id, goldRemaining: city.stockpile.gold });
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_HERO_TRAINING || cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
-    const city = resolveExecCity();
     const prog = ensureProgressionState(world);
+    const primaryPid = getCanonicalPlayerId(state);
+    const playerTrainingQ = getPlayerTrainingQueue(prog, execPlayerId, primaryPid);
     const heroId = payload.heroId ? String(payload.heroId) : null;
     const courseId = payload.trainingDefinitionId || payload.courseId || null;
     const queueEntryId = payload.queueEntryId || null;
 
     if (cmdType === COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING) {
-      const pIdx = (prog.trainingQueue && Array.isArray(prog.trainingQueue.pendingItems))
-        ? prog.trainingQueue.pendingItems.findIndex(function(p) {
+      const pIdx = (playerTrainingQ && Array.isArray(playerTrainingQ.pendingItems))
+        ? playerTrainingQ.pendingItems.findIndex(function(p) {
           if (queueEntryId && p.queueEntryId === queueEntryId) return true;
           return p.subjectId === heroId && p.trainingDefinitionId === courseId;
         })
         : -1;
       if (pIdx === -1) return reject('Queued training entry not found');
-      const removed = prog.trainingQueue.pendingItems.splice(pIdx, 1)[0];
-      if (prog.trainingQueue.pendingItems[0]) {
-        prog.trainingQueue.pendingItems[0].status = 'pending';
-        prog.trainingQueue.pendingItems[0].blockedReason = null;
+      const removed = playerTrainingQ.pendingItems.splice(pIdx, 1)[0];
+      for (let pi = 0; pi < playerTrainingQ.pendingItems.length; pi++) {
+        if (!playerTrainingQ.pendingItems[pi]) continue;
+        playerTrainingQ.pendingItems[pi].status = 'pending';
+        playerTrainingQ.pendingItems[pi].blockedReason = null;
+        playerTrainingQ.pendingItems[pi].blockedCode = null;
       }
       if (eventStream) {
         eventStream.publish(STREAM_TOPICS.TRAINING_CANCELLED, {
@@ -3566,14 +3950,30 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return accept({ removedFrom: 'pending', entry: removed, refundedRatio: 0 });
     }
 
+    // Active cancellation: resolve refund city strictly from the entry's bound fundingCityId (never arbitrary selected city)
+    const activeMatch = (playerTrainingQ.activeItems || []).find(function(a) {
+      if (queueEntryId && a.queueEntryId === queueEntryId) return true;
+      return a.subjectId === heroId && a.trainingDefinitionId === courseId;
+    }) || null;
+    let refundCity = null;
+    if (activeMatch && activeMatch.fundingCityId && world.cities && world.cities[activeMatch.fundingCityId]) {
+      const cand = world.cities[activeMatch.fundingCityId];
+      if (getCityOwnerPlayerId(cand, state) === execPlayerId) refundCity = cand;
+    }
+    if (!refundCity && activeMatch) {
+      const owned = getOwnedCities(state, execPlayerId);
+      if (owned.length === 1) refundCity = owned[0];
+    }
+
     // Active cancellation: NO REFUND policy default (TR-02 §2.1), unfinished instruction lost, slot freed
     const refundRatioCfg = Number(getConfigValue(prog, 'training_active_cancel_refund') || 0);
     const cancelRes = cancelTrainingItem(prog, heroId, courseId, {
+      queue: playerTrainingQ,
       queueEntryId: queueEntryId,
       nowMs: simTimeMs,
       refundPolicy: refundRatioCfg > 0 ? REFUND_POLICIES.FIXED_PERCENT : REFUND_POLICIES.NONE,
       refundRatio: refundRatioCfg,
-      stockpile: city ? city.stockpile : null,
+      stockpile: refundCity ? refundCity.stockpile : null,
       goldTreasury: 'stockpile'
     });
     if (!cancelRes.ok) return reject('Cannot cancel training: ' + cancelRes.reason);
@@ -3600,22 +4000,28 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
   if (cmdType === COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE) {
     const prog = ensureProgressionState(world);
-    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), prog.trainingQueue);
+    const playerTrainingQ = getPlayerTrainingQueue(prog, execPlayerId, getCanonicalPlayerId(state));
+    const res = reorderPendingQueue(prog, Number(payload.fromIdx), Number(payload.toIdx), playerTrainingQ);
     if (!res.ok) return reject('Cannot reorder training queue: ' + res.reason);
-    if (prog.trainingQueue && prog.trainingQueue.pendingItems[0]) {
-      prog.trainingQueue.pendingItems[0].status = 'pending';
-      prog.trainingQueue.pendingItems[0].blockedReason = null;
-      prog.trainingQueue.pendingItems[0].blockedCode = null;
+    if (playerTrainingQ && Array.isArray(playerTrainingQ.pendingItems)) {
+      for (let pi = 0; pi < playerTrainingQ.pendingItems.length; pi++) {
+        if (!playerTrainingQ.pendingItems[pi]) continue;
+        playerTrainingQ.pendingItems[pi].status = 'pending';
+        playerTrainingQ.pendingItems[pi].blockedReason = null;
+        playerTrainingQ.pendingItems[pi].blockedCode = null;
+      }
     }
     advanceSimClockProgression(state, eventStream);
     return accept(res);
   }
 
   if (cmdType === COMMAND_TYPES.ENTER_PRACTICE_HALL) {
-    const city = getPrimaryCity(state);
-    if (!city) return reject('Establish a Bastion City before entering a Guild Practice Hall');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     normalizeHeroDevelopment(hero);
     if (!isHeroPresentAtCity(world, city, hero)) {
       return reject(hero.name + ' must be at ' + city.name + ' to enter the Guild Practice Hall');
@@ -3641,6 +4047,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
     return accept({
       heroId: hero.id,
+      cityId: city.id,
       courseId: courseId,
       courseName: courseDef.name,
       abilityGrant: courseDef.abilityGrant || null,
@@ -3652,6 +4059,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   if (cmdType === COMMAND_TYPES.EXIT_PRACTICE_HALL) {
     const hero = (world.heroes || []).find(function(h) { return h && h.id === payload.heroId; }) || null;
     if (!hero) return reject('Hero not found');
+    if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
     normalizeHeroDevelopment(hero);
     const courseId = String(payload.courseId || '');
     const courseDef = getAllTrainingDefinitions()[courseId] || null;
@@ -3747,17 +4155,32 @@ const MAX_OFFLINE_CATCHUP_ITERATIONS = 20;
 function _cbGetHeroActivityLock(world, hero) {
   if (!world || !hero) return null;
   const prog = world.progression;
-  if (prog && prog.trainingQueue && Array.isArray(prog.trainingQueue.activeItems)) {
-    const active = prog.trainingQueue.activeItems.find(function(a) {
-      return a && a.subjectType === 'hero' && a.subjectId === hero.id;
-    });
-    if (active) {
-      return {
-        type: 'formal_training',
-        queueEntryId: active.queueEntryId || null,
-        courseId: active.trainingDefinitionId,
-        courseName: active.courseName || active.trainingDefinitionId
-      };
+  if (prog) {
+    const queuesToCheck = [];
+    if (prog.trainingQueues && typeof prog.trainingQueues === 'object') {
+      const qKeys = Object.keys(prog.trainingQueues);
+      for (let qi = 0; qi < qKeys.length; qi++) {
+        if (prog.trainingQueues[qKeys[qi]]) queuesToCheck.push(prog.trainingQueues[qKeys[qi]]);
+      }
+    }
+    if (prog.trainingQueue && queuesToCheck.indexOf(prog.trainingQueue) === -1) {
+      queuesToCheck.push(prog.trainingQueue);
+    }
+    for (let qi = 0; qi < queuesToCheck.length; qi++) {
+      const q = queuesToCheck[qi];
+      if (!q || !Array.isArray(q.activeItems)) continue;
+      const active = q.activeItems.find(function(a) {
+        return a && a.subjectType === 'hero' && a.subjectId === hero.id;
+      });
+      if (active) {
+        return {
+          type: 'formal_training',
+          queueEntryId: active.queueEntryId || null,
+          courseId: active.trainingDefinitionId,
+          courseName: active.courseName || active.trainingDefinitionId,
+          cityId: active.serviceCityId || active.fundingCityId || null
+        };
+      }
     }
   }
   if (hero.development && hero.development.activityLock) {
@@ -3966,120 +4389,271 @@ function _cbApplyCompletedTraining(state, completedItem, simNowMs, eventStream) 
   refreshHeroDerivedStats(hero, world.progression);
 }
 
+function _cbCollectActiveProgressionPlayerIds(state, prog, primaryPid) {
+  const seen = {};
+  const list = [];
+  function add(pid) {
+    if (!pid || typeof pid !== 'string') return;
+    if (!seen[pid]) {
+      seen[pid] = true;
+      list.push(pid);
+    }
+  }
+  add(primaryPid);
+  const cities = (state && state.world && state.world.cities) ? state.world.cities : {};
+  const cKeys = Object.keys(cities);
+  for (let i = 0; i < cKeys.length; i++) {
+    const c = cities[cKeys[i]];
+    if (c) add(getCityOwnerPlayerId(c, state));
+  }
+  if (prog && prog.researchQueues && typeof prog.researchQueues === 'object') {
+    const rKeys = Object.keys(prog.researchQueues);
+    for (let i = 0; i < rKeys.length; i++) add(rKeys[i]);
+  }
+  if (prog && prog.trainingQueues && typeof prog.trainingQueues === 'object') {
+    const tKeys = Object.keys(prog.trainingQueues);
+    for (let i = 0; i < tKeys.length; i++) add(tKeys[i]);
+  }
+  return list;
+}
+
+function _cbBestOwnedAcademyCity(ownedCities) {
+  let best = null;
+  let bestLvl = 0;
+  for (let i = 0; i < ownedCities.length; i++) {
+    const c = ownedCities[i];
+    const lvl = (c && c.buildings && c.buildings.arcane_academy) ? Number(c.buildings.arcane_academy) : 0;
+    if (lvl > bestLvl) {
+      bestLvl = lvl;
+      best = c;
+    }
+  }
+  return best || (ownedCities.length > 0 ? ownedCities[0] : null);
+}
+
+function _cbRetryBlockedProgressionHeads(state, eventStream) {
+  const prog = state && state.world && state.world.progression;
+  if (!prog) return;
+  let hasWaitingHead = false;
+  const checkMap = function(qMap) {
+    if (!qMap || typeof qMap !== 'object') return;
+    const keys = Object.keys(qMap);
+    for (let i = 0; i < keys.length; i++) {
+      const q = qMap[keys[i]];
+      if (q && Array.isArray(q.pendingItems) && q.pendingItems.length > 0 && (Array.isArray(q.activeItems) ? q.activeItems.length : 0) < (q.capacity || 1)) {
+        hasWaitingHead = true;
+        return;
+      }
+    }
+  };
+  checkMap(prog.researchQueues);
+  if (!hasWaitingHead) checkMap(prog.trainingQueues);
+  if (hasWaitingHead) {
+    advanceSimClockProgression(state, eventStream);
+  }
+}
+
 function advanceSimClockProgression(state, eventStream) {
   if (!state || !state.world || !state.world.progression || !state.world.clock) return;
   const world = state.world;
-  const prog = world.progression;
+  const prog = ensureProgressionState(world);
   const simNowMs = world.clock.simTimeMs || 0;
-  const pid = getCanonicalPlayerId(state);
-  const city = getPrimaryCity(state);
-  const acadEffects = getCityAcademyBenefitEffects(city);
-  const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
-  const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+  const primaryPid = getCanonicalPlayerId(state);
   const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
-  if (typeof prog.lastAccrualAtMs !== 'number' || !isFinite(prog.lastAccrualAtMs)) {
-    prog.lastAccrualAtMs = simNowMs;
-  } else if (simNowMs > prog.lastAccrualAtMs && typeof baseGenRate === 'number' && baseGenRate > 0) {
-    processPassiveAccrual(prog, pid, simNowMs, {
-      baseRatePerSec: baseGenRate,
-      generationModifiers: { additiveBonus: genAdditive }
-    });
-  }
-  const speedAdditive = resolveNumericStat(0, 'personal', activeEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
-  const trainSpeedAdditive = resolveNumericStat(0, 'hero', activeEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
   const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
   const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
-  const researchSpeedBonus = ((1 + speedAdditive) * globalResMult) - 1;
-  const trainingSpeedBonus = ((1 + trainSpeedAdditive) * globalTrainMult) - 1;
-  const maxHeroLvl = (world.heroes || []).reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
   const trainingCatalog = getAllTrainingDefinitions();
+  const activePlayerIds = _cbCollectActiveProgressionPlayerIds(state, prog, primaryPid);
 
-  const resAdv = advanceResearchProgress(prog, simNowMs, {
-    speedBonus: researchSpeedBonus,
-    stockpile: city ? city.stockpile : null,
-    goldTreasury: 'stockpile',
-    eligibilityCtx: {
-      city: city,
-      buildings: city ? (city.buildings || {}) : {},
-      heroLevel: maxHeroLvl,
-      playerLevel: maxHeroLvl
+  for (let pIdx = 0; pIdx < activePlayerIds.length; pIdx++) {
+    const pid = activePlayerIds[pIdx];
+    const ownedCities = getOwnedCities(state, pid);
+    const academySourceCity = _cbBestOwnedAcademyCity(ownedCities);
+    const acadEffects = getCityAcademyBenefitEffects(academySourceCity);
+    const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
+    const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+
+    if (!prog.lastAccrualAtMsByPlayer || typeof prog.lastAccrualAtMsByPlayer !== 'object') {
+      prog.lastAccrualAtMsByPlayer = {};
     }
-  });
-
-  // If personal research completed, refresh hero derived stats so warrior research modifiers apply immediately
-  if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0 && Array.isArray(world.heroes)) {
-    for (let hi = 0; hi < world.heroes.length; hi++) {
-      if (world.heroes[hi]) refreshHeroDerivedStats(world.heroes[hi], prog);
+    if (typeof prog.lastAccrualAtMsByPlayer[pid] !== 'number' || !isFinite(prog.lastAccrualAtMsByPlayer[pid])) {
+      prog.lastAccrualAtMsByPlayer[pid] = (pid === primaryPid && typeof prog.lastAccrualAtMs === 'number' && isFinite(prog.lastAccrualAtMs))
+        ? prog.lastAccrualAtMs
+        : simNowMs;
     }
-  }
-
-  const trainingAdvOpts = {
-    speedBonus: trainingSpeedBonus,
-    stockpile: city ? city.stockpile : null,
-    goldTreasury: 'stockpile',
-    trainingCatalog: trainingCatalog,
-    skipAutoPromote: true,
-    resolveTrainingContext: function(pendingEntry) {
-      const h = (world.heroes || []).find(function(x) { return x && x.id === pendingEntry.subjectId; }) || null;
-      const present = Boolean(h && city && isHeroPresentAtCity(world, city, h));
-      return {
-        hero: h,
-        city: city,
-        stockpile: city ? city.stockpile : null,
-        goldTreasury: 'stockpile',
-        subjectAvailable: present,
-        speedBonus: trainingSpeedBonus,
-        eligibilityCtx: h ? _cbBuildTrainingEligContext(state, h, city) : { heroPresentAtCity: false }
-      };
+    if (pid === primaryPid && typeof prog.lastAccrualAtMs === 'number' && isFinite(prog.lastAccrualAtMs) && prog.lastAccrualAtMs !== prog.lastAccrualAtMsByPlayer[pid]) {
+      // Preserve tests/dev tools that directly adjust prog.lastAccrualAtMs for the primary player
+      prog.lastAccrualAtMsByPlayer[pid] = prog.lastAccrualAtMs;
     }
-  };
-  const trAdv = advanceTrainingProgress(prog, simNowMs, trainingAdvOpts);
-
-  // 1. Apply completed course rewards & release hero activityLock BEFORE promoting pending head (MED-03 fix)
-  if (trAdv && Array.isArray(trAdv.completedItems)) {
-    for (let ci = 0; ci < trAdv.completedItems.length; ci++) {
-      _cbApplyCompletedTraining(state, trAdv.completedItems[ci], simNowMs, eventStream);
+    if (simNowMs > prog.lastAccrualAtMsByPlayer[pid] && typeof baseGenRate === 'number' && baseGenRate > 0) {
+      processPassiveAccrual(prog, pid, simNowMs, {
+        baseRatePerSec: baseGenRate,
+        generationModifiers: { additiveBonus: genAdditive },
+        perPlayerTimestamp: true,
+        syncLegacyTimestamp: pid === primaryPid
+      });
     }
-  }
 
-  // 2. Now promote eligible pending queue head with freshly cleared locks and granted prerequisites
-  const trProm = promotePendingTrainingQueue(prog, simNowMs, trainingAdvOpts);
-  if (trProm && Array.isArray(trProm.promotedItems)) {
-    for (let pi = 0; pi < trProm.promotedItems.length; pi++) {
-      const entry = trProm.promotedItems[pi];
-      if (!entry || entry.subjectType !== 'hero') continue;
-      const h = (world.heroes || []).find(function(x) { return x && x.id === entry.subjectId; }) || null;
-      if (h) {
-        normalizeHeroDevelopment(h);
-        h.development.activityLock = {
-          type: 'formal_training',
-          queueEntryId: entry.queueEntryId,
-          courseId: entry.trainingDefinitionId,
-          courseName: entry.courseName || entry.trainingDefinitionId,
-          guildId: entry.guildId || null,
-          cityId: city ? city.id : null,
-          startedAtSimMs: simNowMs
+    const playerHeroes = (world.heroes || []).filter(function(h) {
+      if (!h) return false;
+      const hOwner = h.ownerPlayerId !== undefined ? h.ownerPlayerId : (h.ownerId || primaryPid);
+      return hOwner === pid;
+    });
+    const maxHeroLvl = playerHeroes.reduce(function(m, h) { return Math.max(m, (h && h.level) || 1); }, 1);
+
+    const playerResearchQ = getPlayerResearchQueue(prog, pid, primaryPid);
+    const resAdv = advanceResearchProgress(prog, simNowMs, {
+      queue: playerResearchQ,
+      resolveResearchContext: function(pendingEntry) {
+        let fCity = null;
+        if (pendingEntry && pendingEntry.fundingCityId) {
+          const cand = world.cities && world.cities[pendingEntry.fundingCityId];
+          if (cand && getCityOwnerPlayerId(cand, state) === pid) {
+            fCity = cand;
+          } else {
+            return {
+              rejectPromotion: true,
+              blockedCode: 'funding_city_unavailable',
+              blockedReason: 'Bound funding city "' + pendingEntry.fundingCityId + '" is no longer available or owned'
+            };
+          }
+        } else if (ownedCities.length === 1) {
+          fCity = ownedCities[0];
+        } else {
+          return {
+            rejectPromotion: true,
+            blockedCode: 'funding_city_missing',
+            blockedReason: 'Pending research requires an explicit owned funding city'
+          };
+        }
+        const cityAcad = getCityAcademyBenefitEffects(fCity);
+        const cityEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: cityAcad });
+        const citySpeedAdd = resolveNumericStat(0, 'personal', cityEffs.modifiers, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
+        return {
+          fundingCityId: fCity.id,
+          stockpile: fCity.stockpile,
+          goldTreasury: 'stockpile',
+          speedBonus: ((1 + citySpeedAdd) * globalResMult) - 1,
+          eligibilityCtx: {
+            city: fCity,
+            buildings: fCity.buildings || {},
+            heroLevel: maxHeroLvl,
+            playerLevel: maxHeroLvl
+          }
         };
-        if (eventStream) {
-          eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
-            heroId: h.id,
-            heroName: h.name,
+      }
+    });
+
+    // If personal research completed, refresh owned hero derived stats immediately
+    if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0) {
+      for (let hi = 0; hi < playerHeroes.length; hi++) {
+        if (playerHeroes[hi]) refreshHeroDerivedStats(playerHeroes[hi], prog);
+      }
+    }
+
+    const playerTrainingQ = getPlayerTrainingQueue(prog, pid, primaryPid);
+    const trainingAdvOpts = {
+      queue: playerTrainingQ,
+      trainingCatalog: trainingCatalog,
+      skipAutoPromote: true,
+      resolveTrainingContext: function(pendingEntry) {
+        const h = playerHeroes.find(function(x) { return x && x.id === pendingEntry.subjectId; }) || null;
+        if (!h) {
+          return {
+            rejectPromotion: true,
+            blockedCode: 'subject_unavailable',
+            blockedReason: 'Assigned hero is unavailable or not owned'
+          };
+        }
+        const boundCityId = pendingEntry.serviceCityId || pendingEntry.fundingCityId || null;
+        let tCity = null;
+        if (boundCityId) {
+          const cand = world.cities && world.cities[boundCityId];
+          if (cand && getCityOwnerPlayerId(cand, state) === pid) {
+            tCity = cand;
+          } else {
+            return {
+              rejectPromotion: true,
+              blockedCode: 'service_city_unavailable',
+              blockedReason: 'Bound training city "' + boundCityId + '" is no longer available or owned'
+            };
+          }
+        } else if (ownedCities.length === 1) {
+          tCity = ownedCities[0];
+        } else {
+          return {
+            rejectPromotion: true,
+            blockedCode: 'service_city_missing',
+            blockedReason: 'Pending training requires an explicit owned funding/service city'
+          };
+        }
+        const present = Boolean(isHeroPresentAtCity(world, tCity, h));
+        const cityAcad = getCityAcademyBenefitEffects(tCity);
+        const cityEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: cityAcad });
+        const cityTrainAdd = resolveNumericStat(0, 'hero', cityEffs.modifiers, { effectType: EFFECT_TYPES.TRAINING_SPEED_MODIFIER }).finalValue;
+        return {
+          hero: h,
+          city: tCity,
+          fundingCityId: tCity.id,
+          serviceCityId: tCity.id,
+          stockpile: tCity.stockpile,
+          goldTreasury: 'stockpile',
+          subjectAvailable: present,
+          speedBonus: ((1 + cityTrainAdd) * globalTrainMult) - 1,
+          eligibilityCtx: _cbBuildTrainingEligContext(state, h, tCity)
+        };
+      }
+    };
+    const trAdv = advanceTrainingProgress(prog, simNowMs, trainingAdvOpts);
+
+    // 1. Apply completed course rewards & release hero activityLock BEFORE promoting pending head (MED-03 fix)
+    if (trAdv && Array.isArray(trAdv.completedItems)) {
+      for (let ci = 0; ci < trAdv.completedItems.length; ci++) {
+        _cbApplyCompletedTraining(state, trAdv.completedItems[ci], simNowMs, eventStream);
+      }
+    }
+
+    // 2. Now promote eligible pending queue head with freshly cleared locks and granted prerequisites
+    const trProm = promotePendingTrainingQueue(prog, simNowMs, trainingAdvOpts);
+    if (trProm && Array.isArray(trProm.promotedItems)) {
+      for (let pi = 0; pi < trProm.promotedItems.length; pi++) {
+        const entry = trProm.promotedItems[pi];
+        if (!entry || entry.subjectType !== 'hero') continue;
+        const h = playerHeroes.find(function(x) { return x && x.id === entry.subjectId; }) || null;
+        if (h) {
+          normalizeHeroDevelopment(h);
+          h.development.activityLock = {
+            type: 'formal_training',
+            queueEntryId: entry.queueEntryId,
             courseId: entry.trainingDefinitionId,
             courseName: entry.courseName || entry.trainingDefinitionId,
-            queuedAs: 'promoted',
-            durationMs: entry.effectiveDurationMs
-          }, simNowMs);
+            guildId: entry.guildId || null,
+            cityId: entry.serviceCityId || entry.fundingCityId || null,
+            startedAtSimMs: simNowMs
+          };
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.TRAINING_STARTED, {
+              heroId: h.id,
+              heroName: h.name,
+              cityId: entry.serviceCityId || entry.fundingCityId || null,
+              courseId: entry.trainingDefinitionId,
+              courseName: entry.courseName || entry.trainingDefinitionId,
+              queuedAs: 'promoted',
+              durationMs: entry.effectiveDurationMs
+            }, simNowMs);
+          }
         }
       }
     }
-  }
 
-  evaluateTreeMilestones(prog, pid, {
-    nowMs: simNowMs,
-    worldId: world.meta ? world.meta.worldName : 'aethelgard_prime',
-    stockpile: city ? city.stockpile : null,
-    goldTreasury: 'stockpile'
-  });
+    const milestoneCity = (pid === primaryPid ? getPrimaryCity(state) : null) || ownedCities[0] || null;
+    evaluateTreeMilestones(prog, pid, {
+      nowMs: simNowMs,
+      worldId: world.meta ? world.meta.worldName : 'aethelgard_prime',
+      stockpile: milestoneCity ? milestoneCity.stockpile : null,
+      goldTreasury: 'stockpile'
+    });
+  }
 }
 
 // Chronological, monotonic, bounded, idempotent offline elapsed-time catch-up (TR-02 §2.2)

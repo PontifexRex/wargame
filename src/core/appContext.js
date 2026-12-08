@@ -358,6 +358,7 @@ export function createAppContextController(options) {
     const enterRes = simHost.dispatch({
       type: COMMAND_TYPES.ENTER_PRACTICE_HALL,
       payload: {
+        cityId: p.cityId || null,
         heroId: p.heroId || null,
         courseId: p.courseId || null
       }

@@ -45,6 +45,8 @@ import {
   getPlayerConstructionQueueConfig,
   syncAllCityBuildQueueMirrors,
   computeCityStorageCaps,
+  debitCityResourcesAtomic,
+  creditCityResources,
   DEFAULT_PERSISTENT_HERO_MAX_XP,
   normalizePersistentHeroInstance
 } from './state.js';
@@ -581,27 +583,14 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
     }
 
     const cost = headPending.cost || {};
-    const stock = targetCity.stockpile || {};
     if (!headPending.paid) {
-      const deficits = [];
-      if ((stock.wood  || 0) < (cost.wood  || 0)) deficits.push('Wood (' + (stock.wood || 0) + '/' + cost.wood + ')');
-      if ((stock.stone || 0) < (cost.stone || 0)) deficits.push('Stone (' + (stock.stone || 0) + '/' + cost.stone + ')');
-      if ((stock.gold  || 0) < (cost.gold  || 0)) deficits.push('Gold (' + (stock.gold || 0) + '/' + cost.gold + ')');
-      if ((stock.water || 0) < (cost.water || 0)) deficits.push('Water (' + (stock.water || 0) + '/' + cost.water + ')');
-      if ((stock.ore   || 0) < (cost.ore   || 0)) deficits.push('Ore (' + (stock.ore || 0) + '/' + cost.ore + ')');
-      if (deficits.length > 0) {
+      const debitRes = debitCityResourcesAtomic(targetCity, cost);
+      if (!debitRes.ok) {
         headPending.status = 'blocked';
-        headPending.blockedReason = 'Insufficient local stockpiles in ' + targetCity.name + ': ' + deficits.join(', ');
+        headPending.blockedReason = debitRes.reason || ('Insufficient local stockpiles in ' + targetCity.name);
         syncAllCityBuildQueueMirrors(state);
         return null;
       }
-
-      // Atomic single debit from target city at job start
-      stock.wood  = (stock.wood  || 0) - (cost.wood  || 0);
-      stock.stone = (stock.stone || 0) - (cost.stone || 0);
-      stock.gold  = (stock.gold  || 0) - (cost.gold  || 0);
-      if (cost.water) stock.water = (stock.water || 0) - cost.water;
-      if (cost.ore)   stock.ore   = (stock.ore   || 0) - cost.ore;
       headPending.paid = true;
     }
   }
@@ -2067,20 +2056,9 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
       }
     }
 
-    // Add passive production gains up to storage caps (never deleting overflow expedition spoils or task rewards!)
+    // Add passive production gains up to per-resource storage caps (never deleting preexisting overflow!)
     const caps = computeCityStorageCaps(city);
-    function addProductionCapped(cur, gain, cap) {
-      const base = cur || 0;
-      if (gain <= 0) return base;
-      if (base >= cap) return base;
-      return Math.min(cap, base + gain);
-    }
-    city.stockpile.wood  = addProductionCapped(city.stockpile.wood,  gains.wood,  caps.wood  || 200);
-    city.stockpile.stone = addProductionCapped(city.stockpile.stone, gains.stone, caps.stone || 200);
-    city.stockpile.food  = addProductionCapped(city.stockpile.food,  gains.food,  caps.food  || 200);
-    city.stockpile.gold  = addProductionCapped(city.stockpile.gold,  gains.gold,  caps.gold  || 300);
-    city.stockpile.water = addProductionCapped(city.stockpile.water, gains.water, caps.water || 200);
-    city.stockpile.ore   = addProductionCapped(city.stockpile.ore,   gains.ore,   caps.ore   || 100);
+    creditCityResources(city, gains, { respectCaps: true, caps: caps });
 
     // 3. Population Sustenance Consumption & Starvation Dynamics
     // Demand scales with population: 1 food and 1 water per 5 citizens

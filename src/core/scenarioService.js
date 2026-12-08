@@ -14,6 +14,7 @@ import { getCanonicalPlayerId } from './canonicalIdentity.js';
 import { revealOverworldVision } from '../wargame/engine/pathfinding.js';
 import { normalizePersistentHeroInstance } from '../wargame/engine/state.js';
 import { CLASSES, isClassDungeonEligible, isHeroDungeonEligible } from '../data/classes.js';
+import { getRecruitableHeroEntry } from '../wargame/data/heroRecruitment.js';
 import { normalizeEquipmentItem } from '../data/items.js';
 import { normalizeActorAbilityState } from './abilityEngine.js';
 import { normalizeHeroBonusStats } from './heroStats.js';
@@ -40,6 +41,11 @@ export const SCENARIO_PRESETS = {
     id: 'setup_multi_city_foundation',
     title: 'Multi-City Foundation Fixture (Dev Only)',
     description: 'Repeat-safe MCF-01 fixture: ensures Player A owns City A1 (funded) and City A2 (Ironhold Outpost, low wood/stone for blocked-head tests), plus Rival Player B City B1 (Valkyr Rival Keep). Dev-only setup; does not enable unapproved player second-city founding.'
+  },
+  setup_multi_city_economy: {
+    id: 'setup_multi_city_economy',
+    title: 'Multi-City Economy & Queues Fixture (Dev Only)',
+    description: 'Repeat-safe MCF-02A fixture: ensures A1 (Market, Smeltery, Apothecary, Fighters Guild, Academy + Trial Mage at A1), A2 (Market, Smeltery, distinct local stocks, no hero), foreign B1 (Rival Player B Market, Smeltery, Academy), and independent RP floors.'
   }
 };
 
@@ -74,6 +80,7 @@ function _scenEnsureHeroPresentAtCity(simHost, city, classId, heroName, targetHe
 
   if (!hero) {
     const pid = getCanonicalPlayerId(simHost.state);
+    const recDef = getRecruitableHeroEntry(classId);
     const sCls = CLASSES[classId] || CLASSES.bruiser;
     const heroId = 'hero_scen_' + classId + '_' + (w.heroes.length + 1);
     const startEq = {};
@@ -89,7 +96,11 @@ function _scenEnsureHeroPresentAtCity(simHost, city, classId, heroName, targetHe
       ownerId: pid,
       ownerPlayerId: pid,
       homeCityId: city.id,
-      classId: classId,
+      classId: sCls.id || classId,
+      className: (recDef && recDef.name) || sCls.name,
+      title: (recDef && recDef.title) || sCls.title || sCls.name,
+      icon: (recDef && recDef.icon) || '✨',
+      color: (recDef && recDef.color) || sCls.color || '#c084fc',
       name: heroName || sCls.name,
       level: 1,
       xp: 0,
@@ -99,9 +110,13 @@ function _scenEnsureHeroPresentAtCity(simHost, city, classId, heroName, targetHe
       talentsAllocated: {},
       bonusStats: normalizeHeroBonusStats(null),
       knowledge: normalizeHeroKnowledge(null),
+      stats: recDef && recDef.baseStats ? Object.assign({}, recDef.baseStats) : undefined,
+      cosmetics: { cloak: null, aura: null, banner_crest: null, weapon_glow: null },
       equipment: startEq,
       bagGear: [],
-      canEnterDungeon: isClassDungeonEligible(classId),
+      carriedPack: [],
+      _consumablesMigrated: true,
+      canEnterDungeon: isClassDungeonEligible(sCls.id || classId),
       location: 'overworld',
       x: city.x,
       y: city.y,
@@ -110,6 +125,9 @@ function _scenEnsureHeroPresentAtCity(simHost, city, classId, heroName, targetHe
     normalizeActorAbilityState(hero);
     w.heroes.push(hero);
     createdHero = true;
+  } else {
+    // Re-normalize existing scenario hero so repeat runs repair any legacy missing metadata
+    normalizePersistentHeroInstance(hero);
   }
 
   let unit = w.overworld.units.find(function(u) { return u && u.alive && u.leaderHeroId === hero.id; }) || null;
@@ -544,6 +562,183 @@ export function applyScenarioPreset(presetId, params, runtime) {
         createdB1: createdB1
       },
       summary: 'Scenario setup_multi_city_foundation ready (owned: ' + cityA1.id + ' & ' + cityA2Id + '; foreign: ' + cityB1Id + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. setup_multi_city_economy (MCF-02A Repeat-Safe Local Economy & Player Queues Fixture)
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_multi_city_economy') {
+    const baseRes = applyScenarioPreset('setup_multi_city_foundation', p, runtime);
+    if (!baseRes || !baseRes.ok) return baseRes;
+
+    const cityA1 = w.cities[baseRes.data.cityA1Id];
+    const cityA2 = w.cities[baseRes.data.cityA2Id];
+    const cityB1 = w.cities[baseRes.data.foreignCityB1Id];
+    const rivalPlayerId = baseRes.data.rivalPlayerId;
+    const simNow = (w.clock && typeof w.clock.simTimeMs === 'number') ? w.clock.simTimeMs : 0;
+
+    function ensureBuilding(targetCity, buildingId, minLevel) {
+      if (!targetCity) return false;
+      if (!targetCity.buildings) targetCity.buildings = {};
+      let changed = false;
+      const lvl = Math.max(1, Number(minLevel || 1));
+      if ((targetCity.buildings[buildingId] || 0) < lvl) {
+        targetCity.buildings[buildingId] = lvl;
+        changed = true;
+      }
+      if (Array.isArray(targetCity.plots)) {
+        const existingPlot = targetCity.plots.find(function(pl) { return pl && pl.buildingId === buildingId; });
+        if (existingPlot) {
+          if ((existingPlot.level || 0) < lvl) {
+            existingPlot.level = lvl;
+            changed = true;
+          }
+        } else {
+          const emptyPlot = targetCity.plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; });
+          if (emptyPlot) {
+            emptyPlot.buildingId = buildingId;
+            emptyPlot.level = lvl;
+            emptyPlot.underConstruction = false;
+            changed = true;
+          }
+        }
+      }
+      return changed;
+    }
+
+    function applyStockValues(targetCity, targets, forceExact) {
+      if (!targetCity) return;
+      if (!targetCity.stockpile) targetCity.stockpile = {};
+      const keys = Object.keys(targets);
+      for (let i = 0; i < keys.length; i++) {
+        const rk = keys[i];
+        if (forceExact) {
+          targetCity.stockpile[rk] = targets[rk];
+        } else if (Number(targetCity.stockpile[rk] || 0) < targets[rk]) {
+          targetCity.stockpile[rk] = targets[rk];
+        }
+      }
+    }
+
+    const forceExact = p.resetControlledStocks === true;
+    // City A1: Full local service hub (Market Lv2 for Tier 1+2 gear commerce) + Trial Mage physically present at A1
+    ensureBuilding(cityA1, 'market_post', 2);
+    ensureBuilding(cityA1, 'smeltery', 1);
+    ensureBuilding(cityA1, 'apothecary', 1);
+    ensureBuilding(cityA1, 'fighters_guild', 1);
+    ensureBuilding(cityA1, 'arcane_academy', 1);
+    applyStockValues(cityA1, { wood: 140, stone: 120, food: 120, gold: 220, water: 100, ore: 40, ingots: 4 }, forceExact);
+    if (!cityA1.provisions) cityA1.provisions = { potions: 0, recalls: 0 };
+    if (forceExact || (cityA1.provisions.potions || 0) < 2) cityA1.provisions.potions = 2;
+    if (forceExact || (cityA1.provisions.recalls || 0) < 1) cityA1.provisions.recalls = 1;
+
+    function ensureSeededVaultItem(targetCity, itemSpec) {
+      if (!targetCity) return;
+      if (!targetCity.storage || !Array.isArray(targetCity.storage.items)) {
+        targetCity.storage = createInventoryContainer('city_storage_' + targetCity.id, targetCity.name + ' Vault Storage', 200);
+      }
+      if (forceExact) {
+        targetCity.storage.items = targetCity.storage.items.filter(function(it) {
+          return it && it.uid !== itemSpec.uid;
+        });
+      }
+      const hasSeedFlag = Boolean(targetCity._mcfEconVaultSeeded && targetCity._mcfEconVaultSeeded[itemSpec.uid]);
+      const alreadyPresent = targetCity.storage.items.some(function(it) { return it && it.uid === itemSpec.uid; });
+      if (!alreadyPresent && (forceExact || !hasSeedFlag)) {
+        targetCity.storage.items.push(normalizeEquipmentItem(Object.assign({}, itemSpec)));
+        if (!targetCity._mcfEconVaultSeeded) targetCity._mcfEconVaultSeeded = {};
+        targetCity._mcfEconVaultSeeded[itemSpec.uid] = true;
+      }
+    }
+
+    ensureSeededVaultItem(cityA1, {
+      uid: 'relic_scen_a1_blade',
+      name: 'Tarnished Vault Blade',
+      slot: 'weapon',
+      rarity: 'uncommon',
+      atk: 6,
+      value: 55,
+      isSecured: true
+    });
+
+    // Ensure Trial Mage is stationed strictly at A1 (never relocated to A2)
+    const heroEns = _scenEnsureHeroPresentAtCity(simHost, cityA1, 'mage', 'Trial Mage', null);
+    if (heroEns && heroEns.hero) {
+      heroEns.hero.ownerPlayerId = pid;
+      heroEns.hero.ownerId = pid;
+      heroEns.hero.homeCityId = cityA1.id;
+    }
+    if (heroEns && heroEns.unit) {
+      heroEns.unit.x = cityA1.x;
+      heroEns.unit.y = cityA1.y;
+      heroEns.unit.ownerPlayerId = pid;
+      heroEns.unit.ownerId = pid;
+    }
+
+    // City A2: Market Lv1 + Smeltery Lv1 (distinct controlled local stocks, Gold 40 < 65g gear cost, NO hero stationed at A2)
+    ensureBuilding(cityA2, 'market_post', 1);
+    ensureBuilding(cityA2, 'smeltery', 1);
+    applyStockValues(cityA2, { wood: 45, stone: 25, food: 60, gold: 40, water: 60, ore: 20, ingots: 0 }, forceExact);
+    ensureSeededVaultItem(cityA2, {
+      uid: 'relic_scen_a2_charm',
+      name: 'Ironhold Assay Charm',
+      slot: 'accessory',
+      rarity: 'common',
+      value: 25,
+      isSecured: true
+    });
+
+    // Foreign City B1: Rival Player B facilities & stocks
+    ensureBuilding(cityB1, 'market_post', 2);
+    ensureBuilding(cityB1, 'smeltery', 1);
+    ensureBuilding(cityB1, 'arcane_academy', 1);
+    applyStockValues(cityB1, { wood: 160, stone: 140, food: 150, gold: 260, water: 150, ore: 50, ingots: 0 }, forceExact);
+
+    // Repeat-safe independent RP floors for Player A and Rival Player B (never double-grants!)
+    const prog = ensureProgressionState(w);
+    function ensureRpFloor(ownerId, currencyId, minBal) {
+      const cur = getCurrencyBalance(prog.currencyLedger, ownerId, OWNER_TYPES.PLAYER, currencyId).available;
+      if (cur < minBal) {
+        const delta = Math.round((minBal - cur) * 100000) / 100000;
+        recordCurrencyTransaction(prog.currencyLedger, {
+          ownerId: ownerId,
+          ownerType: OWNER_TYPES.PLAYER,
+          currencyId: currencyId,
+          amount: delta,
+          transactionType: TRANSACTION_TYPES.AWARD,
+          source: 'scenario_setup_multi_city_economy',
+          referenceId: 'floor:' + ownerId + ':' + currencyId,
+          nowMs: simNow
+        });
+      }
+    }
+    ensureRpFloor(pid, 'rp_general', 10);
+    ensureRpFloor(pid, 'rp_adventurer', 5);
+    ensureRpFloor(rivalPlayerId, 'rp_general', 10);
+    ensureRpFloor(rivalPlayerId, 'rp_adventurer', 5);
+    if (!prog.lastAccrualAtMsByPlayer || typeof prog.lastAccrualAtMsByPlayer !== 'object') {
+      prog.lastAccrualAtMsByPlayer = {};
+    }
+    if (typeof prog.lastAccrualAtMsByPlayer[pid] !== 'number') prog.lastAccrualAtMsByPlayer[pid] = simNow;
+    if (typeof prog.lastAccrualAtMsByPlayer[rivalPlayerId] !== 'number') prog.lastAccrualAtMsByPlayer[rivalPlayerId] = simNow;
+
+    w.activeCityId = cityA1.id;
+    syncAllCityBuildQueueMirrors(simHost.state);
+    simHost.state._dirty = true;
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        playerId: pid,
+        rivalPlayerId: rivalPlayerId,
+        cityA1Id: cityA1.id,
+        cityA2Id: cityA2.id,
+        foreignCityB1Id: cityB1.id,
+        heroId: heroEns && heroEns.hero ? heroEns.hero.id : null
+      },
+      summary: 'Scenario setup_multi_city_economy ready (A1=' + cityA1.id + ' [Market/Smeltery/Apothecary/Guild/Academy + Trial Mage], A2=' + cityA2.id + ' [Market/Smeltery, no hero], B1=' + cityB1.id + ' [Rival]).'
     };
   }
 

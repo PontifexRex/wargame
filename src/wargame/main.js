@@ -22,6 +22,8 @@ import {
   spawnOverworldCasualtyFloaters
 } from './ui/overworldView.js';
 import { syncWargameUI, updateHeaderFastTick, renderOverworldHoverTooltip } from './ui/wargameUiSync.js';
+import { ensureMerchantUiState } from './ui/merchantUi.js';
+import { getMerchantConfig } from './data/merchants.js';
 import {
   handleOpenResearchHub,
   handleCloseResearchHub,
@@ -80,7 +82,7 @@ import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js'
 import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
 import { createAppCommandRouter } from '../core/appCommandRouter.js';
 import { createFeatureFlagStore } from '../core/featureFlags.js';
-import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView } from '../core/stateProjection.js';
+import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView, projectPlayerProgressionSummary } from '../core/stateProjection.js';
 import { RENDER_BACKENDS, loadRendererBackend } from '../ui/shared/renderAdapter.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
@@ -1961,24 +1963,39 @@ export function handleDemolishBuilding(plotIndex) {
   syncExperimentalRendererView();
 }
 
-export function handleCancelRecruitment(queueItemId) {
-  appCommandRouter.dispatchAsPlayer({
+export function handleCancelRecruitment(queueItemId, explicitCityId) {
+  const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
+    ? { cityId: explicitCityId.trim() }
+    : _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_RECRUITMENT,
+    scope: scope,
     payload: { queueItemId: queueItemId }
   });
+  simHost.state._recruitFeedback = (res && res.ok)
+    ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled queued hero recruitment and refunded prorated Gold & Food.' }
+    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel recruitment.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleRecruitHero(classId) {
-  appCommandRouter.dispatchAsPlayer({
+  const scope = _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RECRUIT_HERO,
+    scope: scope,
     payload: { classId: classId }
   });
+  const qItem = res && res.ok && res.data ? res.data.queueItem : null;
+  simHost.state._recruitFeedback = (res && res.ok && qItem)
+    ? { cityId: scope.cityId || null, ok: true, text: 'Queued ' + qItem.heroName + ' (' + qItem.className + ') for recruitment (' + Math.round((qItem.durationMs || 60000) / 1000) + 's).' }
+    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Hero recruitment failed.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleSetTroopRecruitLevel(troopDefId, rawLevel) {
@@ -2435,36 +2452,47 @@ export function handleAutoEquipHero() {
   syncWargameUI(simHost);
 }
 
+function _getSelectedCityScope() {
+  const city = getPrimaryCity(simHost.state);
+  return city ? { cityId: city.id } : {};
+}
+
 export function handleDepositToCityStorage(heroId, itemUid) {
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE,
+    scope: _getSelectedCityScope(),
     payload: { heroId: heroId, itemUid: itemUid }
   });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleWithdrawFromCityStorage(heroId, itemUid) {
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE,
+    scope: _getSelectedCityScope(),
     payload: { heroId: heroId, itemUid: itemUid }
   });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleDumpHeroBagToCity() {
   const heroId = simHost.state && simHost.state._openHeroSheetId;
   if (!heroId) return;
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY,
+    scope: _getSelectedCityScope(),
     payload: { heroId: heroId }
   });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleSetOverallLeader(heroId) {
@@ -2584,32 +2612,40 @@ export function handleCloseFacilityModal() {
 }
 
 export function handleSmeltIngots(batches) {
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SMELT_INGOTS,
+    scope: _getSelectedCityScope(),
     payload: { batches: batches || 1 }
   });
+  simHost.state._smelteryFeedback = (res && res.ok && res.data)
+    ? { ok: true, text: 'Smelted ' + (res.data.ingotsAdded || 0) + ' Forged Ingot(s) in local Smeltery.' }
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not smelt ingots.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleBrewProvision(kind) {
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.BREW_PROVISION,
+    scope: _getSelectedCityScope(),
     payload: { kind: kind || 'potions' }
   });
   simHost.state._provisionFeedback = (res && res.ok)
     ? { ok: true, text: 'Added 1 ' + (kind === 'recalls' ? 'Astral Recall Scroll' : 'Healing Tonic') + ' to City Provisions.' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not brew provision.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleTransferCityProvision(heroId, kind, quantity, direction) {
   const qty = Number(quantity);
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRANSFER_CITY_PROVISION,
+    scope: _getSelectedCityScope(),
     payload: {
       heroId: heroId,
       kind: kind || 'potions',
@@ -2634,6 +2670,7 @@ export function handleTransferCityProvision(heroId, kind, quantity, direction) {
   }
   simHost.state._dirty = true;
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleSelectForgeSlot(slot) {
@@ -2649,18 +2686,24 @@ export function handleSelectTemperOwner(ownerKey) {
 }
 
 export function handleForgeEquipment(slot) {
-  const res = appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.FORGE_EQUIPMENT, payload: { slot: slot || 'weapon' } });
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.FORGE_EQUIPMENT,
+    scope: _getSelectedCityScope(),
+    payload: { slot: slot || 'weapon' }
+  });
   simHost.state._forgeFeedback = (res && res.ok && res.data && res.data.item)
     ? { ok: true, text: 'Forged ' + res.data.item.name + ' -> delivered to City Vault Storage (open Hero Sheet -> Take -> Equip).' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not forge item.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleTemperEquipment(itemUid, source, heroId) {
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TEMPER_EQUIPMENT,
+    scope: _getSelectedCityScope(),
     payload: {
       itemUid: itemUid,
       source: source || 'vault',
@@ -2671,29 +2714,45 @@ export function handleTemperEquipment(itemUid, source, heroId) {
     ? { ok: true, text: 'Tempered ' + res.data.item.name + ' to +' + res.data.temperRank + ' (' + res.data.statLabel + ' ' + res.data.prevStat + ' → ' + res.data.nextStat + ').' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not temper item.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handlePunchSocket(itemUid) {
-  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.PUNCH_SOCKET, payload: { itemUid: itemUid } });
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.PUNCH_SOCKET,
+    scope: _getSelectedCityScope(),
+    payload: { itemUid: itemUid }
+  });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleSocketCityGem(itemUid, gemId) {
-  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.SOCKET_CITY_GEM, payload: { itemUid: itemUid, gemId: gemId || 'ruby' } });
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.SOCKET_CITY_GEM,
+    scope: _getSelectedCityScope(),
+    payload: { itemUid: itemUid, gemId: gemId || 'ruby' }
+  });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleUnsocketCityGem(itemUid) {
-  appCommandRouter.dispatchAsPlayer({ type: COMMAND_TYPES.UNSOCKET_CITY_GEM, payload: { itemUid: itemUid } });
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.UNSOCKET_CITY_GEM,
+    scope: _getSelectedCityScope(),
+    payload: { itemUid: itemUid }
+  });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleAssignHeroToParty(partyId, heroId) {
@@ -2760,33 +2819,166 @@ export function handleExitDungeonToSurface(unitId) {
 }
 
 export function handleMarketTrade(resourceId, side) {
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_TRADE,
+    scope: _getSelectedCityScope(),
     payload: { resourceId: resourceId, side: side }
   });
+  simHost.state._marketFeedback = {
+    ok: false,
+    text: (res && (res.reason || res.error)) || 'Bulk resource trading is disabled at the Market.'
+  };
   simHost.state._dirty = true;
-  simHost.save();
   syncWargameUI(simHost);
+  return res;
+}
+
+function _getActiveMerchantUiContext() {
+  const scope = _getSelectedCityScope();
+  const city = (simHost && simHost.state && simHost.state.world && simHost.state.world.cities && scope.cityId)
+    ? simHost.state.world.cities[scope.cityId]
+    : null;
+  const merchantId = (simHost && simHost.state && simHost.state._merchantUi && simHost.state._merchantUi.merchantId)
+    ? simHost.state._merchantUi.merchantId
+    : 'market_equipment_merchant';
+  const ctx = ensureMerchantUiState(simHost, city, getMerchantConfig(merchantId));
+  return { scope: scope, city: city, ui: ctx.ui, activeHero: ctx.activeHero, merchantId: merchantId };
+}
+
+export function handleMerchantSetTab(tab) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.tab = (tab === 'sell') ? 'sell' : 'buy';
+  ctx.ui.inspectRef = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantSetFilter(filterKey) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.filter = filterKey || 'all';
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantSetSort(sortKey) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.sortBy = sortKey || 'type';
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantSetInventoryTarget(target) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.inventoryTarget = (target === 'vault') ? 'vault' : 'hero';
+  ctx.ui.inspectRef = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantSelectHero(heroId) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.heroId = heroId || null;
+  ctx.ui.inventoryTarget = 'hero';
+  ctx.ui.inspectRef = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantInspect(mode, refId) {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.inspectRef = { mode: mode === 'sell' ? 'sell' : 'buy', refId: String(refId || '') };
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantCloseInspect() {
+  const ctx = _getActiveMerchantUiContext();
+  ctx.ui.inspectRef = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleMerchantToggleLock(itemUid) {
+  const ctx = _getActiveMerchantUiContext();
+  const target = ctx.ui.inventoryTarget === 'vault' ? 'vault' : 'hero';
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.TOGGLE_ITEM_LOCK,
+    scope: ctx.scope,
+    payload: {
+      itemUid: itemUid,
+      inventoryTarget: target,
+      heroId: target === 'hero' ? ctx.ui.heroId : null
+    }
+  });
+  simHost.state._marketFeedback = (res && res.ok && res.data)
+    ? { cityId: ctx.scope.cityId || null, ok: true, text: (res.data.locked ? 'Locked ' : 'Unlocked ') + res.data.itemName + '.' }
+    : { cityId: ctx.scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not update item lock.' };
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleMarketBuyEquipment(itemId) {
+  const ctx = _getActiveMerchantUiContext();
+  const target = ctx.ui.inventoryTarget === 'vault' ? 'vault' : 'hero';
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
+    scope: ctx.scope,
+    payload: {
+      merchantId: ctx.merchantId,
+      itemId: itemId,
+      inventoryTarget: target,
+      heroId: target === 'hero' ? ctx.ui.heroId : null
+    }
+  });
+  const destLabel = target === 'hero'
+    ? ((ctx.activeHero ? ctx.activeHero.name : 'Hero') + '\'s pack')
+    : 'local City Vault';
+  simHost.state._marketFeedback = (res && res.ok && res.data && res.data.item)
+    ? { cityId: ctx.scope.cityId || null, ok: true, text: 'Purchased ' + res.data.item.name + ' for ' + res.data.goldSpent + 'g → delivered to ' + destLabel + '.' }
+    : { cityId: ctx.scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Equipment purchase failed.' };
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
 }
 
 export function handleMarketLiquidateItem(itemUid) {
-  appCommandRouter.dispatchAsPlayer({
+  const ctx = _getActiveMerchantUiContext();
+  const target = ctx.ui.inventoryTarget === 'vault' ? 'vault' : 'hero';
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
-    payload: { itemUid: itemUid }
+    scope: ctx.scope,
+    payload: {
+      merchantId: ctx.merchantId,
+      itemUid: itemUid,
+      inventoryTarget: target,
+      heroId: target === 'hero' ? ctx.ui.heroId : null
+    }
   });
+  if (res && res.ok) {
+    ctx.ui.inspectRef = null;
+  }
+  simHost.state._marketFeedback = (res && res.ok && res.data && res.data.item)
+    ? { cityId: ctx.scope.cityId || null, ok: true, text: 'Sold ' + res.data.item.name + ' for +' + res.data.payoutGold + 'g into local City Gold.' }
+    : { cityId: ctx.scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Equipment sale failed.' };
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleAcademyStudySession() {
-  appCommandRouter.dispatchAsPlayer({
+  const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ACADEMY_STUDY_SESSION,
+    scope: _getSelectedCityScope(),
     payload: {}
   });
   simHost.state._dirty = true;
-  simHost.save();
+  if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
+  return res;
 }
 
 export function handleEnterDungeon(poiId) {
@@ -3195,7 +3387,9 @@ export function handleEnterTrainingPractice(heroId, courseId) {
   const returnFac = simHost.state._trainingSourceFacilityId || simHost.state._openFacilityId || 'guild_hall';
   handleCloseTrainingHub(simHost);
   simHost.state._openHeroSheetId = null;
+  const selCity = getPrimaryCity(simHost.state);
   const res = appContext.enterPracticeHall({
+    cityId: selCity ? selCity.id : null,
     heroId: heroId,
     courseId: courseId,
     returnFacilityId: returnFac
@@ -3779,7 +3973,16 @@ export const WargameApp = {
   handleSocketCityGem: handleSocketCityGem,
   handleUnsocketCityGem: handleUnsocketCityGem,
   handleMarketTrade: handleMarketTrade,
+  handleMarketBuyEquipment: handleMarketBuyEquipment,
   handleMarketLiquidateItem: handleMarketLiquidateItem,
+  handleMerchantSetTab: handleMerchantSetTab,
+  handleMerchantSetFilter: handleMerchantSetFilter,
+  handleMerchantSetSort: handleMerchantSetSort,
+  handleMerchantSetInventoryTarget: handleMerchantSetInventoryTarget,
+  handleMerchantSelectHero: handleMerchantSelectHero,
+  handleMerchantInspect: handleMerchantInspect,
+  handleMerchantCloseInspect: handleMerchantCloseInspect,
+  handleMerchantToggleLock: handleMerchantToggleLock,
   handleAcademyStudySession: handleAcademyStudySession,
   handleAssignHeroToParty: handleAssignHeroToParty,
   handleMarchToDungeon: handleMarchToDungeon,
@@ -3866,8 +4069,9 @@ export const WargameApp = {
     if (kind === 'overworld') return projectOverworldView(simHost.state, ctx);
     if (kind === 'city') return projectCityView(simHost.state, cityId || null, ctx);
     if (kind === 'owned_cities') return projectOwnedCitiesSummary(simHost.state, ctx);
+    if (kind === 'progression') return projectPlayerProgressionSummary(simHost.state, ctx);
     if (kind === 'dungeon') return projectDungeonView(gameState, appContext, ctx);
-    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, owned_cities, dungeon.', data: null };
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, owned_cities, progression, dungeon.', data: null };
   },
   getFeatureFlags: function() { return featureFlags.getSnapshot(); },
   handleSetExperimentalRendererSeam: handleSetExperimentalRendererSeam,

@@ -10,10 +10,23 @@ test.describe('Workflow 11: MCF-01 Multi-City Ownership, Local Stockpiles & Play
     await foundCity(page);
     await expect(page.locator('#wgPanelCity')).toBeVisible();
 
-    // 1. Setup repeat-safe MCF-01 fixture via Dev Console
+    // 1. Setup repeat-safe MCF-01 fixture via Dev Console (verify repeat-safety explicitly)
     await openDevConsoleTerminal(page);
     const feedback = await runDevCommand(page, 'scenario run setup_multi_city_foundation');
     expect(feedback).toContain('setup_multi_city_foundation');
+    const firstSnap = await page.evaluate(() => ({
+      cityCount: Object.keys(window.WargameSimHost.state.world.cities || {}).length,
+      a1Wood: window.WargameSimHost.state.world.cities['city_1'].stockpile.wood,
+      a2Wood: window.WargameSimHost.state.world.cities['city_mcf_a2'].stockpile.wood
+    }));
+    const feedbackRepeat = await runDevCommand(page, 'scenario run setup_multi_city_foundation');
+    expect(feedbackRepeat).toContain('setup_multi_city_foundation');
+    const secondSnap = await page.evaluate(() => ({
+      cityCount: Object.keys(window.WargameSimHost.state.world.cities || {}).length,
+      a1Wood: window.WargameSimHost.state.world.cities['city_1'].stockpile.wood,
+      a2Wood: window.WargameSimHost.state.world.cities['city_mcf_a2'].stockpile.wood
+    }));
+    expect(secondSnap).toEqual(firstSnap);
     await closeDevConsole(page);
 
     // Owned city selector shows A1 & A2, never foreign B1
