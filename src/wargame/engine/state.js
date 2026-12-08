@@ -40,7 +40,7 @@ import {
 import { createDefaultProgressionState, ensureProgressionState } from '../../progression/progressionState.js';
 import { normalizeHeroDevelopment, grantHeroSubjectCredit } from '../../progression/heroDevelopment.js';
 import { PROTOTYPE_TRAINING_DEFINITIONS } from '../../progression/researchCatalog.js';
-import { CANONICAL_PLAYER_ID, ensureCanonicalPlayerIdentity } from '../../core/canonicalIdentity.js';
+import { CANONICAL_PLAYER_ID, ensureCanonicalPlayerIdentity, getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { packDungeonWorldSnapshot } from '../../engine/state.js';
 
 export function createTitleScreenState() {
@@ -104,6 +104,11 @@ export function createNewCampaignWorldState(options = {}) {
       overworld: overworld,
       cities: {},
       activeCityId: null,
+      constructionQueues: {},
+      constructionQueueConfig: {
+        maxConcurrency: 1,
+        maxQueueSlots: 3
+      },
       // Heroes & Parties only exist AFTER a Guild Hall is constructed!
       roster: {
         maxHeroes: BASE_MAX_HERO_ROSTER || 3,
@@ -181,20 +186,241 @@ export function computeCityStorageSlotCapacity(city) {
   return cap;
 }
 
-export function getPrimaryCity(state) {
-  if (!state || !state.world || !state.world.cities) return null;
-  if (state.world.activeCityId && state.world.cities[state.world.activeCityId]) {
-    return state.world.cities[state.world.activeCityId];
+export function getCityOwnerPlayerId(city, state) {
+  if (!city || typeof city !== 'object') return null;
+  if (city.ownerPlayerId !== undefined) return city.ownerPlayerId;
+  if (city.ownerId !== undefined) return city.ownerId;
+  const w = state && state.world ? state.world : null;
+  return (w && w.player && w.player.id) || (state ? getCanonicalPlayerId(state) : null);
+}
+
+export function getOwnedCities(state, actorPlayerId, options) {
+  if (!state || !state.world || !state.world.cities) return [];
+  const isRemote = Boolean(options && options.remoteHost);
+  const pid = actorPlayerId || getCanonicalPlayerId(state);
+  const cities = state.world.cities;
+  const keys = Object.keys(cities);
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const c = cities[keys[i]];
+    if (!c) continue;
+    if (isRemote) {
+      const explicitOwner = c.ownerPlayerId !== undefined ? c.ownerPlayerId : c.ownerId;
+      if (!explicitOwner || explicitOwner !== pid) continue;
+    } else if (getCityOwnerPlayerId(c, state) !== pid) {
+      continue;
+    }
+    out.push(c);
   }
-  const keys = Object.keys(state.world.cities);
-  return keys.length > 0 ? state.world.cities[keys[0]] : null;
+  return out;
+}
+
+export function getSelectedOwnedCity(state, actorPlayerId) {
+  const owned = getOwnedCities(state, actorPlayerId);
+  if (owned.length === 0) return null;
+  const activeId = state && state.world ? state.world.activeCityId : null;
+  if (activeId) {
+    const match = owned.find(function(c) { return c.id === activeId; });
+    if (match) return match;
+  }
+  return owned[0];
+}
+
+export function computeEmpireAggregateStockpile(state, actorPlayerId) {
+  const totals = { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0, ingots: 0 };
+  const owned = getOwnedCities(state, actorPlayerId);
+  const keys = Object.keys(totals);
+  for (let i = 0; i < owned.length; i++) {
+    const stock = owned[i] && owned[i].stockpile ? owned[i].stockpile : null;
+    if (!stock) continue;
+    for (let k = 0; k < keys.length; k++) {
+      const rk = keys[k];
+      totals[rk] += Number(stock[rk] || 0);
+    }
+  }
+  return totals;
+}
+
+export function getPlayerConstructionQueueConfig(state) {
+  const cfg = (state && state.world && state.world.constructionQueueConfig) || {};
+  return {
+    maxConcurrency: (typeof cfg.maxConcurrency === 'number' && cfg.maxConcurrency >= 1) ? Math.floor(cfg.maxConcurrency) : 1,
+    maxQueueSlots: (typeof cfg.maxQueueSlots === 'number' && cfg.maxQueueSlots >= 1) ? Math.floor(cfg.maxQueueSlots) : 3
+  };
+}
+
+export function ensurePlayerConstructionQueue(state, playerId) {
+  if (!state || !state.world) return [];
+  if (!state.world.constructionQueues || typeof state.world.constructionQueues !== 'object') {
+    state.world.constructionQueues = {};
+  }
+  const pid = playerId || getCanonicalPlayerId(state);
+  if (!Array.isArray(state.world.constructionQueues[pid])) {
+    state.world.constructionQueues[pid] = [];
+  }
+  return state.world.constructionQueues[pid];
+}
+
+export function getPlayerConstructionQueue(state, playerId) {
+  if (!state || !state.world || !state.world.constructionQueues) return [];
+  const pid = playerId || getCanonicalPlayerId(state);
+  return Array.isArray(state.world.constructionQueues[pid]) ? state.world.constructionQueues[pid] : [];
 }
 
 /**
- * Authoritative city resolver (AT-F02.2 Binding Correction A):
+ * Synchronizes each city's legacy `city.buildQueue` view strictly from the canonical
+ * player-level construction queue (`world.constructionQueues[ownerPlayerId]`).
+ * Never creates independent queues; preserves read-only compatibility for renderers/tests.
+ */
+export function syncAllCityBuildQueueMirrors(state) {
+  if (!state || !state.world || !state.world.cities) return;
+  const w = state.world;
+  const cityIds = Object.keys(w.cities);
+  for (let i = 0; i < cityIds.length; i++) {
+    const c = w.cities[cityIds[i]];
+    if (!c) continue;
+    const ownerId = getCityOwnerPlayerId(c, state);
+    const pQueue = (w.constructionQueues && ownerId && Array.isArray(w.constructionQueues[ownerId]))
+      ? w.constructionQueues[ownerId]
+      : [];
+    c.buildQueue = pQueue.filter(function(item) {
+      return item && item.cityId === c.id;
+    });
+  }
+}
+
+/**
+ * Idempotent migration of legacy per-city `city.buildQueue[]` entries into canonical
+ * player-level `world.constructionQueues[ownerPlayerId]` (MCF-01 Rev2 §4.2.1).
+ * - Already-paid legacy active & legacy pending items are tagged `paid: true` so they are never double-charged.
+ * - Multiple simultaneously active legacy jobs for one player are grandfathered without altering due times.
+ * - Safe and idempotent when re-run on already-migrated saves.
+ */
+export function migrateLegacyBuildQueuesToPlayer(state) {
+  if (!state || !state.world) return;
+  const w = state.world;
+  if (!w.constructionQueueConfig || typeof w.constructionQueueConfig !== 'object') {
+    w.constructionQueueConfig = { maxConcurrency: 1, maxQueueSlots: 3 };
+  }
+  const hadCanonicalByOwner = {};
+  if (w.constructionQueues && typeof w.constructionQueues === 'object') {
+    const preOwners = Object.keys(w.constructionQueues);
+    for (let pi = 0; pi < preOwners.length; pi++) {
+      if (Array.isArray(w.constructionQueues[preOwners[pi]]) && w.constructionQueues[preOwners[pi]].length > 0) {
+        hadCanonicalByOwner[preOwners[pi]] = true;
+      }
+    }
+  } else {
+    w.constructionQueues = {};
+  }
+
+  const cities = w.cities || {};
+  const cityIds = Object.keys(cities);
+
+  // Build seen set from existing canonical queues
+  const seenIds = {};
+  const existingOwners = Object.keys(w.constructionQueues);
+  for (let oi = 0; oi < existingOwners.length; oi++) {
+    const pid = existingOwners[oi];
+    const arr = Array.isArray(w.constructionQueues[pid]) ? w.constructionQueues[pid] : [];
+    const cleaned = [];
+    for (let qi = 0; qi < arr.length; qi++) {
+      const item = arr[qi];
+      if (!item || !item.cityId || !cities[item.cityId]) continue;
+      if (getCityOwnerPlayerId(cities[item.cityId], state) !== pid) continue;
+      if (item.buildingId) {
+        const normId = normalizeBuildingId(item.buildingId);
+        if (!normId || !CITY_BUILDINGS_CATALOG[normId]) continue;
+        item.buildingId = normId;
+        item.buildingName = CITY_BUILDINGS_CATALOG[normId].name;
+      }
+      item.ownerPlayerId = pid;
+      if (typeof item.paid !== 'boolean') {
+        item.paid = (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving');
+      }
+      if (item.blockedReason === undefined) item.blockedReason = null;
+      if (item.queueItemId) seenIds[item.queueItemId] = true;
+      cleaned.push(item);
+    }
+    w.constructionQueues[pid] = cleaned;
+  }
+
+  // Migrate any legacy city.buildQueue entries not yet in canonical queues
+  for (let ci = 0; ci < cityIds.length; ci++) {
+    const c = cities[cityIds[ci]];
+    if (!c || !Array.isArray(c.buildQueue) || c.buildQueue.length === 0) continue;
+    const ownerId = getCityOwnerPlayerId(c, state);
+    if (!ownerId) continue;
+    const pQueue = ensurePlayerConstructionQueue(state, ownerId);
+    for (let bi = 0; bi < c.buildQueue.length; bi++) {
+      const bq = c.buildQueue[bi];
+      if (!bq) continue;
+      if (bq.queueItemId && seenIds[bq.queueItemId]) continue;
+      const normId = bq.buildingId ? normalizeBuildingId(bq.buildingId) : null;
+      if (bq.buildingId && (!normId || !CITY_BUILDINGS_CATALOG[normId])) continue;
+      if (normId) {
+        bq.buildingId = normId;
+        bq.buildingName = CITY_BUILDINGS_CATALOG[normId].name;
+      }
+      bq.cityId = c.id;
+      bq.ownerPlayerId = ownerId;
+      // Legacy pre-MCF-01 saves deducted resources at enqueue for both active and queued build items
+      if (typeof bq.paid !== 'boolean') {
+        const isActive = (bq.status === 'building' || bq.status === 'demolishing' || bq.status === 'moving');
+        bq.paid = isActive || (!hadCanonicalByOwner[ownerId] && (!bq.type || bq.type === 'build'));
+      }
+      if (bq.blockedReason === undefined) bq.blockedReason = null;
+      if (!bq.queueItemId) {
+        bq.queueItemId = 'q_mig_' + c.id + '_' + bi;
+      }
+      seenIds[bq.queueItemId] = true;
+      pQueue.push(bq);
+    }
+  }
+
+  // Partition active/grandfathered jobs before pending jobs (preserving relative order) & mark grandfathered
+  const maxConc = getPlayerConstructionQueueConfig(state).maxConcurrency;
+  const allOwners = Object.keys(w.constructionQueues);
+  for (let oi = 0; oi < allOwners.length; oi++) {
+    const q = w.constructionQueues[allOwners[oi]];
+    const activeItems = [];
+    const pendingItems = [];
+    for (let qi = 0; qi < q.length; qi++) {
+      const item = q[qi];
+      if (!item) continue;
+      if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
+        activeItems.push(item);
+        if (activeItems.length > maxConc) {
+          item.grandfathered = true;
+        }
+      } else {
+        pendingItems.push(item);
+      }
+    }
+    w.constructionQueues[allOwners[oi]] = activeItems.concat(pendingItems);
+  }
+
+  syncAllCityBuildQueueMirrors(state);
+}
+
+export function getPrimaryCity(state) {
+  if (!state || !state.world || !state.world.cities) return null;
+  const pid = getCanonicalPlayerId(state);
+  if (state.world.activeCityId && state.world.cities[state.world.activeCityId]) {
+    const active = state.world.cities[state.world.activeCityId];
+    if (getCityOwnerPlayerId(active, state) === pid) {
+      return active;
+    }
+  }
+  const owned = getOwnedCities(state, pid);
+  return owned.length > 0 ? owned[0] : null;
+}
+
+/**
+ * Authoritative city resolver (AT-F02.2 + MCF-01 Rev2):
  * - Explicit requestedCityId resolves ONLY that exact city and verifies ownership (never falls back to activeCityId).
- * - Missing requestedCityId fails closed on remoteHost === true.
- * - Local single-player fallback resolves primary city ONLY when owned by actorPlayerId.
+ * - Missing requestedCityId fails closed on remoteHost === true OR when actor owns > 1 city (no silent multi-city fallback).
+ * - Local single-city legacy adapter resolves ONLY when actor owns exactly one unambiguous city.
  */
 export function resolveAuthoritativeCity(state, requestedCityId, actorPlayerId, options) {
   const opts = options || {};
@@ -214,12 +440,21 @@ export function resolveAuthoritativeCity(state, requestedCityId, actorPlayerId, 
     }
   } else {
     if (isRemote || !allowLocalFallback) {
-      return { ok: false, code: 'INVALID_SCOPE', reason: 'Explicit cityId is required for city-scoped remote execution.', city: null };
+      return { ok: false, code: 'INVALID_SCOPE', reason: 'Explicit cityId is required for city-scoped execution.', city: null };
     }
-    city = getPrimaryCity(state);
-    if (!city) {
-      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No founded city available.', city: null };
+    const owned = getOwnedCities(state, actorPlayerId || getCanonicalPlayerId(state));
+    if (owned.length === 0) {
+      return { ok: false, code: 'PRECONDITION_FAILED', reason: 'No founded city owned by actor.', city: null };
     }
+    if (owned.length > 1) {
+      return {
+        ok: false,
+        code: 'INVALID_SCOPE',
+        reason: 'Ambiguous city target: actor owns ' + owned.length + ' cities; explicit cityId is required.',
+        city: null
+      };
+    }
+    city = owned[0];
   }
 
   const explicitOwner = city.ownerPlayerId !== undefined ? city.ownerPlayerId : city.ownerId;
@@ -881,6 +1116,15 @@ export function reconcileLoadedWorldIntegrity(parsed) {
         }
       }
     }
+  }
+
+  // 5B. Migrate legacy city.buildQueue[] into canonical player-level constructionQueues (MCF-01)
+  migrateLegacyBuildQueuesToPlayer(parsed);
+
+  // Ensure activeCityId points to a valid owned city (never a foreign city)
+  if (w.activeCityId && (!w.cities[w.activeCityId] || getCityOwnerPlayerId(w.cities[w.activeCityId], parsed) !== getCanonicalPlayerId(parsed))) {
+    const firstOwned = getOwnedCities(parsed, getCanonicalPlayerId(parsed))[0] || null;
+    w.activeCityId = firstOwned ? firstOwned.id : null;
   }
 
   // 6. Reconcile orphaned active city build/demolish/move/recruitment queue items

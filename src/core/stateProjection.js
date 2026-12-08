@@ -10,7 +10,15 @@
 import { COMMAND_ERROR_CODES } from './commandContract.js';
 import { APP_CONTEXTS } from './appContext.js';
 import { getHexDistance } from '../wargame/engine/hexSpatial.js';
-import { resolveAuthoritativeCity } from '../wargame/engine/state.js';
+import {
+  resolveAuthoritativeCity,
+  getOwnedCities,
+  getSelectedOwnedCity,
+  computeCityStorageCaps,
+  computeEmpireAggregateStockpile,
+  getPlayerConstructionQueue,
+  getPlayerConstructionQueueConfig
+} from '../wargame/engine/state.js';
 import { ensureDungeonFloorHydrated } from '../engine/state.js';
 import { hasLineOfSight } from '../engine/combat.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
@@ -280,7 +288,10 @@ export function projectCityView(simHostState, cityId, trustedContext) {
   const c = resolved.city;
   const simNow = (world.clock && world.clock.simTimeMs) || 0;
   const queueByPlot = {};
-  const rawQueue = Array.isArray(c.buildQueue) ? c.buildQueue : [];
+  const canonicalPlayerQueue = getPlayerConstructionQueue(simHostState, c.ownerPlayerId || c.ownerId || ctxCheck.actorId);
+  const rawQueue = canonicalPlayerQueue.length > 0
+    ? canonicalPlayerQueue.filter(function(q) { return q && q.cityId === c.id; })
+    : (Array.isArray(c.buildQueue) ? c.buildQueue : []);
   for (let qi = 0; qi < rawQueue.length; qi++) {
     const rq = rawQueue[qi];
     if (rq && typeof rq.plotIndex === 'number') {
@@ -289,22 +300,25 @@ export function projectCityView(simHostState, cityId, trustedContext) {
   }
   const plotsOut = (Array.isArray(c.plots) ? c.plots : []).map(function(pl, idx) {
     const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
+    const qEntry = queueByPlot[pIdx] || null;
     let stateStr = 'empty';
     if (pl.underConstruction) stateStr = 'under_construction';
     else if (pl.demolishing) stateStr = 'demolishing';
     else if (pl.relocating) stateStr = 'relocating';
     else if (pl.buildingId) stateStr = 'built';
-    const qEntry = queueByPlot[pIdx] || null;
     let progressRatio = stateStr === 'built' ? 1 : 0;
     if (qEntry && stateStr === 'under_construction') {
+      const isPendingOrBlocked = (qEntry.status === 'queued' || qEntry.status === 'blocked');
       const totalDur = Math.max(1, Number(qEntry.durationMs || qEntry.totalDurationMs || 1));
       const dueMs = typeof qEntry.dueSimTimeMs === 'number'
         ? qEntry.dueSimTimeMs
         : (typeof qEntry.completesAtSimMs === 'number' ? qEntry.completesAtSimMs : null);
-      const rem = dueMs !== null
-        ? Math.max(0, dueMs - simNow)
-        : (typeof qEntry.remainingMs === 'number' ? Math.max(0, qEntry.remainingMs) : 0);
-      progressRatio = Math.max(0, Math.min(1, 1 - (rem / totalDur)));
+      if (isPendingOrBlocked || dueMs === null) {
+        progressRatio = 0;
+      } else {
+        const rem = Math.max(0, dueMs - simNow);
+        progressRatio = Math.max(0, Math.min(1, 1 - (rem / totalDur)));
+      }
     }
     const visualLevel = (stateStr === 'under_construction' && qEntry && qEntry.targetLevel)
       ? Math.max(1, (qEntry.targetLevel || 1) - 1)
@@ -318,6 +332,7 @@ export function projectCityView(simHostState, cityId, trustedContext) {
       footprint: { w: 1, h: 1 },
       level: pl.level || 0,
       state: stateStr,
+      queueStatus: (stateStr === 'under_construction' || stateStr === 'demolishing' || stateStr === 'relocating') && qEntry ? (qEntry.status || 'queued') : null,
       progressRatio: progressRatio
     };
   });
@@ -331,10 +346,16 @@ export function projectCityView(simHostState, cityId, trustedContext) {
       : (typeof q.remainingMs === 'number' ? Math.max(0, q.remainingMs) : 0);
     return {
       queueItemId: q.queueItemId || null,
+      cityId: q.cityId || c.id,
+      cityName: q.cityName || c.name,
       buildingId: q.buildingId || null,
+      buildingName: q.buildingName || null,
+      type: q.type || 'build',
       plotIndex: typeof q.plotIndex === 'number' ? q.plotIndex : null,
       targetLevel: q.targetLevel || 1,
       status: q.status || 'queued',
+      blockedReason: q.blockedReason || null,
+      paid: Boolean(q.paid),
       remainingMs: remaining
     };
   });
@@ -360,10 +381,93 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         selectedPlotIndex: typeof c.selectedPlotIndex === 'number' ? c.selectedPlotIndex : null,
         moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
+        storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
         buildQueue: queueOut
       }
+    }
+  };
+}
+
+/**
+ * Read-only owned-cities & player construction queue projection (MCF-01 Rev2 §4.1).
+ * - Projects ONLY cities owned by `trustedContext.actor.playerId` (zero foreign private data).
+ * - Empire aggregate stockpile is strictly read-only (`spendable: false`).
+ * - Returns fresh deep-cloned JSON-serializable objects with zero live state references.
+ */
+export function projectOwnedCitiesSummary(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+
+  const actorId = ctxCheck.actorId;
+  const simNow = (world.clock && world.clock.simTimeMs) || 0;
+  const owned = getOwnedCities(simHostState, actorId, { remoteHost: Boolean(trustedContext.remoteHost) });
+  const selectedOwned = owned.find(function(c) { return c.id === world.activeCityId; }) || owned[0] || null;
+
+  const citiesOut = owned.map(function(c) {
+    return {
+      id: c.id,
+      name: c.name,
+      ownerPlayerId: c.ownerPlayerId || c.ownerId || actorId,
+      x: c.x,
+      y: c.y,
+      level: c.level || 1,
+      stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
+      storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c)))
+    };
+  });
+
+  const qCfg = getPlayerConstructionQueueConfig(simHostState);
+  const rawPlayerQueue = getPlayerConstructionQueue(simHostState, actorId);
+  const playerQueueOut = rawPlayerQueue.map(function(q, idx) {
+    const dueMs = typeof q.dueSimTimeMs === 'number' ? q.dueSimTimeMs : null;
+    const rem = dueMs !== null ? Math.max(0, dueMs - simNow) : 0;
+    const isActive = (q.status === 'building' || q.status === 'demolishing' || q.status === 'moving');
+    const cRef = (world.cities && q.cityId) ? world.cities[q.cityId] : null;
+    return {
+      index: idx,
+      queueItemId: q.queueItemId || null,
+      ownerPlayerId: q.ownerPlayerId || actorId,
+      cityId: q.cityId || null,
+      cityName: (cRef && cRef.name) || q.cityName || q.cityId || 'Unknown City',
+      buildingId: q.buildingId || null,
+      buildingName: q.buildingName || q.buildingId || 'Unknown',
+      type: q.type || 'build',
+      plotIndex: typeof q.plotIndex === 'number' ? q.plotIndex : null,
+      targetLevel: q.targetLevel || 1,
+      status: q.status || 'queued',
+      blockedReason: q.blockedReason || null,
+      paid: Boolean(q.paid),
+      grandfathered: Boolean(q.grandfathered),
+      remainingMs: rem,
+      canReorder: !isActive,
+      canCancel: q.type !== 'cleanup'
+    };
+  });
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: actorId,
+      simTimeMs: simNow,
+      selectedCityId: selectedOwned ? selectedOwned.id : null,
+      ownedCities: citiesOut,
+      empireAggregateStockpile: {
+        spendable: false,
+        totals: JSON.parse(JSON.stringify(computeEmpireAggregateStockpile(simHostState, actorId)))
+      },
+      constructionQueueConfig: {
+        maxConcurrency: qCfg.maxConcurrency,
+        maxQueueSlots: qCfg.maxQueueSlots
+      },
+      playerConstructionQueue: playerQueueOut
     }
   };
 }

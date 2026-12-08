@@ -13,7 +13,7 @@ import {
 } from '../constants.js';
 import { createWargameSimHost } from '../engine/simHost.js';
 import { createMinHeapPriorityQueue } from '../engine/scheduler.js';
-import { getPrimaryCity, getSelectedOverworldUnit, computeCityPopulation, computeCityStorageSlotCapacity, buildSerializableWargameState, collectOverworldDiscoveries, DEFAULT_PERSISTENT_HERO_MAX_XP, normalizePersistentHeroInstance } from '../engine/state.js';
+import { getPrimaryCity, getOwnedCities, getPlayerConstructionQueue, computeCityStorageCaps, migrateLegacyBuildQueuesToPlayer, getSelectedOverworldUnit, computeCityPopulation, computeCityStorageSlotCapacity, buildSerializableWargameState, collectOverworldDiscoveries, DEFAULT_PERSISTENT_HERO_MAX_XP, normalizePersistentHeroInstance } from '../engine/state.js';
 import { createDungeonHeroForClass, bindCanonicalHeroToDungeonState, applyDungeonOutcomeToStrategy } from '../../core/entitySyncAdapter.js';
 import { computeHeroDerivedStats, formatAttributeDisplay, getClassLevelGrowth, computeAutoLevelGrowthDelta } from '../../core/heroStats.js';
 import { KNOWLEDGE_CATEGORIES, grantHeroKnowledge, evaluateMonsterKnowledgeReveal } from '../../core/knowledge.js';
@@ -223,7 +223,7 @@ import {
 } from '../ui/devPortal.js';
 import { createHostRuntime, createMemoryStorage } from '../../core/hostRuntime.js';
 import { createFeatureFlagStore, FEATURE_FLAG_REGISTRY } from '../../core/featureFlags.js';
-import { projectOverworldView, projectCityView, projectDungeonView } from '../../core/stateProjection.js';
+import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView } from '../../core/stateProjection.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../../constants.js';
 import {
   executeAbility,
@@ -9553,7 +9553,7 @@ export function evaluateWargameSelfTests() {
     badInputsRejected: !badRes76.ok && !badCur76.ok && !badAddCur76.ok && !badRp76.ok && !badBld76.ok && !badCfg76.ok && !badScen76.ok && !badScenClass76.ok,
     zeroMutAfterBadInput: zeroMutAfterBadInput76,
     authOpsOk: authOpsOk76,
-    scenarioListOk: listRes76.ok && listScenarioPresets().length === 3,
+    scenarioListOk: listRes76.ok && listScenarioPresets().length >= 3,
     trainRepeatSafe: trainRepeatSafe76,
     resRepeatSafe: resRepeatSafe76,
     dngRepeatSafe: dngRepeatSafe76
@@ -10321,6 +10321,290 @@ export function evaluateWargameSelfTests() {
     detail: t85Pass
       ? 'Quick-slot strategy/dungeon commands enforce actor ownership, default-deny remote execution, and isolate per-hero configurations'
       : 'AE-01 command boundary or per-hero isolation check failed'
+  });
+
+  // =========================================================================
+  // TEST 86: MCF-01 Multi-City Ownership, Fail-Closed Target Resolution,
+  //          Local Stockpiles, Per-Resource Caps & Scoped Projections
+  // =========================================================================
+  const rt86 = createHostRuntime({ startWallMs: 1700000000000 });
+  const host86 = createWargameSimHost(null, { runtime: rt86 });
+  const router86 = createAppCommandRouter({ simHost: host86, allowPrivilegedCommands: true });
+  router86.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House MultiCity', seedCode: 'STAR-8601' } });
+  router86.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Oakhaven Bastion' } });
+
+  // Repeat-safe authorized dev scenario setup (Player A owns A1 & A2; Player B owns B1)
+  const devCtx86 = router86.buildDevOperatorContext();
+  const scen1_86 = router86.dispatch({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'setup_multi_city_foundation' } }, devCtx86);
+  const cityCountAfter1 = Object.keys(host86.state.world.cities).length;
+  const scen2_86 = router86.dispatch({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'setup_multi_city_foundation' } }, devCtx86);
+  const cityCountAfter2 = Object.keys(host86.state.world.cities).length;
+  const repeatSafeFixtureOk = Boolean(scen1_86.ok && scen2_86.ok && cityCountAfter1 === 3 && cityCountAfter2 === 3);
+
+  const cityA1_86 = host86.state.world.cities[scen1_86.data.cityA1Id];
+  const cityA2_86 = host86.state.world.cities[scen1_86.data.cityA2Id];
+  const cityB1_86 = host86.state.world.cities[scen1_86.data.foreignCityB1Id];
+  const b1WoodBefore = cityB1_86.stockpile.wood;
+
+  // Ambiguous missing cityId must fail closed when player owns 2 cities; unknown & foreign rejected with zero mutation
+  const missingTarget86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const unknownTarget86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: 'city_nonexistent' }, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const foreignTarget86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cityB1_86.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const foreignSelect86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: cityB1_86.id }, payload: { cityId: cityB1_86.id } });
+  const wrongCampCtx86 = createTrustedExecutionContext({
+    accountId: 'acct_p1', playerId: CANONICAL_PLAYER_ID, role: ACTOR_ROLES.PLAYER, campaignId: 'camp_wrong', memberships: [CANONICAL_PLAYER_ID], remoteHost: true
+  });
+  const wrongCamp86 = router86.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cityA1_86.id }, payload: { plotIndex: 1, buildingId: 'hut' } }, wrongCampCtx86);
+  const spoofReq86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.SELECT_CITY, actor: { playerId: 'player_rival_b' }, payload: { cityId: cityB1_86.id } });
+  const zeroForeignMutationOk = Boolean(
+    !missingTarget86.ok && missingTarget86.code === COMMAND_ERROR_CODES.INVALID_SCOPE &&
+    !unknownTarget86.ok &&
+    !foreignTarget86.ok && foreignTarget86.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH &&
+    !foreignSelect86.ok &&
+    !wrongCamp86.ok &&
+    !spoofReq86.ok &&
+    cityB1_86.stockpile.wood === b1WoodBefore &&
+    cityB1_86.buildQueue.length === 0
+  );
+
+  // Per-resource cap isolation: A1 wood at cap (200) stops A1 wood only; A1 stone & A2 wood still accumulate
+  const a1Caps = computeCityStorageCaps(cityA1_86);
+  cityA1_86.stockpile.wood = a1Caps.wood;
+  const a1StoneBefore = cityA1_86.stockpile.stone;
+  const a2WoodBefore = cityA2_86.stockpile.wood;
+  host86.stepClock(5000);
+  const capIsolationOk = Boolean(
+    cityA1_86.stockpile.wood === a1Caps.wood &&
+    cityA1_86.stockpile.stone > a1StoneBefore &&
+    cityA2_86.stockpile.wood > a2WoodBefore
+  );
+
+  // Selection separation: switching selected city A1 -> A2 does not alter ownership or hero location
+  const selectA2_86 = router86.dispatchAsPlayer({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: cityA2_86.id }, payload: { cityId: cityA2_86.id } });
+  const selectionOk86 = Boolean(selectA2_86.ok && host86.state.world.activeCityId === cityA2_86.id && cityA1_86.ownerPlayerId === CANONICAL_PLAYER_ID && cityA2_86.ownerPlayerId === CANONICAL_PLAYER_ID);
+
+  // Read-only owned-cities projection: excludes foreign B1, aggregate is non-spendable, mutation-proof
+  const pCtx86 = router86.buildPlayerContext();
+  const ownedProj86 = projectOwnedCitiesSummary(host86.state, pCtx86);
+  const foreignProjDeny86 = projectCityView(host86.state, cityB1_86.id, pCtx86);
+  let projImmutableOk = false;
+  if (ownedProj86.ok && ownedProj86.data.ownedCities.length === 2) {
+    const origA1Wood = cityA1_86.stockpile.wood;
+    ownedProj86.data.ownedCities[0].stockpile.wood = 999999;
+    projImmutableOk = cityA1_86.stockpile.wood === origA1Wood;
+  }
+  const projectionOk86 = Boolean(
+    ownedProj86.ok &&
+    ownedProj86.data.ownedCities.length === 2 &&
+    !ownedProj86.data.ownedCities.some(function(c) { return c.id === cityB1_86.id; }) &&
+    ownedProj86.data.empireAggregateStockpile &&
+    ownedProj86.data.empireAggregateStockpile.spendable === false &&
+    ownedProj86.data.empireAggregateStockpile.totals.wood === (cityA1_86.stockpile.wood + cityA2_86.stockpile.wood) &&
+    !foreignProjDeny86.ok &&
+    projImmutableOk
+  );
+
+  const t86Pass = Boolean(repeatSafeFixtureOk && zeroForeignMutationOk && capIsolationOk && selectionOk86 && projectionOk86);
+  results.push({
+    name: '86. MCF-01: Multi-City Ownership, Fail-Closed Resolution, Local Stockpile Caps & Scoped Projections',
+    pass: t86Pass,
+    detail: t86Pass
+      ? 'Repeat-safe two-city + foreign fixture, fail-closed ambiguous/foreign rejection, per-resource cap isolation, selection separation, and immutable owned-city projections verified'
+      : 'MCF-01 ownership/cap/projection check failed'
+  });
+
+  // =========================================================================
+  // TEST 87: MCF-01 Canonical Player-Level Construction Queue, Blocked-Head,
+  //          Reorder, Auto-Start After Local Production & Rival Isolation
+  // =========================================================================
+  let wall87 = 1700001000000;
+  const rt87 = createHostRuntime({ clock: { now: function() { return wall87; } } });
+  const host87 = createWargameSimHost(null, { runtime: rt87 });
+  const router87 = createAppCommandRouter({ simHost: host87, allowPrivilegedCommands: true });
+  router87.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Queue', seedCode: 'STAR-8701' } });
+  router87.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Oakhaven Bastion' } });
+  const scen87 = router87.dispatch({ type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO, payload: { presetId: 'setup_multi_city_foundation' } }, router87.buildDevOperatorContext());
+
+  const cA1 = host87.state.world.cities[scen87.data.cityA1Id];
+  const cA2 = host87.state.world.cities[scen87.data.cityA2Id];
+  const cB1 = host87.state.world.cities[scen87.data.foreignCityB1Id];
+  cA1.stockpile.wood = 120; cA1.stockpile.stone = 120;
+  cA2.stockpile.wood = 5;   cA2.stockpile.stone = 5; // Short of Hut cost (15W, 10S)
+
+  // 1. Enqueue Hut in A1 (starts immediately, debits A1 only) + Hut in A2 (pending, zero debit, 1 active total)
+  const qA1_1 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const a1WoodAfterQ1 = cA1.stockpile.wood;
+  const a2WoodBeforeQ2 = cA2.stockpile.wood;
+  const qA2_1 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA2.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const pQueueAfter2 = getPlayerConstructionQueue(host87.state, CANONICAL_PLAYER_ID);
+  const singleConcurrencyAndNoPendingDebit = Boolean(
+    qA1_1.ok && qA2_1.ok &&
+    pQueueAfter2.length === 2 &&
+    pQueueAfter2[0].status === 'building' && pQueueAfter2[0].paid === true && pQueueAfter2[0].cityId === cA1.id &&
+    pQueueAfter2[1].status === 'queued' && pQueueAfter2[1].paid === false && pQueueAfter2[1].cityId === cA2.id &&
+    a1WoodAfterQ1 === 105 && cA2.stockpile.wood === a2WoodBeforeQ2
+  );
+
+  // 2. Enqueue a funded 2nd Hut in A1 behind A2; complete A1 #1 -> A2 reaches head, becomes BLOCKED, does NOT skip to A1 #2
+  const qA1_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 2, buildingId: 'hut' } });
+  const a1WoodBeforeStep = cA1.stockpile.wood;
+  host87.stepClock(3000); // Completes A1 #1 (3000ms); 1 resource tick (+1W/+1S) still leaves A2 short (6W/6S < 15W/10S)
+  const pQueueBlocked = getPlayerConstructionQueue(host87.state, CANONICAL_PLAYER_ID);
+  const blockedHeadHoldsQueueOk = Boolean(
+    qA1_2.ok &&
+    cA1.buildings.hut === 1 &&
+    pQueueBlocked.length === 2 &&
+    pQueueBlocked[0].cityId === cA2.id && pQueueBlocked[0].status === 'blocked' && Boolean(pQueueBlocked[0].blockedReason) && !pQueueBlocked[0].paid &&
+    pQueueBlocked[1].cityId === cA1.id && pQueueBlocked[1].status === 'queued' && !pQueueBlocked[1].paid &&
+    cA1.stockpile.wood >= a1WoodBeforeStep // A1 #2 was NOT debited while waiting behind blocked A2
+  );
+
+  // 3. Reorder funded A1 #2 ahead of blocked A2 -> A1 #2 starts immediately & debits A1 only
+  const a1WoodPreReorder = cA1.stockpile.wood;
+  const reorderRes = router87.dispatchAsPlayer({
+    type: COMMAND_TYPES.REORDER_BUILDING_QUEUE,
+    payload: { queueItemId: qA1_2.data.queueItem.queueItemId, direction: 'up' }
+  });
+  const pQueueReordered = getPlayerConstructionQueue(host87.state, CANONICAL_PLAYER_ID);
+  const reorderStartsFundedOk = Boolean(
+    reorderRes.ok &&
+    pQueueReordered[0].queueItemId === qA1_2.data.queueItem.queueItemId &&
+    pQueueReordered[0].status === 'building' && pQueueReordered[0].paid === true &&
+    cA1.stockpile.wood === a1WoodPreReorder - 15 &&
+    pQueueReordered[1].cityId === cA2.id && !pQueueReordered[1].paid
+  );
+
+  // 4. Cancel unpaid pending item -> zero refund (balance unchanged), then re-queue A2 Hut and verify offline catch-up auto-start + single debit
+  const projA2Blocked = projectCityView(host87.state, cA2.id, router87.buildPlayerContext());
+  const a2Plot1Blocked = projA2Blocked.ok ? projA2Blocked.data.city.plots.find(function(pl) { return pl.plotIndex === 1; }) : null;
+  const pendingProjectionZeroOk = Boolean(a2Plot1Blocked && a2Plot1Blocked.state === 'under_construction' && a2Plot1Blocked.progressRatio === 0);
+  const a2WoodBeforeCancel = cA2.stockpile.wood;
+  const cancelUnpaid = router87.dispatchAsPlayer({
+    type: COMMAND_TYPES.CANCEL_BUILDING,
+    payload: { queueItemId: qA2_1.data.queueItem.queueItemId }
+  });
+  const projA2Cancelled = projectCityView(host87.state, cA2.id, router87.buildPlayerContext());
+  const a2Plot1Cancelled = projA2Cancelled.ok ? projA2Cancelled.data.city.plots.find(function(pl) { return pl.plotIndex === 1; }) : null;
+  const cancelledProjectionCleanOk = Boolean(a2Plot1Cancelled && a2Plot1Cancelled.state === 'empty' && a2Plot1Cancelled.queueStatus === null && a2Plot1Cancelled.progressRatio === 0);
+  const unpaidCancelNoRefundOk = Boolean(cancelUnpaid.ok && cA2.stockpile.wood === a2WoodBeforeCancel && pendingProjectionZeroOk && cancelledProjectionCleanOk);
+
+  // Finish A1 #2, re-queue A2 Hut while A2 is still short, save, advance wall clock offline, reload -> A2 produces wood, starts once, completes!
+  host87.stepClock(3500);
+  cA2.stockpile.wood = 10; cA2.stockpile.stone = 10; // Needs 5 more wood (5 ticks @ 3s = 15s + 3s build = 18s)
+  const qA2_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA2.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
+  const a2QueuedBlocked = Boolean(qA2_2.ok && qA2_2.data.queueItem.status === 'blocked' && !qA2_2.data.queueItem.paid);
+  host87.save();
+  wall87 += 40000; // 40s offline elapsed -> 8 ticks @ 5s (+8W/+8S) -> unblocks at tick 5 (15W), completes 3s later!
+  const host87Reload = createWargameSimHost(null, { runtime: rt87 });
+  const loaded87 = host87Reload.load();
+  const cA2Reload = host87Reload.state.world.cities[cA2.id];
+  const a2WoodAfterOffline = cA2Reload.stockpile.wood;
+  host87Reload.save();
+  // Second reload at same wall time must NOT duplicate income or completions
+  const host87Reload2 = createWargameSimHost(null, { runtime: rt87 });
+  host87Reload2.load();
+  const offlineAutoStartOk = Boolean(
+    a2QueuedBlocked && loaded87 &&
+    cA2Reload.buildings.hut === 1 &&
+    getPlayerConstructionQueue(host87Reload.state, CANONICAL_PLAYER_ID).length === 0 &&
+    host87Reload2.state.world.cities[cA2.id].stockpile.wood === a2WoodAfterOffline
+  );
+
+  // 5. Rival Player B has independent construction queue; cross-player queue mutation rejected
+  const rivalCtx87 = createTrustedExecutionContext({ playerId: 'player_rival_b', role: ACTOR_ROLES.PLAYER, campaignId: host87.state.world.campaignId });
+  const qB1 = router87.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cB1.id }, payload: { plotIndex: 1, buildingId: 'hut' } }, rivalCtx87);
+  const crossCancelDeny = router87.dispatchAsPlayer({ type: COMMAND_TYPES.CANCEL_BUILDING, payload: { queueItemId: qB1.data.queueItem.queueItemId } });
+  const rivalQueueIndependentOk = Boolean(
+    qB1.ok &&
+    getPlayerConstructionQueue(host87.state, 'player_rival_b').length === 1 &&
+    !crossCancelDeny.ok
+  );
+
+  const projA2Built = projectCityView(host87Reload.state, cA2.id, router87.buildPlayerContext());
+  const a2Plot1Built = projA2Built.ok ? projA2Built.data.city.plots.find(function(pl) { return pl.plotIndex === 1; }) : null;
+  const builtProjectionCleanOk = Boolean(a2Plot1Built && a2Plot1Built.state === 'built' && a2Plot1Built.queueStatus === null && a2Plot1Built.progressRatio === 1 && projA2Built.data.city.buildQueue.length === 0);
+
+  const t87Checks = {
+    singleConcurrencyAndNoPendingDebit: singleConcurrencyAndNoPendingDebit,
+    blockedHeadHoldsQueueOk: blockedHeadHoldsQueueOk,
+    reorderStartsFundedOk: reorderStartsFundedOk,
+    unpaidCancelNoRefundOk: unpaidCancelNoRefundOk,
+    a2QueuedBlocked: a2QueuedBlocked,
+    loaded87: loaded87,
+    a2HutBuilt: Boolean(cA2Reload && cA2Reload.buildings && cA2Reload.buildings.hut === 1),
+    builtProjectionCleanOk: builtProjectionCleanOk,
+    queueEmptyAfterOffline: getPlayerConstructionQueue(host87Reload.state, CANONICAL_PLAYER_ID).length === 0,
+    reloadIdempotentWood: Boolean(host87Reload2.state && host87Reload2.state.world && host87Reload2.state.world.cities[cA2.id].stockpile.wood === a2WoodAfterOffline),
+    rivalQueueIndependentOk: rivalQueueIndependentOk
+  };
+  const failed87 = Object.keys(t87Checks).filter(function(k) { return !t87Checks[k]; });
+  const t87Pass = failed87.length === 0;
+  results.push({
+    name: '87. MCF-01: Canonical Player Construction Queue, Blocked-Head, Reorder, Offline Auto-Start & Rival Isolation',
+    pass: t87Pass,
+    detail: t87Pass
+      ? 'Single player concurrency across A1/A2, zero pending debit, blocked-head hold, reorder start, unpaid cancel, offline catch-up single debit, and rival queue isolation verified'
+      : 'Failed checks: ' + failed87.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 88: MCF-01 Legacy Single-City Save Migration, Grandfathered Multi-Active
+  //          & Idempotent Reload Compatibility
+  // =========================================================================
+  const rt88 = createHostRuntime({ startWallMs: 1700002000000 });
+  const host88 = createWargameSimHost(null, { runtime: rt88 });
+  const router88 = createAppCommandRouter({ simHost: host88, allowPrivilegedCommands: true });
+  router88.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Legacy', seedCode: 'STAR-8801' } });
+  router88.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Old Bastion' } });
+  const legCity88 = getPrimaryCity(host88.state);
+  legCity88.stockpile.wood = 90; legCity88.stockpile.stone = 90;
+
+  // Simulate legacy pre-MCF-01 save: no world.constructionQueues, 2 legacy active paid jobs + 1 legacy pre-paid queued job
+  delete host88.state.world.constructionQueues;
+  legCity88.plots[1].underConstruction = true;
+  legCity88.plots[2].underConstruction = true;
+  legCity88.plots[3].underConstruction = true;
+  legCity88.buildQueue = [
+    { queueItemId: 'leg_act_1', cityId: legCity88.id, plotIndex: 1, buildingId: 'hut', buildingName: 'Hut', targetLevel: 1, previousLevel: 0, cost: { wood: 15, stone: 10, gold: 0 }, durationMs: 3000, status: 'building', startSimTimeMs: 0, dueSimTimeMs: 3000, jobId: 'job_leg_1' },
+    { queueItemId: 'leg_act_2', cityId: legCity88.id, plotIndex: 2, buildingId: 'hut', buildingName: 'Hut', targetLevel: 1, previousLevel: 0, cost: { wood: 15, stone: 10, gold: 0 }, durationMs: 3000, status: 'building', startSimTimeMs: 0, dueSimTimeMs: 4000, jobId: 'job_leg_2' },
+    { queueItemId: 'leg_q_3',   cityId: legCity88.id, plotIndex: 3, buildingId: 'hut', buildingName: 'Hut', targetLevel: 1, previousLevel: 0, cost: { wood: 15, stone: 10, gold: 0 }, durationMs: 3000, status: 'queued',   startSimTimeMs: null, dueSimTimeMs: null, jobId: null }
+  ];
+  host88.save();
+
+  const host88Loaded = createWargameSimHost(null, { runtime: rt88 });
+  const migLoadOk = host88Loaded.load();
+  const migQueue = getPlayerConstructionQueue(host88Loaded.state, CANONICAL_PLAYER_ID);
+  const grandfatheredOk = Boolean(
+    migLoadOk &&
+    migQueue.length === 3 &&
+    migQueue[0].status === 'building' && migQueue[0].paid === true && migQueue[0].dueSimTimeMs === 3000 &&
+    migQueue[1].status === 'building' && migQueue[1].paid === true && migQueue[1].grandfathered === true && migQueue[1].dueSimTimeMs === 4000 &&
+    migQueue[2].status === 'queued' && migQueue[2].paid === true // Legacy pre-paid queued item will NOT be double-charged!
+  );
+
+  // Repeated migration is idempotent
+  migrateLegacyBuildQueuesToPlayer(host88Loaded.state);
+  const migIdempotentOk = getPlayerConstructionQueue(host88Loaded.state, CANONICAL_PLAYER_ID).length === 3;
+
+  // Complete all 3 migrated jobs: wood must NOT be debited again (only gain production ticks)
+  const woodBeforeMigStep = host88Loaded.state.world.cities[legCity88.id].stockpile.wood;
+  host88Loaded.stepClock(8000);
+  const migCityFinal = host88Loaded.state.world.cities[legCity88.id];
+  const noDoubleChargeOk = Boolean(
+    migCityFinal.plots[1].buildingId === 'hut' &&
+    migCityFinal.plots[2].buildingId === 'hut' &&
+    migCityFinal.plots[3].buildingId === 'hut' &&
+    migCityFinal.stockpile.wood >= woodBeforeMigStep &&
+    getPlayerConstructionQueue(host88Loaded.state, CANONICAL_PLAYER_ID).length === 0
+  );
+
+  const t88Pass = Boolean(grandfatheredOk && migIdempotentOk && noDoubleChargeOk);
+  results.push({
+    name: '88. MCF-01: Legacy Single-City Save Migration, Grandfathered Multi-Active & Idempotent Reload',
+    pass: t88Pass,
+    detail: t88Pass
+      ? 'Legacy city.buildQueue migrates idempotently to canonical player queue, grandfathers multi-active paid jobs without altering due times, and never double-charges'
+      : 'MCF-01 legacy migration or grandfathering check failed'
   });
 
   return results;

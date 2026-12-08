@@ -10,7 +10,11 @@ import {
   ARMY_COMBAT_DURATION_MS,
   ARMY_COMBAT_ROUND_DURATION_MS
 } from '../constants.js';
-import { CITY_BUILDINGS_CATALOG } from '../data/buildings.js';
+import {
+  CITY_BUILDINGS_CATALOG,
+  isBuildingPrerequisiteMet,
+  getBuildingPrerequisiteMissingReason
+} from '../data/buildings.js';
 import {
   getTroopDefinition,
   computeTroopTrainingDurationMs,
@@ -36,6 +40,10 @@ import { evaluateTaskDAG } from './taskEngine.js';
 import {
   saveWargameState,
   getPrimaryCity,
+  getCityOwnerPlayerId,
+  ensurePlayerConstructionQueue,
+  getPlayerConstructionQueueConfig,
+  syncAllCityBuildQueueMirrors,
   computeCityStorageCaps,
   DEFAULT_PERSISTENT_HERO_MAX_XP,
   normalizePersistentHeroInstance
@@ -473,18 +481,133 @@ export function resolveMarchStepJob(job, state, scheduler, eventStream) {
   evaluateTaskDAG(state, eventStream);
 }
 
-export function activateNextCityBuildQueueItem(city, state, scheduler) {
-  if (!city || !Array.isArray(city.buildQueue) || city.buildQueue.length === 0) return null;
+function _isActiveConstructionStatus(status) {
+  return status === 'building' || status === 'demolishing' || status === 'moving';
+}
 
-  // Check if the front item is already active
-  const front = city.buildQueue[0];
-  if (front.status === 'building' || front.status === 'demolishing' || front.status === 'moving') return front;
+function _removePlayerQueueItem(ownerPlayerId, queueItemId, jobId, state) {
+  const q = ensurePlayerConstructionQueue(state, ownerPlayerId);
+  const idx = q.findIndex(function(item) {
+    return item && ((queueItemId && item.queueItemId === queueItemId) || (jobId && item.jobId === jobId));
+  });
+  if (idx !== -1) {
+    q.splice(idx, 1);
+  }
+  syncAllCityBuildQueueMirrors(state);
+}
+
+/**
+ * Canonical Player-Level Construction Queue Activation (MCF-01 Rev2 §4.2.1):
+ * - Strictly sequential pending order across all owned cities of `playerId`.
+ * - Enforces player concurrency (default 1; grandfathered multi-active legacy jobs block new starts).
+ * - Validates live target city, ownership, prerequisites, and local city stockpile at start.
+ * - Atomically debits target city exactly once on start (`item.paid = true`).
+ * - Blocked head waits in place with `status: 'blocked'` and `blockedReason`; never debits or skips.
+ */
+export function activatePlayerConstructionQueue(playerId, state, scheduler, eventStream) {
+  if (!state || !state.world || !scheduler) return null;
+  const pid = playerId || getCanonicalPlayerId(state);
+  const queue = ensurePlayerConstructionQueue(state, pid);
+  if (queue.length === 0) {
+    syncAllCityBuildQueueMirrors(state);
+    return null;
+  }
+
+  const maxConcurrency = getPlayerConstructionQueueConfig(state).maxConcurrency;
+  let activeCount = 0;
+  let headPending = null;
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    if (!item) continue;
+    if (_isActiveConstructionStatus(item.status)) {
+      activeCount++;
+    } else if (!headPending) {
+      headPending = item;
+    }
+  }
+
+  if (activeCount >= maxConcurrency || !headPending) {
+    syncAllCityBuildQueueMirrors(state);
+    return null;
+  }
+
+  const targetCity = (state.world.cities && headPending.cityId) ? state.world.cities[headPending.cityId] : null;
+  if (!targetCity) {
+    headPending.status = 'blocked';
+    headPending.blockedReason = 'Target city "' + String(headPending.cityId || '') + '" no longer exists.';
+    syncAllCityBuildQueueMirrors(state);
+    return null;
+  }
+  if (getCityOwnerPlayerId(targetCity, state) !== pid) {
+    headPending.status = 'blocked';
+    headPending.blockedReason = 'City "' + targetCity.name + '" is no longer owned by player.';
+    syncAllCityBuildQueueMirrors(state);
+    return null;
+  }
+
+  const isMove = headPending.type === 'move';
+  const isDemolishOrCleanup = headPending.type === 'demolish' || headPending.type === 'cleanup';
+
+  if (!isMove && !isDemolishOrCleanup) {
+    // Ordinary construction/upgrade: live validation + atomic debit from target city at start
+    const plot = (targetCity.plots || []).find(function(p) { return p.plotIndex === headPending.plotIndex; });
+    if (!plot) {
+      headPending.status = 'blocked';
+      headPending.blockedReason = 'Target plot #' + headPending.plotIndex + ' is invalid in ' + targetCity.name + '.';
+      syncAllCityBuildQueueMirrors(state);
+      return null;
+    }
+    const bDef = CITY_BUILDINGS_CATALOG[headPending.buildingId];
+    if (!bDef) {
+      headPending.status = 'blocked';
+      headPending.blockedReason = 'Unknown building definition "' + String(headPending.buildingId || '') + '".';
+      syncAllCityBuildQueueMirrors(state);
+      return null;
+    }
+    if (!isBuildingPrerequisiteMet(targetCity, headPending.buildingId)) {
+      headPending.status = 'blocked';
+      headPending.blockedReason = getBuildingPrerequisiteMissingReason(targetCity, headPending.buildingId) || 'Prerequisites not met in ' + targetCity.name;
+      syncAllCityBuildQueueMirrors(state);
+      return null;
+    }
+    if (headPending.buildingId !== 'meeting_hall') {
+      const mhLevel = Math.max((targetCity.buildings && targetCity.buildings.meeting_hall) || 0, 1);
+      if ((headPending.targetLevel || 1) > mhLevel) {
+        headPending.status = 'blocked';
+        headPending.blockedReason = 'Cannot exceed Meeting Hall level (' + mhLevel + ') in ' + targetCity.name;
+        syncAllCityBuildQueueMirrors(state);
+        return null;
+      }
+    }
+
+    const cost = headPending.cost || {};
+    const stock = targetCity.stockpile || {};
+    if (!headPending.paid) {
+      const deficits = [];
+      if ((stock.wood  || 0) < (cost.wood  || 0)) deficits.push('Wood (' + (stock.wood || 0) + '/' + cost.wood + ')');
+      if ((stock.stone || 0) < (cost.stone || 0)) deficits.push('Stone (' + (stock.stone || 0) + '/' + cost.stone + ')');
+      if ((stock.gold  || 0) < (cost.gold  || 0)) deficits.push('Gold (' + (stock.gold || 0) + '/' + cost.gold + ')');
+      if ((stock.water || 0) < (cost.water || 0)) deficits.push('Water (' + (stock.water || 0) + '/' + cost.water + ')');
+      if ((stock.ore   || 0) < (cost.ore   || 0)) deficits.push('Ore (' + (stock.ore || 0) + '/' + cost.ore + ')');
+      if (deficits.length > 0) {
+        headPending.status = 'blocked';
+        headPending.blockedReason = 'Insufficient local stockpiles in ' + targetCity.name + ': ' + deficits.join(', ');
+        syncAllCityBuildQueueMirrors(state);
+        return null;
+      }
+
+      // Atomic single debit from target city at job start
+      stock.wood  = (stock.wood  || 0) - (cost.wood  || 0);
+      stock.stone = (stock.stone || 0) - (cost.stone || 0);
+      stock.gold  = (stock.gold  || 0) - (cost.gold  || 0);
+      if (cost.water) stock.water = (stock.water || 0) - cost.water;
+      if (cost.ore)   stock.ore   = (stock.ore   || 0) - cost.ore;
+      headPending.paid = true;
+    }
+  }
 
   const simTimeMs = state.world.clock.simTimeMs;
-  const dur = Math.max(500, front.durationMs || 4000);
-  const isMove = front.type === 'move';
-  const isDemolishOrCleanup = front.type === 'demolish' || front.type === 'cleanup';
-
+  const dur = Math.max(500, headPending.durationMs || 4000);
   let jobType = 'CITY_BUILDING_COMPLETE';
   let jobPrefix = 'build_';
   if (isMove) {
@@ -496,42 +619,45 @@ export function activateNextCityBuildQueueItem(city, state, scheduler) {
   }
 
   const job = scheduler.scheduleJob({
-    jobId: jobPrefix + city.id + '_plot_' + (isMove ? (front.fromPlotIndex + '_' + front.toPlotIndex) : front.plotIndex) + '_' + simTimeMs,
+    jobId: jobPrefix + targetCity.id + '_plot_' + (isMove ? (headPending.fromPlotIndex + '_' + headPending.toPlotIndex) : headPending.plotIndex) + '_' + simTimeMs + '_' + headPending.queueItemId,
     jobType: jobType,
-    ownerId: city.id,
+    ownerId: targetCity.id,
     startSimTimeMs: simTimeMs,
     dueSimTimeMs: simTimeMs + dur,
     payload: isMove ? {
-      cityId: city.id,
-      queueItemId: front.queueItemId,
-      fromPlotIndex: front.fromPlotIndex,
-      toPlotIndex: front.toPlotIndex,
-      buildingId: front.buildingId,
-      level: front.level
+      cityId: targetCity.id,
+      ownerPlayerId: pid,
+      queueItemId: headPending.queueItemId,
+      fromPlotIndex: headPending.fromPlotIndex,
+      toPlotIndex: headPending.toPlotIndex,
+      buildingId: headPending.buildingId,
+      level: headPending.level
     } : {
-      cityId: city.id,
-      queueItemId: front.queueItemId,
-      plotIndex: front.plotIndex,
-      buildingId: front.buildingId,
-      targetLevel: front.targetLevel,
-      actionType: front.type || 'build',
-      previousLevel: front.previousLevel || 0,
-      salvage: front.salvage || null
+      cityId: targetCity.id,
+      ownerPlayerId: pid,
+      queueItemId: headPending.queueItemId,
+      plotIndex: headPending.plotIndex,
+      buildingId: headPending.buildingId,
+      targetLevel: headPending.targetLevel,
+      actionType: headPending.type || 'build',
+      previousLevel: headPending.previousLevel || 0,
+      salvage: headPending.salvage || null
     }
   });
 
-  front.status = isMove ? 'moving' : (isDemolishOrCleanup ? 'demolishing' : 'building');
-  front.jobId = job.jobId;
-  front.startSimTimeMs = simTimeMs;
-  front.dueSimTimeMs = simTimeMs + dur;
+  headPending.status = isMove ? 'moving' : (isDemolishOrCleanup ? 'demolishing' : 'building');
+  headPending.blockedReason = null;
+  headPending.jobId = job.jobId;
+  headPending.startSimTimeMs = simTimeMs;
+  headPending.dueSimTimeMs = simTimeMs + dur;
 
   if (isMove) {
-    const fromPlot = (city.plots || []).find(function(p) { return p.plotIndex === front.fromPlotIndex; });
-    const toPlot   = (city.plots || []).find(function(p) { return p.plotIndex === front.toPlotIndex; });
+    const fromPlot = (targetCity.plots || []).find(function(p) { return p.plotIndex === headPending.fromPlotIndex; });
+    const toPlot   = (targetCity.plots || []).find(function(p) { return p.plotIndex === headPending.toPlotIndex; });
     if (fromPlot) { fromPlot.relocating = true; fromPlot.activeJobId = job.jobId; }
     if (toPlot)   { toPlot.relocating = true; toPlot.activeJobId = job.jobId; }
   } else {
-    const plot = (city.plots || []).find(function(p) { return p.plotIndex === front.plotIndex; });
+    const plot = (targetCity.plots || []).find(function(p) { return p.plotIndex === headPending.plotIndex; });
     if (plot) {
       if (isDemolishOrCleanup) {
         plot.demolishing = true;
@@ -544,7 +670,22 @@ export function activateNextCityBuildQueueItem(city, state, scheduler) {
     }
   }
 
-  return front;
+  syncAllCityBuildQueueMirrors(state);
+  return headPending;
+}
+
+export function activateAllPlayerConstructionQueues(state, scheduler, eventStream) {
+  if (!state || !state.world || !state.world.constructionQueues || !scheduler) return;
+  const playerIds = Object.keys(state.world.constructionQueues);
+  for (let i = 0; i < playerIds.length; i++) {
+    activatePlayerConstructionQueue(playerIds[i], state, scheduler, eventStream);
+  }
+}
+
+export function activateNextCityBuildQueueItem(city, state, scheduler, eventStream) {
+  if (!city || !state) return null;
+  const ownerId = getCityOwnerPlayerId(city, state);
+  return activatePlayerConstructionQueue(ownerId, state, scheduler, eventStream);
 }
 
 export function resolveBuildingCompleteJob(job, state, scheduler, eventStream) {
@@ -569,16 +710,13 @@ export function resolveBuildingCompleteJob(job, state, scheduler, eventStream) {
     plot.level = targetLvl;
     plot.underConstruction = false;
     plot.demolishing = false;
+    plot.relocating = false;
     plot.activeJobId = null;
   }
 
-  // Remove completed item from front of buildQueue
-  if (Array.isArray(city.buildQueue)) {
-    const idx = city.buildQueue.findIndex(function(q) { return q.queueItemId === p.queueItemId || q.jobId === job.jobId; });
-    if (idx !== -1) {
-      city.buildQueue.splice(idx, 1);
-    }
-  }
+  // Remove completed item from canonical player construction queue
+  const ownerId = p.ownerPlayerId || getCityOwnerPlayerId(city, state);
+  _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
 
   state.world.stats.buildingsCompleted = (state.world.stats.buildingsCompleted || 0) + 1;
 
@@ -613,7 +751,7 @@ export function resolveBuildingCompleteJob(job, state, scheduler, eventStream) {
   activateNextCityBuildQueueItem(city, state, scheduler);
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -673,13 +811,9 @@ export function resolveBuildingDemolishJob(job, state, scheduler, eventStream) {
     plot.activeJobId = null;
   }
 
-  // Remove from buildQueue
-  if (Array.isArray(city.buildQueue)) {
-    const idx = city.buildQueue.findIndex(function(q) { return q.queueItemId === p.queueItemId || q.jobId === job.jobId; });
-    if (idx !== -1) {
-      city.buildQueue.splice(idx, 1);
-    }
-  }
+  // Remove from canonical player construction queue
+  const ownerId = p.ownerPlayerId || getCityOwnerPlayerId(city, state);
+  _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
 
   if (eventStream) {
     eventStream.publish(isDeliberate ? STREAM_TOPICS.BUILDING_DEMOLISHED : STREAM_TOPICS.BUILDING_CANCELLED, {
@@ -694,7 +828,7 @@ export function resolveBuildingDemolishJob(job, state, scheduler, eventStream) {
   activateNextCityBuildQueueItem(city, state, scheduler);
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -728,13 +862,9 @@ export function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
     toPlot.activeJobId = null;
   }
 
-  // Remove completed move from front of buildQueue
-  if (Array.isArray(city.buildQueue)) {
-    const idx = city.buildQueue.findIndex(function(q) { return q.queueItemId === p.queueItemId || q.jobId === job.jobId; });
-    if (idx !== -1) {
-      city.buildQueue.splice(idx, 1);
-    }
-  }
+  // Remove completed move from canonical player construction queue
+  const ownerId = p.ownerPlayerId || getCityOwnerPlayerId(city, state);
+  _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
 
   // Update selectedPlotIndex if user was inspecting the moved structure
   if (city.selectedPlotIndex === p.fromPlotIndex) {
@@ -755,7 +885,7 @@ export function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
   activateNextCityBuildQueueItem(city, state, scheduler);
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -973,7 +1103,7 @@ export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
   }
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -1117,7 +1247,7 @@ export function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
   }
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -1191,7 +1321,7 @@ export function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
   }
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
@@ -1839,11 +1969,11 @@ export function resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStre
   }
 
   state._dirty = true;
-  saveWargameState(state, scheduler);
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
-export function processResourceProductionTick(state, eventStream) {
+export function processResourceProductionTick(state, eventStream, scheduler = null) {
   if (!state || !state.world || !state.world.cities) return;
   const cityIds = Object.keys(state.world.cities);
   if (cityIds.length === 0) return;
@@ -2003,6 +2133,11 @@ export function processResourceProductionTick(state, eventStream) {
         }
       }, state.world.clock.simTimeMs);
     }
+  }
+
+  // Retry blocked/eligible player construction queue heads after local production (MCF-01 Rev2)
+  if (scheduler) {
+    activateAllPlayerConstructionQueues(state, scheduler, eventStream);
   }
 
   // Immediately re-evaluate Task DAG when population changes (e.g., Frontier Growth to 12)

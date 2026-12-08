@@ -481,8 +481,12 @@ export function renderCityIsoCanvas(simHost) {
   }
   ctx.fillRect(0, 0, w, h);
 
-  const selectedIdx = typeof simHost.state.selectedPlotIndex === 'number' ? simHost.state.selectedPlotIndex : 27;
-  const moveSourceIdx = typeof simHost.state.moveSourcePlotIndex === 'number' ? simHost.state.moveSourcePlotIndex : null;
+  const selectedIdx = typeof city.selectedPlotIndex === 'number'
+    ? city.selectedPlotIndex
+    : (typeof simHost.state.selectedPlotIndex === 'number' ? simHost.state.selectedPlotIndex : 27);
+  const moveSourceIdx = typeof simHost.state._moveSourcePlotIndex === 'number'
+    ? simHost.state._moveSourcePlotIndex
+    : (typeof simHost.state.moveSourcePlotIndex === 'number' ? simHost.state.moveSourcePlotIndex : null);
 
   // 2. Back-to-Front Painter's Order across all 64 (8x8) Spatial Plots
   const drawOrder = cityIsoAdapter.getDrawOrder(8, 8);

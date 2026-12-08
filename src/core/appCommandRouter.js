@@ -63,9 +63,21 @@ function _acrValidateStrategyOwnershipAndScope(normalizedCmd, simHost) {
   const cityRef = _acrResolveTargetRef(scope.cityId, payload.cityId, 'cityId');
   if (!cityRef.ok) return cityRef;
   let resolvedCityId = null;
+  let effectiveCityRefId = cityRef.id;
+  // Player-level CANCEL_BUILDING by queueItemId may omit cityId; infer target city from actor's own queue item
+  if (!effectiveCityRefId && normalizedCmd.type === 'CMD_CANCEL_BUILDING' && payload.queueItemId && w && w.constructionQueues && Array.isArray(w.constructionQueues[actorId])) {
+    const qMatch = w.constructionQueues[actorId].find(function(q) { return q && q.queueItemId === payload.queueItemId; });
+    if (qMatch && qMatch.cityId) {
+      effectiveCityRefId = qMatch.cityId;
+    }
+  }
+  // DEPLOY_ARMY may pass payload.homeCityId as explicit origin city target
+  if (!effectiveCityRefId && normalizedCmd.type === 'CMD_DEPLOY_ARMY' && typeof payload.homeCityId === 'string' && payload.homeCityId.trim()) {
+    effectiveCityRefId = payload.homeCityId.trim();
+  }
   const requiresCity = CITY_SCOPED_STRATEGY_COMMANDS.has(normalizedCmd.type);
-  if (cityRef.id || (requiresCity && w)) {
-    const cityRes = resolveAuthoritativeCity(simHost.state, cityRef.id, actorId, {
+  if (effectiveCityRefId || (requiresCity && w)) {
+    const cityRes = resolveAuthoritativeCity(simHost.state, effectiveCityRefId, actorId, {
       remoteHost: isRemote,
       allowLocalPrimaryFallback: !isRemote
     });

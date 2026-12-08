@@ -34,6 +34,7 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
   let disposed = false;
   let hoverPlotIndex = null;
   let lastSnapshot = null;
+  let lastCityId = null;
   let loadSeq = 0;
 
   // Per-plot rendered state cache: plotIndex -> { key, token, group, progressBar }
@@ -211,27 +212,38 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
   function clearPlotNode(plotIndex) {
     const rec = plotNodes.get(plotIndex);
     if (!rec) return;
+    if (rec.constructionIndicator && rec.group) {
+      rec.group.remove(rec.constructionIndicator);
+      assetLoader.disposeObjectTree(rec.constructionIndicator);
+      rec.constructionIndicator = null;
+    }
     if (rec.group) {
-      engine.scene.remove(rec.group);
       assetLoader.disposeObjectTree(rec.group);
+      while (rec.group.children.length > 0) {
+        rec.group.remove(rec.group.children[0]);
+      }
+      engine.scene.remove(rec.group);
     }
     plotNodes.delete(plotIndex);
   }
 
   function attachConstructionIndicator(group, progressRatio) {
+    const indGroup = new THREE.Group();
+    indGroup.name = 'construction_indicator';
     const bgGeo = new THREE.BoxGeometry(0.76, 0.08, 0.1);
     const bgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
     const bg = new THREE.Mesh(bgGeo, bgMat);
     bg.position.set(0, 1.35, 0);
-    group.add(bg);
+    indGroup.add(bg);
 
     const fillW = Math.max(0.06, 0.72 * Math.max(0, Math.min(1, progressRatio)));
     const fgGeo = new THREE.BoxGeometry(fillW, 0.06, 0.12);
     const fgMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const fg = new THREE.Mesh(fgGeo, fgMat);
     fg.position.set(-0.36 + fillW / 2, 1.35, 0);
-    group.add(fg);
-    return fg;
+    indGroup.add(fg);
+    group.add(indGroup);
+    return indGroup;
   }
 
   function syncSnapshot(projectionResult) {
@@ -239,6 +251,14 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
       return;
     }
     lastSnapshot = projectionResult.data;
+    const cityId = lastSnapshot.city.id || 'city_default';
+    if (lastCityId !== null && lastCityId !== cityId) {
+      for (const idx of Array.from(plotNodes.keys())) {
+        clearPlotNode(idx);
+      }
+    }
+    lastCityId = cityId;
+
     const plots = Array.isArray(lastSnapshot.city.plots) ? lastSnapshot.city.plots : [];
     const activeIndices = new Set();
 
@@ -250,9 +270,15 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
       }
       activeIndices.add(pl.plotIndex);
       const visualId = pl.visualId || ('building.' + pl.buildingId + '.tier1');
-      const renderKey = mode + '|' + visualId + '|' + pl.state + '|' + Math.round((pl.progressRatio || 0) * 10);
+      const isUnderConstruction = pl.state === 'under_construction';
+      const renderKey = cityId + '|' + mode + '|' + visualId + '|' + pl.state + '|' + (pl.queueStatus || '') + '|' + Math.round((pl.progressRatio || 0) * 10);
       const existing = plotNodes.get(pl.plotIndex);
       if (existing && existing.key === renderKey) {
+        if (!isUnderConstruction && existing.constructionIndicator) {
+          existing.group.remove(existing.constructionIndicator);
+          assetLoader.disposeObjectTree(existing.constructionIndicator);
+          existing.constructionIndicator = null;
+        }
         continue;
       }
       clearPlotNode(pl.plotIndex);
@@ -265,12 +291,11 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
       group.userData.visualId = visualId;
       engine.scene.add(group);
 
-      const rec = { key: renderKey, token, group, realAssetLoaded: false };
+      const indicator = isUnderConstruction
+        ? attachConstructionIndicator(group, pl.progressRatio || 0)
+        : null;
+      const rec = { key: renderKey, token, group, state: pl.state, constructionIndicator: indicator, realAssetLoaded: false };
       plotNodes.set(pl.plotIndex, rec);
-
-      if (pl.state === 'under_construction') {
-        attachConstructionIndicator(group, pl.progressRatio || 0);
-      }
 
       const loadPromise = mode === 'three_3d'
         ? assetLoader.instantiate3DModel(visualId, { targetWidth: 0.88, targetMaxHeight: 1.7 })
@@ -283,7 +308,7 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
           assetLoader.disposeObjectTree(loaded.object);
           return;
         }
-        if (pl.state === 'under_construction') {
+        if (current.state === 'under_construction') {
           loaded.object.scale.multiplyScalar(0.72);
         }
         if (mode === 'three_25d_sprite') {
@@ -307,12 +332,15 @@ export function createCitySceneAdapter(containerEl, assetLoader, options) {
   function getDiagnostics() {
     let realCount = 0;
     let totalCount = 0;
+    let activeConstructionIndicators = 0;
     for (const rec of plotNodes.values()) {
       totalCount++;
       if (rec.realAssetLoaded) realCount++;
+      if (rec.constructionIndicator) activeConstructionIndicators++;
     }
     return {
       view: 'city',
+      activeConstructionIndicators,
       mode,
       activePlotNodes: totalCount,
       realAssetNodes: realCount,

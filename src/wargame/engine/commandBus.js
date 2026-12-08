@@ -154,7 +154,9 @@ import {
   startArmyReturnHome,
   handleArmyArrival,
   resolveArmyObjectiveCompleteJob,
-  processResourceProductionTick
+  processResourceProductionTick,
+  activatePlayerConstructionQueue,
+  activateAllPlayerConstructionQueues
 } from './queues.js';
 import {
   createDungeonEntryEnvelope,
@@ -166,6 +168,11 @@ import {
   createDefaultCityPlots,
   createInventoryContainer,
   getPrimaryCity,
+  resolveAuthoritativeCity,
+  getCityOwnerPlayerId,
+  ensurePlayerConstructionQueue,
+  getPlayerConstructionQueueConfig,
+  syncAllCityBuildQueueMirrors,
   getSelectedOverworldUnit,
   refreshHeroDerivedStats
 } from './state.js';
@@ -187,11 +194,18 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   const execCityId = (auth && auth.resolvedCityId) || (typeof payload.cityId === 'string' && payload.cityId.trim() ? payload.cityId.trim() : null);
   const simTimeMs = (state && state.world && state.world.clock) ? state.world.clock.simTimeMs : 0;
 
-  function resolveExecCity() {
-    if (!state || !state.world || !state.world.cities) return null;
-    if (execCityId) return state.world.cities[execCityId] || null;
-    if (auth && auth.remoteHost === true) return null;
-    return getPrimaryCity(state);
+  function resolveExecCityResult(explicitOverrideCityId) {
+    const reqId = explicitOverrideCityId !== undefined ? explicitOverrideCityId : execCityId;
+    const isRemote = Boolean(auth && auth.remoteHost === true);
+    return resolveAuthoritativeCity(state, reqId, execPlayerId, {
+      remoteHost: isRemote,
+      allowLocalPrimaryFallback: !isRemote
+    });
+  }
+
+  function resolveExecCity(explicitOverrideCityId) {
+    const res = resolveExecCityResult(explicitOverrideCityId);
+    return res.ok ? res.city : null;
   }
 
   function reject(reason) {
@@ -543,25 +557,42 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
+  // 6A. SELECT CITY (Presentation Selection Only — Never Changes Ownership or Location)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.SELECT_CITY) {
+    const targetId = (typeof payload.cityId === 'string' && payload.cityId.trim()) ? payload.cityId.trim() : null;
+    if (!targetId) return reject('Explicit cityId is required to select a city');
+    const cRes = resolveAuthoritativeCity(state, targetId, execPlayerId, {
+      remoteHost: Boolean(auth && auth.remoteHost === true),
+      allowLocalPrimaryFallback: false
+    });
+    if (!cRes.ok) return reject(cRes.reason);
+    world.activeCityId = cRes.city.id;
+    return accept({ activeCityId: cRes.city.id, cityName: cRes.city.name });
+  }
+
+  // ---------------------------------------------------------------------------
   // 6B. SELECT CITY PLOT (Focus Inspector on Specific 8x8 Grid Plot)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.SELECT_CITY_PLOT) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
-    if (!city) return reject('No city founded yet');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const plotIndex = typeof payload.plotIndex === 'number' ? payload.plotIndex : -1;
     if (plotIndex < 0 || plotIndex >= (city.plots ? city.plots.length : (CITY_TOTAL_PLOTS || 64))) {
       return reject('Invalid city plot coordinate: ' + plotIndex);
     }
     city.selectedPlotIndex = plotIndex;
-    return accept({ selectedPlotIndex: plotIndex });
+    return accept({ cityId: city.id, selectedPlotIndex: plotIndex });
   }
 
   // ---------------------------------------------------------------------------
-  // 7. QUEUE BUILDING (Real-Time City Construction Queue)
+  // 7. QUEUE BUILDING (Canonical Player-Level Sequential Construction Queue — MCF-01 Rev2)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.QUEUE_BUILDING) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
-    if (!city) return reject('No city founded yet');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
 
     const buildingId = payload.buildingId;
     const bDef = CITY_BUILDINGS_CATALOG[buildingId];
@@ -571,8 +602,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const plot = (city.plots || []).find(function(p) { return p.plotIndex === plotIndex; });
     if (!plot) return reject('Invalid city building plot');
 
-    if (city.buildQueue.length >= (city.maxBuildQueueSlots || 3)) {
-      return reject('City construction queue is full');
+    const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+    const qCfg = getPlayerConstructionQueueConfig(state);
+    if (playerQueue.length >= qCfg.maxQueueSlots) {
+      return reject('Player construction queue is full (' + qCfg.maxQueueSlots + ' slots)');
     }
 
     if (plot.underConstruction || plot.demolishing || plot.relocating) {
@@ -586,6 +619,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     // Enforce configurable per-city construction limit on NEW builds (upgrades of existing building remain allowed)
+    syncAllCityBuildQueueMirrors(state);
     if (!isSameBuilding) {
       const limitInfo = evaluateCityBuildingLimit(city, buildingId);
       if (limitInfo.atLimit) {
@@ -617,34 +651,28 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     const cost = computeBuildingUpgradeCost(buildingId, targetLevel);
-    const stock = city.stockpile;
-    if ((stock.wood  || 0) < (cost.wood  || 0) ||
-        (stock.stone || 0) < (cost.stone || 0) ||
-        (stock.gold  || 0) < (cost.gold  || 0) ||
-        (stock.water || 0) < (cost.water || 0) ||
-        (stock.ore   || 0) < (cost.ore   || 0)) {
-      return reject('Insufficient city stockpiles (Need ' + cost.wood + ' Wood, ' + cost.stone + ' Stone, ' + cost.gold + ' Gold)');
-    }
-
-    // Deduct construction cost upfront
-    stock.wood  = (stock.wood  || 0) - (cost.wood  || 0);
-    stock.stone = (stock.stone || 0) - (cost.stone || 0);
-    stock.gold  = (stock.gold  || 0) - (cost.gold  || 0);
-    if (cost.water) stock.water = (stock.water || 0) - cost.water;
-    if (cost.ore)   stock.ore   = (stock.ore   || 0) - cost.ore;
-
     const durationMs = computeBuildingDurationMs(buildingId, targetLevel);
+    const qId = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('q_' + city.id, {})
+      : ('q_' + city.id + '_' + simTimeMs + '_' + playerQueue.length + '_' + Math.floor(Math.random() * 10000));
+
+    // MCF-01 Rev2 §4.2.1: No resource debit or reservation at enqueue; validate & pay atomically at start
     const queueItem = {
-      queueItemId: 'q_' + city.id + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      queueItemId: qId,
+      ownerPlayerId: execPlayerId,
       cityId: city.id,
+      cityName: city.name,
       plotIndex: plot.plotIndex,
       buildingId: buildingId,
       buildingName: bDef.name,
+      type: 'build',
       targetLevel: targetLevel,
       previousLevel: currentLevel,
       cost: cost,
       durationMs: durationMs,
-      status: 'queued', // 'queued' | 'building'
+      status: 'queued', // 'queued' | 'blocked' | 'building'
+      blockedReason: null,
+      paid: false,
       jobId: null,
       startSimTimeMs: null,
       dueSimTimeMs: null
@@ -652,20 +680,23 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     plot.underConstruction = true;
     city.selectedPlotIndex = plot.plotIndex;
-    city.buildQueue.push(queueItem);
+    playerQueue.push(queueItem);
 
-    // If this is the front of the queue, schedule the completion timer immediately
-    activateNextCityBuildQueueItem(city, state, scheduler);
+    // Attempt to start head of player queue (atomically validates & debits target city if eligible)
+    activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.BUILDING_QUEUED, {
         cityId: city.id,
         cityName: city.name,
+        ownerPlayerId: execPlayerId,
         buildingId: buildingId,
         buildingName: bDef.name,
         targetLevel: targetLevel,
         plotIndex: plot.plotIndex,
-        durationMs: durationMs
+        durationMs: durationMs,
+        status: queueItem.status,
+        blockedReason: queueItem.blockedReason
       }, simTimeMs);
     }
 
@@ -676,11 +707,71 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
+  // 7A. REORDER BUILDING QUEUE (Reorder Pending Items in Player Construction Queue)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.REORDER_BUILDING_QUEUE) {
+    const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+    const qId = typeof payload.queueItemId === 'string' ? payload.queueItemId.trim() : '';
+    if (!qId) return reject('queueItemId is required to reorder construction queue');
+
+    const curIdx = playerQueue.findIndex(function(q) { return q && q.queueItemId === qId; });
+    if (curIdx === -1) return reject('Construction queue item not found');
+    const item = playerQueue[curIdx];
+    if (item.ownerPlayerId && item.ownerPlayerId !== execPlayerId) {
+      return reject('Actor does not own this construction queue item');
+    }
+    if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
+      return reject('Active construction jobs cannot be reordered');
+    }
+
+    // Determine first non-active index strictly after ALL active/grandfathered jobs
+    let firstPendingIdx = 0;
+    for (let i = 0; i < playerQueue.length; i++) {
+      const st = playerQueue[i] && playerQueue[i].status;
+      if (st === 'building' || st === 'demolishing' || st === 'moving') {
+        firstPendingIdx = i + 1;
+      }
+    }
+
+    let destIdx = curIdx;
+    if (typeof payload.targetIndex === 'number' && isFinite(payload.targetIndex)) {
+      destIdx = Math.floor(payload.targetIndex);
+    } else if (payload.direction === 'up') {
+      destIdx = curIdx - 1;
+    } else if (payload.direction === 'down') {
+      destIdx = curIdx + 1;
+    } else {
+      return reject('Specify targetIndex or direction ("up" | "down") to reorder queue');
+    }
+
+    if (destIdx < firstPendingIdx || destIdx >= playerQueue.length) {
+      return reject('Target queue position is out of pending range');
+    }
+    if (destIdx === curIdx) {
+      return accept({ queue: playerQueue });
+    }
+
+    playerQueue.splice(curIdx, 1);
+    playerQueue.splice(destIdx, 0, item);
+    // Clear stale blocked status on non-head pending items
+    for (let i = firstPendingIdx; i < playerQueue.length; i++) {
+      if (playerQueue[i] && playerQueue[i].status === 'blocked') {
+        playerQueue[i].status = 'queued';
+        playerQueue[i].blockedReason = null;
+      }
+    }
+
+    activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
+    return accept({ queue: playerQueue, movedItemId: qId, newIndex: destIdx });
+  }
+
+  // ---------------------------------------------------------------------------
   // 7B. MOVE BUILDING (Timed Relocation to an Empty 8x8 Grid Plot)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.MOVE_BUILDING) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
-    if (!city) return reject('No city founded yet');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
 
     const fromIdx = typeof payload.fromPlotIndex === 'number' ? payload.fromPlotIndex : -1;
     const toIdx   = typeof payload.toPlotIndex === 'number' ? payload.toPlotIndex : -1;
@@ -704,8 +795,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return reject('Destination plot is already occupied or undergoing an order');
     }
 
-    if (city.buildQueue.length >= (city.maxBuildQueueSlots || BASE_BUILD_QUEUE_LIMIT || 3)) {
-      return reject('City construction queue is full');
+    const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+    const qCfg = getPlayerConstructionQueueConfig(state);
+    if (playerQueue.length >= qCfg.maxQueueSlots) {
+      return reject('Player construction queue is full (' + qCfg.maxQueueSlots + ' slots)');
     }
 
     const bId = fromPlot.buildingId;
@@ -714,8 +807,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const durMs = BASE_MOVE_BUILDING_DURATION_MS || 2500;
 
     const queueItem = {
-      queueItemId: 'move_' + city.id + '_p' + fromIdx + '_to_p' + toIdx + '_' + Date.now(),
+      queueItemId: 'move_' + city.id + '_p' + fromIdx + '_to_p' + toIdx + '_' + simTimeMs + '_' + playerQueue.length,
+      ownerPlayerId: execPlayerId,
       cityId: city.id,
+      cityName: city.name,
       fromPlotIndex: fromIdx,
       toPlotIndex: toIdx,
       buildingId: bId,
@@ -724,6 +819,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       type: 'move',
       durationMs: durMs,
       status: 'queued',
+      blockedReason: null,
+      paid: true,
       jobId: null,
       startSimTimeMs: null,
       dueSimTimeMs: null
@@ -732,37 +829,55 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     fromPlot.relocating = true;
     toPlot.relocating = true;
     city.selectedPlotIndex = toIdx;
-    city.buildQueue.push(queueItem);
-    activateNextCityBuildQueueItem(city, state, scheduler);
+    playerQueue.push(queueItem);
+    activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
 
     return accept({ queueItem: queueItem });
   }
 
   // ---------------------------------------------------------------------------
-  // 8. CANCEL BUILDING IN QUEUE (Prorated Refund + 50% Time Spent Cleanup Job)
+  // 8. CANCEL BUILDING IN QUEUE (No Refund for Unpaid Pending; Prorated Refund + Cleanup for Active)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.CANCEL_BUILDING) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
-    if (!city || !Array.isArray(city.buildQueue) || city.buildQueue.length === 0) {
+    const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+    if (playerQueue.length === 0) {
       return reject('No queued construction to cancel');
     }
 
     const qId = payload.queueItemId;
-    const idx = qId
-      ? city.buildQueue.findIndex(function(q) { return q.queueItemId === qId; })
-      : (typeof payload.plotIndex === 'number'
-          ? city.buildQueue.findIndex(function(q) { return q.plotIndex === payload.plotIndex; })
-          : city.buildQueue.length - 1);
+    let idx = -1;
+    if (qId) {
+      idx = playerQueue.findIndex(function(q) { return q && q.queueItemId === qId; });
+    } else if (typeof payload.plotIndex === 'number') {
+      const cRes = resolveExecCityResult();
+      if (!cRes.ok) return reject(cRes.reason);
+      idx = playerQueue.findIndex(function(q) { return q && q.cityId === cRes.city.id && q.plotIndex === payload.plotIndex; });
+    } else {
+      const cRes = resolveExecCityResult();
+      if (!cRes.ok) return reject(cRes.reason);
+      for (let i = playerQueue.length - 1; i >= 0; i--) {
+        if (playerQueue[i] && playerQueue[i].cityId === cRes.city.id) { idx = i; break; }
+      }
+    }
 
     if (idx === -1) return reject('Construction item not found');
-    const targetItem = city.buildQueue[idx];
+    const targetItem = playerQueue[idx];
+
+    if (execCityId && targetItem.cityId !== execCityId) {
+      return reject('Construction item does not belong to target city "' + execCityId + '"');
+    }
+
+    const city = world.cities[targetItem.cityId];
+    if (!city || getCityOwnerPlayerId(city, state) !== execPlayerId) {
+      return reject('Actor does not own target city for construction item');
+    }
 
     if (targetItem.type === 'cleanup') {
       return reject('Site cleanup cannot be cancelled');
     }
 
     if (targetItem.type === 'move') {
-      city.buildQueue.splice(idx, 1);
+      playerQueue.splice(idx, 1);
       if (targetItem.jobId && scheduler) {
         scheduler.cancelJob(targetItem.jobId);
       }
@@ -770,14 +885,14 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       const toPlot   = (city.plots || []).find(function(p) { return p.plotIndex === targetItem.toPlotIndex; });
       if (fromPlot) { fromPlot.relocating = false; fromPlot.activeJobId = null; }
       if (toPlot)   { toPlot.relocating = false; toPlot.activeJobId = null; }
-      activateNextCityBuildQueueItem(city, state, scheduler);
+      activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
       return accept({ cancelled: targetItem });
     }
 
-    if (targetItem.status === 'queued') {
-      // Pending item: 100% full refund
-      city.buildQueue.splice(idx, 1);
-      if (targetItem.cost) {
+    if (targetItem.status === 'queued' || targetItem.status === 'blocked') {
+      playerQueue.splice(idx, 1);
+      // MCF-01 Rev2: Unpaid pending items incur zero refund; legacy pre-paid migrated pending items refund 100%
+      if (targetItem.paid && targetItem.cost) {
         city.stockpile.wood  = (city.stockpile.wood  || 0) + (targetItem.cost.wood  || 0);
         city.stockpile.stone = (city.stockpile.stone || 0) + (targetItem.cost.stone || 0);
         city.stockpile.gold  = (city.stockpile.gold  || 0) + (targetItem.cost.gold  || 0);
@@ -790,19 +905,19 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         plot.demolishing = false;
         plot.activeJobId = null;
       }
+      activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
       if (eventStream) {
         eventStream.publish(STREAM_TOPICS.BUILDING_CANCELLED, {
           cityId: city.id,
           buildingId: targetItem.buildingId,
           buildingName: targetItem.buildingName,
-          refundRatio: 1.0
+          refundRatio: targetItem.paid ? 1.0 : 0.0
         }, simTimeMs);
       }
       return accept({ cancelled: targetItem, stockpile: city.stockpile });
     }
 
-    // Active item (status === 'building'):
-    // Calculate elapsed time & prorated refund based on remaining time ratio (1.0 - elapsed / dur)
+    // Active item (status === 'building' / 'demolishing'):
     if (targetItem.jobId && scheduler) {
       scheduler.cancelJob(targetItem.jobId);
     }
@@ -810,7 +925,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const totalDur = Math.max(1, targetItem.durationMs || 4000);
     const unspentRatio = Math.max(0, Math.min(1, 1.0 - (elapsed / totalDur)));
 
-    if (targetItem.cost) {
+    if (targetItem.paid && targetItem.cost) {
       city.stockpile.wood  = (city.stockpile.wood  || 0) + Math.floor((targetItem.cost.wood  || 0) * unspentRatio);
       city.stockpile.stone = (city.stockpile.stone || 0) + Math.floor((targetItem.cost.stone || 0) * unspentRatio);
       city.stockpile.gold  = (city.stockpile.gold  || 0) + Math.floor((targetItem.cost.gold  || 0) * unspentRatio);
@@ -818,11 +933,12 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       if (targetItem.cost.ore)   city.stockpile.ore   = (city.stockpile.ore   || 0) + Math.floor(targetItem.cost.ore * unspentRatio);
     }
 
-    // Replace the active queue item with a cleanup job taking 50% of already spent time (min 1000ms)
     const cleanupDur = Math.max(1000, Math.floor(elapsed * (CANCEL_CLEANUP_TIME_RATIO || 0.50)));
     const cleanupItem = {
       queueItemId: 'cleanup_' + targetItem.queueItemId,
+      ownerPlayerId: execPlayerId,
       cityId: city.id,
+      cityName: city.name,
       plotIndex: targetItem.plotIndex,
       buildingId: targetItem.buildingId,
       buildingName: targetItem.buildingName,
@@ -830,13 +946,15 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       previousLevel: targetItem.previousLevel || 0,
       durationMs: cleanupDur,
       status: 'queued',
+      blockedReason: null,
+      paid: true,
       jobId: null,
       startSimTimeMs: null,
       dueSimTimeMs: null
     };
 
-    city.buildQueue.splice(idx, 1, cleanupItem);
-    activateNextCityBuildQueueItem(city, state, scheduler);
+    playerQueue.splice(idx, 1, cleanupItem);
+    activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.BUILDING_CANCELLED, {
@@ -855,8 +973,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 8B. DEMOLISH BUILDING (Takes 50% Build Time & Yields 35% Salvage)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEMOLISH_BUILDING) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
-    if (!city) return reject('No city founded yet');
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
 
     const plotIndex = typeof payload.plotIndex === 'number' ? payload.plotIndex : -1;
     const plot = (city.plots || []).find(function(p) { return p.plotIndex === plotIndex; });
@@ -872,8 +991,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return reject('Plot already has an active construction or demolition order');
     }
 
-    if (city.buildQueue.length >= (city.maxBuildQueueSlots || BASE_BUILD_QUEUE_LIMIT || 3)) {
-      return reject('City construction queue is full');
+    const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+    const qCfg = getPlayerConstructionQueueConfig(state);
+    if (playerQueue.length >= qCfg.maxQueueSlots) {
+      return reject('Player construction queue is full (' + qCfg.maxQueueSlots + ' slots)');
     }
 
     const bId = plot.buildingId;
@@ -892,23 +1013,28 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     };
 
     const queueItem = {
-      queueItemId: 'demolish_' + city.id + '_p' + plot.plotIndex + '_' + Date.now(),
+      queueItemId: 'demolish_' + city.id + '_p' + plot.plotIndex + '_' + simTimeMs + '_' + playerQueue.length,
+      ownerPlayerId: execPlayerId,
       cityId: city.id,
+      cityName: city.name,
       plotIndex: plot.plotIndex,
       buildingId: bId,
       buildingName: bDef ? bDef.name : bId,
       type: 'demolish',
+      previousLevel: lvl,
       durationMs: demolishDur,
       salvage: salvage,
       status: 'queued',
+      blockedReason: null,
+      paid: true,
       jobId: null,
       startSimTimeMs: null,
       dueSimTimeMs: null
     };
 
     plot.demolishing = true;
-    city.buildQueue.push(queueItem);
-    activateNextCityBuildQueueItem(city, state, scheduler);
+    playerQueue.push(queueItem);
+    activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
 
     return accept({ queueItem: queueItem, salvage: salvage });
   }
@@ -917,7 +1043,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9. RECRUIT HERO (Real-Time 60s Training in Recruitment Queue)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.RECRUIT_HERO) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     const classId = payload.classId || 'adventurer';
     const eligibility = evaluateHeroRecruitmentEligibility(city, world, classId);
     if (!eligibility.eligible) {
@@ -972,7 +1100,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B. CANCEL HERO RECRUITMENT (Prorated Refund of Gold & Food)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.CANCEL_RECRUITMENT) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0) {
       return reject('No queued hero training to cancel');
     }
@@ -1270,7 +1400,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.CANCEL_TROOP_TRAINING || cmdType === COMMAND_TYPES.CANCEL_TROOP_UPGRADE) {
-    const city = (payload.cityId && world.cities[payload.cityId]) || getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !Array.isArray(city.troopTrainingQueue) || city.troopTrainingQueue.length === 0) {
       return reject('No queued military job to cancel');
     }
@@ -1425,7 +1557,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   // 9B1b. FIELD ARMY DEPLOYMENT, REDIRECTION & RETURN POLICY (Task 05B-1)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEPLOY_ARMY) {
-    const city = (payload.homeCityId && world.cities[payload.homeCityId]) || getPrimaryCity(state);
+    const cRes = resolveExecCityResult(payload.homeCityId !== undefined ? payload.homeCityId : undefined);
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city) {
       return reject('You must found a Bastion City before deploying a Field Army');
     }
@@ -2220,9 +2354,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
   // AR-02.3: Explicit authorized City <-> Hero consumable resupply transfer (zero free refills, no remote transfer)
   if (cmdType === COMMAND_TYPES.TRANSFER_CITY_PROVISION) {
-    const city = (payload.cityId && world.cities && world.cities[payload.cityId])
-      ? world.cities[payload.cityId]
-      : getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city) return reject('No City founded');
     if (!city.provisions || typeof city.provisions !== 'object') {
       city.provisions = { potions: 0, recalls: 0 };
@@ -2463,7 +2597,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.PUNCH_SOCKET) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const lapLvl = (city.buildings && city.buildings.lapidary) || 0;
     if (lapLvl < 1) return reject('Construct a Lapidary Workshop before punching gem sockets');
@@ -2495,7 +2631,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.SOCKET_CITY_GEM) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const lapLvl = (city.buildings && city.buildings.lapidary) || 0;
     if (lapLvl < 1) return reject('Construct a Lapidary Workshop before socketing Astral Gems');
@@ -2527,7 +2665,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.UNSOCKET_CITY_GEM) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const lapLvl = (city.buildings && city.buildings.lapidary) || 0;
     if (lapLvl < 1) return reject('Construct a Lapidary Workshop before extracting gems');
@@ -2621,7 +2761,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.MARKET_LIQUIDATE_ITEM) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city || !city.storage || !Array.isArray(city.storage.items)) return reject('City Vault Storage unavailable');
     const mktLvl = (city.buildings && city.buildings.market_post) || 0;
     if (mktLvl < 1) return reject('Construct a Market & Trade Post before appraising relics');
@@ -2657,7 +2799,9 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   if (cmdType === COMMAND_TYPES.ACADEMY_STUDY_SESSION) {
-    const city = getPrimaryCity(state);
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
     if (!city) return reject('No City founded');
     const acadLvl = (city.buildings && city.buildings.arcane_academy) || 0;
     if (acadLvl < 1) return reject('Construct an Arcane Academy & Library before funding study sessions');
@@ -3960,13 +4104,18 @@ export function applyOfflineSimulationCatchUp(state, scheduler, eventStream, wal
   let iterations = 0;
   const offlineIterLimit = Math.max(MAX_OFFLINE_CATCHUP_ITERATIONS, 50);
 
-  while (clock.simTimeMs < targetSimTime && iterations < offlineIterLimit) {
-    const remSim = targetSimTime - clock.simTimeMs;
-    const remReal = Math.max(1, Math.ceil(remSim / Math.max(0.1, mult)));
-    const prevSim = clock.simTimeMs;
-    totalJobs += advanceSimulationClock(remReal, state, scheduler, eventStream, { maxSteps: 2000 });
-    iterations++;
-    if (clock.simTimeMs <= prevSim) break;
+  state._inOfflineCatchUp = true;
+  try {
+    while (clock.simTimeMs < targetSimTime && iterations < offlineIterLimit) {
+      const remSim = targetSimTime - clock.simTimeMs;
+      const remReal = Math.max(1, Math.ceil(remSim / Math.max(0.1, mult)));
+      const prevSim = clock.simTimeMs;
+      totalJobs += advanceSimulationClock(remReal, state, scheduler, eventStream, { maxSteps: 2000 });
+      iterations++;
+      if (clock.simTimeMs <= prevSim) break;
+    }
+  } finally {
+    delete state._inOfflineCatchUp;
   }
 
   return { elapsedMs: boundedElapsed, jobsExecuted: totalJobs, iterations: iterations, reachedTarget: clock.simTimeMs >= targetSimTime };
@@ -4040,7 +4189,7 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
       if (tickDue > clock.simTimeMs) {
         clock.simTimeMs = tickDue;
       }
-      processResourceProductionTick(state, eventStream);
+      processResourceProductionTick(state, eventStream, scheduler);
       clock.nextResourceTickMs += RESOURCE_PRODUCTION_INTERVAL_MS;
       stepsExecuted++;
     }

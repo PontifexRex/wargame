@@ -80,7 +80,7 @@ import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js'
 import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
 import { createAppCommandRouter } from '../core/appCommandRouter.js';
 import { createFeatureFlagStore } from '../core/featureFlags.js';
-import { projectOverworldView, projectCityView, projectDungeonView } from '../core/stateProjection.js';
+import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView } from '../core/stateProjection.js';
 import { RENDER_BACKENDS, loadRendererBackend } from '../ui/shared/renderAdapter.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
@@ -1094,7 +1094,8 @@ function syncExperimentalRendererView() {
         }
       });
       if (c2d) c2d.classList.add('hidden');
-      threeRendererController.syncSnapshot('city', projectCityView(simHost.state, null, ctx));
+      const selCity3d = getPrimaryCity(simHost.state);
+      threeRendererController.syncSnapshot('city', projectCityView(simHost.state, selCity3d ? selCity3d.id : null, ctx));
     } else if (simHost.state.activeView === WARGAME_VIEWS.OVERWORLD) {
       const c2d = document.getElementById('wgOverworldCanvas');
       const mountEl = document.getElementById('wgOverworld3dMount');
@@ -1839,13 +1840,48 @@ export function handleCancelMarch() {
   syncWargameUI(simHost);
 }
 
+export function handleSelectCity(cityId) {
+  if (!cityId) return;
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.SELECT_CITY,
+    scope: { cityId: cityId },
+    payload: { cityId: cityId }
+  });
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
+  syncWargameUI(simHost);
+  syncExperimentalRendererView();
+}
+
+export function handleReorderBuildingQueue(queueItemId, directionOrIndex) {
+  if (!queueItemId) return;
+  const payload = { queueItemId: queueItemId };
+  if (typeof directionOrIndex === 'number') payload.targetIndex = directionOrIndex;
+  else payload.direction = directionOrIndex || 'up';
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.REORDER_BUILDING_QUEUE,
+    payload: payload
+  });
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
+  syncWargameUI(simHost);
+  syncExperimentalRendererView();
+}
+
 export function handleSelectCityPlot(plotIndex) {
+  const city = getPrimaryCity(simHost.state);
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SELECT_CITY_PLOT,
+    scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex }
   });
   simHost.state._dirty = true;
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleClosePlotPopup() {
@@ -1856,13 +1892,16 @@ export function handleClosePlotPopup() {
 }
 
 export function handleMoveBuilding(fromPlotIndex, toPlotIndex) {
+  const city = getPrimaryCity(simHost.state);
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MOVE_BUILDING,
+    scope: city ? { cityId: city.id } : {},
     payload: { fromPlotIndex: fromPlotIndex, toPlotIndex: toPlotIndex }
   });
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleStartMoveMode(plotIndex) {
@@ -1889,13 +1928,14 @@ export function handleQueueBuilding(plotIndex, buildingId) {
     simHost.save();
   }
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
-export function handleCancelBuilding(queueItemId) {
-  const city = getPrimaryCity(simHost.state);
+export function handleCancelBuilding(queueItemId, explicitCityId) {
+  const scope = explicitCityId ? { cityId: explicitCityId } : {};
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_BUILDING,
-    scope: city ? { cityId: city.id } : {},
+    scope: scope,
     payload: { queueItemId: queueItemId }
   });
   if (res && res.ok) {
@@ -1903,6 +1943,7 @@ export function handleCancelBuilding(queueItemId) {
     simHost.save();
   }
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleDemolishBuilding(plotIndex) {
@@ -1917,6 +1958,7 @@ export function handleDemolishBuilding(plotIndex) {
     simHost.save();
   }
   syncWargameUI(simHost);
+  syncExperimentalRendererView();
 }
 
 export function handleCancelRecruitment(queueItemId) {
@@ -3369,9 +3411,17 @@ function setupWargameListeners() {
       const pIdx = parseInt(btn.dataset.plotIndex, 10);
       const bId = btn.dataset.buildingId;
       if (!isNaN(pIdx) && bId) handleQueueBuilding(pIdx, bId);
+    } else if (action === 'select-city') {
+      const cId = btn.dataset.cityId;
+      if (cId) handleSelectCity(cId);
+    } else if (action === 'reorder-building-queue') {
+      const qId = btn.dataset.queueItemId;
+      const dir = btn.dataset.direction || 'up';
+      if (qId) handleReorderBuildingQueue(qId, dir);
     } else if (action === 'cancel-building') {
       const qId = btn.dataset.queueItemId;
-      if (qId) handleCancelBuilding(qId);
+      const cId = btn.dataset.cityId || null;
+      if (qId) handleCancelBuilding(qId, cId);
     } else if (action === 'demolish-building') {
       const pIdx = parseInt(btn.dataset.plotIndex, 10);
       if (!isNaN(pIdx)) handleDemolishBuilding(pIdx);
@@ -3807,14 +3857,17 @@ export const WargameApp = {
   handleClearDevConsole: handleClearDevConsole,
   handleDevConsoleHelp: handleDevConsoleHelp,
   devConsole: devConsole,
+  handleSelectCity: handleSelectCity,
+  handleReorderBuildingQueue: handleReorderBuildingQueue,
   dispatchPlayerCommand: function(req) { return appCommandRouter.dispatchAsPlayer(req); },
   getCommandAuditLog: function() { return appCommandRouter.getPrivilegedAuditLog(); },
   getViewProjection: function(kind, cityId) {
     const ctx = appCommandRouter.buildPlayerContext();
     if (kind === 'overworld') return projectOverworldView(simHost.state, ctx);
     if (kind === 'city') return projectCityView(simHost.state, cityId || null, ctx);
+    if (kind === 'owned_cities') return projectOwnedCitiesSummary(simHost.state, ctx);
     if (kind === 'dungeon') return projectDungeonView(gameState, appContext, ctx);
-    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, dungeon.', data: null };
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Unknown projection kind "' + String(kind || '') + '". Valid: overworld, city, owned_cities, dungeon.', data: null };
   },
   getFeatureFlags: function() { return featureFlags.getSnapshot(); },
   handleSetExperimentalRendererSeam: handleSetExperimentalRendererSeam,

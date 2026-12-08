@@ -55,6 +55,11 @@ import {
 } from '../data/troops.js';
 import {
   getPrimaryCity,
+  getOwnedCities,
+  getSelectedOwnedCity,
+  computeEmpireAggregateStockpile,
+  getPlayerConstructionQueue,
+  getPlayerConstructionQueueConfig,
   getSelectedOverworldUnit,
   getEffectiveStockpile,
   computeCityStorageCaps,
@@ -62,6 +67,7 @@ import {
   computeCityPopulation,
   collectOverworldDiscoveries
 } from '../engine/state.js';
+import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { getFormattedTasksList } from '../engine/taskEngine.js';
 import { getOverworldAbilitiesForUnit } from '../engine/strategicAbilities.js';
 import { renderHeroSpellbookHtml } from '../../ui/shared/spellbook.js';
@@ -1999,69 +2005,90 @@ export function renderLeftCommandSidebar(simHost) {
   if (queuesListEl) {
     const sectionsHtml = [];
 
-    // 1. City Construction & Demolition Queue
-    const cities = Object.values(world.cities || {});
-    for (let c = 0; c < cities.length; c++) {
-      const city = cities[c];
-      const bq = city.buildQueue || [];
-      if (bq.length > 0) {
-        const buildItems = [];
-        for (let q = 0; q < bq.length; q++) {
-          const item = bq[q];
-          const isMove = item.type === 'move';
-          const isDemolish = item.type === 'demolish';
-          const isCleanup = item.type === 'cleanup';
-          if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
-            const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
-            const label = isMove
-              ? ('↔ Moving ' + item.buildingName)
-              : (isDemolish
-                  ? ('🔥 Demolishing ' + item.buildingName)
-                  : (isCleanup ? ('🧹 Cleaning Site ' + item.buildingName) : ('🔨 ' + item.buildingName + ' (Lv ' + item.targetLevel + ')')));
-            const barColor = isMove ? 'bg-[#38bdf8]' : (isDemolish ? 'bg-[#f87171]' : (isCleanup ? 'bg-[#94a3b8]' : 'bg-[#fbbf24]'));
-
-            buildItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border ${isMove ? 'border-[#38bdf8]/50' : (isDemolish ? 'border-[#f87171]/50' : 'border-[#fbbf24]/50')} space-y-1">
-                <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${label}</span>
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
-                    ${!isCleanup ? `
-                      <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
-                    ` : ''}
-                  </div>
-                </div>
-                <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
-                  <div class="h-full ${barColor}" style="width:${pct}%"></div>
-                </div>
-              </div>
-            `);
-          } else {
-            const qLabel = isMove
-              ? ('⏳ Queued Move: ' + item.buildingName)
-              : (isDemolish
-                  ? ('⏳ Queued Demolish: ' + item.buildingName)
-                  : ('⏳ Queued: ' + item.buildingName + ' (Lv ' + item.targetLevel + ')'));
-            buildItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border border-[#283347] flex justify-between items-center text-[11px] font-mono">
-                <span class="text-[#8b949e]">${qLabel}</span>
-                <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
-              </div>
-            `);
-          }
-        }
-        sectionsHtml.push(`
-          <div class="space-y-1">
-            <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">🏗️ Build Queue (${bq.length}/${city.maxBuildQueueSlots || 3})</div>
-            ${buildItems.join('')}
-          </div>
-        `);
+    // 1. Canonical Player-Level Construction Queue (MCF-01 Rev2 — shared across owned cities)
+    const localPid = getCanonicalPlayerId(state);
+    const ownedCitiesList = getOwnedCities(state, localPid);
+    const pQueue = getPlayerConstructionQueue(state, localPid);
+    const qCfg = getPlayerConstructionQueueConfig(state);
+    if (pQueue.length > 0) {
+      const buildItems = [];
+      let firstPendingIdx = 0;
+      for (let pi = 0; pi < pQueue.length; pi++) {
+        const st = pQueue[pi] && pQueue[pi].status;
+        if (st === 'building' || st === 'demolishing' || st === 'moving') firstPendingIdx = pi + 1;
       }
+      for (let q = 0; q < pQueue.length; q++) {
+        const item = pQueue[q];
+        if (!item) continue;
+        const isMove = item.type === 'move';
+        const isDemolish = item.type === 'demolish';
+        const isCleanup = item.type === 'cleanup';
+        const isBlocked = item.status === 'blocked';
+        const cityRef = (world.cities && item.cityId) ? world.cities[item.cityId] : null;
+        const cityLabel = (cityRef && cityRef.name) || item.cityName || item.cityId || '';
+        const cityBadge = ownedCitiesList.length > 1 && cityLabel
+          ? `<span class="px-1 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] text-[9px] mr-1">[${cityLabel}]</span>`
+          : '';
+        if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
+          const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+          const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
+          const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+          const label = isMove
+            ? ('↔ Moving ' + item.buildingName)
+            : (isDemolish
+                ? ('🔥 Demolishing ' + item.buildingName)
+                : (isCleanup ? ('🧹 Cleaning Site ' + item.buildingName) : ('🔨 ' + item.buildingName + ' (Lv ' + item.targetLevel + ')')));
+          const barColor = isMove ? 'bg-[#38bdf8]' : (isDemolish ? 'bg-[#f87171]' : (isCleanup ? 'bg-[#94a3b8]' : 'bg-[#fbbf24]'));
+
+          buildItems.push(`
+            <div data-queue-status="${item.status}" data-queue-city-id="${item.cityId || ''}" class="p-2 rounded bg-[#080b11] border ${isMove ? 'border-[#38bdf8]/50' : (isDemolish ? 'border-[#f87171]/50' : 'border-[#fbbf24]/50')} space-y-1">
+              <div class="flex justify-between items-center text-[11px] font-mono">
+                <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${cityBadge}${label}</span>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                  ${!isCleanup ? `
+                    <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" data-city-id="${item.cityId || ''}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}', '${item.cityId || ''}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
+                  ` : ''}
+                </div>
+              </div>
+              <div class="w-full h-1.5 bg-[#111722] rounded-full overflow-hidden">
+                <div class="h-full ${barColor}" style="width:${pct}%"></div>
+              </div>
+            </div>
+          `);
+        } else {
+          const qLabel = isMove
+            ? ('⏳ Pending Move: ' + item.buildingName)
+            : (isDemolish
+                ? ('⏳ Pending Demolish: ' + item.buildingName)
+                : ((isBlocked ? '⛔ Blocked: ' : '⏳ Pending: ') + item.buildingName + ' (Lv ' + item.targetLevel + ')'));
+          const canMoveUp = q > firstPendingIdx;
+          const canMoveDown = q < pQueue.length - 1;
+          buildItems.push(`
+            <div data-queue-status="${item.status}" data-queue-city-id="${item.cityId || ''}" class="p-2 rounded bg-[#080b11] border ${isBlocked ? 'border-[#f87171]/60' : 'border-[#283347]'} space-y-1 text-[11px] font-mono">
+              <div class="flex justify-between items-center gap-1">
+                <span class="${isBlocked ? 'text-[#f87171] font-bold' : 'text-[#8b949e]'}">${cityBadge}${qLabel}</span>
+                <div class="flex items-center gap-1">
+                  ${canMoveUp ? `<button data-action="reorder-building-queue" data-queue-item-id="${item.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderBuildingQueue('${item.queueItemId}', 'up')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] text-[10px] cursor-pointer" title="Move Up">↑</button>` : ''}
+                  ${canMoveDown ? `<button data-action="reorder-building-queue" data-queue-item-id="${item.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderBuildingQueue('${item.queueItemId}', 'down')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] text-[10px] cursor-pointer" title="Move Down">↓</button>` : ''}
+                  <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" data-city-id="${item.cityId || ''}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}', '${item.cityId || ''}')" class="text-[#f87171] hover:underline text-[10px] cursor-pointer">Cancel</button>
+                </div>
+              </div>
+              ${isBlocked && item.blockedReason ? `<div class="text-[10px] text-[#fca5a5]">[BLOCKED] ${item.blockedReason}</div>` : ''}
+            </div>
+          `);
+        }
+      }
+      sectionsHtml.push(`
+        <div id="wgPlayerBuildQueueSection" class="space-y-1">
+          <div class="text-[10px] font-mono uppercase text-[#fbbf24] font-bold">🏗️ Build Queue (${pQueue.length}/${qCfg.maxQueueSlots})</div>
+          ${buildItems.join('')}
+        </div>
+      `);
     }
 
-    // 2. Hero Recruitment Queue
+    // 2. Hero Recruitment Queue (Owned cities only)
+    const cities = ownedCitiesList;
     for (let c = 0; c < cities.length; c++) {
       const city = cities[c];
       const rq = city.recruitmentQueue || [];
@@ -2409,13 +2436,38 @@ export function renderOverworldHudBar(simHost) {
 
 export function renderCityBuilderPanel(simHost) {
   const state = simHost.state;
-  const city = getPrimaryCity(state);
+  const localPid = getCanonicalPlayerId(state);
+  const ownedCities = getOwnedCities(state, localPid);
+  const city = getSelectedOwnedCity(state, localPid) || getPrimaryCity(state);
   const gridEl = document.getElementById('wgCityPlotsGrid');
   const inspectorEl = document.getElementById('wgCityPlotInspector');
   if (!city || !gridEl) return;
 
   const titleEl = document.getElementById('wgCityPanelTitle');
   if (titleEl) titleEl.textContent = city.name + ' — 8x8 Spatial Grid';
+
+  // Thin owned-city selector bar (visible when player owns > 1 city; presentation-only selection)
+  const selectorBarEl = document.getElementById('wgCitySelectorBar');
+  if (selectorBarEl) {
+    if (ownedCities.length > 1) {
+      const agg = computeEmpireAggregateStockpile(state, localPid);
+      const pills = ownedCities.map(function(oc) {
+        const isSel = oc.id === city.id;
+        return `<button data-action="select-city" data-city-id="${oc.id}" onclick="window.WargameApp.handleSelectCity('${oc.id}')" class="px-2.5 py-1 rounded border text-xs font-mono cursor-pointer transition ${isSel ? 'bg-[#fbbf24] text-[#080b11] border-[#fbbf24] font-bold' : 'bg-[#1a2232] text-[#cbd5e1] border-[#283347] hover:border-[#fbbf24]/60'}">🏰 ${oc.name} (W:${Math.floor((oc.stockpile && oc.stockpile.wood) || 0)} S:${Math.floor((oc.stockpile && oc.stockpile.stone) || 0)} G:${Math.floor((oc.stockpile && oc.stockpile.gold) || 0)})</button>`;
+      }).join('');
+      selectorBarEl.innerHTML = `
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] uppercase text-[#8b949e] font-bold">Owned Cities:</span>
+          ${pills}
+        </div>
+        <div class="text-[10px] text-[#8b949e]" title="Read-only empire aggregate (not directly spendable)">Empire Total (Read-Only): W:${Math.floor(agg.wood)} S:${Math.floor(agg.stone)} G:${Math.floor(agg.gold)}</div>
+      `;
+      selectorBarEl.classList.remove('hidden');
+    } else {
+      selectorBarEl.classList.add('hidden');
+      selectorBarEl.innerHTML = '';
+    }
+  }
 
   const moveBannerEl = document.getElementById('wgCityMoveModeBanner');
   const moveSourceIdx = typeof state._moveSourcePlotIndex === 'number' ? state._moveSourcePlotIndex : null;
@@ -2532,15 +2584,19 @@ export function renderCityBuilderPanel(simHost) {
     const activeItem = (city.buildQueue || []).find(function(q) {
       return q.plotIndex === selPlot.plotIndex || q.fromPlotIndex === selPlot.plotIndex || q.toPlotIndex === selPlot.plotIndex;
     });
-    const rem = activeItem && activeItem.dueSimTimeMs ? Math.max(0, activeItem.dueSimTimeMs - simHost.state.world.clock.simTimeMs) : 0;
+    const isPendingOrBlocked = Boolean(activeItem && (activeItem.status === 'queued' || activeItem.status === 'blocked' || typeof activeItem.dueSimTimeMs !== 'number'));
+    const rem = (!isPendingOrBlocked && activeItem && activeItem.dueSimTimeMs) ? Math.max(0, activeItem.dueSimTimeMs - simHost.state.world.clock.simTimeMs) : 0;
     const dur = activeItem && activeItem.durationMs ? activeItem.durationMs : 4000;
-    const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+    const pct = isPendingOrBlocked ? 0 : Math.min(100, Math.round(((dur - rem) / dur) * 100));
+    const statusRightLabel = isPendingOrBlocked
+      ? (activeItem && activeItem.status === 'blocked' ? '⛔ Blocked' : '⏳ Pending')
+      : formatSimDuration(rem);
 
     inspectorHtml += `
       <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-2.5">
         <div class="flex items-center justify-between text-xs font-mono">
           <span class="text-amber-400 font-bold">${activeItem ? activeItem.buildingName : 'Active Order'}</span>
-          <span class="text-emerald-400 font-bold">${formatSimDuration(rem)}</span>
+          <span class="${isPendingOrBlocked && activeItem && activeItem.status === 'blocked' ? 'text-[#f87171]' : 'text-emerald-400'} font-bold">${statusRightLabel}</span>
         </div>
         <div class="w-full h-2 bg-[#111722] rounded-full overflow-hidden">
           <div class="h-full bg-amber-400" style="width:${pct}%"></div>
@@ -2548,10 +2604,11 @@ export function renderCityBuilderPanel(simHost) {
         <div class="text-[11px] text-[#8b949e]">
           ${selPlot.relocating ? 'Workers are preparing foundation stones and safely relocating structural timbers.' :
             selPlot.demolishing ? 'Demolition crew is dismantling structure and reclaiming 35% salvage materials.' :
-            'Artisans and laborers are constructing facility in accordance with realm blueprints.'}
+            (isPendingOrBlocked && activeItem && activeItem.blockedReason ? activeItem.blockedReason :
+              'Artisans and laborers are constructing facility in accordance with realm blueprints.')}
         </div>
         ${activeItem && activeItem.type !== 'cleanup' ? `
-          <button data-action="cancel-building" data-queue-item-id="${activeItem.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${activeItem.queueItemId}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-xs font-mono font-bold cursor-pointer">
+          <button data-action="cancel-building" data-queue-item-id="${activeItem.queueItemId}" data-city-id="${city.id}" onclick="window.WargameApp.handleCancelBuilding('${activeItem.queueItemId}', '${city.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-xs font-mono font-bold cursor-pointer">
             ✕ Cancel Order
           </button>
         ` : ''}
@@ -2647,8 +2704,8 @@ export function renderCityBuilderPanel(simHost) {
                   ⚠️ Capped by Meeting Hall (Lv ${meetingHallLevel}). Upgrade Meeting Hall first!
                 </div>
               ` : ''}
-              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${(!canAfford || blockedByMeetingHall) ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${canAfford && !blockedByMeetingHall ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
-                ${blockedByMeetingHall ? ('Requires Meeting Hall Lv ' + nextLevel) : '▲ Upgrade Structure'}
+              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${blockedByMeetingHall ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${!blockedByMeetingHall ? (canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-[#1a2232] hover:bg-[#283347] text-amber-300 border border-amber-500/40') : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
+                ${blockedByMeetingHall ? ('Requires Meeting Hall Lv ' + nextLevel) : (canAfford ? '▲ Upgrade Structure' : '⏳ Queue Upgrade (Waits for Funds)')}
               </button>
             </div>
           ` : `
@@ -2783,8 +2840,8 @@ export function renderCityBuilderPanel(simHost) {
                   </div>
                 </div>
               </div>
-              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${bId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${bId}')" ${!canAfford ? 'disabled' : ''} class="px-3 py-1.5 rounded font-bold text-[11px] uppercase whitespace-nowrap cursor-pointer ${canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
-                🔨 Build
+              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${bId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${bId}')" class="px-3 py-1.5 rounded font-bold text-[11px] uppercase whitespace-nowrap cursor-pointer ${canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-[#1a2232] hover:bg-[#283347] text-amber-300 border border-amber-500/40'}">
+                ${canAfford ? '🔨 Build' : '⏳ Queue'}
               </button>
             </div>
           `;

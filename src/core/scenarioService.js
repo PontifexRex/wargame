@@ -2,7 +2,12 @@
 // Bounded, repeat-safe scenario presets executed exclusively through the privileged command boundary.
 // Replaces ad-hoc browser test state writes with deterministic, audited precondition setup.
 
-import { getPrimaryCity } from '../wargame/engine/state.js';
+import {
+  getPrimaryCity,
+  createDefaultCityPlots,
+  createInventoryContainer,
+  syncAllCityBuildQueueMirrors
+} from '../wargame/engine/state.js';
 import { ensureProgressionState } from '../progression/progressionState.js';
 import { OWNER_TYPES, TRANSACTION_TYPES, getCurrencyBalance, recordCurrencyTransaction } from '../progression/currencyService.js';
 import { getCanonicalPlayerId } from './canonicalIdentity.js';
@@ -30,6 +35,11 @@ export const SCENARIO_PRESETS = {
     id: 'setup_research_ready',
     title: 'Research Hub Ready',
     description: 'Ensures founded city has minimum 10 General RP and 200 Gold for Tier 1 research flows. Repeat-safe (floor semantics).'
+  },
+  setup_multi_city_foundation: {
+    id: 'setup_multi_city_foundation',
+    title: 'Multi-City Foundation Fixture (Dev Only)',
+    description: 'Repeat-safe MCF-01 fixture: ensures Player A owns City A1 (funded) and City A2 (Ironhold Outpost, low wood/stone for blocked-head tests), plus Rival Player B City B1 (Valkyr Rival Keep). Dev-only setup; does not enable unapproved player second-city founding.'
   }
 };
 
@@ -381,6 +391,159 @@ export function applyScenarioPreset(presetId, params, runtime) {
         goldDeltaAdded: goldDelta
       },
       summary: 'Scenario setup_research_ready ready (rp_general=' + finalRp + ', gold=' + city.stockpile.gold + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. setup_multi_city_foundation (MCF-01 Authorized Repeat-Safe Dev Fixture)
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_multi_city_foundation') {
+    const ow = w.overworld || { width: 20, height: 15, tiles: [] };
+    const mapW = ow.width || (Array.isArray(ow.tiles) && ow.tiles[0] ? ow.tiles[0].length : 20);
+    const mapH = ow.height || (Array.isArray(ow.tiles) ? ow.tiles.length : 15);
+    const simNow = (w.clock && w.clock.simTimeMs) || 0;
+
+    function findFreeTileNear(baseX, baseY, usedSet) {
+      const bx = ((baseX % mapW) + mapW) % mapW;
+      const by = ((baseY % mapH) + mapH) % mapH;
+      const candidates = [
+        { x: (bx + 3) % mapW, y: by },
+        { x: (bx + mapW - 3) % mapW, y: by },
+        { x: bx, y: (by + 3) % mapH },
+        { x: (bx + 4) % mapW, y: (by + 2) % mapH }
+      ];
+      for (let i = 0; i < candidates.length; i++) {
+        const key = candidates[i].x + ',' + candidates[i].y;
+        if (!usedSet[key]) {
+          usedSet[key] = true;
+          return candidates[i];
+        }
+      }
+      for (let y = 0; y < mapH; y++) {
+        for (let x = 0; x < mapW; x++) {
+          const key = x + ',' + y;
+          if (!usedSet[key]) {
+            usedSet[key] = true;
+            return { x: x, y: y };
+          }
+        }
+      }
+      return { x: Math.min(mapW - 1, baseX + 1), y: baseY };
+    }
+
+    const usedTiles = {};
+    const existingIds = Object.keys(w.cities || {});
+    for (let i = 0; i < existingIds.length; i++) {
+      const ec = w.cities[existingIds[i]];
+      if (ec) usedTiles[ec.x + ',' + ec.y] = true;
+    }
+
+    // Ensure City A1 (primary owned city excluding fixture IDs unless explicitly requested)
+    let cityA1 = city;
+    if (!p.cityId && (cityA1.id === 'city_mcf_a2' || cityA1.id === 'city_mcf_b1')) {
+      const nonFixtureOwned = Object.keys(w.cities || {}).map(function(id) { return w.cities[id]; }).find(function(c) {
+        return c && c.id !== 'city_mcf_a2' && c.id !== 'city_mcf_b1' && (c.ownerPlayerId === pid || (!c.ownerPlayerId && !c.ownerId));
+      });
+      if (nonFixtureOwned) cityA1 = nonFixtureOwned;
+    }
+    cityA1.ownerPlayerId = pid;
+    if (!cityA1.stockpile) cityA1.stockpile = {};
+    const a1Floor = { wood: 120, stone: 120, food: 120, gold: 100, water: 100, ore: 40, ingots: 0 };
+    const a1Keys = Object.keys(a1Floor);
+    for (let i = 0; i < a1Keys.length; i++) {
+      const rk = a1Keys[i];
+      if (Number(cityA1.stockpile[rk] || 0) < a1Floor[rk]) {
+        cityA1.stockpile[rk] = a1Floor[rk];
+      }
+    }
+
+    // Ensure City A2 (owned by Player A, distinct low wood/stone balance for blocked-head testing)
+    const cityA2Id = 'city_mcf_a2';
+    let createdA2 = false;
+    if (!w.cities[cityA2Id]) {
+      const posA2 = findFreeTileNear(cityA1.x || 5, cityA1.y || 5, usedTiles);
+      w.cities[cityA2Id] = {
+        id: cityA2Id,
+        ownerPlayerId: pid,
+        name: 'Ironhold Outpost',
+        x: posA2.x,
+        y: posA2.y,
+        level: 1,
+        foundedAtSimMs: simNow,
+        stockpile: { wood: 5, stone: 5, food: 80, gold: 20, water: 80, ore: 10, ingots: 0 },
+        provisions: { potions: 1, recalls: 0 },
+        gems: { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 },
+        population: { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 },
+        buildings: { meeting_hall: 1 },
+        plots: createDefaultCityPlots(),
+        selectedPlotIndex: 27,
+        buildQueue: [],
+        maxBuildQueueSlots: 3,
+        recruitmentQueue: [],
+        troopTrainingQueue: [],
+        maxTroopQueueSlots: 3,
+        storage: createInventoryContainer('city_storage_' + cityA2Id, 'Ironhold Outpost Vault', 200)
+      };
+      revealOverworldVision(ow, posA2.x, posA2.y, 4);
+      createdA2 = true;
+    } else {
+      w.cities[cityA2Id].ownerPlayerId = pid;
+      if (p.resetA2LowBalance === true) {
+        w.cities[cityA2Id].stockpile.wood = 5;
+        w.cities[cityA2Id].stockpile.stone = 5;
+      }
+    }
+
+    // Ensure Foreign City B1 (owned by Rival Player B — must never be mutable or inspectable as owned)
+    const rivalPlayerId = 'player_rival_b';
+    const cityB1Id = 'city_mcf_b1';
+    let createdB1 = false;
+    if (!w.cities[cityB1Id]) {
+      const posB1 = findFreeTileNear((cityA1.x || 5) + 5, (cityA1.y || 5) + 3, usedTiles);
+      w.cities[cityB1Id] = {
+        id: cityB1Id,
+        ownerPlayerId: rivalPlayerId,
+        name: 'Valkyr Rival Keep',
+        x: posB1.x,
+        y: posB1.y,
+        level: 1,
+        foundedAtSimMs: simNow,
+        stockpile: { wood: 150, stone: 150, food: 150, gold: 200, water: 150, ore: 50, ingots: 0 },
+        provisions: { potions: 2, recalls: 1 },
+        gems: { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 },
+        population: { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 },
+        buildings: { meeting_hall: 1 },
+        plots: createDefaultCityPlots(),
+        selectedPlotIndex: 27,
+        buildQueue: [],
+        maxBuildQueueSlots: 3,
+        recruitmentQueue: [],
+        troopTrainingQueue: [],
+        maxTroopQueueSlots: 3,
+        storage: createInventoryContainer('city_storage_' + cityB1Id, 'Valkyr Rival Keep Vault', 200)
+      };
+      createdB1 = true;
+    } else {
+      w.cities[cityB1Id].ownerPlayerId = rivalPlayerId;
+    }
+
+    w.activeCityId = cityA1.id;
+    syncAllCityBuildQueueMirrors(simHost.state);
+    simHost.state._dirty = true;
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        playerId: pid,
+        cityA1Id: cityA1.id,
+        cityA2Id: cityA2Id,
+        foreignCityB1Id: cityB1Id,
+        rivalPlayerId: rivalPlayerId,
+        createdA2: createdA2,
+        createdB1: createdB1
+      },
+      summary: 'Scenario setup_multi_city_foundation ready (owned: ' + cityA1.id + ' & ' + cityA2Id + '; foreign: ' + cityB1Id + ').'
     };
   }
 
