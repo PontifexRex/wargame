@@ -31,7 +31,21 @@ import {
   DEFAULT_PERSISTENT_HERO_MAX_XP,
   normalizePersistentHeroInstance
 } from '../engine/state.js';
-import { runHeadlessMultiCityEconomyScenario } from '../engine/headlessEconomyScenario.js';
+import { runHeadlessMultiCityEconomyScenario, runHeadlessEconomicRulesScenario } from '../engine/headlessEconomyScenario.js';
+import {
+  SCOPED_SETTING_DEFINITIONS,
+  NON_CONFIGURABLE_INVARIANTS,
+  setScopedSettingValue,
+  resolveScopedSetting,
+  evaluateCappedContributions
+} from '../../core/scopedSettings.js';
+import {
+  previewBuildingDemolition,
+  applyInvoluntaryBuildingLoss,
+  detectLegacyOverCapacity,
+  getCityPrimaryCivicPlot,
+  getCityCompletedCivicLevel
+} from '../engine/economicRules.js';
 import {
   MERCHANT_CONFIGS,
   getMerchantOfferCatalog,
@@ -11259,6 +11273,448 @@ export function evaluateWargameSelfTests() {
     detail: t94Pass
       ? 'Scenario Trial Mage & legacy backfill carry canonical className/title/icon/color; multi-city RECRUIT_HERO & CANCEL_RECRUITMENT enforce explicit city scope, isolate stockpiles, and spawn canonical heroes'
       : 'Hero recruitment / metadata test failed checks: ' + t94Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 95: MCF-02B WP-A — Typed Scoped Settings, Nearest-Ancestor Inheritance,
+  //          Validation/Security, Separate Metadata & Capped Contribution Helper
+  // =========================================================================
+  const host95 = createWargameSimHost();
+  host95.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Scopes', worldName: 'Scope World', seedCode: 'SCP-95' } });
+  host95.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Alpha Hold' } });
+  applyScenarioPreset('setup_multi_city_economic_rules', { resetControlledStocks: true, smelteryBatchDurationMs: 4000 }, { simHost: host95 });
+  const w95 = host95.state.world;
+  const wId95 = w95.id || 'world_1';
+  const cA1_95 = w95.cities['city_1'];
+  const cA2_95 = w95.cities['city_mcf_a2'];
+  const cB1_95 = w95.cities['city_mcf_b1'];
+
+  // 1. Nearest-ancestor inheritance + explicit 0 / false / [] never treated as absent
+  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'universe', scopeId: 'default', value: 9000, authorized: true });
+  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'world', scopeId: wId95, value: 4000, authorized: true });
+  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'city', scopeId: cA2_95.id, value: 0, authorized: true });
+  const rA1Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA1_95.id, building: 'smeltery' });
+  const rA2Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA2_95.id, building: 'smeltery' });
+
+  setScopedSettingValue(host95.state, { key: 'city_passive_production_enabled', scope: 'city', scopeId: cA2_95.id, value: false, authorized: true });
+  const rA1Pass95 = resolveScopedSetting(host95.state, 'city_passive_production_enabled', { universe: 'default', world: wId95, city: cA1_95.id });
+  const rA2Pass95 = resolveScopedSetting(host95.state, 'city_passive_production_enabled', { universe: 'default', world: wId95, city: cA2_95.id });
+
+  setScopedSettingValue(host95.state, { key: 'city_allowed_bulk_recipes', scope: 'city', scopeId: cA2_95.id, value: [], authorized: true });
+  const rA1Rec95 = resolveScopedSetting(host95.state, 'city_allowed_bulk_recipes', { universe: 'default', world: wId95, city: cA1_95.id });
+  const rA2Rec95 = resolveScopedSetting(host95.state, 'city_allowed_bulk_recipes', { universe: 'default', world: wId95, city: cA2_95.id });
+
+  // 2. allowNull true vs false + invalid type/range/scope/unauthorized/invariant/ambiguous path rejections
+  const nullAllowed95 = setScopedSettingValue(host95.state, { key: 'city_building_max_per_type_override', scope: 'city', scopeId: cA1_95.id, value: null, authorized: true });
+  const nullDenied95 = setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'player', scopeId: 'player_1', value: null, authorized: true });
+  const badType95 = setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'player', scopeId: 'player_1', value: 'three', authorized: true });
+  const outRange95 = setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'player', scopeId: 'player_1', value: 999, authorized: true });
+  const badScope95 = setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'building', scopeId: 'smeltery', value: 4, authorized: true });
+  const unauthWrite95 = setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'player', scopeId: 'player_1', value: 5, authorized: false });
+  const invWrite95 = setScopedSettingValue(host95.state, { key: NON_CONFIGURABLE_INVARIANTS[0], scope: 'universe', scopeId: 'default', value: false, authorized: true });
+  const ambigPath95 = resolveScopedSetting(host95.state, 'construction_queue_max_slots', { universe: 'default', world: wId95, player: ['player_1', 'player_rival_b'] });
+
+  // 3. Separate editability vs optimization metadata (SIM-01)
+  const defsList95 = Array.isArray(SCOPED_SETTING_DEFINITIONS) ? SCOPED_SETTING_DEFINITIONS : Object.values(SCOPED_SETTING_DEFINITIONS);
+  const separateMetaOk95 = defsList95.length >= 10 && defsList95.every(function(d) {
+    return Boolean(d && d.editability && typeof d.editability.devConsole === 'boolean' && d.optimization && typeof d.optimization.eligibility === 'string');
+  });
+
+  // 4. Live consumption & isolation: player queue slots on player_1 do NOT bleed to player_rival_b; meeting_hall limit stays 1
+  setScopedSettingValue(host95.state, { key: 'construction_queue_max_slots', scope: 'player', scopeId: 'player_1', value: 5, authorized: true });
+  setScopedSettingValue(host95.state, { key: 'city_building_max_per_type_override', scope: 'city', scopeId: cA1_95.id, value: 2, authorized: true });
+  const limFg95 = evaluateCityBuildingLimit(cA1_95, 'fighters_guild', host95.state);
+  const limMh95 = evaluateCityBuildingLimit(cA1_95, 'meeting_hall', host95.state);
+  const pASlots95 = resolveScopedSetting(host95.state, 'construction_queue_max_slots', { universe: 'default', world: wId95, player: 'player_1' });
+  const pBSlots95 = resolveScopedSetting(host95.state, 'construction_queue_max_slots', { universe: 'default', world: wId95, player: 'player_rival_b' });
+
+  // 5. Deterministic capped contribution helper
+  const capCalc95 = evaluateCappedContributions(
+    100,
+    [
+      { source: 'guild', stage: 'additiveBefore', value: 20 },
+      { source: 'academy', stage: 'multiplicative', value: 1.5 },
+      { source: 'buff', stage: 'multiplicative', value: 1.5 },
+      { source: 'relic', stage: 'additiveAfter', value: 15 }
+    ],
+    { finalMin: 0, finalMax: 200, rounding: 'round' }
+  );
+
+  const t95Checks = {
+    inheritanceAndFalsyValues: Boolean(
+      rA1Dur95.ok && rA1Dur95.value === 4000 && rA1Dur95.sourceScope === 'world' &&
+      rA2Dur95.ok && rA2Dur95.value === 0 && rA2Dur95.sourceScope === 'city' &&
+      rA1Pass95.ok && rA1Pass95.value === true &&
+      rA2Pass95.ok && rA2Pass95.value === false && rA2Pass95.sourceScope === 'city' &&
+      rA1Rec95.ok && rA1Rec95.value.indexOf('smelt_ingots') !== -1 &&
+      rA2Rec95.ok && Array.isArray(rA2Rec95.value) && rA2Rec95.value.length === 0
+    ),
+    validationAndGuards: Boolean(
+      nullAllowed95.ok && !nullDenied95.ok && !badType95.ok && !outRange95.ok &&
+      !badScope95.ok && !unauthWrite95.ok && !invWrite95.ok && !ambigPath95.ok
+    ),
+    separateMeta: separateMetaOk95,
+    liveConsumptionAndIsolation: Boolean(
+      limFg95.maxPerCity === 2 && limMh95.maxPerCity === 1 &&
+      pASlots95.value === 5 && pBSlots95.value === 3 &&
+      cB1_95.ownerPlayerId === 'player_rival_b'
+    ),
+    cappedContributions: Boolean(capCalc95 && capCalc95.finalValue === 200 && capCalc95.addBeforeTotal === 20 && capCalc95.addAfterTotal === 15)
+  };
+  const t95Failed = Object.keys(t95Checks).filter(function(k) { return !t95Checks[k]; });
+  const t95Pass = t95Failed.length === 0;
+  results.push({
+    name: '95. MCF-02B WP-A: Typed Scoped Settings, Nearest-Ancestor Inheritance, Guards & Capped Modifiers',
+    pass: t95Pass,
+    detail: t95Pass
+      ? 'Nearest-ancestor scope inheritance, 0/false/[] overrides, allowNull, invalid/unauthorized/invariant/ambiguous rejections, separate SIM-01 metadata, isolated live consumption & capped contributions verified'
+      : 'WP-A scoped settings failed checks: ' + t95Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 96: MCF-02B WP-B — Per-Resource Storage Caps, Legacy Over-Cap Report,
+  //          Voluntary Demolition Preview/TOCTOU & Involuntary Facility Loss
+  // =========================================================================
+  const prevSaved96 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t96Checks = {};
+  try {
+    const host96 = createWargameSimHost();
+    host96.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Caps', worldName: 'Cap World', seedCode: 'CAP-96' } });
+    host96.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Capstone' } });
+    const sc96 = applyScenarioPreset('setup_multi_city_economic_rules', { resetControlledStocks: true, smelteryBatchDurationMs: 5000 }, { simHost: host96 });
+    const cA1_96 = host96.state.world.cities[sc96.data.cityA1Id];
+    const siloPlot96 = sc96.data.siloPlotIndex;
+
+    // 1. Legacy over-capacity non-destructive detection on load (stockpile > cap preserved, reported!)
+    cA1_96.stockpile.gold = 450; // cap is 300
+    host96.save();
+    const rel96 = createWargameSimHost();
+    rel96.load();
+    const relA1_96 = rel96.state.world.cities[sc96.data.cityA1Id];
+    const legacyRep96 = detectLegacyOverCapacity(relA1_96);
+    const legacyNonDestructiveOk96 = Boolean(
+      relA1_96.stockpile.gold === 450 &&
+      relA1_96._legacyOverCapacityReport &&
+      relA1_96._legacyOverCapacityReport.resources.gold.excess === 150 &&
+      legacyRep96.hasOverCapacity === true
+    );
+
+    // 2. Voluntary Silo demolition preview -> unconfirmed rejected -> stale worsening at admission rejected
+    const prevSilo96 = previewBuildingDemolition(rel96.state, relA1_96.id, siloPlot96, 'player_1');
+    const unconf96 = rel96.dispatch({ type: COMMAND_TYPES.DEMOLISH_BUILDING, scope: { cityId: relA1_96.id }, payload: { cityId: relA1_96.id, plotIndex: siloPlot96 } });
+    relA1_96.stockpile.food = 360; // worsened from 320 -> 360 (excess 120 -> 160)!
+    const staleAdm96 = rel96.dispatch({
+      type: COMMAND_TYPES.DEMOLISH_BUILDING,
+      scope: { cityId: relA1_96.id },
+      payload: { cityId: relA1_96.id, plotIndex: siloPlot96, confirmDemolition: true, confirmedSnapshot: prevSilo96.snapshot }
+    });
+
+    // 3. Confirm at 360 food -> while demolishing, start an active crafting job AND raise food to 390 -> TOCTOU pauses in awaiting_confirmation!
+    const freshPrev96 = previewBuildingDemolition(rel96.state, relA1_96.id, siloPlot96, 'player_1');
+    const startCraft96 = rel96.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: relA1_96.id }, payload: { cityId: relA1_96.id, recipeId: 'smelt_ingots', batches: 1 } });
+    const confStart96 = rel96.dispatch({
+      type: COMMAND_TYPES.DEMOLISH_BUILDING,
+      scope: { cityId: relA1_96.id },
+      payload: { cityId: relA1_96.id, plotIndex: siloPlot96, confirmDemolition: true, confirmedSnapshot: freshPrev96.snapshot }
+    });
+    relA1_96.stockpile.food = 390; // worsened mid-demolition!
+    rel96.stepClock(3000); // Demolition timer completes -> MUST enter awaiting_confirmation without deleting Silo or food!
+    const pQ96 = getPlayerConstructionQueue(rel96.state, 'player_1');
+    const awaitItem96 = pQ96.find(function(q) { return q && q.plotIndex === siloPlot96 && q.status === 'awaiting_confirmation'; });
+    const toctouPausedOk96 = Boolean(
+      awaitItem96 &&
+      relA1_96.plots[siloPlot96].buildingId === 'silo' &&
+      relA1_96.plots[siloPlot96].demolishingAwaitingConfirm === true &&
+      relA1_96.stockpile.food > 200
+    );
+
+    // Re-confirm completion -> completes, discards exact excess above 200, AND storage-only loss does NOT terminate active crafting!
+    const reconfPrev96 = previewBuildingDemolition(rel96.state, relA1_96.id, siloPlot96, 'player_1');
+    const reconfRes96 = rel96.dispatch({
+      type: COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
+      scope: { cityId: relA1_96.id },
+      payload: { cityId: relA1_96.id, queueItemId: awaitItem96 ? awaitItem96.queueItemId : null, confirmedSnapshot: reconfPrev96.snapshot }
+    });
+    const storageOnlyCraftPreservedOk96 = Boolean(
+      reconfRes96.ok &&
+      relA1_96.plots[siloPlot96].buildingId === null &&
+      relA1_96.stockpile.food <= 200 &&
+      relA1_96.craftingQueue.length === 1 && relA1_96.craftingQueue[0].status === 'active'
+    );
+
+    // 4. Involuntary facility loss on Smeltery: terminates active crafting with ZERO refund, leaves pending job blocked at head!
+    const qPendCraft96 = rel96.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: relA1_96.id }, payload: { cityId: relA1_96.id, recipeId: 'smelt_ingots', batches: 1 } });
+    const oreBeforeLoss96 = relA1_96.stockpile.ore;
+    const woodBeforeLoss96 = relA1_96.stockpile.wood;
+    const invLoss96 = applyInvoluntaryBuildingLoss(rel96.state, relA1_96.id, sc96.data.smelteryPlotIndexA1, 'siege_damage', rel96.scheduler, rel96.eventStream);
+    // Step clock to trigger crafting retry -> pending job stays queued/blocked at head due to missing smeltery
+    rel96.stepClock(6000);
+    const invLossOk96 = Boolean(
+      qPendCraft96.ok &&
+      invLoss96.ok &&
+      invLoss96.terminatedJobs.length === 1 &&
+      invLoss96.terminatedJobs[0].queueType === 'crafting' &&
+      relA1_96.stockpile.ore === oreBeforeLoss96 && // zero refund on involuntary loss!
+      relA1_96.craftingQueue.length === 1 &&
+      (relA1_96.craftingQueue[0].status === 'blocked' || relA1_96.craftingQueue[0].status === 'queued') &&
+      woodBeforeLoss96 >= 0
+    );
+
+    t96Checks = {
+      legacyNonDestructive: legacyNonDestructiveOk96,
+      unconfirmedAndStaleRejected: Boolean(!unconf96.ok && unconf96.code === 'CONFIRMATION_REQUIRED' && !staleAdm96.ok && staleAdm96.code === 'STALE_CONFIRMATION'),
+      toctouPaused: Boolean(startCraft96.ok && confStart96.ok && toctouPausedOk96),
+      reconfirmAndStorageOnlyPreservesJobs: storageOnlyCraftPreservedOk96,
+      involuntaryLossZeroRefundAndPendingBlocked: invLossOk96
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSaved96 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSaved96);
+    }
+  }
+  const t96Failed = Object.keys(t96Checks).filter(function(k) { return !t96Checks[k]; });
+  const t96Pass = t96Failed.length === 0;
+  results.push({
+    name: '96. MCF-02B WP-B: Storage Caps, Legacy Over-Cap Report, Voluntary Demolition TOCTOU & Involuntary Loss',
+    pass: t96Pass,
+    detail: t96Pass
+      ? 'Non-destructive legacy over-cap reporting, voluntary demolition preview/stale-confirmation/completion TOCTOU re-confirmation, storage-only active-job preservation & zero-refund involuntary facility loss verified'
+      : 'WP-B capacity/demolition failed checks: ' + t96Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 97: MCF-02B WP-C — Shared City Crafting Queue, Overflow Accounting,
+  //          Locked Snapshots, Multi-City Concurrency & Reload Idempotency
+  // =========================================================================
+  const prevSaved97 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t97Checks = {};
+  try {
+    // 1. Default unconfigured production duration (0ms): immediate SMELT_INGOTS works with cap accounting; QUEUE_CRAFTING rejects cleanly
+    const host97Def = createWargameSimHost();
+    host97Def.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Smelt', worldName: 'Smelt World', seedCode: 'SML-97' } });
+    host97Def.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Forgehold' } });
+    const cDef97 = getPrimaryCity(host97Def.state);
+    cDef97.buildings.smeltery = 1;
+    cDef97.stockpile.ore = 30; cDef97.stockpile.wood = 30; cDef97.stockpile.ingots = 99; // cap 100 -> 1 room!
+    const denyUnconfQ97 = host97Def.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, recipeId: 'smelt_ingots', batches: 1 } });
+    const immSmelt97 = host97Def.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, batches: 1 } });
+    const unconfDefaultOk97 = Boolean(!denyUnconfQ97.ok && immSmelt97.ok && immSmelt97.data.ingotsAdded === 1 && immSmelt97.data.ingotsDiscarded === 1 && cDef97.stockpile.ingots === 100);
+
+    // 2. Configured timed crafting: partial/zero room accounting, blocked-head retry, reorder, locked snapshot immutability, multi-city concurrency & offline reload exactly-once
+    const host97 = createWargameSimHost();
+    host97.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Craft', worldName: 'Craft World', seedCode: 'CRF-97' } });
+    host97.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Smeltspire' } });
+    const sc97 = applyScenarioPreset('setup_multi_city_economic_rules', { resetControlledStocks: true, smelteryBatchDurationMs: 4000 }, { simHost: host97 });
+    const cA1_97 = host97.state.world.cities[sc97.data.cityA1Id];
+    const cA2_97 = host97.state.world.cities[sc97.data.cityA2Id];
+    const wId97 = host97.state.world.id || 'world_1';
+
+    // Queue in A1 (196/200 ingots) AND A2 (0/100 ingots) concurrently!
+    const a1Q1 = host97.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cA1_97.id }, payload: { cityId: cA1_97.id, recipeId: 'smelt_ingots', batches: 3 } }); // 12s, +6 -> +4/-2
+    const a1Q2 = host97.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cA1_97.id }, payload: { cityId: cA1_97.id, recipeId: 'smelt_ingots', batches: 2 } }); // pending
+    const a1Q3 = host97.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cA1_97.id }, payload: { cityId: cA1_97.id, recipeId: 'smelt_ingots', batches: 1 } }); // pending
+    const a2Q1 = host97.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cA2_97.id }, payload: { cityId: cA2_97.id, recipeId: 'smelt_ingots', batches: 1 } }); // 4s, full room +2/0
+
+    // Reorder pending a1Q3 ahead of a1Q2!
+    const reord97 = host97.dispatch({
+      type: COMMAND_TYPES.REORDER_CRAFTING_QUEUE,
+      scope: { cityId: cA1_97.id },
+      payload: { cityId: cA1_97.id, queueItemId: a1Q3.data.queueItem.queueItemId, direction: 'up' }
+    });
+    const reordOk97 = Boolean(reord97.ok && cA1_97.craftingQueue[1].queueItemId === a1Q3.data.queueItem.queueItemId);
+
+    // Mutate world smeltery_batch_duration_ms mid-flight -> active a1Q1 dueSimTimeMs MUST stay locked (MC-037)!
+    const lockedDueBefore97 = cA1_97.craftingQueue[0].dueSimTimeMs;
+    setScopedSettingValue(host97.state, { key: 'smeltery_batch_duration_ms', scope: 'world', scopeId: wId97, value: 9000, authorized: true });
+    const lockedImmutableOk97 = Boolean(cA1_97.craftingQueue[0].dueSimTimeMs === lockedDueBefore97 && cA1_97.craftingQueue[0].lockedDurationMs === 12000);
+    setScopedSettingValue(host97.state, { key: 'smeltery_batch_duration_ms', scope: 'world', scopeId: wId97, value: 4000, authorized: true });
+
+    // Save/reload with active paid crafting jobs -> simulate orphan recovery (clear scheduledJobs in saved payload) -> zero double debit, completes exactly once!
+    const a1OreAfterStart97 = cA1_97.stockpile.ore;
+    host97.save();
+    const raw97 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+    raw97.world.scheduledJobs = []; // force orphan recovery path!
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(raw97));
+
+    const rel97 = createWargameSimHost();
+    rel97.load();
+    const relA1_97 = rel97.state.world.cities[sc97.data.cityA1Id];
+    const relA2_97 = rel97.state.world.cities[sc97.data.cityA2Id];
+    const noDoubleDebitOnReload97 = Boolean(relA1_97.stockpile.ore === a1OreAfterStart97);
+
+    // Advance 4500ms: A2 finishes (+2 full room), A1 still active!
+    rel97.stepClock(4500);
+    const multiCityIndepOk97 = Boolean(relA2_97.stockpile.ingots === 2 && relA2_97.craftingQueue.length === 0 && relA1_97.craftingQueue[0].status === 'active');
+
+    // Cancel pending a1Q2 (unpaid -> zero refund), let a1Q1 (+4/-2) & a1Q3 (+0/-2) finish!
+    const cancelPend97 = rel97.dispatch({
+      type: COMMAND_TYPES.CANCEL_CRAFTING,
+      scope: { cityId: relA1_97.id },
+      payload: { cityId: relA1_97.id, queueItemId: a1Q2.data.queueItem.queueItemId }
+    });
+    rel97.stepClock(14000);
+    const cLogs97 = (relA1_97.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+    const overflowAndOnceOk97 = Boolean(
+      cancelPend97.ok &&
+      relA1_97.stockpile.ingots === 200 &&
+      relA1_97.craftingQueue.length === 0 &&
+      cLogs97.length === 2 &&
+      cLogs97[0].credited.ingots === 4 && cLogs97[0].discarded.ingots === 2 &&
+      (cLogs97[1].credited.ingots || 0) === 0 && cLogs97[1].discarded.ingots === 2
+    );
+
+    // Blocked head when ore is insufficient -> auto-retries and starts when ore arrives!
+    relA2_97.stockpile.ore = 2; // need 5
+    const blkQ97 = rel97.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: relA2_97.id }, payload: { cityId: relA2_97.id, recipeId: 'smelt_ingots', batches: 1 } });
+    const blkIsBlocked97 = Boolean(blkQ97.ok && relA2_97.craftingQueue[0].status === 'blocked' && relA2_97.stockpile.ore === 2);
+    relA2_97.stockpile.ore = 10;
+    rel97.stepClock(10000); // production tick retries blocked crafting queue & completes it!
+    const blkAutoRecovered97 = Boolean(relA2_97.stockpile.ingots === 4 && relA2_97.craftingQueue.length === 0);
+
+    t97Checks = {
+      unconfiguredDefaultPreserved: unconfDefaultOk97,
+      queuedAndReordered: Boolean(a1Q1.ok && a1Q2.ok && a1Q3.ok && a2Q1.ok && reordOk97),
+      lockedSnapshotImmutable: lockedImmutableOk97,
+      reloadZeroDoubleDebit: noDoubleDebitOnReload97,
+      multiCityConcurrent: multiCityIndepOk97,
+      overflowAndExactlyOnce: overflowAndOnceOk97,
+      blockedHeadAutoRetry: Boolean(blkIsBlocked97 && blkAutoRecovered97)
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSaved97 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSaved97);
+    }
+  }
+  const t97Failed = Object.keys(t97Checks).filter(function(k) { return !t97Checks[k]; });
+  const t97Pass = t97Failed.length === 0;
+  results.push({
+    name: '97. MCF-02B WP-C: Shared City Crafting Queue, Overflow Accounting, Locked Snapshots & Offline Reload',
+    pass: t97Pass,
+    detail: t97Pass
+      ? 'Default immediate smelting preserved; timed queue atomic start, blocked-head auto-retry, reorder, locked snapshots, multi-city concurrency, partial/zero room accounting & orphan reload idempotency verified'
+      : 'WP-C crafting queue failed checks: ' + t97Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 98: MCF-02B WP-D — Persistent Civic Identity, Continuous Operation
+  //          During Upgrade, Cancel/Reload, Conflict Report & Headless Runner
+  // =========================================================================
+  const prevSaved98 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t98Checks = {};
+  try {
+    const host98 = createWargameSimHost();
+    host98.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Civic', worldName: 'Civic World', seedCode: 'CIV-98' } });
+    host98.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Seatkeep' } });
+    const c98 = getPrimaryCity(host98.state);
+    c98.stockpile.wood = 200; c98.stockpile.stone = 200; c98.stockpile.gold = 200;
+    const mhPlot98 = getCityPrimaryCivicPlot(c98);
+    const origCivicId98 = mhPlot98 ? mhPlot98.instanceId : null;
+
+    // 1. Sole civic demolition denied at authority level even with confirmDemolition: true
+    const denyCivic98 = host98.dispatch({
+      type: COMMAND_TYPES.DEMOLISH_BUILDING,
+      scope: { cityId: c98.id },
+      payload: { cityId: c98.id, plotIndex: mhPlot98.plotIndex, confirmDemolition: true }
+    });
+
+    // 2. Start upgrade Lv1 -> Lv2: completed level 1 & instanceId remain continuously operational during upgrade
+    const upgStart98 = host98.dispatch({
+      type: COMMAND_TYPES.QUEUE_BUILDING,
+      scope: { cityId: c98.id },
+      payload: { cityId: c98.id, plotIndex: mhPlot98.plotIndex, buildingId: 'meeting_hall' }
+    });
+    const duringUpgOk98 = Boolean(
+      upgStart98.ok &&
+      mhPlot98.level === 1 &&
+      mhPlot98.upgradingToLevel === 2 &&
+      mhPlot98.instanceId === origCivicId98 &&
+      getCityCompletedCivicLevel(c98) === 1
+    );
+
+    // 3. Cancel active upgrade -> prior level 1 & instanceId preserved cleanly (no deletion!)
+    const cancelUpg98 = host98.dispatch({
+      type: COMMAND_TYPES.CANCEL_BUILDING,
+      scope: { cityId: c98.id },
+      payload: { cityId: c98.id, queueItemId: upgStart98.data.queueItem.queueItemId }
+    });
+    host98.stepClock(6000); // finish cleanup
+    const afterCancelOk98 = Boolean(
+      cancelUpg98.ok &&
+      mhPlot98.buildingId === 'meeting_hall' &&
+      mhPlot98.level === 1 &&
+      mhPlot98.instanceId === origCivicId98 &&
+      !mhPlot98.underConstruction &&
+      c98.buildings.meeting_hall === 1
+    );
+
+    // 4. Re-upgrade to Lv2 -> atomic completion & reload persistence with identical instanceId
+    c98.stockpile.wood = 200; c98.stockpile.stone = 200; c98.stockpile.gold = 200;
+    const upg2_98 = host98.dispatch({
+      type: COMMAND_TYPES.QUEUE_BUILDING,
+      scope: { cityId: c98.id },
+      payload: { cityId: c98.id, plotIndex: mhPlot98.plotIndex, buildingId: 'meeting_hall' }
+    });
+    host98.stepClock(25000);
+    host98.save();
+    const rel98 = createWargameSimHost();
+    rel98.load();
+    const relC98 = getPrimaryCity(rel98.state);
+    const relMh98 = getCityPrimaryCivicPlot(relC98);
+    const completedAndReloadedOk98 = Boolean(
+      upg2_98.ok &&
+      relMh98 &&
+      relMh98.level === 2 &&
+      relMh98.instanceId === origCivicId98 &&
+      relC98.buildings.meeting_hall === 2 &&
+      relC98.level === 2
+    );
+
+    // 5. Conflicting multiple canonical established meeting_hall plots reported WITHOUT deleting assets
+    const conflictRaw98 = JSON.parse(localStorage.getItem(WARGAME_STORAGE_KEY));
+    const conflictCity98 = conflictRaw98.world.cities[relC98.id];
+    conflictCity98.plots[0].buildingId = 'meeting_hall';
+    conflictCity98.plots[0].level = 1;
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(conflictRaw98));
+    const relConf98 = createWargameSimHost();
+    relConf98.load();
+    const rcCity98 = getPrimaryCity(relConf98.state);
+    const conflictSafeOk98 = Boolean(
+      rcCity98._civicConflictReport &&
+      rcCity98._civicConflictReport.conflict === true &&
+      rcCity98._civicConflictReport.preservedWithoutDeletion === true &&
+      rcCity98.plots[0].buildingId === 'meeting_hall' &&
+      rcCity98.plots[mhPlot98.plotIndex].buildingId === 'meeting_hall'
+    );
+
+    // 6. Same-rules deterministic headless MCF-02B scenario passes & matches byte-for-byte
+    const hRun1 = runHeadlessEconomicRulesScenario({ seed: 20261208 });
+    const hRun2 = runHeadlessEconomicRulesScenario({ seed: 20261208 });
+    const headlessOk98 = Boolean(hRun1.ok && hRun1.invariantFailures.length === 0 && JSON.stringify(hRun1) === JSON.stringify(hRun2));
+
+    t98Checks = {
+      soleCivicDemolishDenied: Boolean(!denyCivic98.ok && origCivicId98),
+      continuousDuringUpgrade: duringUpgOk98,
+      cancelPreservesPriorLevel: afterCancelOk98,
+      completedAndReloaded: completedAndReloadedOk98,
+      conflictReportedNonDestructive: conflictSafeOk98,
+      headlessDeterministic: headlessOk98
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSaved98 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSaved98);
+    }
+  }
+  const t98Failed = Object.keys(t98Checks).filter(function(k) { return !t98Checks[k]; });
+  const t98Pass = t98Failed.length === 0;
+  results.push({
+    name: '98. MCF-02B WP-D: Persistent Civic Identity, Continuous Upgrade, Cancel/Reload, Conflict Report & Headless Runner',
+    pass: t98Pass,
+    detail: t98Pass
+      ? 'Persistent civic instanceId, sole-civic demolition rejection, continuous Lv1 operation during upgrade, cancel restoration, atomic Lv2 reload persistence, non-destructive conflict report & deterministic headless runner verified'
+      : 'WP-D civic progression failed checks: ' + t98Failed.join(', ')
   });
 
   return results;

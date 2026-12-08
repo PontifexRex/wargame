@@ -49,6 +49,9 @@ import { normalizeHeroKnowledge } from './knowledge.js';
 import { revealOverworldVision, spawnMilitaryCombatSite } from '../wargame/engine/pathfinding.js';
 import { getBlockingMilitaryTargetForAccess } from '../wargame/data/troops.js';
 import { applyScenarioPreset } from './scenarioService.js';
+import { setScopedSettingValue } from './scopedSettings.js';
+import { applyInvoluntaryBuildingLoss, retryAllCityCraftingQueues } from '../wargame/engine/economicRules.js';
+import { activateNextCityRecruitQueueItem, activateNextCityTroopQueueItem } from '../wargame/engine/queues.js';
 
 const _privAllowedResourceKeys = ['gold', 'wood', 'stone', 'food', 'water', 'ore', 'ingots'];
 const _privAllowedPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame', 'auto'];
@@ -1088,6 +1091,64 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
       simHost.state._dirty = true;
       return finish(_privAccept(normalizedCmd, { op: op, monster: spawned }));
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 21. PRIV_SET_SCOPED_SETTING (WP-A Scoped Settings Registry Write)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SET_SCOPED_SETTING) {
+    const key = typeof payload.key === 'string' ? payload.key.trim() : '';
+    const scopeType = typeof payload.scopeType === 'string' ? payload.scopeType.trim() : '';
+    const scopeId = payload.scopeId !== undefined && payload.scopeId !== null ? String(payload.scopeId).trim() : '';
+    if (!key || !scopeType || !scopeId) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_SET_SCOPED_SETTING requires key, scopeType, and scopeId.'));
+    }
+    const res = setScopedSettingValue(simHost.state, {
+      key: key,
+      scope: scopeType,
+      scopeId: scopeId,
+      value: payload.value,
+      clear: Boolean(payload.unset || payload.clear),
+      authorized: true,
+      sourceInterface: payload.sourceInterface || 'devConsole'
+    });
+    if (!res || !res.ok) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (res && res.reason) || 'Scoped setting update rejected.'));
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, res));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 22. PRIV_SIMULATE_INVOLUNTARY_BUILDING_LOSS (WP-B Trusted Fixture)
+  // ---------------------------------------------------------------------------
+  if (t === PRIVILEGED_COMMAND_TYPES.SIMULATE_INVOLUNTARY_BUILDING_LOSS) {
+    const city = _privResolveCity(simHost, scope, payload);
+    if (!city) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_SCOPE, 'Target city not found for involuntary building loss simulation.'));
+    }
+    const plotIndex = Number(payload.plotIndex);
+    if (!Number.isInteger(plotIndex) || plotIndex < 0) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.INVALID_PAYLOAD, 'PRIV_SIMULATE_INVOLUNTARY_BUILDING_LOSS requires non-negative integer plotIndex.'));
+    }
+    const lossRes = applyInvoluntaryBuildingLoss(
+      simHost.state,
+      city.id,
+      plotIndex,
+      payload.reason || 'involuntary_destruction',
+      simHost.scheduler || null,
+      simHost.eventStream || null
+    );
+    if (!lossRes || !lossRes.ok) {
+      return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.EXECUTION_REJECTED, (lossRes && lossRes.reason) || 'Involuntary building loss failed.'));
+    }
+    if (simHost.scheduler) {
+      retryAllCityCraftingQueues(simHost.state, simHost.scheduler, simHost.eventStream || null);
+      activateNextCityRecruitQueueItem(city, simHost.state, simHost.scheduler);
+      activateNextCityTroopQueueItem(city, simHost.state, simHost.scheduler);
+    }
+    simHost.state._dirty = true;
+    return finish(_privAccept(normalizedCmd, lossRes));
   }
 
   return finish(_privReject(normalizedCmd, COMMAND_ERROR_CODES.UNKNOWN_COMMAND_TYPE, 'Unhandled privileged command: ' + t));

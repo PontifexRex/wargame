@@ -1,4 +1,5 @@
 // City Building Definitions, Paced Tier 1 Catalog, Construction Costs & Doubling Build Durations
+import { resolveScopedSetting } from '../../core/scopedSettings.js';
 
 // Canonical normalization map for legacy & removed building IDs (HR-02)
 export const LEGACY_BUILDING_ID_MAP = {
@@ -532,9 +533,26 @@ export function getBuildingMaxPerCity(buildingId) {
   return Math.floor(def.maxPerCity);
 }
 
-export function evaluateCityBuildingLimit(city, buildingId) {
-  const maxPerCity = getBuildingMaxPerCity(buildingId);
+export function evaluateCityBuildingLimit(city, buildingId, state) {
+  let maxPerCity = getBuildingMaxPerCity(buildingId);
   const def = CITY_BUILDINGS_CATALOG[buildingId];
+  // Architectural invariant (MC-044): sole primary civic building (meeting_hall) is always capped at 1 per city.
+  if (buildingId === 'meeting_hall') {
+    maxPerCity = 1;
+  } else if (state && city) {
+    const worldId = (state.world && state.world.id) || 'world_1';
+    const ownerId = city.ownerPlayerId || city.ownerId || (state.world && state.world.player && state.world.player.id) || 'player_1';
+    const scopedRes = resolveScopedSetting(state, 'city_building_max_per_type_override', {
+      universe: 'default',
+      world: worldId,
+      player: ownerId,
+      city: city.id,
+      building: buildingId
+    });
+    if (scopedRes && scopedRes.ok && typeof scopedRes.value === 'number' && scopedRes.value >= 1) {
+      maxPerCity = Math.floor(scopedRes.value);
+    }
+  }
   if (!maxPerCity) {
     return {
       limited: false,

@@ -60,6 +60,7 @@ import {
   computeEmpireAggregateStockpile,
   getPlayerConstructionQueue,
   getPlayerConstructionQueueConfig,
+  getCityCraftingQueueConfig,
   getSelectedOverworldUnit,
   getEffectiveStockpile,
   computeCityStorageCaps,
@@ -67,6 +68,7 @@ import {
   computeCityPopulation,
   collectOverworldDiscoveries
 } from '../engine/state.js';
+import { previewBuildingDemolition } from '../engine/economicRules.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { getFormattedTasksList } from '../engine/taskEngine.js';
 import { getOverworldAbilitiesForUnit } from '../engine/strategicAbilities.js';
@@ -1012,20 +1014,82 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   if (fac.smelting) {
     const smeltFb = simHost.state && simHost.state._smelteryFeedback ? simHost.state._smelteryFeedback : null;
     const smeltFbHtml = smeltFb
-      ? `<div class="text-[10px] font-mono px-2 py-1 rounded ${smeltFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${smeltFb.text}</div>`
+      ? `<div data-feedback="smeltery" class="text-[10px] font-mono px-2 py-1 rounded ${smeltFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${smeltFb.text}</div>`
       : '';
-    sections.push(`
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace — ${city.name}</span>
-          <span class="text-[#e6edf3]">Ore: ${city.stockpile.ore || 0} • Wood: ${city.stockpile.wood || 0} • <strong class="text-[#fbbf24]">Ingots: ${city.stockpile.ingots || 0}</strong></span>
+    const caps = computeCityStorageCaps(city);
+    const ingotCap = caps.ingots || 100;
+    const craftCfg = getCityCraftingQueueConfig(simHost.state, city, 'smeltery');
+    const timedMode = craftCfg && typeof craftCfg.smelteryBatchDurationMs === 'number' && craftCfg.smelteryBatchDurationMs > 0;
+    const cQueue = Array.isArray(city.craftingQueue) ? city.craftingQueue : [];
+    const simNowMs = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+
+    let queuePanelHtml = '';
+    if (timedMode) {
+      let firstPendCraft = 0;
+      for (let ci = 0; ci < cQueue.length; ci++) {
+        if (cQueue[ci] && cQueue[ci].status === 'active') firstPendCraft = ci + 1;
+      }
+      const cRows = cQueue.length > 0 ? cQueue.map(function(cq, idx) {
+        const isAct = cq.status === 'active';
+        const isBlk = cq.status === 'blocked';
+        const rem = isAct && typeof cq.dueSimTimeMs === 'number' ? Math.max(0, cq.dueSimTimeMs - simNowMs) : 0;
+        const badge = isAct ? ('[ACTIVE ' + formatSimDuration(rem) + ']') : (isBlk ? '[BLOCKED]' : '[QUEUED]');
+        const canUp = !isAct && idx > firstPendCraft;
+        const canDn = !isAct && idx < cQueue.length - 1;
+        return `
+          <div data-crafting-item-id="${cq.queueItemId}" data-crafting-status="${cq.status}" class="p-1.5 rounded bg-[#111722] border ${isAct ? 'border-[#f97316]/60' : (isBlk ? 'border-[#f87171]/60' : 'border-[#283347]')} text-[10px] font-mono space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="${isAct ? 'text-[#f97316] font-bold' : (isBlk ? 'text-[#fca5a5] font-bold' : 'text-[#cbd5e1]')}">${badge} ${cq.recipeName} (${cq.batches}x → ${cq.batches * 2} Ingots)</span>
+              <div class="flex items-center gap-1">
+                ${canUp ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'up', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↑</button>` : ''}
+                ${canDn ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'down', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↓</button>` : ''}
+                <button data-action="cancel-crafting" data-queue-item-id="${cq.queueItemId}" onclick="window.WargameApp.handleCancelCrafting('${cq.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+              </div>
+            </div>
+            ${isBlk && cq.blockedReason ? `<div class="text-[#fca5a5]">[BLOCKED] ${cq.blockedReason}</div>` : ''}
+          </div>
+        `;
+      }).join('') : `<div class="text-[10px] font-mono text-[#64748b] italic">Local crafting queue is empty (${cQueue.length}/${craftCfg.maxQueueSlots} slots).</div>`;
+
+      const recentSmeltAcc = (Array.isArray(city.accountingLog) ? city.accountingLog : [])
+        .filter(function(a) { return a && (a.facilityId === 'smeltery' || a.reason === 'crafting_complete'); })
+        .slice(-2)
+        .reverse();
+      const accHtml = recentSmeltAcc.length > 0 ? recentSmeltAcc.map(function(a) {
+        const cr = (a.credited && a.credited.ingots) || 0;
+        const dc = (a.discarded && a.discarded.ingots) || 0;
+        return `<div data-accounting-entry="smeltery" class="text-[10px] font-mono text-[#94a3b8]">Last Batch: +${cr} Ingots credited${dc > 0 ? (' • ' + dc + ' Ingots discarded at storage cap') : ''}</div>`;
+      }).join('') : '';
+
+      queuePanelHtml = `
+        <div class="flex flex-wrap gap-2">
+          <button data-action="queue-crafting" data-batches="1" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Queue 1x Batch (2 Ingots)</button>
+          <button data-action="queue-crafting" data-batches="3" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 3)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 3x Batch (6 Ingots)</button>
         </div>
-        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots (local stockpile only).</p>
-        ${smeltFbHtml}
+        <div data-panel="city-crafting-queue" class="space-y-1 pt-1 border-t border-[#283347]">
+          <div class="text-[10px] font-mono uppercase text-[#f97316] font-bold">City Crafting Queue (${cQueue.length}/${craftCfg.maxQueueSlots}) • ${formatSimDuration(craftCfg.smelteryBatchDurationMs)}/batch</div>
+          ${cRows}
+          ${accHtml}
+        </div>
+      `;
+    } else {
+      queuePanelHtml = `
         <div class="flex gap-2">
           <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
           <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
         </div>
+      `;
+    }
+
+    sections.push(`
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-[#f97316] font-bold">🔥 Ore Refining Furnace — ${city.name}</span>
+          <span class="text-[#e6edf3]">Ore: ${city.stockpile.ore || 0} • Wood: ${city.stockpile.wood || 0} • <strong class="text-[#fbbf24]">Ingots: ${city.stockpile.ingots || 0}/${ingotCap}</strong></span>
+        </div>
+        <p class="text-[11px] text-[#8b949e]">Refine 5 raw Dungeon Ore + 5 Wood fuel into 2 Forged Ingots (local stockpile only; excess above cap is discarded on completion).</p>
+        ${smeltFbHtml}
+        ${queuePanelHtml}
       </div>
     `);
   }
@@ -1663,15 +1727,31 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
 
   const levelsTableHtml = showLevels ? buildBuildingLevelsTableHtml(bId, bDef, lvl) : '';
 
-  const demolishPopoverHtml = (showDemolishConfirm && canDemolish) ? `
-    <div class="mx-3.5 p-3 rounded-lg bg-[#450a0a]/92 backdrop-blur-md border border-[#f87171]/60 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span class="text-[#fecaca] font-semibold">🗑️ Demolish ${bDef.name} (Lv ${lvl}) for 35% resource salvage?</span>
-      <div class="flex items-center gap-1.5">
-        <button onclick="window.WargameApp.handleDemolishBuilding(${activePlot.plotIndex}); window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">Confirm Demolish</button>
-        <button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] text-[#e6edf3] font-mono text-[10px] cursor-pointer">Cancel</button>
+  let demolishPopoverHtml = '';
+  if (showDemolishConfirm && canDemolish) {
+    const facPrev = previewBuildingDemolition(simHost.state, city.id, activePlot.plotIndex, getCanonicalPlayerId(simHost.state));
+    const lossParts = [];
+    if (facPrev && facPrev.ok && facPrev.excessLosses) {
+      const lk = Object.keys(facPrev.excessLosses);
+      for (let li = 0; li < lk.length; li++) {
+        lossParts.push(lk[li] + ': -' + facPrev.excessLosses[lk[li]]);
+      }
+    }
+    const depJobs = (facPrev && facPrev.ok && Array.isArray(facPrev.dependentActiveJobs)) ? facPrev.dependentActiveJobs : [];
+    const warnLine = (lossParts.length > 0 || depJobs.length > 0)
+      ? `<div class="w-full text-[10px] font-mono text-[#fef08a]">⚠️ Consequences: ${lossParts.length > 0 ? ('Excess lost: ' + lossParts.join(', ')) : ''}${lossParts.length > 0 && depJobs.length > 0 ? ' • ' : ''}${depJobs.length > 0 ? ('Terminates active job(s): ' + depJobs.map(function(j) { return j.label; }).join(', ')) : ''}</div>`
+      : '';
+    demolishPopoverHtml = `
+      <div class="mx-3.5 p-3 rounded-lg bg-[#450a0a]/92 backdrop-blur-md border border-[#f87171]/60 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="text-[#fecaca] font-semibold">🗑️ Demolish ${bDef.name} (Lv ${lvl}) for 35% resource salvage?</span>
+        ${warnLine}
+        <div class="flex items-center gap-1.5">
+          <button onclick="window.WargameApp.handleDemolishBuilding(${activePlot.plotIndex}, true); window.WargameApp.handleSwitchView('city')" class="px-2.5 py-1 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">Confirm Demolish</button>
+          <button onclick="window.WargameApp.handleToggleFacilityDemolishConfirm()" class="px-2.5 py-1 rounded bg-[#1a2232] text-[#e6edf3] font-mono text-[10px] cursor-pointer">Cancel</button>
+        </div>
       </div>
-    </div>
-  ` : '';
+    `;
+  }
 
   return `
     <div data-building-stage="${bId}" class="relative h-[620px] max-h-[82dvh] rounded-xl overflow-hidden border border-[#fbbf24]/50 bg-gradient-to-br from-[#161e2e] via-[#0f1520] to-[#080b11] shadow-2xl flex flex-col justify-between">
@@ -1986,13 +2066,13 @@ export function renderLeftCommandSidebar(simHost) {
     const localPid = getCanonicalPlayerId(state);
     const ownedCitiesList = getOwnedCities(state, localPid);
     const pQueue = getPlayerConstructionQueue(state, localPid);
-    const qCfg = getPlayerConstructionQueueConfig(state);
+    const qCfg = getPlayerConstructionQueueConfig(state, localPid);
     if (pQueue.length > 0) {
       const buildItems = [];
       let firstPendingIdx = 0;
       for (let pi = 0; pi < pQueue.length; pi++) {
         const st = pQueue[pi] && pQueue[pi].status;
-        if (st === 'building' || st === 'demolishing' || st === 'moving') firstPendingIdx = pi + 1;
+        if (st === 'building' || st === 'demolishing' || st === 'moving' || st === 'awaiting_confirmation') firstPendingIdx = pi + 1;
       }
       for (let q = 0; q < pQueue.length; q++) {
         const item = pQueue[q];
@@ -2001,12 +2081,24 @@ export function renderLeftCommandSidebar(simHost) {
         const isDemolish = item.type === 'demolish';
         const isCleanup = item.type === 'cleanup';
         const isBlocked = item.status === 'blocked';
+        const isAwaitingConfirm = item.status === 'awaiting_confirmation';
         const cityRef = (world.cities && item.cityId) ? world.cities[item.cityId] : null;
         const cityLabel = (cityRef && cityRef.name) || item.cityName || item.cityId || '';
         const cityBadge = ownedCitiesList.length > 1 && cityLabel
           ? `<span class="px-1 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] text-[9px] mr-1">[${cityLabel}]</span>`
           : '';
-        if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
+        if (isAwaitingConfirm) {
+          buildItems.push(`
+            <div data-queue-status="awaiting_confirmation" data-queue-city-id="${item.cityId || ''}" class="p-2 rounded bg-[#450a0a]/60 border border-[#f87171] space-y-1.5 text-[11px] font-mono">
+              <div class="text-[#fecaca] font-bold">${cityBadge}[AWAITING CONFIRMATION] Demolish ${item.buildingName}</div>
+              <div class="text-[10px] text-[#fef08a]">${item.blockedReason || 'Consequences worsened before completion. Re-confirm or cancel.'}</div>
+              <div class="flex items-center gap-1.5">
+                <button data-action="confirm-demolish-completion" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleConfirmDemolishCompletion('${item.queueItemId}', '${item.cityId || ''}')" class="px-2 py-0.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] cursor-pointer">Confirm Completion</button>
+                <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}', '${item.cityId || ''}')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#e6edf3] text-[10px] cursor-pointer">Cancel</button>
+              </div>
+            </div>
+          `);
+        } else if (item.status === 'building' || item.status === 'demolishing' || item.status === 'moving') {
           const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
           const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
           const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
@@ -2577,29 +2669,42 @@ export function renderCityBuilderPanel(simHost) {
     const activeItem = (city.buildQueue || []).find(function(q) {
       return q.plotIndex === selPlot.plotIndex || q.fromPlotIndex === selPlot.plotIndex || q.toPlotIndex === selPlot.plotIndex;
     });
-    const isPendingOrBlocked = Boolean(activeItem && (activeItem.status === 'queued' || activeItem.status === 'blocked' || typeof activeItem.dueSimTimeMs !== 'number'));
+    const isAwaitingConfirm = Boolean(activeItem && activeItem.status === 'awaiting_confirmation');
+    const isPendingOrBlocked = Boolean(activeItem && (activeItem.status === 'queued' || activeItem.status === 'blocked' || isAwaitingConfirm || typeof activeItem.dueSimTimeMs !== 'number'));
     const rem = (!isPendingOrBlocked && activeItem && activeItem.dueSimTimeMs) ? Math.max(0, activeItem.dueSimTimeMs - simHost.state.world.clock.simTimeMs) : 0;
     const dur = activeItem && activeItem.durationMs ? activeItem.durationMs : 4000;
     const pct = isPendingOrBlocked ? 0 : Math.min(100, Math.round(((dur - rem) / dur) * 100));
-    const statusRightLabel = isPendingOrBlocked
-      ? (activeItem && activeItem.status === 'blocked' ? '⛔ Blocked' : '⏳ Pending')
-      : formatSimDuration(rem);
+    const statusRightLabel = isAwaitingConfirm
+      ? '⚠️ [AWAITING CONFIRMATION]'
+      : (isPendingOrBlocked
+          ? (activeItem && activeItem.status === 'blocked' ? '⛔ Blocked' : '⏳ Pending')
+          : formatSimDuration(rem));
+    const civicContinuityNote = (selPlot.buildingId === 'meeting_hall' && selPlot.underConstruction && (selPlot.level || 0) > 0)
+      ? `<div data-civic-continuity="true" class="p-2 rounded bg-emerald-950/40 border border-emerald-500/40 text-[10px] font-mono text-emerald-300">🏛️ Meeting Hall Lv ${selPlot.level} Operational • Upgrading → Lv ${selPlot.upgradingToLevel || (activeItem && activeItem.targetLevel) || (selPlot.level + 1)} (Civic capabilities preserved)</div>`
+      : '';
 
     inspectorHtml += `
-      <div class="p-3.5 rounded-lg bg-[#080b11] border border-[#283347] space-y-2.5">
+      <div class="p-3.5 rounded-lg bg-[#080b11] border ${isAwaitingConfirm ? 'border-[#f87171]' : 'border-[#283347]'} space-y-2.5">
         <div class="flex items-center justify-between text-xs font-mono">
           <span class="text-amber-400 font-bold">${activeItem ? activeItem.buildingName : 'Active Order'}</span>
-          <span class="${isPendingOrBlocked && activeItem && activeItem.status === 'blocked' ? 'text-[#f87171]' : 'text-emerald-400'} font-bold">${statusRightLabel}</span>
+          <span class="${(isAwaitingConfirm || (isPendingOrBlocked && activeItem && activeItem.status === 'blocked')) ? 'text-[#f87171]' : 'text-emerald-400'} font-bold">${statusRightLabel}</span>
         </div>
+        ${civicContinuityNote}
         <div class="w-full h-2 bg-[#111722] rounded-full overflow-hidden">
           <div class="h-full bg-amber-400" style="width:${pct}%"></div>
         </div>
         <div class="text-[11px] text-[#8b949e]">
-          ${selPlot.relocating ? 'Workers are preparing foundation stones and safely relocating structural timbers.' :
+          ${isAwaitingConfirm ? (activeItem.blockedReason || 'Demolition consequences worsened before completion. Confirm to proceed or cancel.') :
+            selPlot.relocating ? 'Workers are preparing foundation stones and safely relocating structural timbers.' :
             selPlot.demolishing ? 'Demolition crew is dismantling structure and reclaiming 35% salvage materials.' :
             (isPendingOrBlocked && activeItem && activeItem.blockedReason ? activeItem.blockedReason :
               'Artisans and laborers are constructing facility in accordance with realm blueprints.')}
         </div>
+        ${isAwaitingConfirm && activeItem ? `
+          <button data-action="confirm-demolish-completion" data-queue-item-id="${activeItem.queueItemId}" onclick="window.WargameApp.handleConfirmDemolishCompletion('${activeItem.queueItemId}', '${city.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] text-xs font-mono font-bold uppercase cursor-pointer">
+            ⚠️ Confirm Demolition Completion
+          </button>
+        ` : ''}
         ${activeItem && activeItem.type !== 'cleanup' ? `
           <button data-action="cancel-building" data-queue-item-id="${activeItem.queueItemId}" data-city-id="${city.id}" onclick="window.WargameApp.handleCancelBuilding('${activeItem.queueItemId}', '${city.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-red-400 border border-red-500/40 text-xs font-mono font-bold cursor-pointer">
             ✕ Cancel Order
@@ -2720,6 +2825,27 @@ export function renderCityBuilderPanel(simHost) {
               </div>
             `}
           </div>
+          ${(function() {
+            const dp = simHost.state && simHost.state._pendingDemolishPreview;
+            if (!dp || !dp.ok || dp.cityId !== city.id || dp.plotIndex !== selPlot.plotIndex) return '';
+            const lossLines = Object.keys(dp.excessLosses || {}).map(function(rk) {
+              return '<li>' + rk + ': <strong>-' + dp.excessLosses[rk] + '</strong> excess lost (new cap: ' + (dp.postDemolishCaps ? dp.postDemolishCaps[rk] : 0) + ')</li>';
+            }).join('');
+            const jobLines = (dp.dependentActiveJobs || []).map(function(j) {
+              return '<li>Terminates active job: <strong>' + j.label + '</strong></li>';
+            }).join('');
+            return `
+              <div data-panel="demolish-preview" class="p-2.5 rounded bg-[#450a0a]/70 border border-[#f87171] space-y-2 text-[11px] font-mono">
+                <div class="text-[#fecaca] font-bold">⚠️ [DEMOLITION PREVIEW] ${dp.buildingName} (Lv ${dp.level})</div>
+                ${lossLines ? `<ul class="list-disc pl-4 text-[#fef08a]">${lossLines}</ul>` : ''}
+                ${jobLines ? `<ul class="list-disc pl-4 text-[#fca5a5]">${jobLines}</ul>` : ''}
+                <div class="flex gap-2">
+                  <button data-action="confirm-demolish-building" data-plot-index="${selPlot.plotIndex}" onclick="window.WargameApp.handleDemolishBuilding(${selPlot.plotIndex}, true)" class="flex-1 py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">✓ Confirm Demolition</button>
+                  <button data-action="cancel-demolish-preview" onclick="window.WargameApp.handleCancelDemolishPreview()" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#e6edf3] text-[10px] cursor-pointer">Cancel</button>
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       </div>
     `;
@@ -2775,7 +2901,7 @@ export function renderCityBuilderPanel(simHost) {
         const rowsHtml = grp.buildingIds.map(function(bId) {
           const bDef = CITY_BUILDINGS_CATALOG[bId];
           const prereqMet = isBuildingPrerequisiteMet(city, bId);
-          const limitInfo = evaluateCityBuildingLimit(city, bId);
+          const limitInfo = evaluateCityBuildingLimit(city, bId, state);
           const cost = computeBuildingUpgradeCost(bId, 1);
           const durMs = computeBuildingDurationMs(bId, 1);
 

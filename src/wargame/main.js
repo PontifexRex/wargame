@@ -77,10 +77,12 @@ import {
   getMilitaryTargetAtHex
 } from './data/troops.js';
 import { getSelectedOverworldUnit, getPrimaryCity } from './engine/state.js';
+import { previewBuildingDemolition } from './engine/economicRules.js';
 import { evaluateWargameSelfTests } from './test/wargameSelfTest.js';
 import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js';
 import { DUNGEON_COMMAND_TYPES } from '../core/commandContract.js';
 import { createAppCommandRouter } from '../core/appCommandRouter.js';
+import { getCanonicalPlayerId } from '../core/canonicalIdentity.js';
 import { createFeatureFlagStore } from '../core/featureFlags.js';
 import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView, projectPlayerProgressionSummary } from '../core/stateProjection.js';
 import { RENDER_BACKENDS, loadRendererBackend } from '../ui/shared/renderAdapter.js';
@@ -1948,12 +1950,84 @@ export function handleCancelBuilding(queueItemId, explicitCityId) {
   syncExperimentalRendererView();
 }
 
-export function handleDemolishBuilding(plotIndex) {
+export function handleDemolishBuilding(plotIndex, forceConfirmed) {
   const city = getPrimaryCity(simHost.state);
+  if (!city) return { ok: false, reason: 'No active city.' };
+  const pid = getCanonicalPlayerId(simHost.state);
+  const preview = previewBuildingDemolition(simHost.state, city.id, plotIndex, pid);
+  if (!preview || !preview.ok || !preview.canDemolish) {
+    simHost.state._pendingDemolishPreview = null;
+    syncWargameUI(simHost);
+    return { ok: false, reason: (preview && preview.reason) || 'Building cannot be demolished.' };
+  }
+
+  // If demolition has capacity losses or dependent active jobs and user has not explicitly confirmed, show inline preview!
+  if (preview.requiresConfirmation && forceConfirmed !== true) {
+    simHost.state._pendingDemolishPreview = preview;
+    simHost.state._dirty = true;
+    syncWargameUI(simHost);
+    return { ok: false, code: 'CONFIRMATION_REQUIRED', preview: preview };
+  }
+
+  const snap = (simHost.state._pendingDemolishPreview &&
+    simHost.state._pendingDemolishPreview.cityId === city.id &&
+    simHost.state._pendingDemolishPreview.plotIndex === plotIndex &&
+    simHost.state._pendingDemolishPreview.snapshot)
+    ? simHost.state._pendingDemolishPreview.snapshot
+    : preview.snapshot;
+
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEMOLISH_BUILDING,
-    scope: city ? { cityId: city.id } : {},
-    payload: { plotIndex: plotIndex }
+    scope: { cityId: city.id },
+    payload: {
+      plotIndex: plotIndex,
+      confirmDemolition: forceConfirmed === true,
+      confirmedSnapshot: snap
+    }
+  });
+  if (res && res.ok) {
+    simHost.state._pendingDemolishPreview = null;
+    simHost.state._confirmFacilityDemolish = false;
+    simHost.state._dirty = true;
+    simHost.save();
+  } else if (res && res.data && res.data.preview) {
+    simHost.state._pendingDemolishPreview = res.data.preview;
+    simHost.state._dirty = true;
+  }
+  syncWargameUI(simHost);
+  syncExperimentalRendererView();
+  return res;
+}
+
+export function handleCancelDemolishPreview() {
+  if (simHost.state) {
+    simHost.state._pendingDemolishPreview = null;
+    simHost.state._confirmFacilityDemolish = false;
+    simHost.state._dirty = true;
+  }
+  syncWargameUI(simHost);
+}
+
+export function handleConfirmDemolishCompletion(queueItemId, explicitCityId) {
+  const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
+    ? { cityId: explicitCityId.trim() }
+    : _getSelectedCityScope();
+  const city = (simHost.state && simHost.state.world && simHost.state.world.cities && scope.cityId)
+    ? simHost.state.world.cities[scope.cityId]
+    : getPrimaryCity(simHost.state);
+  let snap = null;
+  if (city && simHost.state && simHost.state.world) {
+    const pid = getCanonicalPlayerId(simHost.state);
+    const pQueue = (simHost.state.world.constructionQueues && simHost.state.world.constructionQueues[pid]) || [];
+    const match = pQueue.find(function(q) { return q && q.queueItemId === queueItemId; }) || null;
+    if (match && match.pendingPreview && match.pendingPreview.snapshot) {
+      snap = match.pendingPreview.snapshot;
+    }
+  }
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
+    scope: scope,
+    payload: { queueItemId: queueItemId, confirmedSnapshot: snap }
   });
   if (res && res.ok) {
     simHost.state._dirty = true;
@@ -1961,6 +2035,7 @@ export function handleDemolishBuilding(plotIndex) {
   }
   syncWargameUI(simHost);
   syncExperimentalRendererView();
+  return res;
 }
 
 export function handleCancelRecruitment(queueItemId, explicitCityId) {
@@ -2617,11 +2692,77 @@ export function handleSmeltIngots(batches) {
     scope: _getSelectedCityScope(),
     payload: { batches: batches || 1 }
   });
-  simHost.state._smelteryFeedback = (res && res.ok && res.data)
-    ? { ok: true, text: 'Smelted ' + (res.data.ingotsAdded || 0) + ' Forged Ingot(s) in local Smeltery.' }
-    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not smelt ingots.' };
+  if (res && res.ok && res.data) {
+    const disc = res.data.ingotsDiscarded || 0;
+    const discSuffix = disc > 0 ? (' (' + disc + ' discarded at storage cap)') : '';
+    simHost.state._smelteryFeedback = {
+      ok: true,
+      text: 'Smelted ' + (res.data.ingotsAdded || 0) + ' Forged Ingot(s) in local Smeltery' + discSuffix + '.'
+    };
+  } else {
+    simHost.state._smelteryFeedback = {
+      ok: false,
+      text: (res && (res.reason || res.error)) || 'Could not smelt ingots.'
+    };
+  }
   simHost.state._dirty = true;
   if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleQueueCrafting(recipeId, batches) {
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.QUEUE_CRAFTING,
+    scope: _getSelectedCityScope(),
+    payload: { recipeId: recipeId || 'smelt_ingots', batches: batches || 1 }
+  });
+  if (res && res.ok && res.data && res.data.queueItem) {
+    const qi = res.data.queueItem;
+    const stText = qi.status === 'active'
+      ? 'Started smelting batch (' + qi.batches + 'x)'
+      : (qi.status === 'blocked' ? ('Queued [BLOCKED]: ' + (qi.blockedReason || 'Waiting for materials')) : ('Queued batch (' + qi.batches + 'x)'));
+    simHost.state._smelteryFeedback = { ok: true, text: stText + '.' };
+  } else {
+    simHost.state._smelteryFeedback = { ok: false, text: (res && (res.reason || res.error)) || 'Could not queue crafting.' };
+  }
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleCancelCrafting(queueItemId, explicitCityId) {
+  const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
+    ? { cityId: explicitCityId.trim() }
+    : _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CANCEL_CRAFTING,
+    scope: scope,
+    payload: { queueItemId: queueItemId }
+  });
+  simHost.state._smelteryFeedback = (res && res.ok)
+    ? { ok: true, text: 'Cancelled crafting job.' }
+    : { ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel crafting job.' };
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleReorderCraftingQueue(queueItemId, direction, explicitCityId) {
+  const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
+    ? { cityId: explicitCityId.trim() }
+    : _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.REORDER_CRAFTING_QUEUE,
+    scope: scope,
+    payload: { queueItemId: queueItemId, direction: direction || 'up' }
+  });
+  if (res && res.ok) {
+    simHost.state._dirty = true;
+    simHost.save();
+  }
   syncWargameUI(simHost);
   return res;
 }
@@ -3909,6 +4050,8 @@ export const WargameApp = {
   handleQueueBuilding: handleQueueBuilding,
   handleCancelBuilding: handleCancelBuilding,
   handleDemolishBuilding: handleDemolishBuilding,
+  handleCancelDemolishPreview: handleCancelDemolishPreview,
+  handleConfirmDemolishCompletion: handleConfirmDemolishCompletion,
   handleRecruitHero: handleRecruitHero,
   handleCancelRecruitment: handleCancelRecruitment,
   handleClaimTask: handleClaimTask,
@@ -3963,6 +4106,9 @@ export const WargameApp = {
   handleToggleCityProjection: handleToggleCityProjection,
   handleCloseFacilityModal: handleCloseFacilityModal,
   handleSmeltIngots: handleSmeltIngots,
+  handleQueueCrafting: handleQueueCrafting,
+  handleCancelCrafting: handleCancelCrafting,
+  handleReorderCraftingQueue: handleReorderCraftingQueue,
   handleBrewProvision: handleBrewProvision,
   handleTransferCityProvision: handleTransferCityProvision,
   handleSelectForgeSlot: handleSelectForgeSlot,

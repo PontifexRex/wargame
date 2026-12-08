@@ -20,6 +20,7 @@ import { normalizeActorAbilityState } from './abilityEngine.js';
 import { normalizeHeroBonusStats } from './heroStats.js';
 import { normalizeHeroKnowledge } from './knowledge.js';
 import { getBlockingMilitaryTargetForAccess } from '../wargame/data/troops.js';
+import { setScopedSettingValue, resolveScopedSetting } from './scopedSettings.js';
 
 export const SCENARIO_PRESETS = {
   setup_training_guild: {
@@ -46,6 +47,11 @@ export const SCENARIO_PRESETS = {
     id: 'setup_multi_city_economy',
     title: 'Multi-City Economy & Queues Fixture (Dev Only)',
     description: 'Repeat-safe MCF-02A fixture: ensures A1 (Market, Smeltery, Apothecary, Fighters Guild, Academy + Trial Mage at A1), A2 (Market, Smeltery, distinct local stocks, no hero), foreign B1 (Rival Player B Market, Smeltery, Academy), and independent RP floors.'
+  },
+  setup_multi_city_economic_rules: {
+    id: 'setup_multi_city_economic_rules',
+    title: 'Multi-City Economic Rules & Scheduling Fixture (Dev Only)',
+    description: 'Repeat-safe MCF-02B fixture: builds on setup_multi_city_economy; adds Silo (320/400 Food for demolition excess preview) & Warehouse (196/200 Ingots for crafting overflow accounting) in A1, preserves civic instanceId, and sets fixture-only smeltery_batch_duration_ms=5000 on world.'
   }
 };
 
@@ -739,6 +745,127 @@ export function applyScenarioPreset(presetId, params, runtime) {
         heroId: heroEns && heroEns.hero ? heroEns.hero.id : null
       },
       summary: 'Scenario setup_multi_city_economy ready (A1=' + cityA1.id + ' [Market/Smeltery/Apothecary/Guild/Academy + Trial Mage], A2=' + cityA2.id + ' [Market/Smeltery, no hero], B1=' + cityB1.id + ' [Rival]).'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. setup_multi_city_economic_rules (MCF-02B Repeat-Safe Economic Rules & Scheduling Fixture)
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_multi_city_economic_rules') {
+    const econRes = applyScenarioPreset('setup_multi_city_economy', p, runtime);
+    if (!econRes || !econRes.ok) return econRes;
+
+    const cityA1 = w.cities[econRes.data.cityA1Id];
+    const cityA2 = w.cities[econRes.data.cityA2Id];
+    const cityB1 = w.cities[econRes.data.foreignCityB1Id];
+
+    function ensureFixtureBuilding(targetCity, buildingId, minLevel) {
+      if (!targetCity) return null;
+      if (!targetCity.buildings) targetCity.buildings = {};
+      const lvl = Math.max(1, Number(minLevel || 1));
+      targetCity.buildings[buildingId] = Math.max(targetCity.buildings[buildingId] || 0, lvl);
+      let plot = null;
+      if (Array.isArray(targetCity.plots)) {
+        plot = targetCity.plots.find(function(pl) { return pl && pl.buildingId === buildingId; }) || null;
+        if (plot) {
+          plot.level = Math.max(plot.level || 1, lvl);
+          plot.underConstruction = false;
+          plot.demolishing = false;
+          plot.demolishingAwaitingConfirm = false;
+        } else {
+          plot = targetCity.plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; }) || null;
+          if (plot) {
+            plot.buildingId = buildingId;
+            plot.level = lvl;
+            plot.underConstruction = false;
+            plot.demolishing = false;
+            plot.demolishingAwaitingConfirm = false;
+          }
+        }
+      }
+      return plot;
+    }
+
+    // Ensure stable civic instanceId on A1 & A2
+    const ensureCivicId = function(c) {
+      if (!c || !Array.isArray(c.plots)) return;
+      const mhPlot = c.plots.find(function(pl) { return pl && pl.buildingId === 'meeting_hall'; });
+      if (mhPlot && !mhPlot.instanceId) mhPlot.instanceId = 'civic_' + c.id;
+      if (mhPlot) c.civicInstanceId = mhPlot.instanceId;
+    };
+    ensureCivicId(cityA1);
+    ensureCivicId(cityA2);
+
+    // City A1: Add Silo Lv1 (+200 Food -> 400 cap) and Warehouse Lv1 (+100 Ingots -> 200 cap, +200 Wood/Stone/Ore)
+    const siloPlot = ensureFixtureBuilding(cityA1, 'silo', 1);
+    const warehousePlot = ensureFixtureBuilding(cityA1, 'warehouse', 1);
+    const smelteryPlotA1 = ensureFixtureBuilding(cityA1, 'smeltery', 1);
+    if (!cityA1.stockpile) cityA1.stockpile = {};
+    // Repeat-safe deterministic floors (or exact on reset):
+    // Food 320 (> post-Silo cap 200 -> 120 excess loss on Silo demolition preview!)
+    // Ingots 196 (4 room under Warehouse cap 200 -> 3-batch smelt of 6 yields +4 credited / 2 discarded!)
+    const resetExact = p.resetControlledStocks === true;
+    const a1Targets = { food: 320, wood: 180, stone: 160, gold: 240, water: 120, ore: 50, ingots: 196 };
+    const a1Keys = Object.keys(a1Targets);
+    for (let i = 0; i < a1Keys.length; i++) {
+      const k = a1Keys[i];
+      if (resetExact || (cityA1.stockpile[k] || 0) < a1Targets[k]) {
+        cityA1.stockpile[k] = a1Targets[k];
+      }
+    }
+    if (!Array.isArray(cityA1.craftingQueue)) cityA1.craftingQueue = [];
+    if (!Array.isArray(cityA1.accountingLog)) cityA1.accountingLog = [];
+
+    // City A2: Independent Smeltery queue fixture
+    ensureFixtureBuilding(cityA2, 'smeltery', 1);
+    if (!cityA2.stockpile) cityA2.stockpile = {};
+    const a2Targets = { food: 90, wood: 80, stone: 60, gold: 120, water: 80, ore: 30, ingots: 0 };
+    const a2Keys = Object.keys(a2Targets);
+    for (let i = 0; i < a2Keys.length; i++) {
+      const k = a2Keys[i];
+      if (resetExact || (cityA2.stockpile[k] || 0) < a2Targets[k]) {
+        cityA2.stockpile[k] = a2Targets[k];
+      }
+    }
+    if (!Array.isArray(cityA2.craftingQueue)) cityA2.craftingQueue = [];
+    if (!Array.isArray(cityA2.accountingLog)) cityA2.accountingLog = [];
+
+    // Explicit fixture-only scoped setting enabling timed Smeltery batches (never invents production default!)
+    const worldId = (w && w.id) || 'world_1';
+    const existingDur = resolveScopedSetting(simHost.state, 'smeltery_batch_duration_ms', { universe: 'default', world: worldId });
+    const hasExistingPositive = Boolean(existingDur && existingDur.ok && !existingDur.isDefault && typeof existingDur.value === 'number' && existingDur.value > 0);
+    const batchDurMs = (typeof p.smelteryBatchDurationMs === 'number' && p.smelteryBatchDurationMs >= 0)
+      ? Math.floor(p.smelteryBatchDurationMs)
+      : (hasExistingPositive ? existingDur.value : 5000);
+    setScopedSettingValue(simHost.state, {
+      key: 'smeltery_batch_duration_ms',
+      scope: 'world',
+      scopeId: worldId,
+      value: batchDurMs,
+      authorized: true,
+      sourceInterface: 'devConsole'
+    });
+
+    w.activeCityId = cityA1.id;
+    syncAllCityBuildQueueMirrors(simHost.state);
+    simHost.state._dirty = true;
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        playerId: pid,
+        rivalPlayerId: econRes.data.rivalPlayerId,
+        cityA1Id: cityA1.id,
+        cityA2Id: cityA2.id,
+        foreignCityB1Id: cityB1.id,
+        siloPlotIndex: siloPlot ? siloPlot.plotIndex : null,
+        warehousePlotIndex: warehousePlot ? warehousePlot.plotIndex : null,
+        smelteryPlotIndexA1: smelteryPlotA1 ? smelteryPlotA1.plotIndex : null,
+        smelteryBatchDurationMs: batchDurMs,
+        worldScopeId: worldId
+      },
+      summary: 'Scenario setup_multi_city_economic_rules ready (A1=' + cityA1.id + ' [Silo Food 320/400, Warehouse Ingots 196/200, Smeltery batch=' + batchDurMs + 'ms], A2=' + cityA2.id + ', B1=' + cityB1.id + ').'
     };
   }
 

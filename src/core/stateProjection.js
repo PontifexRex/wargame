@@ -19,6 +19,7 @@ import {
   getPlayerConstructionQueue,
   getPlayerConstructionQueueConfig
 } from '../wargame/engine/state.js';
+import { getCityPrimaryCivicPlot, getCityCompletedCivicLevel } from '../wargame/engine/economicRules.js';
 import { ensureDungeonFloorHydrated } from '../engine/state.js';
 import { hasLineOfSight } from '../engine/combat.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
@@ -332,9 +333,12 @@ export function projectCityView(simHostState, cityId, trustedContext) {
       x: pIdx % 8,
       y: Math.floor(pIdx / 8),
       buildingId: pl.buildingId || null,
+      instanceId: pl.instanceId || null,
       visualId: pl.buildingId ? resolveCityBuildingVisualId(pl.buildingId, visualLevel) : null,
       footprint: { w: 1, h: 1 },
       level: pl.level || 0,
+      upgradingToLevel: pl.upgradingToLevel || null,
+      demolishingAwaitingConfirm: Boolean(pl.demolishingAwaitingConfirm),
       state: stateStr,
       queueStatus: (stateStr === 'under_construction' || stateStr === 'demolishing' || stateStr === 'relocating') && qEntry ? (qEntry.status || 'queued') : null,
       progressRatio: progressRatio
@@ -368,6 +372,27 @@ export function projectCityView(simHostState, cityId, trustedContext) {
     ? simHostState._moveSourcePlotIndex
     : null;
 
+  const civicPlot = getCityPrimaryCivicPlot(c);
+  const craftingQueueOut = (Array.isArray(c.craftingQueue) ? c.craftingQueue : []).map(function(cq) {
+    const dueMs = typeof cq.dueSimTimeMs === 'number' ? cq.dueSimTimeMs : null;
+    return {
+      queueItemId: cq.queueItemId || null,
+      cityId: cq.cityId || c.id,
+      recipeId: cq.recipeId || null,
+      recipeName: cq.recipeName || cq.recipeId || null,
+      facilityId: cq.facilityId || null,
+      batches: cq.batches || 1,
+      status: cq.status || 'queued',
+      blockedCode: cq.blockedCode || null,
+      blockedReason: cq.blockedReason || null,
+      paid: Boolean(cq.paid),
+      remainingMs: dueMs !== null ? Math.max(0, dueMs - simNow) : 0
+    };
+  });
+  const recentAccounting = Array.isArray(c.accountingLog)
+    ? JSON.parse(JSON.stringify(c.accountingLog.slice(-10)))
+    : [];
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -382,13 +407,18 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         x: c.x,
         y: c.y,
         level: c.level || 1,
+        civicInstanceId: civicPlot ? (civicPlot.instanceId || null) : null,
+        civicCompletedLevel: getCityCompletedCivicLevel(c),
         selectedPlotIndex: typeof c.selectedPlotIndex === 'number' ? c.selectedPlotIndex : null,
         moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
         storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
-        buildQueue: queueOut
+        buildQueue: queueOut,
+        craftingQueue: craftingQueueOut,
+        accountingLog: recentAccounting,
+        legacyOverCapacityReport: c._legacyOverCapacityReport ? JSON.parse(JSON.stringify(c._legacyOverCapacityReport)) : null
       }
     }
   };
@@ -426,7 +456,7 @@ export function projectOwnedCitiesSummary(simHostState, trustedContext) {
     };
   });
 
-  const qCfg = getPlayerConstructionQueueConfig(simHostState);
+  const qCfg = getPlayerConstructionQueueConfig(simHostState, actorId);
   const rawPlayerQueue = getPlayerConstructionQueue(simHostState, actorId);
   const playerQueueOut = rawPlayerQueue.map(function(q, idx) {
     const dueMs = typeof q.dueSimTimeMs === 'number' ? q.dueSimTimeMs : null;

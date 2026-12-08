@@ -29,6 +29,7 @@ import { CLASSES, isClassDungeonEligible, normalizeHeroClassId } from '../../dat
 import { computeHeroDerivedStats, normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
 import { normalizeActorAbilityState } from '../../core/abilityEngine.js';
+import { resolveScopedSetting } from '../../core/scopedSettings.js';
 import { migrateProgressionToPerPlayerQueues } from '../../progression/progressionState.js';
 import {
   getTroopDefinition,
@@ -138,7 +139,7 @@ export function createNewCampaignWorldState(options = {}) {
   };
 }
 
-export function createDefaultCityPlots() {
+export function createDefaultCityPlots(cityId) {
   const plots = [];
   const total = CITY_TOTAL_PLOTS || 64;
   const cols = CITY_GRID_COLS || 8;
@@ -154,6 +155,7 @@ export function createDefaultCityPlots() {
       x: px,
       y: py,
       label: isCenter ? 'Meeting Hall Plot' : ('Plot (' + px + ', ' + py + ')'),
+      instanceId: isCenter ? ('civic_' + (cityId || 'city')) : null,
       buildingId: isCenter ? 'meeting_hall' : null,
       level: isCenter ? 1 : 0,
       underConstruction: false,
@@ -174,12 +176,15 @@ export function createInventoryContainer(id, name, capacity) {
   };
 }
 
-export function computeCityStorageSlotCapacity(city) {
+export function computeCityStorageSlotCapacity(city, options) {
   let cap = CITY_STORAGE_BASE_CAPACITY || 200;
   if (!city || !Array.isArray(city.plots)) return cap;
+  const excludeIdx = (options && typeof options.excludePlotIndex === 'number') ? options.excludePlotIndex : -1;
   for (let i = 0; i < city.plots.length; i++) {
     const p = city.plots[i];
-    if (!p.buildingId || (p.level || 0) <= 0 || p.underConstruction || p.demolishing) continue;
+    if (!p || p.plotIndex === excludeIdx) continue;
+    // Completed level remains active during upgrades & scheduled demolition until removal completes (MC-038 / MC-044)
+    if (!p.buildingId || (p.level || 0) <= 0) continue;
     const bDef = CITY_BUILDINGS_CATALOG[p.buildingId];
     if (bDef && bDef.inventorySlotBonus) {
       cap += bDef.inventorySlotBonus * (p.level || 1);
@@ -365,11 +370,59 @@ export function computeEmpireAggregateStockpile(state, actorPlayerId) {
   return totals;
 }
 
-export function getPlayerConstructionQueueConfig(state) {
+export function buildCityScopePath(state, city, buildingId) {
+  const worldId = (state && state.world && state.world.id) || 'world_1';
+  const ownerId = city ? getCityOwnerPlayerId(city, state) : getCanonicalPlayerId(state);
+  const path = {
+    universe: 'default',
+    world: worldId
+  };
+  if (ownerId) path.player = ownerId;
+  if (city && city.id) path.city = city.id;
+  if (typeof buildingId === 'string' && buildingId.trim()) path.building = buildingId.trim();
+  return path;
+}
+
+export function getPlayerConstructionQueueConfig(state, playerId) {
   const cfg = (state && state.world && state.world.constructionQueueConfig) || {};
+  const pid = playerId || getCanonicalPlayerId(state);
+  const scopePath = {
+    universe: 'default',
+    world: (state && state.world && state.world.id) || 'world_1',
+    player: pid
+  };
+  const scopedConc = resolveScopedSetting(state, 'construction_queue_max_concurrency', scopePath);
+  const scopedSlots = resolveScopedSetting(state, 'construction_queue_max_slots', scopePath);
+  const resolvedConc = (scopedConc && scopedConc.ok && !scopedConc.isDefault)
+    ? scopedConc.value
+    : ((typeof cfg.maxConcurrency === 'number' && cfg.maxConcurrency >= 1) ? Math.floor(cfg.maxConcurrency) : ((scopedConc && scopedConc.ok) ? scopedConc.value : 1));
+  const resolvedSlots = (scopedSlots && scopedSlots.ok && !scopedSlots.isDefault)
+    ? scopedSlots.value
+    : ((typeof cfg.maxQueueSlots === 'number' && cfg.maxQueueSlots >= 1) ? Math.floor(cfg.maxQueueSlots) : ((scopedSlots && scopedSlots.ok) ? scopedSlots.value : 3));
   return {
-    maxConcurrency: (typeof cfg.maxConcurrency === 'number' && cfg.maxConcurrency >= 1) ? Math.floor(cfg.maxConcurrency) : 1,
-    maxQueueSlots: (typeof cfg.maxQueueSlots === 'number' && cfg.maxQueueSlots >= 1) ? Math.floor(cfg.maxQueueSlots) : 3
+    maxConcurrency: resolvedConc,
+    maxQueueSlots: resolvedSlots
+  };
+}
+
+export function getCityCraftingQueueConfig(state, city, buildingId) {
+  const scopePath = buildCityScopePath(state, city, buildingId || 'smeltery');
+  const maxActiveRes = resolveScopedSetting(state, 'city_crafting_queue_max_active', scopePath);
+  const maxPendingRes = resolveScopedSetting(state, 'city_crafting_queue_max_pending', scopePath);
+  const durRes = resolveScopedSetting(state, 'smeltery_batch_duration_ms', scopePath);
+  const refundRes = resolveScopedSetting(state, 'city_crafting_active_cancel_refund_ratio', scopePath);
+  const recipesRes = resolveScopedSetting(state, 'city_allowed_bulk_recipes', scopePath);
+  const modeRes = resolveScopedSetting(state, 'city_crafting_scheduling_mode', scopePath);
+  const maxActive = (maxActiveRes && maxActiveRes.ok) ? maxActiveRes.value : 1;
+  const maxPending = (maxPendingRes && maxPendingRes.ok) ? maxPendingRes.value : 5;
+  return {
+    maxActive: maxActive,
+    maxPending: maxPending,
+    maxQueueSlots: maxActive + maxPending,
+    smelteryBatchDurationMs: (durRes && durRes.ok && typeof durRes.value === 'number') ? durRes.value : 0,
+    activeCancelRefundRatio: (refundRes && refundRes.ok) ? refundRes.value : 0.5,
+    allowedRecipes: (recipesRes && recipesRes.ok && Array.isArray(recipesRes.value)) ? recipesRes.value : ['smelt_ingots'],
+    schedulingMode: (modeRes && modeRes.ok) ? modeRes.value : 'sequential'
   };
 }
 
@@ -619,14 +672,17 @@ export function getEffectiveStockpile(state) {
   return state.world.realmStockpile || fallback;
 }
 
-export function computeCityStorageCaps(city) {
+export function computeCityStorageCaps(city, options) {
   const caps = Object.assign({}, DEFAULT_STORAGE_CAPS || {
-    food: 200, wood: 200, stone: 200, ore: 100, water: 200, gold: 300
+    food: 200, wood: 200, stone: 200, ore: 100, ingots: 100, water: 200, gold: 300
   });
   if (!city || !Array.isArray(city.plots)) return caps;
+  const excludeIdx = (options && typeof options.excludePlotIndex === 'number') ? options.excludePlotIndex : -1;
   for (let i = 0; i < city.plots.length; i++) {
     const p = city.plots[i];
-    if (!p.buildingId || (p.level || 0) <= 0 || p.underConstruction || p.demolishing) continue;
+    if (!p || p.plotIndex === excludeIdx) continue;
+    // Completed building level remains operational during upgrades & pending/scheduled demolition (MC-038 / MC-044)
+    if (!p.buildingId || (p.level || 0) <= 0) continue;
     const bDef = CITY_BUILDINGS_CATALOG[p.buildingId];
     if (bDef && bDef.storageBonus) {
       const keys = Object.keys(bDef.storageBonus);
@@ -1173,11 +1229,13 @@ export function reconcileLoadedWorldIntegrity(parsed) {
     // Normalize city.plots[] & prevent duplicate meeting_hall plots
     if (Array.isArray(c.plots)) {
       let bestHallLevel = 0;
+      let hasLegacyHallAlias = false;
       const hallPlots = [];
       for (let pi = 0; pi < c.plots.length; pi++) {
         const pl = c.plots[pi];
         if (!pl || !pl.buildingId) continue;
-        const normId = normalizeBuildingId(pl.buildingId);
+        const rawId = pl.buildingId;
+        const normId = normalizeBuildingId(rawId);
         if (!normId || !CITY_BUILDINGS_CATALOG[normId]) {
           pl.buildingId = null;
           pl.level = 0;
@@ -1187,26 +1245,79 @@ export function reconcileLoadedWorldIntegrity(parsed) {
           pl.activeJobId = null;
           continue;
         }
+        if (normId === 'meeting_hall' && rawId !== 'meeting_hall') {
+          hasLegacyHallAlias = true;
+        }
         pl.buildingId = normId;
         if (normId === 'meeting_hall') {
           bestHallLevel = Math.max(bestHallLevel, pl.level || 1);
           hallPlots.push(pl);
         }
       }
-      if (hallPlots.length > 1) {
-        const primaryHall = hallPlots.find(function(hp) { return hp.plotIndex === centerPlotIdx; }) || hallPlots[0];
-        primaryHall.level = Math.max(primaryHall.level || 1, bestHallLevel);
-        for (let hi = 0; hi < hallPlots.length; hi++) {
-          if (hallPlots[hi] !== primaryHall) {
-            hallPlots[hi].buildingId = null;
-            hallPlots[hi].level = 0;
-            hallPlots[hi].underConstruction = false;
-            hallPlots[hi].demolishing = false;
-            hallPlots[hi].relocating = false;
-            hallPlots[hi].activeJobId = null;
+      if (hallPlots.length === 1) {
+        const primaryHall = hallPlots[0];
+        if (typeof primaryHall.instanceId !== 'string' || !primaryHall.instanceId) {
+          primaryHall.instanceId = c.civicInstanceId || ('civic_' + c.id);
+        }
+        c.civicInstanceId = primaryHall.instanceId;
+      } else if (hallPlots.length > 1) {
+        // MC-044: Migrate duplicate meeting_hall plots safely ONLY when unambiguous (legacy town_hall alias or level-0 placeholder);
+        // never silently delete conflicting canonical established civic assets — report explicitly instead!
+        const establishedHalls = hallPlots.filter(function(hp) { return (hp.level || 0) > 0; });
+        if (hasLegacyHallAlias || establishedHalls.length <= 1) {
+          const primaryHall = hallPlots.find(function(hp) { return hp.plotIndex === centerPlotIdx; }) || establishedHalls[0] || hallPlots[0];
+          primaryHall.level = Math.max(primaryHall.level || 1, bestHallLevel);
+          if (typeof primaryHall.instanceId !== 'string' || !primaryHall.instanceId) {
+            primaryHall.instanceId = c.civicInstanceId || ('civic_' + c.id);
           }
+          c.civicInstanceId = primaryHall.instanceId;
+          for (let hi = 0; hi < hallPlots.length; hi++) {
+            if (hallPlots[hi] !== primaryHall) {
+              hallPlots[hi].buildingId = null;
+              hallPlots[hi].level = 0;
+              hallPlots[hi].underConstruction = false;
+              hallPlots[hi].demolishing = false;
+              hallPlots[hi].relocating = false;
+              hallPlots[hi].activeJobId = null;
+            }
+          }
+          c._civicMigrationReport = { migrated: true, keptPlotIndex: primaryHall.plotIndex, instanceId: primaryHall.instanceId };
+        } else {
+          const primaryHall = establishedHalls.find(function(hp) { return hp.plotIndex === centerPlotIdx; }) || establishedHalls[0];
+          if (typeof primaryHall.instanceId !== 'string' || !primaryHall.instanceId) {
+            primaryHall.instanceId = c.civicInstanceId || ('civic_' + c.id);
+          }
+          c.civicInstanceId = primaryHall.instanceId;
+          c._civicConflictReport = {
+            conflict: true,
+            cityId: c.id,
+            plotIndices: establishedHalls.map(function(hp) { return hp.plotIndex; }),
+            levels: establishedHalls.map(function(hp) { return hp.level || 1; }),
+            preservedWithoutDeletion: true
+          };
         }
       }
+    }
+
+    // Ensure MCF-02B shared city crafting queue & accounting log arrays exist
+    if (!Array.isArray(c.craftingQueue)) c.craftingQueue = [];
+    if (!Array.isArray(c.accountingLog)) c.accountingLog = [];
+
+    // Non-destructive legacy over-capacity detection (MC-038): report without truncating balances on load
+    if (c.stockpile && typeof c.stockpile === 'object') {
+      const capsCheck = computeCityStorageCaps(c);
+      const overMap = {};
+      let hasOver = false;
+      for (let ri = 0; ri < KNOWN_STOCKPILE_RESOURCES.length; ri++) {
+        const rk = KNOWN_STOCKPILE_RESOURCES[ri];
+        const curVal = Number(c.stockpile[rk] || 0);
+        const capVal = capsCheck[rk];
+        if (typeof capVal === 'number' && isFinite(curVal) && curVal > capVal) {
+          overMap[rk] = { current: curVal, cap: capVal, excess: curVal - capVal };
+          hasOver = true;
+        }
+      }
+      c._legacyOverCapacityReport = hasOver ? { hasOverCapacity: true, cityId: c.id, resources: overMap } : null;
     }
 
     // Normalize city.buildQueue[]
@@ -1317,6 +1428,36 @@ export function reconcileLoadedWorldIntegrity(parsed) {
           };
           bq.jobId = recJobId;
           bq.dueSimTimeMs = dueMs;
+          jobMap[recJobId] = recJob;
+          cleanJobs.push(recJob);
+        }
+      }
+    }
+    if (Array.isArray(c.craftingQueue)) {
+      for (let cqi = 0; cqi < c.craftingQueue.length; cqi++) {
+        const cq = c.craftingQueue[cqi];
+        if (cq && cq.status === 'active' && (!cq.jobId || !jobMap[cq.jobId])) {
+          const recJobId = cq.jobId || ('job_recover_craft_' + c.id + '_' + cqi);
+          const dueMs = Math.max(simTimeMs + 100, cq.dueSimTimeMs || (simTimeMs + (cq.lockedDurationMs || 5000)));
+          const recJob = {
+            jobId: recJobId,
+            jobType: 'CRAFTING_COMPLETE',
+            ownerId: c.id,
+            startSimTimeMs: cq.startSimTimeMs || simTimeMs,
+            dueSimTimeMs: dueMs,
+            durationMs: Math.max(1, dueMs - (cq.startSimTimeMs || simTimeMs)),
+            payload: {
+              cityId: c.id,
+              queueItemId: cq.queueItemId,
+              facilityId: cq.facilityId,
+              recipeId: cq.recipeId,
+              batches: cq.batches || 1,
+              output: cq.lockedOutput || { ingots: 2 * (cq.batches || 1) }
+            }
+          };
+          cq.jobId = recJobId;
+          cq.dueSimTimeMs = dueMs;
+          cq.paid = true;
           jobMap[recJobId] = recJob;
           cleanJobs.push(recJob);
         }

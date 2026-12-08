@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-// Repeatable Same-Rules Headless Multi-City Economy Scenario CLI (MCF-02A / MC-035)
+// Repeatable Same-Rules Headless Multi-City Economy & Economic Rules CLI (MCF-02A + MCF-02B / MC-035 / SIM-01)
 // Usage: node scripts/run-economy-scenario.mjs [--seed 20261207] [--advance-ms 60000]
 
-import { runHeadlessMultiCityEconomyScenario } from '../src/wargame/engine/headlessEconomyScenario.js';
+import {
+  runHeadlessMultiCityEconomyScenario,
+  runHeadlessEconomicRulesScenario
+} from '../src/wargame/engine/headlessEconomyScenario.js';
 
 function parseArgs(argv) {
   const opts = {};
@@ -17,15 +20,24 @@ function parseArgs(argv) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-const run1 = runHeadlessMultiCityEconomyScenario(opts);
-const run2 = runHeadlessMultiCityEconomyScenario(opts);
-const deterministicMatch = JSON.stringify(run1) === JSON.stringify(run2);
+const econ1 = runHeadlessMultiCityEconomyScenario(opts);
+const econ2 = runHeadlessMultiCityEconomyScenario(opts);
+const econMatch = JSON.stringify(econ1) === JSON.stringify(econ2);
 
-const output = Object.assign({}, run1, {
-  deterministicMatch: deterministicMatch
-});
+const rules1 = runHeadlessEconomicRulesScenario(opts);
+const rules2 = runHeadlessEconomicRulesScenario(opts);
+const rulesMatch = JSON.stringify(rules1) === JSON.stringify(rules2);
+
+const output = {
+  ok: Boolean(econ1.ok && rules1.ok && econMatch && rulesMatch),
+  codeVersion: 'MCF-02B',
+  configVersion: 'MC-D1.2',
+  deterministicMatch: Boolean(econMatch && rulesMatch),
+  economyScenario: Object.assign({}, econ1, { deterministicMatch: econMatch }),
+  economicRulesScenario: Object.assign({}, rules1, { deterministicMatch: rulesMatch })
+};
 
 console.log(JSON.stringify(output, null, 2));
-if (!run1.ok || !deterministicMatch) {
+if (!output.ok) {
   process.exit(1);
 }

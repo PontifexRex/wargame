@@ -417,3 +417,177 @@ export function runHeadlessMultiCityEconomyScenario(options) {
     invariantFailures: invariantFailures
   };
 }
+
+// =============================================================================
+// REUSABLE SAME-RULES HEADLESS ECONOMIC RULES & SCHEDULING SCENARIO (MCF-02B)
+// Covers WP-A scoped settings, WP-B capacity/demolition/involuntary loss,
+// WP-C shared city crafting queue (partial/zero room, blocked head, reorder, reload),
+// and WP-D persistent civic progression & sole-civic demolition protection.
+// =============================================================================
+export function runHeadlessEconomicRulesScenario(options) {
+  const opts = options || {};
+  const seed = typeof opts.seed === 'number' && isFinite(opts.seed) ? Math.floor(opts.seed) : 20261208;
+  const initialNowMs = typeof opts.initialNowMs === 'number' && isFinite(opts.initialNowMs) ? opts.initialNowMs : 1700100000000;
+
+  const storage = createMemoryStorage();
+  const runtime = createHostRuntime({
+    seed: seed,
+    startWallMs: initialNowMs,
+    storage: storage
+  });
+  const simHost = createWargameSimHost(null, { runtime: runtime });
+  const router = createAppCommandRouter({ simHost: simHost, allowPrivilegedCommands: true });
+
+  const actions = [];
+  const deniedActions = [];
+  const invariantFailures = [];
+
+  function checkInvariant(name, condition, detail) {
+    if (!condition) {
+      invariantFailures.push({ name: name, detail: detail || 'failed' });
+    }
+    return Boolean(condition);
+  }
+
+  // 1. Boot campaign & apply repeat-safe setup_multi_city_economic_rules twice
+  router.dispatchAsPlayer({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { worldName: 'MCF-02B Economic Rules Harness' } });
+  const settler = (simHost.state.world.overworld.units || []).find(function(u) { return u && u.canFoundCity && u.alive; });
+  router.dispatchAsPlayer({ type: COMMAND_TYPES.FOUND_CITY, payload: { unitId: settler ? settler.id : null, cityName: 'Oakhaven Bastion' } });
+
+  const setup1 = router.dispatchAsDevOperator({
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+    payload: { presetId: 'setup_multi_city_economic_rules', params: { resetControlledStocks: true, smelteryBatchDurationMs: 4000 } }
+  });
+  checkInvariant('mcf02b_setup_1', setup1 && setup1.ok, setup1 && setup1.reason);
+  const cityA1Id = setup1.data.cityA1Id;
+  const cityA2Id = setup1.data.cityA2Id;
+  const siloPlot = setup1.data.siloPlotIndex;
+  const playerACtx = router.buildPlayerContext();
+
+  const a1Snap1 = JSON.stringify(_cloneStockpile(simHost.state.world.cities[cityA1Id]));
+  const setup2 = router.dispatchAsDevOperator({
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    type: PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO,
+    payload: { presetId: 'setup_multi_city_economic_rules', params: {} }
+  });
+  checkInvariant('mcf02b_setup_repeat_safe', setup2 && setup2.ok && JSON.stringify(_cloneStockpile(simHost.state.world.cities[cityA1Id])) === a1Snap1, 'Repeat setup mutated A1 stockpile');
+
+  // 2. WP-B: Voluntary Silo demolition unconfirmed MUST reject with CONFIRMATION_REQUIRED & preview 120 Food loss
+  const unconfDemo = router.dispatch({
+    type: COMMAND_TYPES.DEMOLISH_BUILDING,
+    scope: { cityId: cityA1Id },
+    payload: { plotIndex: siloPlot }
+  }, playerACtx);
+  deniedActions.push({ id: 'unconfirmed_silo_demolish', ok: Boolean(unconfDemo && unconfDemo.ok) });
+  checkInvariant(
+    'silo_demolish_requires_confirmation',
+    unconfDemo && !unconfDemo.ok && unconfDemo.data && unconfDemo.data.code === 'CONFIRMATION_REQUIRED' &&
+      unconfDemo.data.preview && unconfDemo.data.preview.excessLosses && unconfDemo.data.preview.excessLosses.food === 120,
+    'Expected CONFIRMATION_REQUIRED with food excess 120'
+  );
+
+  // Confirm Silo demolition with exact snapshot -> completes & discards exact excess above 200 cap
+  const confDemo = router.dispatch({
+    type: COMMAND_TYPES.DEMOLISH_BUILDING,
+    scope: { cityId: cityA1Id },
+    payload: { plotIndex: siloPlot, confirmDemolition: true, confirmedSnapshot: unconfDemo.data.preview.snapshot }
+  }, playerACtx);
+  actions.push({ id: 'confirm_silo_demolish', ok: Boolean(confDemo && confDemo.ok) });
+  checkInvariant('silo_demolish_confirmed', confDemo && confDemo.ok, confDemo && confDemo.reason);
+  simHost.stepClock(6000);
+  checkInvariant(
+    'silo_demolished_food_clamped',
+    simHost.state.world.cities[cityA1Id].stockpile.food <= 200 && !simHost.state.world.cities[cityA1Id].buildings.silo,
+    'Expected food <= 200 and silo removed after demolition'
+  );
+
+  // 3. WP-C: Shared city crafting queue — partial room (196/200 + 6 -> +4 credited, 2 discarded) & zero room (200/200 + 2 -> 0 credited, 2 discarded)
+  const q1 = router.dispatch({
+    type: COMMAND_TYPES.QUEUE_CRAFTING,
+    scope: { cityId: cityA1Id },
+    payload: { recipeId: 'smelt_ingots', batches: 3 }
+  }, playerACtx);
+  const q2 = router.dispatch({
+    type: COMMAND_TYPES.QUEUE_CRAFTING,
+    scope: { cityId: cityA1Id },
+    payload: { recipeId: 'smelt_ingots', batches: 1 }
+  }, playerACtx);
+  actions.push({ id: 'queue_crafting_a1_b3', ok: Boolean(q1 && q1.ok) });
+  actions.push({ id: 'queue_crafting_a1_b1', ok: Boolean(q2 && q2.ok) });
+  checkInvariant('crafting_queued_no_pending_debit', q1 && q1.ok && q2 && q2.ok && q1.data.queueItem.status === 'active' && q2.data.queueItem.status === 'queued' && q2.data.queueItem.paid === false, 'Expected active q1 and unpaid pending q2');
+
+  // Advance through q1 (3 * 4000 = 12000ms) + q2 (4000ms) -> 16500ms total
+  simHost.stepClock(16500);
+  const a1AfterCraft = simHost.state.world.cities[cityA1Id];
+  const craftLogs = (a1AfterCraft.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+  checkInvariant(
+    'crafting_partial_and_zero_room_accounted',
+    a1AfterCraft.stockpile.ingots === 200 &&
+      craftLogs.length >= 2 &&
+      craftLogs[0].credited.ingots === 4 && craftLogs[0].discarded.ingots === 2 &&
+      (craftLogs[1].credited.ingots || 0) === 0 && craftLogs[1].discarded.ingots === 2,
+    'Expected partial (+4/-2) and zero-room (+0/-2) crafting accounting'
+  );
+
+  // 4. WP-D: Persistent civic identity, continuous operation during upgrade, cancel preserves level, sole civic demolish denied
+  const mhPlotA1 = a1AfterCraft.plots.find(function(p) { return p && p.buildingId === 'meeting_hall'; });
+  const civicIdBefore = mhPlotA1 ? mhPlotA1.instanceId : null;
+  const denyCivicDemo = router.dispatch({
+    type: COMMAND_TYPES.DEMOLISH_BUILDING,
+    scope: { cityId: cityA1Id },
+    payload: { plotIndex: mhPlotA1 ? mhPlotA1.plotIndex : 27, confirmDemolition: true }
+  }, playerACtx);
+  deniedActions.push({ id: 'deny_sole_civic_demolish', ok: Boolean(denyCivicDemo && denyCivicDemo.ok) });
+  checkInvariant('sole_civic_demolish_denied', denyCivicDemo && !denyCivicDemo.ok, 'Expected sole meeting_hall demolition rejection');
+
+  const upgCivic = router.dispatch({
+    type: COMMAND_TYPES.QUEUE_BUILDING,
+    scope: { cityId: cityA1Id },
+    payload: { plotIndex: mhPlotA1.plotIndex, buildingId: 'meeting_hall' }
+  }, playerACtx);
+  actions.push({ id: 'upgrade_civic_a1', ok: Boolean(upgCivic && upgCivic.ok) });
+  checkInvariant(
+    'civic_operational_during_upgrade',
+    upgCivic && upgCivic.ok && mhPlotA1.level === 1 && mhPlotA1.instanceId === civicIdBefore && a1AfterCraft.buildings.meeting_hall === 1,
+    'Expected completed civic level 1 and instanceId preserved while upgrading'
+  );
+
+  simHost.stepClock(30000);
+  checkInvariant(
+    'civic_completed_atomic_same_id',
+    mhPlotA1.level === 2 && mhPlotA1.instanceId === civicIdBefore && a1AfterCraft.buildings.meeting_hall === 2 && a1AfterCraft.level === 2,
+    'Expected atomic civic level 2 with unchanged instanceId'
+  );
+
+  // 5. WP-A: Scoped setting override on A2 only (passive production disabled on A2 while A1 remains enabled)
+  const setPassiveA2 = router.dispatchAsDevOperator({
+    domain: COMMAND_DOMAINS.PRIVILEGED,
+    type: PRIVILEGED_COMMAND_TYPES.SET_SCOPED_SETTING,
+    payload: { key: 'city_passive_production_enabled', scopeType: 'city', scopeId: cityA2Id, value: false }
+  });
+  checkInvariant('scoped_setting_a2_passive_false', setPassiveA2 && setPassiveA2.ok, setPassiveA2 && setPassiveA2.reason);
+  const a1WoodPre = simHost.state.world.cities[cityA1Id].stockpile.wood;
+  const a2WoodPre = simHost.state.world.cities[cityA2Id].stockpile.wood;
+  simHost.stepClock(12000);
+  checkInvariant(
+    'scoped_setting_isolated_to_a2',
+    simHost.state.world.cities[cityA1Id].stockpile.wood > a1WoodPre &&
+      simHost.state.world.cities[cityA2Id].stockpile.wood === a2WoodPre,
+    'Expected A1 passive wood to grow while A2 stayed fixed (false !== absent)'
+  );
+
+  return {
+    ok: invariantFailures.length === 0,
+    codeVersion: 'MCF-02B',
+    configVersion: 'MC-D1.2',
+    seed: seed,
+    endSimTimeMs: simHost.state.world.clock.simTimeMs || 0,
+    cities: _snapshotCities(simHost.state, [cityA1Id, cityA2Id]),
+    civicInstanceId: civicIdBefore,
+    a1AccountingEntries: (simHost.state.world.cities[cityA1Id].accountingLog || []).length,
+    actions: actions,
+    deniedActions: deniedActions,
+    invariantFailures: invariantFailures
+  };
+}

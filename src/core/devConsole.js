@@ -1697,10 +1697,11 @@ export function createDevConsoleController(options) {
       usage: 'scenario <list|run> [presetId]',
       params: [
         { name: 'action', required: true, desc: 'list (show available controlled scenario presets) or run (apply preset idempotently).' },
-        { name: 'presetId', required: false, desc: 'Preset ID (setup_multi_city_economy, setup_multi_city_foundation, setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
+        { name: 'presetId', required: false, desc: 'Preset ID (setup_multi_city_economic_rules, setup_multi_city_economy, setup_multi_city_foundation, setup_training_guild, prepare_dungeon_entry, setup_research_ready).' }
       ],
       examples: [
         'scenario list',
+        'scenario run setup_multi_city_economic_rules',
         'scenario run setup_multi_city_economy',
         'scenario run setup_multi_city_foundation',
         'scenario run setup_training_guild',

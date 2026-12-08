@@ -13,10 +13,12 @@ import {
 import {
   CITY_BUILDINGS_CATALOG,
   isBuildingPrerequisiteMet,
-  getBuildingPrerequisiteMissingReason
+  getBuildingPrerequisiteMissingReason,
+  getCityRecruitableClasses
 } from '../data/buildings.js';
 import {
   getTroopDefinition,
+  getMissingTroopPrerequisites,
   computeTroopTrainingDurationMs,
   computeTroopUpgradeDurationMs,
   TROOP_LOCATION_TYPES,
@@ -41,6 +43,7 @@ import {
   saveWargameState,
   getPrimaryCity,
   getCityOwnerPlayerId,
+  buildCityScopePath,
   ensurePlayerConstructionQueue,
   getPlayerConstructionQueueConfig,
   syncAllCityBuildQueueMirrors,
@@ -51,6 +54,16 @@ import {
   normalizePersistentHeroInstance
 } from './state.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
+import { resolveScopedSetting } from '../../core/scopedSettings.js';
+import {
+  previewBuildingDemolition,
+  didDemolitionConsequencesWorsen,
+  findContinuouslyDependentActiveJobs,
+  discardExcessResourcesForCaps,
+  terminateDependentActiveJobsOnFacilityLoss,
+  creditCityResourcesAccounted,
+  retryAllCityCraftingQueues
+} from './economicRules.js';
 
 export function scheduleNextMarchStep(unit, state, scheduler) {
   if (!unit || !unit.marchPlan || !Array.isArray(unit.marchPlan.remainingPath) || unit.marchPlan.remainingPath.length === 0) {
@@ -515,7 +528,7 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
     return null;
   }
 
-  const maxConcurrency = getPlayerConstructionQueueConfig(state).maxConcurrency;
+  const maxConcurrency = getPlayerConstructionQueueConfig(state, pid).maxConcurrency;
   let activeCount = 0;
   let headPending = null;
   for (let i = 0; i < queue.length; i++) {
@@ -523,6 +536,8 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
     if (!item) continue;
     if (_isActiveConstructionStatus(item.status)) {
       activeCount++;
+    } else if (item.status === 'awaiting_confirmation') {
+      continue;
     } else if (!headPending) {
       headPending = item;
     }
@@ -592,11 +607,15 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
         return null;
       }
       headPending.paid = true;
+      headPending.lockedCost = Object.assign({}, cost);
+    } else if (!headPending.lockedCost) {
+      headPending.lockedCost = Object.assign({}, cost);
     }
   }
 
   const simTimeMs = state.world.clock.simTimeMs;
   const dur = Math.max(500, headPending.durationMs || 4000);
+  headPending.lockedDurationMs = dur;
   let jobType = 'CITY_BUILDING_COMPLETE';
   let jobPrefix = 'build_';
   if (isMove) {
@@ -630,7 +649,8 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
       targetLevel: headPending.targetLevel,
       actionType: headPending.type || 'build',
       previousLevel: headPending.previousLevel || 0,
-      salvage: headPending.salvage || null
+      salvage: headPending.salvage || null,
+      confirmedSnapshot: headPending.confirmedSnapshot || null
     }
   });
 
@@ -654,6 +674,9 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
       } else {
         plot.underConstruction = true;
         plot.demolishing = false;
+        if ((plot.level || 0) > 0) {
+          plot.upgradingToLevel = headPending.targetLevel || ((plot.level || 0) + 1);
+        }
       }
       plot.activeJobId = job.jobId;
     }
@@ -697,8 +720,13 @@ export function resolveBuildingCompleteJob(job, state, scheduler, eventStream) {
   if (plot) {
     plot.buildingId = bId;
     plot.level = targetLvl;
+    if (bId === 'meeting_hall' && !plot.instanceId) {
+      plot.instanceId = 'civic_' + city.id;
+    }
     plot.underConstruction = false;
+    plot.upgradingToLevel = null;
     plot.demolishing = false;
+    plot.demolishingAwaitingConfirm = false;
     plot.relocating = false;
     plot.activeJobId = null;
   }
@@ -736,8 +764,11 @@ export function resolveBuildingCompleteJob(job, state, scheduler, eventStream) {
     }, job.dueSimTimeMs);
   }
 
-  // Start next queued building in this city if any
-  activateNextCityBuildQueueItem(city, state, scheduler);
+  // Start next queued building in this city if any, and retry blocked crafting/recruitment/troop queues
+  activateNextCityBuildQueueItem(city, state, scheduler, eventStream);
+  retryAllCityCraftingQueues(state, scheduler, eventStream);
+  activateNextCityRecruitQueueItem(city, state, scheduler);
+  activateNextCityTroopQueueItem(city, state, scheduler);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
@@ -753,36 +784,134 @@ export function resolveBuildingDemolishJob(job, state, scheduler, eventStream) {
   const plot = (city.plots || []).find(function(pl) { return pl.plotIndex === p.plotIndex; });
   const bId = p.buildingId;
   const isDeliberate = p.actionType === 'demolish';
+  const ownerId = p.ownerPlayerId || getCityOwnerPlayerId(city, state);
+  const simTimeMs = typeof job.dueSimTimeMs === 'number'
+    ? job.dueSimTimeMs
+    : ((state.world.clock && state.world.clock.simTimeMs) || 0);
 
   if (isDeliberate) {
-    // Deliberate demolition: credit salvage materials
-    const salvage = p.salvage || { wood: 0, stone: 0, gold: 0, water: 0, ore: 0 };
-    city.stockpile.wood  = (city.stockpile.wood  || 0) + (salvage.wood  || 0);
-    city.stockpile.stone = (city.stockpile.stone || 0) + (salvage.stone || 0);
-    city.stockpile.gold  = (city.stockpile.gold  || 0) + (salvage.gold  || 0);
-    if (salvage.water) city.stockpile.water = (city.stockpile.water || 0) + salvage.water;
-    if (salvage.ore)   city.stockpile.ore   = (city.stockpile.ore   || 0) + salvage.ore;
+    // MC-044: Never voluntarily demolish sole primary civic building
+    if (bId === 'meeting_hall') {
+      if (plot) {
+        plot.demolishing = false;
+        plot.demolishingAwaitingConfirm = false;
+        plot.activeJobId = null;
+      }
+      _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
+      activateNextCityBuildQueueItem(city, state, scheduler, eventStream);
+      return;
+    }
+
+    // MC-038 TOCTOU safeguard: re-verify live demolition consequences at completion time.
+    // If excess losses or dependent active jobs worsened beyond confirmed snapshot, pause for explicit re-confirmation.
+    if (p.bypassConfirmationCheck !== true && plot && plot.buildingId === bId && (plot.level || 0) > 0) {
+      const livePreview = previewBuildingDemolition(state, city.id, p.plotIndex, ownerId);
+      const worsenCheck = didDemolitionConsequencesWorsen(p.confirmedSnapshot, livePreview);
+      if (worsenCheck.worsened) {
+        const pQueue = ensurePlayerConstructionQueue(state, ownerId);
+        const qItem = pQueue.find(function(it) {
+          return it && ((p.queueItemId && it.queueItemId === p.queueItemId) || (job.jobId && it.jobId === job.jobId));
+        }) || null;
+        if (qItem) {
+          qItem.status = 'awaiting_confirmation';
+          qItem.jobId = null;
+          qItem.pendingPreview = livePreview;
+          qItem.worsenedReasons = worsenCheck.reasons;
+          qItem.blockedReason = 'Demolition consequences worsened: ' + worsenCheck.reasons.join('; ');
+        }
+        plot.demolishing = true;
+        plot.demolishingAwaitingConfirm = true;
+        plot.activeJobId = null;
+        syncAllCityBuildQueueMirrors(state);
+        activateNextCityBuildQueueItem(city, state, scheduler, eventStream);
+        state._dirty = true;
+        if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+        return;
+      }
+    }
+
+    // Capture previous caps & continuously dependent active jobs BEFORE clearing plot
+    const beforeCaps = computeCityStorageCaps(city);
+    const dependentJobs = findContinuouslyDependentActiveJobs(state, city, p.plotIndex);
 
     if (plot) {
       plot.buildingId = null;
       plot.level = 0;
+      plot.upgradingToLevel = null;
     }
 
-    // Recompute highest level for buildingId across remaining plots
+    // Recompute highest level for buildingId across remaining operational plots
     let highestLvl = 0;
     for (let pIdx = 0; pIdx < (city.plots || []).length; pIdx++) {
       const pl = city.plots[pIdx];
-      if (pl.buildingId === bId) {
+      if (pl && pl.buildingId === bId && (pl.level || 0) > 0) {
         highestLvl = Math.max(highestLvl, pl.level || 0);
       }
     }
     if (highestLvl > 0) {
-      if (city.buildings) city.buildings[bId] = highestLvl;
+      if (!city.buildings) city.buildings = {};
+      city.buildings[bId] = highestLvl;
     } else if (city.buildings) {
       delete city.buildings[bId];
     }
+
+    // Enforce new post-demolition per-resource storage caps & record exact losses (only for resources whose cap dropped)
+    const postCaps = computeCityStorageCaps(city);
+    const discardRes = discardExcessResourcesForCaps(city, postCaps, 'voluntary_demolition', p.queueItemId, eventStream, simTimeMs, beforeCaps);
+
+    // Terminate continuously dependent active jobs with voluntary cancellation refund policy
+    const terminatedJobs = terminateDependentActiveJobsOnFacilityLoss(state, city, dependentJobs, {
+      voluntary: true,
+      scheduler: scheduler,
+      eventStream: eventStream,
+      simTimeMs: simTimeMs,
+      caps: postCaps
+    });
+
+    // Credit salvage materials up to post-demolition caps with per-resource accounting
+    const salvage = p.salvage || { wood: 0, stone: 0, gold: 0, water: 0, ore: 0 };
+    const salvageRes = creditCityResourcesAccounted(city, salvage, {
+      respectCaps: true,
+      caps: postCaps,
+      reason: 'demolish_salvage',
+      jobId: p.queueItemId,
+      facilityId: bId,
+      eventStream: eventStream,
+      simTimeMs: simTimeMs
+    });
+
+    if (plot) {
+      plot.underConstruction = false;
+      plot.demolishing = false;
+      plot.demolishingAwaitingConfirm = false;
+      plot.activeJobId = null;
+    }
+
+    _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
+
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.BUILDING_DEMOLISHED, {
+        cityId: city.id,
+        cityName: city.name,
+        buildingId: bId,
+        plotIndex: p.plotIndex,
+        salvage: salvageRes && salvageRes.ok ? salvageRes.credited : salvage,
+        salvageDiscarded: salvageRes && salvageRes.ok ? salvageRes.discarded : {},
+        losses: discardRes.losses,
+        terminatedJobs: terminatedJobs
+      }, simTimeMs);
+    }
+
+    activateNextCityBuildQueueItem(city, state, scheduler, eventStream);
+    retryAllCityCraftingQueues(state, scheduler, eventStream);
+    activateNextCityRecruitQueueItem(city, state, scheduler);
+    activateNextCityTroopQueueItem(city, state, scheduler);
+    state._dirty = true;
+    if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+    evaluateTaskDAG(state, eventStream);
+    return;
   } else {
-    // Site cleanup after cancelled construction
+    // Site cleanup after cancelled construction/upgrade (preserves prior civic level & instanceId!)
     if (plot) {
       const prevLvl = typeof p.previousLevel === 'number' ? p.previousLevel : 0;
       if (prevLvl <= 0) {
@@ -791,30 +920,32 @@ export function resolveBuildingDemolishJob(job, state, scheduler, eventStream) {
       } else {
         plot.level = prevLvl;
       }
+      plot.upgradingToLevel = null;
     }
   }
 
   if (plot) {
     plot.underConstruction = false;
     plot.demolishing = false;
+    plot.demolishingAwaitingConfirm = false;
     plot.activeJobId = null;
   }
 
   // Remove from canonical player construction queue
-  const ownerId = p.ownerPlayerId || getCityOwnerPlayerId(city, state);
   _removePlayerQueueItem(ownerId, p.queueItemId, job.jobId, state);
 
   if (eventStream) {
-    eventStream.publish(isDeliberate ? STREAM_TOPICS.BUILDING_DEMOLISHED : STREAM_TOPICS.BUILDING_CANCELLED, {
+    eventStream.publish(STREAM_TOPICS.BUILDING_CANCELLED, {
       cityId: city.id,
       cityName: city.name,
       buildingId: bId,
       plotIndex: p.plotIndex,
-      salvage: isDeliberate ? (p.salvage || null) : null
-    }, job.dueSimTimeMs);
+      salvage: null
+    }, simTimeMs);
   }
 
-  activateNextCityBuildQueueItem(city, state, scheduler);
+  activateNextCityBuildQueueItem(city, state, scheduler, eventStream);
+  retryAllCityCraftingQueues(state, scheduler, eventStream);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
@@ -832,10 +963,12 @@ export function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
 
   const bId = p.buildingId;
   const lvl = p.level || 1;
+  const movedInstanceId = (fromPlot && fromPlot.instanceId) ? fromPlot.instanceId : (bId === 'meeting_hall' ? ('civic_' + city.id) : null);
 
   if (fromPlot) {
     fromPlot.buildingId = null;
     fromPlot.level = 0;
+    fromPlot.instanceId = null;
     fromPlot.relocating = false;
     fromPlot.underConstruction = false;
     fromPlot.demolishing = false;
@@ -845,6 +978,7 @@ export function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
   if (toPlot) {
     toPlot.buildingId = bId;
     toPlot.level = lvl;
+    if (movedInstanceId) toPlot.instanceId = movedInstanceId;
     toPlot.relocating = false;
     toPlot.underConstruction = false;
     toPlot.demolishing = false;
@@ -884,6 +1018,15 @@ export function activateNextCityRecruitQueueItem(city, state, scheduler) {
   // Check if an item is already active
   const front = city.recruitmentQueue[0];
   if (front.status === 'training') return front;
+
+  // Live facility eligibility check before promoting pending head (MC-037 / MC-038)
+  const availClasses = getCityRecruitableClasses(city);
+  if (front.classId && Array.isArray(availClasses) && availClasses.indexOf(front.classId) === -1) {
+    front.status = 'blocked';
+    front.blockedReason = 'Required guild facility for ' + (front.className || front.classId) + ' is missing in ' + city.name;
+    return null;
+  }
+  front.blockedReason = null;
 
   const simTimeMs = state.world.clock.simTimeMs;
   const dur = Math.max(1000, front.durationMs || BASE_HERO_RECRUIT_DURATION_MS);
@@ -1103,6 +1246,15 @@ export function activateNextCityTroopQueueItem(city, state, scheduler) {
   if (front.status === 'training' || front.status === 'upgrading') return front;
 
   const troopDef = getTroopDefinition(front.troopDefId);
+  if (troopDef) {
+    const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+    if (Array.isArray(missingPrereqs) && missingPrereqs.length > 0) {
+      front.status = 'blocked';
+      front.blockedReason = 'Missing required military facility in ' + city.name + ': ' + missingPrereqs.map(function(m) { return m.buildingName; }).join(', ');
+      return null;
+    }
+  }
+  front.blockedReason = null;
   const simTimeMs = state.world.clock.simTimeMs;
   const isUpgrade = front.jobKind === 'upgrade';
   const dur = isUpgrade
@@ -1990,10 +2142,14 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
       city.population.current = 5;
     }
 
-    // 2. Subsistence token production: Every city produces +1 food, wood, stone, gold, water baseline per tick
-    const gains = { wood: 1, stone: 1, food: 1, gold: 1, water: 1, ore: 0 };
+    // 2. Subsistence token production: check scoped city_passive_production_enabled (WP-A)
+    const passiveEnabledRes = resolveScopedSetting(state, 'city_passive_production_enabled', buildCityScopePath(state, city));
+    const passiveEnabled = passiveEnabledRes && passiveEnabledRes.ok ? (passiveEnabledRes.value !== false) : true;
+    const gains = passiveEnabled
+      ? { wood: 1, stone: 1, food: 1, gold: 1, water: 1, ore: 0 }
+      : { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
 
-    if (Array.isArray(city.plots) && city.plots.length > 0) {
+    if (passiveEnabled && Array.isArray(city.plots) && city.plots.length > 0) {
       // Spatial plot-based production with adjacency bonuses
       for (let p = 0; p < city.plots.length; p++) {
         const plot = city.plots[p];
@@ -2036,7 +2192,7 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
         if (prod.water) gains.water += Math.round(prod.water * lvl * mult);
         if (prod.ore)   gains.ore   += Math.round(prod.ore   * lvl * mult);
       }
-    } else if (city.buildings) {
+    } else if (passiveEnabled && city.buildings) {
       // Fallback for legacy state
       const bKeys = Object.keys(city.buildings);
       for (let k = 0; k < bKeys.length; k++) {
@@ -2113,9 +2269,10 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
     }
   }
 
-  // Retry blocked/eligible player construction queue heads after local production (MCF-01 Rev2)
+  // Retry blocked/eligible player construction queue heads & city crafting queues after local production
   if (scheduler) {
     activateAllPlayerConstructionQueues(state, scheduler, eventStream);
+    retryAllCityCraftingQueues(state, scheduler, eventStream);
   }
 
   // Immediately re-evaluate Task DAG when population changes (e.g., Frontier Growth to 12)
