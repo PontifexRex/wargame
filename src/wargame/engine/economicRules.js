@@ -9,7 +9,9 @@ import {
 import {
   CITY_BUILDINGS_CATALOG,
   computeBuildingUpgradeCost,
-  getCityRecruitableClasses
+  getCityRecruitableClasses,
+  computeSmelteryMaxRecipeUnits,
+  computeSmelteryJobDurationMs
 } from '../data/buildings.js';
 import { getTroopDefinition, TROOP_LOCATION_TYPES } from '../data/troops.js';
 import {
@@ -30,7 +32,7 @@ import { REFUND_POLICIES } from '../../progression/queueService.js';
 export const CRAFTING_JOB_TYPE = 'CRAFTING_COMPLETE';
 const MAX_ACCOUNTING_LOG_ENTRIES = 50;
 
-// Existing approved bulk processing recipe(s) only — zero invented recipes or production durations.
+// Existing approved bulk processing recipe(s) only — MC-D1.3 scheduled Smeltery throughput & bounds.
 export const BULK_CRAFTING_RECIPES = {
   smelt_ingots: {
     id: 'smelt_ingots',
@@ -39,10 +41,62 @@ export const BULK_CRAFTING_RECIPES = {
     inputPerBatch: { ore: 5, wood: 5 },
     outputPerBatch: { ingots: 2 },
     minBatches: 1,
-    maxBatches: 10,
+    maxBatches: 60,
     durationSettingKey: 'smeltery_batch_duration_ms'
   }
 };
+
+export function getCompletedOperationalFacilityLevel(city, facilityId) {
+  if (!city || !facilityId) return 0;
+  let bestPlotLvl = 0;
+  let foundAnyPlot = false;
+  if (Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const pl = city.plots[i];
+      if (!pl || pl.buildingId !== facilityId) continue;
+      if ((pl.level || 0) > 0) {
+        foundAnyPlot = true;
+        bestPlotLvl = Math.max(bestPlotLvl, Math.floor(pl.level));
+      }
+    }
+  }
+  if (foundAnyPlot) return bestPlotLvl;
+  if (city.buildings && typeof city.buildings[facilityId] === 'number' && city.buildings[facilityId] > 0) {
+    return Math.floor(city.buildings[facilityId]);
+  }
+  return 0;
+}
+
+export function resolveCraftingRecipeBoundsAndDuration(state, city, recipeId, requestedQuantity) {
+  const recipe = getBulkCraftingRecipe(recipeId);
+  if (!recipe) return { ok: false, reason: 'Unknown bulk crafting recipe: ' + String(recipeId || '') };
+  const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
+  const maxUnits = recipe.id === 'smelt_ingots'
+    ? computeSmelteryMaxRecipeUnits(facLvl)
+    : recipe.maxBatches;
+  const qty = Math.floor(Number(requestedQuantity));
+  const cfg = getCityCraftingQueueConfig(state, city, recipe.facilityId);
+  let durationMs = 0;
+  let usingScopedOverride = false;
+  if (cfg && typeof cfg.smelteryBatchDurationMs === 'number' && isFinite(cfg.smelteryBatchDurationMs) && cfg.smelteryBatchDurationMs > 0) {
+    usingScopedOverride = true;
+    durationMs = Math.max(1, Math.round(cfg.smelteryBatchDurationMs * Math.max(1, isFinite(qty) ? qty : 1)));
+  } else if (recipe.id === 'smelt_ingots') {
+    durationMs = computeSmelteryJobDurationMs(Math.max(1, facLvl), Math.max(1, isFinite(qty) ? qty : 1));
+  } else {
+    durationMs = Math.max(1, 60000 * Math.max(1, isFinite(qty) ? qty : 1));
+  }
+  return {
+    ok: true,
+    recipe: recipe,
+    facilityLevel: facLvl,
+    minBatches: recipe.minBatches,
+    maxBatches: maxUnits,
+    durationMs: durationMs,
+    perUnitDurationMs: Math.max(1, Math.round(durationMs / Math.max(1, isFinite(qty) && qty >= 1 ? qty : 1))),
+    usingScopedOverride: usingScopedOverride
+  };
+}
 
 export function getBulkCraftingRecipe(recipeId) {
   if (typeof recipeId !== 'string') return null;
@@ -253,6 +307,7 @@ export function findContinuouslyDependentActiveJobs(state, city, plotIndex) {
     for (let i = 0; i < city.recruitmentQueue.length; i++) {
       const rq = city.recruitmentQueue[i];
       if (!rq || rq.status !== 'training') continue;
+      if (rq.itemKind === 'expansion_unit' || rq.unitType === 'settler') continue;
       if (remainingClasses.indexOf(rq.classId) === -1) {
         dependent.push({
           jobId: rq.queueItemId,
@@ -770,7 +825,7 @@ export function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     headPending.blockedReason = 'Recipe "' + recipe.name + '" is disabled in ' + city.name + '.';
     return null;
   }
-  const facLvl = (city.buildings && city.buildings[recipe.facilityId]) || 0;
+  const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
   if (facLvl < 1) {
     const fDef = CITY_BUILDINGS_CATALOG[recipe.facilityId] || { name: recipe.facilityId };
     headPending.status = 'blocked';
@@ -779,16 +834,18 @@ export function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     return null;
   }
 
-  const batchDurMs = cfg.smelteryBatchDurationMs;
-  if (typeof batchDurMs !== 'number' || !isFinite(batchDurMs) || batchDurMs <= 0) {
+  const rawBatches = Number(headPending.batches);
+  const spec = resolveCraftingRecipeBoundsAndDuration(state, city, recipe.id, rawBatches);
+  if (!spec.ok || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < spec.minBatches || rawBatches > spec.maxBatches) {
     headPending.status = 'blocked';
-    headPending.blockedCode = 'UNCONFIGURED_DURATION';
-    headPending.blockedReason = 'Scheduled batch duration is not configured for ' + recipe.name + '.';
+    headPending.blockedCode = 'QUANTITY_OUT_OF_BOUNDS';
+    headPending.blockedReason = 'Quantity (' + String(headPending.batches) + ') exceeds ' + recipe.name + ' bounds (1..' + spec.maxBatches + ') in ' + city.name + '.';
     return null;
   }
+  const batches = Math.floor(rawBatches);
+  const lockedDurationMs = Math.max(1, spec.durationMs);
 
   // Compute & validate exact inputs atomically at start (NO pending debit/reservation!)
-  const batches = Math.max(recipe.minBatches, Math.min(recipe.maxBatches, Math.floor(headPending.batches || 1)));
   const startCost = {};
   const inKeys = Object.keys(recipe.inputPerBatch);
   for (let k = 0; k < inKeys.length; k++) {
@@ -809,7 +866,6 @@ export function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     headPending.lockedCost = Object.assign({}, startCost);
   }
 
-  const lockedDurationMs = Math.max(100, Math.round(batchDurMs * batches));
   const simTimeMs = (state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
   const outputMap = {};
   const outKeys = Object.keys(recipe.outputPerBatch);
@@ -886,7 +942,7 @@ export function resolveCraftingCompleteJob(job, state, scheduler, eventStream) {
     : ((state.world.clock && state.world.clock.simTimeMs) || 0);
 
   // Live continuous facility verification at completion (MC-037)
-  const facLvl = (city.buildings && city.buildings[entry.facilityId]) || 0;
+  const facLvl = getCompletedOperationalFacilityLevel(city, entry.facilityId);
   if (facLvl < 1) {
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.CRAFTING_CANCELLED, {

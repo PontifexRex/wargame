@@ -1,5 +1,61 @@
-// City Building Definitions, Paced Tier 1 Catalog, Construction Costs & Doubling Build Durations
+// City Building Definitions, MC-D1.3 Family Curves, Storage Scaling & Research Gates
 import { resolveScopedSetting } from '../../core/scopedSettings.js';
+import { PROTOTYPE_RESEARCH_ITEMS } from '../../progression/researchCatalog.js';
+import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
+
+// MC-D1.3 Approved Building Family Growth Curves (Domain 25 — Economy Lab v0.5)
+// Target level L uses original base * multiplier^(L - exponentOffset), never recursive rounding.
+export const BUILDING_FAMILY_CURVES = Object.freeze({
+  resource_production: Object.freeze({
+    id: 'resource_production',
+    costGrowth: 1.40,
+    durationGrowth: 1.30,
+    benefitGrowth: 1.32,
+    exponentOffset: 1,
+    maxLevel: 30
+  }),
+  storage: Object.freeze({
+    id: 'storage',
+    costGrowth: 2.65,
+    durationGrowth: 2.50,
+    benefitGrowth: 2.50,
+    exponentOffset: 1,
+    maxLevel: 10,
+    allowMultipleInstances: true
+  }),
+  general_facility: Object.freeze({
+    id: 'general_facility',
+    costGrowth: 1.40,
+    durationGrowth: 1.40,
+    benefitGrowth: null,
+    exponentOffset: 1,
+    maxLevel: 30
+  }),
+  civic: Object.freeze({
+    id: 'civic',
+    costGrowth: 1.70,
+    durationGrowth: 1.80,
+    benefitGrowth: null,
+    exponentOffset: 2
+  }),
+  housing: Object.freeze({
+    id: 'housing',
+    costGrowth: 1.40,
+    durationGrowth: 1.40,
+    benefitGrowth: 2.00,
+    exponentOffset: 1,
+    maxLevel: 10
+  })
+});
+
+export const ACADEMY_BASE_RP_GENERAL_PER_HOUR = 0.036;
+export const ACADEMY_RP_GROWTH_MULTIPLIER = 1.32;
+export const SMELTERY_BASE_UNIT_DURATION_MS = 60000;
+export const SMELTERY_BASE_MAX_UNITS_PER_JOB = 60;
+export const SMELTERY_SPEED_GROWTH_MULTIPLIER = 1.32;
+export const SMELTERY_BATCH_GROWTH_MULTIPLIER = 1.40;
+// Reconciled hourly conversion for legacy non-MC-D1.3 productionPerTick entries (1 legacy unit = 5 units/hour, matching 6 * 5 = 30/hr)
+export const LEGACY_TICK_TO_HOURLY_FACTOR = 5;
 
 // Canonical normalization map for legacy & removed building IDs (HR-02)
 export const LEGACY_BUILDING_ID_MAP = {
@@ -47,7 +103,9 @@ const BUILDING_MENU_CATEGORY_MAP = Object.freeze({
   blacksmith:          'crafting',
   lapidary:            'crafting',
   silo:                'commerce_logistics',
+  water_storage:       'commerce_logistics',
   warehouse:           'commerce_logistics',
+  treasury:            'commerce_logistics',
   market_post:         'commerce_logistics',
   guild_hall:          'hero_guilds',
   fighters_guild:      'hero_guilds',
@@ -71,38 +129,47 @@ export const CITY_BUILDINGS_CATALOG = {
     name: 'Meeting Hall',
     icon: '🏛️',
     category: 'civic',
+    family: 'civic',
     color: '#fbbf24',
     maxLevel: 5,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 40, stone: 40, gold: 20 },
+    baseBuildTimeMs: 40 * 60000,
+    baseCost: { wood: 100, stone: 100, gold: 0 },
     productionPerTick: { food: 1, wood: 1, stone: 1, gold: 1, water: 1 },
-    desc: 'The central administration hall of your settlement. Governs town decisions and sets the maximum level cap for all structures.'
+    levelResearchGates: {
+      3: 'CITY_ECONOMY_001',
+      4: 'CITY_ECONOMY_001',
+      5: 'CITY_ECONOMY_001'
+    },
+    desc: 'The central administration hall of your settlement. Governs town decisions, Expansion Settler recruitment (Lv 5), and sets the maximum level cap for all structures.'
   },
   hut: {
     id: 'hut',
     name: 'Hut',
     icon: '🛖',
     category: 'civic',
+    family: 'housing',
     color: '#e2e8f0',
-    maxLevel: 5,
-    baseBuildTimeMs: 3000,
-    baseCost: { wood: 15, stone: 10, gold: 0 },
+    maxLevel: 10,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 40, stone: 20, gold: 0 },
     providesPopulation: 5,
     requires: { meeting_hall: 1 },
-    desc: 'Provides shelter for citizens. Each Hut expands the town\'s maximum population by +5.'
+    desc: 'Provides shelter for citizens. Expands maximum population by 5 × 2^(L−1) per completed Hut.'
   },
   well: {
     id: 'well',
     name: 'Well',
     icon: '🪣',
     category: 'civic',
+    family: 'resource_production',
     color: '#38bdf8',
-    maxLevel: 5,
-    baseBuildTimeMs: 3500,
-    baseCost: { wood: 10, stone: 20, gold: 0 },
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 25, stone: 25, gold: 0 },
+    baseHourlyProduction: { water: 30 },
     productionPerTick: { water: 5 },
     requires: { meeting_hall: 1, garden: 1 },
-    desc: 'Draws fresh drinking water to sustain your citizens and prevent dehydration.'
+    desc: 'Draws fresh drinking water (30 × 1.32^(L−1) Water/hr) to sustain your citizens and prevent dehydration.'
   },
 
   // ---------------------------------------------------------------------------
@@ -113,41 +180,47 @@ export const CITY_BUILDINGS_CATALOG = {
     name: 'Garden',
     icon: '🌱',
     category: 'economy',
+    family: 'resource_production',
     color: '#f97316',
-    maxLevel: 5,
-    baseBuildTimeMs: 3500,
-    baseCost: { wood: 20, stone: 5, gold: 0 },
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { food: 30 },
     productionPerTick: { food: 6 },
     requires: { meeting_hall: 1, hut: 1 },
-    desc: 'Grows vegetables and staple crops to feed your population and prevent starvation.'
+    desc: 'Grows vegetables and staple crops (30 × 1.32^(L−1) Food/hr) to feed your population and support growth.'
   },
   lumber_camp: {
     id: 'lumber_camp',
     name: 'Lumber Camp',
     icon: '🪓',
     category: 'economy',
+    family: 'resource_production',
     color: '#4ade80',
-    maxLevel: 5,
-    baseBuildTimeMs: 4000,
-    baseCost: { wood: 15, stone: 10, gold: 0 },
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { wood: 30 },
     productionPerTick: { wood: 6 },
     requires: { meeting_hall: 1, well: 1 },
     requiredPopulation: 12,
-    desc: 'Fells and cuts seasoned timber to supply construction materials for the town.'
+    desc: 'Fells and cuts seasoned timber (30 × 1.32^(L−1) Wood/hr) to supply construction materials for the town.'
   },
   quarry: {
     id: 'quarry',
     name: 'Quarry',
     icon: '⛏️',
     category: 'economy',
+    family: 'resource_production',
     color: '#cbd5e1',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 20, stone: 15, gold: 0 },
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { stone: 30 },
     productionPerTick: { stone: 6 },
     requires: { meeting_hall: 1, lumber_camp: 1 },
     requiredPopulation: 15,
-    desc: 'Extracts granite and stone blocks for sturdy construction and guild halls.'
+    desc: 'Extracts granite and stone blocks (30 × 1.32^(L−1) Stone/hr) for sturdy construction and guild halls.'
   },
   mine: {
     id: 'mine',
@@ -164,54 +237,89 @@ export const CITY_BUILDINGS_CATALOG = {
   },
 
   // ---------------------------------------------------------------------------
-  // 3. STORAGE DEPOTS
+  // 3. STORAGE DEPOTS (MC-D1.3: 10 levels, multiple instances, 2.5^(L-1) capacity)
   // ---------------------------------------------------------------------------
   silo: {
     id: 'silo',
     name: 'Silo',
     icon: '🏺',
     category: 'storage',
+    family: 'storage',
     color: '#fdba74',
-    maxLevel: 5,
-    baseBuildTimeMs: 4000,
-    baseCost: { wood: 25, stone: 25, gold: 0 },
-    storageBonus: { food: 200 },
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 40, stone: 30, gold: 0 },
+    storageBonus: { food: 500 },
     requires: { meeting_hall: 1, garden: 1 },
-    desc: 'Sealed storage tower that increases food storage capacity by +200 per level.'
+    desc: 'Dedicated food storage tower that expands local Food capacity by round(500 × 2.5^(L−1)) per completed Silo.'
+  },
+  water_storage: {
+    id: 'water_storage',
+    name: 'Water Storage',
+    icon: '💧',
+    category: 'storage',
+    family: 'storage',
+    color: '#38bdf8',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 40, stone: 30, gold: 0 },
+    storageBonus: { water: 500 },
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    requires: { meeting_hall: 1, well: 1 },
+    desc: 'Sealed cistern reservoir that expands local Water capacity by round(500 × 2.5^(L−1)) per completed Water Storage.'
   },
   warehouse: {
     id: 'warehouse',
     name: 'Warehouse',
     icon: '📦',
     category: 'storage',
+    family: 'storage',
     color: '#94a3b8',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 30, stone: 30, gold: 0 },
-    storageBonus: { wood: 200, stone: 200, ore: 200, ingots: 100 },
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 60, stone: 40, gold: 0 },
+    storageBonus: { wood: 500, stone: 500, ore: 500, ingots: 250 },
     inventorySlotBonus: 50,
     interiorAssetId: 'city_interior_warehouse_default_static',
     facilities: {
       storage: { slotBonusPerLevel: 50 }
     },
     requires: { meeting_hall: 1, lumber_camp: 1, quarry: 1 },
-    desc: 'Dry storage depot that expands wood/stone/ore caps by +200 and City Vault Storage by +50 item slots per level.'
+    desc: 'General dry depot expanding Wood/Stone/Ore caps by round(500 × 2.5^(L−1)), Ingots by round(250 × 2.5^(L−1)), and City Vault Storage by +50 item slots/lv.'
+  },
+  treasury: {
+    id: 'treasury',
+    name: 'Treasury',
+    icon: '🪙',
+    category: 'storage',
+    family: 'storage',
+    color: '#fbbf24',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 80, stone: 100, gold: 0 },
+    storageBonus: { gold: 500 },
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    requires: { meeting_hall: 1 },
+    requiresResearch: 'CITY_ECONOMY_001',
+    desc: 'Vaulted civic coin depository expanding local Gold storage capacity by round(500 × 2.5^(L−1)) per completed Treasury. Requires Economy I.'
   },
   smeltery: {
     id: 'smeltery',
     name: 'Dwarven Smeltery',
     icon: '🔥',
     category: 'resource',
+    family: 'general_facility',
     color: '#f97316',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 35, stone: 45, gold: 20 },
-    requires: { meeting_hall: 1, quarry: 1 },
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 100, stone: 100, gold: 50 },
+    requires: { meeting_hall: 2, quarry: 1 },
+    requiresResearch: 'CITY_METALLURGY_001',
     interiorAssetId: 'city_interior_smeltery_default_static',
     facilities: {
       smelting: { oreCost: 5, woodCost: 5, ingotYield: 2 }
     },
-    desc: 'High-heat furnace refining raw dungeon ores and timber into Forged Ingots for Tier 2 gear and buildings.'
+    desc: 'Scheduled high-heat furnace refining 5 Ore + 5 Wood into 2 Forged Ingots (60s × units / 1.32^(L−1), max floor(60 × 1.40^(L−1)) units/job). Requires Meeting Hall Lv 2 & Metallurgy I.'
   },
   apothecary: {
     id: 'apothecary',
@@ -266,16 +374,17 @@ export const CITY_BUILDINGS_CATALOG = {
     name: 'Arcane Academy & Library',
     icon: '🎓',
     category: 'arcane',
+    family: 'general_facility',
     color: '#c084fc',
-    maxLevel: 5,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 40, stone: 50, gold: 40 },
-    requires: { meeting_hall: 1, quarry: 1 },
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 120, stone: 100, gold: 0 },
+    requires: { meeting_hall: 2, quarry: 1 },
     interiorAssetId: 'city_interior_mages_guild_default_static',
     facilities: {
       academy: true
     },
-    desc: 'Scholarly archive & city gateway into Personal Research Trees. Boosts passive General RP accrual (+25%/lv) and Personal Research speed (+10%/lv) via BenefitService.'
+    desc: 'Scholarly archive generating 0.036 × 1.32^(L−1) General RP/hr into the player research pool and +10%/lv Personal Research speed. Requires Meeting Hall Lv 2.'
   },
   market_post: {
     id: 'market_post',
@@ -319,16 +428,18 @@ export const CITY_BUILDINGS_CATALOG = {
     name: 'Barracks',
     icon: '🛡️',
     category: 'military',
+    family: 'general_facility',
     color: '#f87171',
-    maxLevel: 5,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 35, stone: 30, gold: 15 },
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 100, stone: 80, gold: 50 },
     troopCapacityBonus: 10,
     requires: { meeting_hall: 1, quarry: 1 },
+    requiresResearch: 'CITY_MILITARY_001',
     facilities: {
       troopRecruitment: true
     },
-    desc: 'Central military recruitment, upgrade, and troop management facility. Expands Barracks troop capacity by +10 per level.'
+    desc: 'Central military recruitment, upgrade, and troop management facility. Expands Barracks troop capacity by +10 per level. Requires Military I.'
   },
   fighter_camp: {
     id: 'fighter_camp',
@@ -364,11 +475,12 @@ export const CITY_BUILDINGS_CATALOG = {
     name: 'Adventurers Guild',
     icon: '⚔️',
     category: 'military',
+    family: 'general_facility',
     maxPerCity: 1,
     color: '#60a5fa',
-    maxLevel: 3,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 40, stone: 40, gold: 25 },
+    maxLevel: 30,
+    baseBuildTimeMs: 30 * 60000,
+    baseCost: { wood: 80, stone: 50, gold: 0 },
     productionPerTick: { gold: 2 },
     requires: { meeting_hall: 1, quarry: 1 },
     requiredPopulation: 20,
@@ -657,10 +769,47 @@ export const CITY_PLOT_SLOTS = [
   { plotIndex: 7, label: 'Plot 7', recommended: 'barracks' }
 ];
 
-export function isBuildingPrerequisiteMet(city, buildingId) {
+export function hasPlayerCompletedResearch(state, playerId, researchItemId, minLevel) {
+  if (!researchItemId) return true;
+  if (!state || !state.world || !state.world.progression || !state.world.progression.researchProgress) {
+    return false;
+  }
+  const pid = playerId || getCanonicalPlayerId(state);
+  const reqLvl = (typeof minLevel === 'number' && minLevel >= 1) ? Math.floor(minLevel) : 1;
+  const progMap = state.world.progression.researchProgress;
+  const rec = progMap['player:' + pid + ':' + researchItemId] || progMap[researchItemId] || null;
+  return Boolean(rec && Number(rec.currentLevel || 0) >= reqLvl);
+}
+
+export function getResearchDisplayName(researchItemId) {
+  if (!researchItemId) return '';
+  const def = PROTOTYPE_RESEARCH_ITEMS && PROTOTYPE_RESEARCH_ITEMS[researchItemId];
+  return (def && def.name) ? def.name : researchItemId;
+}
+
+export function getRequiredResearchForBuildingLevel(buildingId, targetLevel) {
+  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!bDef) return null;
+  const lvl = (typeof targetLevel === 'number' && isFinite(targetLevel) && targetLevel >= 1) ? Math.floor(targetLevel) : 1;
+  if (bDef.levelResearchGates && bDef.levelResearchGates[lvl]) {
+    return bDef.levelResearchGates[lvl];
+  }
+  if (bDef.requiresResearch) {
+    return bDef.requiresResearch;
+  }
+  return null;
+}
+
+export function isBuildingPrerequisiteMet(city, buildingId, options) {
   if (!city) return false;
   const bDef = CITY_BUILDINGS_CATALOG[buildingId];
   if (!bDef) return false;
+  const opts = (options && typeof options === 'object') ? options : null;
+  const state = opts && opts.state ? opts.state : null;
+  const pid = (opts && opts.playerId) || city.ownerPlayerId || city.ownerId || (state ? getCanonicalPlayerId(state) : null);
+  const targetLevel = (opts && typeof opts.targetLevel === 'number' && opts.targetLevel >= 1)
+    ? Math.floor(opts.targetLevel)
+    : ((buildingId === 'meeting_hall' ? ((city.buildings && city.buildings.meeting_hall) || 1) + 1 : 1));
 
   // 1. Check required population
   if (bDef.requiredPopulation) {
@@ -672,7 +821,7 @@ export function isBuildingPrerequisiteMet(city, buildingId) {
     }
   }
 
-  // 2. Check required building prerequisites
+  // 2. Check required building prerequisites (using completed city building levels)
   if (bDef.requires) {
     const bldgs = city.buildings || {};
     const reqKeys = Object.keys(bDef.requires);
@@ -686,13 +835,27 @@ export function isBuildingPrerequisiteMet(city, buildingId) {
     }
   }
 
+  // 3. Check player research prerequisites (MC-D1.3 Domain 25)
+  const reqResearchId = getRequiredResearchForBuildingLevel(buildingId, targetLevel);
+  if (reqResearchId) {
+    if (!state || !hasPlayerCompletedResearch(state, pid, reqResearchId, 1)) {
+      return false;
+    }
+  }
+
   return true;
 }
 
-export function getBuildingPrerequisiteMissingReason(city, buildingId) {
+export function getBuildingPrerequisiteMissingReason(city, buildingId, options) {
   if (!city) return 'No city established';
   const bDef = CITY_BUILDINGS_CATALOG[buildingId];
   if (!bDef) return 'Unknown building';
+  const opts = (options && typeof options === 'object') ? options : null;
+  const state = opts && opts.state ? opts.state : null;
+  const pid = (opts && opts.playerId) || city.ownerPlayerId || city.ownerId || (state ? getCanonicalPlayerId(state) : null);
+  const targetLevel = (opts && typeof opts.targetLevel === 'number' && opts.targetLevel >= 1)
+    ? Math.floor(opts.targetLevel)
+    : ((buildingId === 'meeting_hall' ? ((city.buildings && city.buildings.meeting_hall) || 1) + 1 : 1));
 
   if (bDef.requiredPopulation) {
     const curPop = (city.population && typeof city.population.current === 'number')
@@ -717,20 +880,44 @@ export function getBuildingPrerequisiteMissingReason(city, buildingId) {
     }
   }
 
+  const reqResearchId = getRequiredResearchForBuildingLevel(buildingId, targetLevel);
+  if (reqResearchId && (!state || !hasPlayerCompletedResearch(state, pid, reqResearchId, 1))) {
+    return 'Requires Research: ' + getResearchDisplayName(reqResearchId);
+  }
+
   return '';
 }
 
 export function computeBuildingUpgradeCost(buildingId, targetLevel) {
   const def = CITY_BUILDINGS_CATALOG[buildingId];
   if (!def) return { wood: 50, stone: 50, gold: 0, water: 0, ore: 0 };
-  const mult = Math.pow(1.45, Math.max(0, targetLevel - 1));
+  const lvl = Math.max(1, Math.floor(Number(targetLevel) || 1));
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
   const base = def.baseCost || {};
   const cost = {};
-  const keys = Object.keys(base);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    cost[k] = Math.round((base[k] || 0) * mult);
+
+  if (familyCurve) {
+    if (def.family === 'civic' && lvl <= 1) {
+      return { wood: 0, stone: 0, gold: 0, water: 0, ore: 0 };
+    }
+    const exp = Math.max(0, lvl - (familyCurve.exponentOffset || 1));
+    const mult = Math.pow(familyCurve.costGrowth, exp);
+    const keys = Object.keys(base);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const baseAmt = Number(base[k] || 0);
+      cost[k] = baseAmt > 0 ? Math.ceil(baseAmt * mult) : 0;
+    }
+  } else {
+    // Preserve untouched non-MC-D1.3 legacy catalog curve
+    const mult = Math.pow(1.45, Math.max(0, lvl - 1));
+    const keys = Object.keys(base);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      cost[k] = Math.round((base[k] || 0) * mult);
+    }
   }
+
   if (cost.wood === undefined) cost.wood = 0;
   if (cost.stone === undefined) cost.stone = 0;
   if (cost.gold === undefined) cost.gold = 0;
@@ -739,12 +926,134 @@ export function computeBuildingUpgradeCost(buildingId, targetLevel) {
   return cost;
 }
 
-// Doubling duration for each upgrade level (e.g. 1x, 2x, 4x, 8x, 16x)
 export function computeBuildingDurationMs(buildingId, targetLevel) {
   const def = CITY_BUILDINGS_CATALOG[buildingId];
   if (!def) return 5000;
-  const mult = Math.pow(2.0, Math.max(0, targetLevel - 1));
+  const lvl = Math.max(1, Math.floor(Number(targetLevel) || 1));
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  if (familyCurve) {
+    if (def.family === 'civic' && lvl <= 1) {
+      return 0;
+    }
+    const exp = Math.max(0, lvl - (familyCurve.exponentOffset || 1));
+    const mult = Math.pow(familyCurve.durationGrowth, exp);
+    return Math.max(1, Math.round(def.baseBuildTimeMs * mult));
+  }
+  const mult = Math.pow(2.0, Math.max(0, lvl - 1));
   return Math.round(def.baseBuildTimeMs * mult);
+}
+
+export function computeBuildingStorageContribution(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || !def.storageBonus || lvl <= 0) return {};
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  const mult = (familyCurve && typeof familyCurve.benefitGrowth === 'number')
+    ? Math.pow(familyCurve.benefitGrowth, Math.max(0, lvl - 1))
+    : lvl;
+  const out = {};
+  const keys = Object.keys(def.storageBonus);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const baseCap = Number(def.storageBonus[k] || 0);
+    if (baseCap > 0) {
+      out[k] = Math.round(baseCap * mult);
+    }
+  }
+  return out;
+}
+
+export function computeBuildingHousingContribution(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || !def.providesPopulation || lvl <= 0) return 0;
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  if (familyCurve && typeof familyCurve.benefitGrowth === 'number') {
+    return Math.round(def.providesPopulation * Math.pow(familyCurve.benefitGrowth, Math.max(0, lvl - 1)));
+  }
+  return Math.round(def.providesPopulation * lvl);
+}
+
+export function computeBuildingHourlyProduction(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || lvl <= 0) return {};
+  const out = {};
+  if (def.baseHourlyProduction) {
+    const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+    const growth = (familyCurve && typeof familyCurve.benefitGrowth === 'number') ? familyCurve.benefitGrowth : 1.32;
+    const mult = Math.pow(growth, Math.max(0, lvl - 1));
+    const keys = Object.keys(def.baseHourlyProduction);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const baseRate = Number(def.baseHourlyProduction[k] || 0);
+      if (baseRate > 0) {
+        out[k] = baseRate * mult;
+      }
+    }
+    return out;
+  }
+  if (def.productionPerTick) {
+    const keys = Object.keys(def.productionPerTick);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const tickVal = Number(def.productionPerTick[k] || 0);
+      if (tickVal > 0) {
+        out[k] = tickVal * LEGACY_TICK_TO_HOURLY_FACTOR * lvl;
+      }
+    }
+  }
+  return out;
+}
+
+export function computeSmelteryMaxRecipeUnits(completedLevel) {
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (lvl <= 0) return 0;
+  return Math.max(1, Math.floor(SMELTERY_BASE_MAX_UNITS_PER_JOB * Math.pow(SMELTERY_BATCH_GROWTH_MULTIPLIER, Math.max(0, lvl - 1))));
+}
+
+export function computeSmelteryJobDurationMs(completedLevel, quantity) {
+  const lvl = Math.max(1, Math.floor(Number(completedLevel) || 1));
+  const qty = Math.max(1, Math.floor(Number(quantity) || 1));
+  const speedDiv = Math.pow(SMELTERY_SPEED_GROWTH_MULTIPLIER, Math.max(0, lvl - 1));
+  return Math.max(1, Math.round((SMELTERY_BASE_UNIT_DURATION_MS * qty) / speedDiv));
+}
+
+export function computeCityAcademyHourlyRp(city) {
+  if (!city) return 0;
+  let totalPerHour = 0;
+  let foundPlot = false;
+  if (Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const pl = city.plots[i];
+      if (!pl || pl.buildingId !== 'arcane_academy' || (pl.level || 0) <= 0) continue;
+      foundPlot = true;
+      totalPerHour += ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, Math.max(0, pl.level - 1));
+    }
+  }
+  if (!foundPlot && city.buildings && (city.buildings.arcane_academy || 0) > 0) {
+    const fbLvl = Math.floor(Number(city.buildings.arcane_academy) || 0);
+    if (fbLvl > 0) {
+      totalPerHour += ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, Math.max(0, fbLvl - 1));
+    }
+  }
+  return totalPerHour;
+}
+
+export function computePlayerAcademyRpPerSec(state, playerId) {
+  if (!state || !state.world || !state.world.cities) return 0;
+  const pid = playerId || getCanonicalPlayerId(state);
+  const cities = state.world.cities;
+  const cIds = Object.keys(cities);
+  let totalHourly = 0;
+  for (let i = 0; i < cIds.length; i++) {
+    const c = cities[cIds[i]];
+    if (!c) continue;
+    const owner = c.ownerPlayerId !== undefined ? c.ownerPlayerId : (c.ownerId || getCanonicalPlayerId(state));
+    if (owner !== pid) continue;
+    totalHourly += computeCityAcademyHourlyRp(c);
+  }
+  return Math.round((totalHourly / 3600) * 1e12) / 1e12;
 }
 
 // Garrison Party Size Scaling (ADR-0012): 1 hero solo pre-Garrison; +1 per Garrison level
@@ -886,20 +1195,13 @@ export const MARKET_RARITY_BASE_VALUES = {
   legendary: 450
 };
 
-// Returns BenefitService-compatible modifier descriptors contributed by a City's Arcane Academy
+// Returns BenefitService-compatible modifier descriptors contributed by a City's Arcane Academy.
+// MC-D1.3: Base General RP passive accrual (0.036 * 1.32^(L-1) RP/hr) is computed directly from operational
+// Academy levels without double-crediting a linear accrual_modifier on top of base accrual.
 export function getCityAcademyBenefitEffects(city) {
   const lvl = (city && city.buildings && city.buildings.arcane_academy) ? Number(city.buildings.arcane_academy) : 0;
   if (lvl <= 0) return [];
   return [
-    {
-      sourceType: 'city_building',
-      sourceId: 'arcane_academy',
-      sourceLevel: lvl,
-      effectType: 'accrual_modifier',
-      target: 'rp_general',
-      op: 'additive',
-      value: 0.25 * lvl
-    },
     {
       sourceType: 'city_building',
       sourceId: 'arcane_academy',
@@ -929,21 +1231,35 @@ export function getBuildingLevelsTable(buildingId) {
     const cost = computeBuildingUpgradeCost(buildingId, lv);
     const durationMs = computeBuildingDurationMs(buildingId, lv);
     const benefits = [];
-    if (bDef.productionPerTick) {
-      Object.entries(bDef.productionPerTick).forEach(function(e) {
-        if (e[1] > 0) benefits.push('+' + (e[1] * lv) + ' ' + e[0] + '/tick');
-      });
+    if (buildingId !== 'meeting_hall') {
+      const hourlyProd = computeBuildingHourlyProduction(buildingId, lv);
+      const hpKeys = Object.keys(hourlyProd);
+      for (let hk = 0; hk < hpKeys.length; hk++) {
+        const rate = Math.round(hourlyProd[hpKeys[hk]] * 100) / 100;
+        if (rate > 0) benefits.push('+' + rate + ' ' + hpKeys[hk] + '/hr');
+      }
     }
-    if (bDef.providesPopulation) benefits.push('+' + (bDef.providesPopulation * lv) + ' Max Pop');
+    if (bDef.providesPopulation) {
+      benefits.push('+' + computeBuildingHousingContribution(buildingId, lv) + ' Max Pop');
+    }
     if (bDef.storageBonus) {
-      Object.entries(bDef.storageBonus).forEach(function(e) {
-        benefits.push('+' + (e[1] * lv) + ' ' + e[0] + ' Cap');
+      const capContrib = computeBuildingStorageContribution(buildingId, lv);
+      Object.entries(capContrib).forEach(function(e) {
+        benefits.push('+' + e[1] + ' ' + e[0] + ' Cap');
       });
     }
     if (bDef.troopCapacityBonus) benefits.push('+' + (bDef.troopCapacityBonus * lv) + ' Troops');
     if (buildingId === 'garrison') benefits.push('Party Size: ' + (1 + lv));
     if (buildingId === 'warehouse') benefits.push('+' + (50 * lv) + ' Vault Slots');
-    if (buildingId === 'arcane_academy') benefits.push('+' + (25 * lv) + '% Gen RP, +' + (10 * lv) + '% Res Speed');
+    if (buildingId === 'arcane_academy') {
+      const rpHr = Math.round(ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, lv - 1) * 10000) / 10000;
+      benefits.push('+' + rpHr + ' Gen RP/hr, +' + (10 * lv) + '% Res Speed');
+    }
+    if (buildingId === 'smeltery') {
+      const maxU = computeSmelteryMaxRecipeUnits(lv);
+      const secPerU = Math.round((computeSmelteryJobDurationMs(lv, 1) / 1000) * 10) / 10;
+      benefits.push('Max ' + maxU + ' units/job (' + secPerU + 's/unit)');
+    }
     if (buildingId === 'market_post' && lv > 1) benefits.push('+' + ((lv - 1) * 5) + '% Sell Yield');
     if (bDef.facilities && bDef.facilities.recruitment && Array.isArray(bDef.facilities.recruitment.classes)) {
       const unlockedHere = bDef.facilities.recruitment.classes

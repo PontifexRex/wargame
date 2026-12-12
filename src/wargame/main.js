@@ -76,7 +76,7 @@ import {
   getMilitaryTargetById,
   getMilitaryTargetAtHex
 } from './data/troops.js';
-import { getSelectedOverworldUnit, getPrimaryCity } from './engine/state.js';
+import { getSelectedOverworldUnit, getPrimaryCity, getOwnedCities } from './engine/state.js';
 import { previewBuildingDemolition } from './engine/economicRules.js';
 import { evaluateWargameSelfTests } from './test/wargameSelfTest.js';
 import { APP_CONTEXTS, createAppContextController } from '../core/appContext.js';
@@ -1807,20 +1807,50 @@ export function handleStepOverworld(dx, dy) {
   syncWargameUI(simHost);
 }
 
-export function handleFoundCity() {
+export function handleFoundCity(cityName) {
   const selUnit = getSelectedOverworldUnit(simHost.state);
-  if (!selUnit) return;
+  if (!selUnit) return null;
+  const ownedCount = getOwnedCities(simHost.state, getCanonicalPlayerId(simHost.state)).length;
+  const reqName = (typeof cityName === 'string' && cityName.trim())
+    ? cityName.trim()
+    : (ownedCount === 0 ? 'Oakhaven Bastion' : undefined);
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.FOUND_CITY,
     scope: { unitId: selUnit.id },
-    payload: { unitId: selUnit.id, cityName: 'Oakhaven Bastion' }
+    payload: reqName ? { unitId: selUnit.id, cityName: reqName } : { unitId: selUnit.id }
   });
   if (res && res.ok) {
-    simHost.state.activeView = WARGAME_VIEWS.CITY;
+    if (res.data && res.data.establishing) {
+      simHost.state._lastStrategicFeedback = 'City establishment started (' + Math.round((res.data.durationMs || 3600000) / 60000) + 'm) at (' + res.data.x + ', ' + res.data.y + ').';
+    } else {
+      simHost.state.activeView = WARGAME_VIEWS.CITY;
+    }
     simHost.state._dirty = true;
     simHost.save();
+  } else if (res) {
+    simHost.state._lastStrategicFeedback = res.reason || res.error || 'City establishment failed.';
   }
   syncWargameUI(simHost);
+  return res;
+}
+
+export function handleCancelCityEstablishment(unitId) {
+  const selUnit = unitId
+    ? ((simHost.state && simHost.state.world && simHost.state.world.overworld && simHost.state.world.overworld.units) || []).find(function(u) { return u && u.id === unitId; })
+    : getSelectedOverworldUnit(simHost.state);
+  if (!selUnit) return null;
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT,
+    scope: { unitId: selUnit.id },
+    payload: { unitId: selUnit.id }
+  });
+  simHost.state._lastStrategicFeedback = (res && res.ok)
+    ? 'City establishment cancelled; footprint claim released.'
+    : ((res && (res.reason || res.error)) || 'Unable to cancel city establishment.');
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
 }
 
 export function handleRespawnSettler() {
@@ -2047,9 +2077,34 @@ export function handleCancelRecruitment(queueItemId, explicitCityId) {
     scope: scope,
     payload: { queueItemId: queueItemId }
   });
-  simHost.state._recruitFeedback = (res && res.ok)
-    ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled queued hero recruitment and refunded prorated Gold & Food.' }
-    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel recruitment.' };
+  const cancelledItem = res && res.data ? res.data.cancelled : null;
+  const isSettlerCancel = Boolean(cancelledItem && (cancelledItem.itemKind === 'expansion_unit' || cancelledItem.unitType === 'settler'));
+  if (isSettlerCancel) {
+    simHost.state._settlerFeedback = (res && res.ok)
+      ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled Expansion Settler recruitment.' }
+      : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel settler recruitment.' };
+  } else {
+    simHost.state._recruitFeedback = (res && res.ok)
+      ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled queued hero recruitment and refunded prorated Gold & Food.' }
+      : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel recruitment.' };
+  }
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+export function handleRecruitSettler() {
+  const scope = _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.RECRUIT_SETTLER,
+    scope: scope,
+    payload: {}
+  });
+  const qItem = res && res.ok && res.data ? res.data.queueItem : null;
+  simHost.state._settlerFeedback = (res && res.ok && qItem)
+    ? { cityId: scope.cityId || null, ok: true, text: 'Expansion Settler ' + (qItem.status === 'training' ? 'recruitment started' : 'queued') + ' (' + Math.round((qItem.durationMs || 14400000) / 60000) + 'm).' }
+    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Settler recruitment failed.' };
   simHost.state._dirty = true;
   if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
@@ -2692,12 +2747,15 @@ export function handleSmeltIngots(batches) {
     scope: _getSelectedCityScope(),
     payload: { batches: batches || 1 }
   });
-  if (res && res.ok && res.data) {
-    const disc = res.data.ingotsDiscarded || 0;
-    const discSuffix = disc > 0 ? (' (' + disc + ' discarded at storage cap)') : '';
+  if (res && res.ok && res.data && res.data.queueItem) {
+    const qi = res.data.queueItem;
     simHost.state._smelteryFeedback = {
       ok: true,
-      text: 'Smelted ' + (res.data.ingotsAdded || 0) + ' Forged Ingot(s) in local Smeltery' + discSuffix + '.'
+      text: qi.status === 'active'
+        ? ('Started ' + qi.recipeName + ' (' + qi.batches + 'x) in local crafting queue.')
+        : (qi.status === 'blocked'
+          ? ('Queued ' + qi.recipeName + ' (blocked: ' + (qi.blockedReason || 'waiting on inputs') + ').')
+          : ('Queued ' + qi.recipeName + ' (' + qi.batches + 'x) in local crafting queue.'))
     };
   } else {
     simHost.state._smelteryFeedback = {
@@ -4041,6 +4099,7 @@ export const WargameApp = {
   handleTogglePauseClock: handleTogglePauseClock,
   handleStepOverworld: handleStepOverworld,
   handleFoundCity: handleFoundCity,
+  handleCancelCityEstablishment: handleCancelCityEstablishment,
   handleRespawnSettler: handleRespawnSettler,
   handleCancelMarch: handleCancelMarch,
   handleSelectCityPlot: handleSelectCityPlot,
@@ -4053,6 +4112,7 @@ export const WargameApp = {
   handleCancelDemolishPreview: handleCancelDemolishPreview,
   handleConfirmDemolishCompletion: handleConfirmDemolishCompletion,
   handleRecruitHero: handleRecruitHero,
+  handleRecruitSettler: handleRecruitSettler,
   handleCancelRecruitment: handleCancelRecruitment,
   handleClaimTask: handleClaimTask,
   handleSelectPartyByHero: handleSelectPartyByHero,

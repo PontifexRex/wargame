@@ -101,14 +101,22 @@ export const PROTOTYPE_RESEARCH_TREES = {
     treeId: 'tree_city_development',
     domainId: 'city',
     name: 'City Development',
-    shortDescription: 'Civic engineering, masonry standards, and resource production multipliers.',
+    shortDescription: 'Civic engineering, economy, metallurgy, military foundations, and frontier city expansion.',
     icon: '🏛️',
     ownershipType: OWNER_TYPES.PLAYER,
     branches: [
       { branchId: 'br_masonry', name: 'Civic Masonry' },
-      { branchId: 'br_harvest', name: 'Agrarian Yield' }
+      { branchId: 'br_harvest', name: 'Agrarian Yield' },
+      { branchId: 'br_civic_expansion', name: 'Civic & Frontier Expansion' }
     ],
-    itemIds: ['CITY_MASONRY_001', 'CITY_HARVEST_001'],
+    itemIds: [
+      'CITY_ECONOMY_001',
+      'CITY_METALLURGY_001',
+      'CITY_MILITARY_001',
+      'CITY_EXPANSION_001',
+      'CITY_MASONRY_001',
+      'CITY_HARVEST_001'
+    ],
     milestones: [
       { milestoneId: 'ms_city_1', requiredCompletions: 2, rewardTitle: 'Bastion Architect', rewardGold: 150 }
     ],
@@ -485,6 +493,120 @@ export const PROTOTYPE_RESEARCH_ITEMS = {
     levelLimit: 1,
     levelDefinitions: [
       { level: 1, durationSec: 1800, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 45 }, { kind: 'currency', currencyId: 'gold', amount: 2500 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_ECONOMY_001: {
+    researchItemId: 'CITY_ECONOMY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Economy I',
+    description: 'Standardizes civic ledgers and coinage vaults, unlocking the Treasury and Meeting Hall levels 3–5.',
+    icon: '🪙',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 4 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 25 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_METALLURGY_001: {
+    researchItemId: 'CITY_METALLURGY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Metallurgy I',
+    description: 'High-heat furnace drafting and slag separation, unlocking the Dwarven Smeltery (with Meeting Hall Lv 2).',
+    icon: '🔥',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 6 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 50 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_MILITARY_001: {
+    researchItemId: 'CITY_MILITARY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Military I',
+    description: 'Formalizes levy mustering and regimental armories, unlocking the Barracks.',
+    icon: '🛡️',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 6 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 50 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_EXPANSION_001: {
+    researchItemId: 'CITY_EXPANSION_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Expansion I',
+    description: 'Establishes frontier charter governance, increasing player expansion allowance from 1 to 2 cities and unlocking Settler recruitment at Meeting Hall Lv 5.',
+    icon: '🏕️',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 48 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 12 },
+          { kind: 'currency', currencyId: 'gold', amount: 250 }
+        ],
+        benefits: [
+          { effectType: 'expansion_allowance_bonus', target: 'player', op: 'additive', value: 1 }
+        ]
+      }
     ],
     queueType: 'research',
     version: '1.0.0',

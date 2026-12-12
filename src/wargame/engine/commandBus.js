@@ -8,6 +8,8 @@ import {
   COMMAND_TYPES,
   RESOURCE_PRODUCTION_INTERVAL_MS,
   BASE_HERO_RECRUIT_DURATION_MS,
+  SETTLER_RECRUIT_DURATION_MS,
+  CITY_ESTABLISHMENT_DURATION_MS,
   BASE_BUILD_QUEUE_LIMIT,
   BASE_RECRUIT_QUEUE_LIMIT,
   BASE_TROOP_QUEUE_LIMIT,
@@ -60,7 +62,8 @@ import {
   getBlacksmithForgeRecipePreview,
   getBlacksmithTemperPreview,
   isHeroPresentAtCity,
-  getCityAcademyBenefitEffects
+  getCityAcademyBenefitEffects,
+  computePlayerAcademyRpPerSec
 } from '../data/buildings.js';
 import {
   DEFAULT_HERO_BAG_CAPACITY,
@@ -162,7 +165,10 @@ import {
   resolveBuildingDemolishJob,
   resolveBuildingMoveJob,
   activateNextCityRecruitQueueItem,
+  activateAllCityRecruitQueues,
   resolveRecruitHeroJob,
+  resolveSettlerRecruitJob,
+  resolveCityEstablishmentJob,
   activateNextCityTroopQueueItem,
   addBarracksTroopsAtLevel,
   resolveTroopTrainUnitJob,
@@ -211,8 +217,20 @@ import {
   didDemolitionConsequencesWorsen,
   creditCityResourcesAccounted,
   retryAllCityCraftingQueues,
-  getCityCompletedCivicLevel
+  getCityCompletedCivicLevel,
+  resolveCraftingRecipeBoundsAndDuration,
+  getCompletedOperationalFacilityLevel
 } from './economicRules.js';
+import {
+  SETTLER_RECRUIT_JOB_TYPE,
+  CITY_ESTABLISHMENT_JOB_TYPE,
+  isExpansionRecruitmentJob,
+  evaluateSettlerRecruitmentAdmission,
+  computeUnitStrategicSpeedMultiplier,
+  validateCityEstablishmentFootprint,
+  claimCityEstablishmentFootprint,
+  releaseCityEstablishmentFootprint
+} from './expansionRules.js';
 import { resolveScopedSetting } from '../../core/scopedSettings.js';
 import { normalizeHeroBonusStats } from '../../core/heroStats.js';
 import { normalizeHeroKnowledge } from '../../core/knowledge.js';
@@ -312,7 +330,13 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const unitId = payload.unitId || ow.selectedUnitId;
     const unit = (ow.units || []).find(function(u) { return u.id === unitId && u.alive; });
     if (!unit) return reject('No active unit selected for march');
+    if (unit.ownerPlayerId && unit.ownerPlayerId !== execPlayerId) {
+      return reject('Actor does not own selected unit');
+    }
     if (unit.status === 'in_dungeon') return reject('Unit is currently delving inside a dungeon');
+    if (unit.status === 'establishing') {
+      return reject('Settler is actively establishing a city; cancel establishment before marching');
+    }
     const marchLockedHero = _cbGetUnitLockedHero(world, unit);
     if (marchLockedHero) {
       return reject(marchLockedHero.name + ' is committed to active formal training and cannot march');
@@ -342,7 +366,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       scheduler.cancelJob(unit.marchPlan.activeJobId);
     }
 
-    const totalMs = path.reduce(function(sum, st) { return sum + (st.stepDurationMs || 3000); }, 0);
+    const speedMult = computeUnitStrategicSpeedMultiplier(unit);
+    const totalMs = path.reduce(function(sum, st) {
+      return sum + Math.max(250, Math.round((st.stepDurationMs || 3000) / speedMult));
+    }, 0);
     unit.marchPlan = {
       intent: payload.intent || 'move',
       targetPoiId: payload.targetPoiId || null,
@@ -449,7 +476,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
-  // 5. FOUND CITY (Consumes Pioneer Settler & Establishes Primary Bastion)
+  // 5. FOUND CITY & SCHEDULED 1H EXPANSION ESTABLISHMENT (WP-A & WP-E / MC-042)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.FOUND_CITY) {
     const unitId = payload.unitId || ow.selectedUnitId;
@@ -457,11 +484,106 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!unit || !unit.canFoundCity) {
       return reject('Selected unit cannot found a city');
     }
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (runtime && runtime.remoteHost && !explicitUnitOwner) || (explicitUnitOwner && explicitUnitOwner !== execPlayerId)) {
+      return reject('Actor does not own selected settler');
+    }
 
-    const tId = ow.tiles[unit.y][unit.x];
-    const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-    if (!tDef || !tDef.buildable) {
-      return reject('Cities can only be founded on Sunlit Grasslands or Verdant River Vales');
+    const ownedByActor = getOwnedCities(state, execPlayerId);
+    const isExpansionFounding = Boolean(unit.isExpansionUnit === true || ownedByActor.length >= 1);
+
+    // Additional-city founding ALWAYS executes the scheduled 1h establishment lifecycle (zero instant bypass!)
+    if (isExpansionFounding) {
+      if (unit.status === 'marching' || unit.status === 'returning') {
+        return reject('Settler must arrive at destination before initiating city establishment');
+      }
+      if (unit.status === 'establishing') {
+        return reject('Settler is already establishing a city on this footprint');
+      }
+      if (!scheduler) {
+        return reject('Simulation scheduler is required for scheduled city establishment');
+      }
+
+      const fpCheck = validateCityEstablishmentFootprint(state, unit.x, unit.y, unit.id);
+      if (!fpCheck.ok) {
+        return reject(fpCheck.reason);
+      }
+
+      const existingCitiesCount = Object.keys(world.cities || {}).length;
+      const requestedCityName = String(payload.cityName || '').trim() || ('Bastion ' + (existingCitiesCount + 1));
+      const dur = CITY_ESTABLISHMENT_DURATION_MS || 3600000;
+      const dueMs = simTimeMs + dur;
+      const estJobId = 'establish_' + unit.id + '_' + fpCheck.claimKey + '_' + simTimeMs;
+
+      const estJob = scheduler.scheduleJob({
+        jobId: estJobId,
+        jobType: CITY_ESTABLISHMENT_JOB_TYPE,
+        ownerId: unit.id,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs,
+        payload: {
+          unitId: unit.id,
+          ownerPlayerId: execPlayerId,
+          x: fpCheck.x,
+          y: fpCheck.y,
+          claimKey: fpCheck.claimKey,
+          cityName: requestedCityName
+        }
+      });
+
+      const claim = claimCityEstablishmentFootprint(world, {
+        x: fpCheck.x,
+        y: fpCheck.y,
+        unitId: unit.id,
+        ownerPlayerId: execPlayerId,
+        cityName: requestedCityName,
+        jobId: estJob.jobId,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs
+      });
+
+      unit.status = 'establishing';
+      unit.marchPlan = null;
+      unit.establishmentPlan = {
+        x: fpCheck.x,
+        y: fpCheck.y,
+        claimKey: fpCheck.claimKey,
+        cityName: requestedCityName,
+        jobId: estJob.jobId,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs,
+        durationMs: dur
+      };
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_STARTED, {
+          unitId: unit.id,
+          ownerPlayerId: execPlayerId,
+          cityName: requestedCityName,
+          x: fpCheck.x,
+          y: fpCheck.y,
+          claimKey: fpCheck.claimKey,
+          durationMs: dur,
+          dueSimTimeMs: dueMs
+        }, simTimeMs);
+      }
+
+      return accept({
+        establishing: true,
+        unitId: unit.id,
+        x: fpCheck.x,
+        y: fpCheck.y,
+        claimKey: claim.claimKey,
+        cityName: requestedCityName,
+        durationMs: dur,
+        dueSimTimeMs: dueMs
+      });
+    }
+
+    // Starter First-City Pioneer Onboarding (preserves existing first-city entitlement)
+    const fpFirstCheck = validateCityEstablishmentFootprint(state, unit.x, unit.y, unit.id);
+    if (!fpFirstCheck.ok) {
+      return reject(fpFirstCheck.reason);
     }
 
     // Cancel any active march
@@ -558,6 +680,47 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     return accept({
       city: newCity,
       campaignPhase: state.campaignPhase
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5B. CANCEL CITY ESTABLISHMENT (Releases Footprint Claim & Keeps Settler Alive)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT) {
+    const unitId = payload.unitId || ow.selectedUnitId;
+    const unit = (ow.units || []).find(function(u) { return u && u.id === unitId && u.alive; });
+    if (!unit) return reject('Settler unit not found');
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (runtime && runtime.remoteHost && !explicitUnitOwner) || (explicitUnitOwner && explicitUnitOwner !== execPlayerId)) {
+      return reject('Actor does not own selected settler');
+    }
+    if (unit.status !== 'establishing' || !unit.establishmentPlan) {
+      return reject('Settler is not currently establishing a city');
+    }
+
+    const plan = unit.establishmentPlan;
+    if (plan.jobId && scheduler) {
+      scheduler.cancelJob(plan.jobId);
+    }
+    releaseCityEstablishmentFootprint(world, unit.id, plan.claimKey || null);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_CANCELLED, {
+        unitId: unit.id,
+        ownerPlayerId: execPlayerId,
+        x: unit.x,
+        y: unit.y,
+        claimKey: plan.claimKey || null
+      }, simTimeMs);
+    }
+
+    return accept({
+      cancelled: true,
+      unitId: unit.id,
+      x: unit.x,
+      y: unit.y
     });
   }
 
@@ -677,16 +840,16 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }
     }
 
-    // Check building prerequisites & population requirements
-    if (!isBuildingPrerequisiteMet(city, buildingId)) {
-      const reason = getBuildingPrerequisiteMissingReason(city, buildingId);
-      return reject(reason || 'Prerequisites not met');
-    }
-
     const currentLevel = isSameBuilding ? (plot.level || 0) : 0;
     const targetLevel = currentLevel + 1;
     if (targetLevel > (bDef.maxLevel || 5)) {
       return reject(bDef.name + ' has reached maximum level');
+    }
+
+    // Check building prerequisites, population requirements & MC-D1.3 player research gates
+    if (!isBuildingPrerequisiteMet(city, buildingId, { state: state, playerId: execPlayerId, targetLevel: targetLevel })) {
+      const reason = getBuildingPrerequisiteMissingReason(city, buildingId, { state: state, playerId: execPlayerId, targetLevel: targetLevel });
+      return reject(reason || 'Prerequisites not met');
     }
 
     // Meeting Hall Rule: No building in the city can exceed the COMPLETED level of the Meeting Hall (MC-044)
@@ -1261,23 +1424,133 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
-  // 9B. CANCEL HERO RECRUITMENT (Prorated Refund of Gold & Food)
+  // 9A2. RECRUIT EXPANSION SETTLER (Civic Lv 5 + Expansion I — WP-D / MC-040 / MC-041 / MC-047)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.RECRUIT_SETTLER) {
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
+
+    const adm = evaluateSettlerRecruitmentAdmission(state, city, execPlayerId);
+    if (!adm.eligible) {
+      return reject(adm.reason || 'Settler recruitment requirements are not met');
+    }
+
+    if (!Array.isArray(city.recruitmentQueue)) {
+      city.recruitmentQueue = [];
+    }
+
+    const qId = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('settler_rec_' + city.id, {})
+      : ('settler_rec_' + city.id + '_' + simTimeMs + '_' + city.recruitmentQueue.length + '_' + Math.floor(Math.random() * 10000));
+    const unitName = String(payload.unitName || 'Pioneer Settler').trim() || 'Pioneer Settler';
+
+    // Reserves expansion entitlement slot immediately; debits ZERO resources and ZERO population until job start!
+    const queueItem = {
+      queueItemId: qId,
+      itemKind: 'expansion_unit',
+      unitType: 'settler',
+      expansionRole: 'settler',
+      ownerPlayerId: execPlayerId,
+      cityId: city.id,
+      unitName: unitName,
+      durationMs: SETTLER_RECRUIT_DURATION_MS || 14400000,
+      status: 'queued',
+      blockedReason: null,
+      paid: false,
+      populationConsumed: 0,
+      lockedCost: null,
+      lockedDurationMs: null,
+      otherCommitmentsAtStart: null,
+      jobId: null,
+      startSimTimeMs: null,
+      dueSimTimeMs: null
+    };
+
+    city.recruitmentQueue.push(queueItem);
+    activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+
+    return accept({
+      cityId: city.id,
+      queueItem: queueItem,
+      stockpile: city.stockpile,
+      population: city.population
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9B. CANCEL RECRUITMENT (Hero or Expansion Settler — Prorated Resource Refund)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.CANCEL_RECRUITMENT) {
     const cRes = resolveExecCityResult();
     if (!cRes.ok) return reject(cRes.reason);
     const city = cRes.city;
     if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0) {
-      return reject('No queued hero training to cancel');
+      return reject('No queued recruitment item to cancel');
     }
 
     const qId = payload.queueItemId;
     const idx = qId
-      ? city.recruitmentQueue.findIndex(function(q) { return q.queueItemId === qId; })
+      ? city.recruitmentQueue.findIndex(function(q) { return q && q.queueItemId === qId; })
       : city.recruitmentQueue.length - 1;
 
     if (idx === -1) return reject('Recruitment item not found');
     const removed = city.recruitmentQueue.splice(idx, 1)[0];
+
+    if (isExpansionRecruitmentJob(removed)) {
+      let refundRatio = 0;
+      let refundedResources = {};
+      if (removed.status === 'training') {
+        if (removed.jobId && scheduler) {
+          scheduler.cancelJob(removed.jobId);
+        }
+        if (removed.paid && removed.lockedCost) {
+          const elapsed = Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs));
+          const totalDur = Math.max(1, removed.lockedDurationMs || removed.durationMs || SETTLER_RECRUIT_DURATION_MS || 14400000);
+          refundRatio = Math.max(0, Math.min(1, 1.0 - (elapsed / totalDur)));
+          const refMap = {};
+          const cKeys = Object.keys(removed.lockedCost);
+          for (let ck = 0; ck < cKeys.length; ck++) {
+            const amt = Math.floor((removed.lockedCost[cKeys[ck]] || 0) * refundRatio);
+            if (amt > 0) refMap[cKeys[ck]] = amt;
+          }
+          if (Object.keys(refMap).length > 0) {
+            const creditRes = creditCityResourcesAccounted(city, refMap, {
+              respectCaps: true,
+              reason: 'settler_recruit_cancel_refund',
+              jobId: removed.queueItemId,
+              facilityId: 'meeting_hall',
+              eventStream: eventStream,
+              simTimeMs: simTimeMs
+            });
+            refundedResources = (creditRes && creditRes.ok) ? creditRes.credited : {};
+          }
+        }
+      }
+
+      // Note: Population consumed at start (2 pop) is NOT refunded (no population refund convention exists;
+      // per MC-D1.3 packet guardrails, population refund is not invented without owner decision).
+      activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.SETTLER_RECRUIT_CANCELLED, {
+          cityId: city.id,
+          queueItemId: removed.queueItemId,
+          unitName: removed.unitName,
+          wasPaid: Boolean(removed.paid),
+          refundRatio: refundRatio,
+          refunded: refundedResources
+        }, simTimeMs);
+      }
+
+      return accept({
+        cancelled: removed,
+        refundRatio: refundRatio,
+        refunded: refundedResources,
+        populationRefunded: 0,
+        stockpile: city.stockpile
+      });
+    }
 
     let refundRatio = 1.0;
     if (removed.status === 'training') {
@@ -1291,11 +1564,16 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     const refGold = Math.floor((removed.costGold || 0) * refundRatio);
     const refFood = Math.floor((removed.costFood || 0) * refundRatio);
-    city.stockpile.gold = (city.stockpile.gold || 0) + refGold;
-    city.stockpile.food = (city.stockpile.food || 0) + refFood;
+    creditCityResourcesAccounted(city, { gold: refGold, food: refFood }, {
+      respectCaps: true,
+      reason: 'hero_recruit_cancel_refund',
+      jobId: removed.queueItemId,
+      eventStream: eventStream,
+      simTimeMs: simTimeMs
+    });
 
     // Start next recruitment item if front was cancelled
-    activateNextCityRecruitQueueItem(city, state, scheduler);
+    activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.HERO_RECRUIT_CANCEL, {
@@ -2481,88 +2759,45 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
   }
 
   // ---------------------------------------------------------------------------
-  // 9B5. TIER 2 CITY INDUSTRY (Smeltery Ingots & Apothecary Provisions — Inc 9.6)
+  // 9B5 / 9B5B. SCHEDULED CITY BULK CRAFTING QUEUE & SMELT_INGOTS ADAPTER (WP-B / MC-D1.3)
+  // Instant smelting gameplay bypass removed: CMD_SMELT_INGOTS routes directly through
+  // the scheduled city crafting queue under identical validation and local payment-at-start.
   // ---------------------------------------------------------------------------
-  if (cmdType === COMMAND_TYPES.SMELT_INGOTS) {
+  if (cmdType === COMMAND_TYPES.SMELT_INGOTS || cmdType === COMMAND_TYPES.QUEUE_CRAFTING) {
     const cRes = resolveExecCityResult();
     if (!cRes.ok) return reject(cRes.reason);
     const city = cRes.city;
-    const smelteryLvl = (city.buildings && city.buildings.smeltery) || 0;
-    if (smelteryLvl < 1) return reject('Construct a Dwarven Smeltery before smelting ingots');
-
-    const rawBatches = payload.batches === undefined ? 1 : payload.batches;
-    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < 1 || rawBatches > 10) {
-      return reject('Smelting batches must be a whole number between 1 and 10');
-    }
-    const batches = Math.floor(rawBatches);
-    const oreCost = 5 * batches;
-    const woodCost = 5 * batches;
-    const yieldIngots = 2 * batches;
-
-    const debitRes = debitCityResourcesAtomic(city, { ore: oreCost, wood: woodCost });
-    if (!debitRes.ok) {
-      return reject('Insufficient materials in ' + city.name + ' (Need ' + oreCost + ' Ore and ' + woodCost + ' Wood)');
-    }
-    const creditRes = creditCityResourcesAccounted(city, { ingots: yieldIngots }, {
-      respectCaps: true,
-      reason: 'smelt_ingots_immediate',
-      facilityId: 'smeltery',
-      eventStream: eventStream,
-      simTimeMs: simTimeMs,
-      recordAlways: true
-    });
-    const addedIngots = (creditRes && creditRes.ok && creditRes.credited && creditRes.credited.ingots) || 0;
-    const discardedIngots = (creditRes && creditRes.ok && creditRes.discarded && creditRes.discarded.ingots) || 0;
-
-    if (eventStream) {
-      eventStream.publish(STREAM_TOPICS.CRAFTING_COMPLETED, {
-        cityId: city.id,
-        facility: 'smeltery',
-        itemName: 'Forged Ingots',
-        qty: addedIngots,
-        credited: creditRes && creditRes.ok ? creditRes.credited : { ingots: addedIngots },
-        discarded: creditRes && creditRes.ok ? creditRes.discarded : { ingots: discardedIngots }
-      }, simTimeMs);
-    }
-    return accept({
-      cityId: city.id,
-      ingotsAdded: addedIngots,
-      ingotsDiscarded: discardedIngots,
-      totalIngots: city.stockpile.ingots
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // 9B5B. SHARED CITY BULK CRAFTING QUEUE (WP-C: MC-003/004/025/026/037/039)
-  // ---------------------------------------------------------------------------
-  if (cmdType === COMMAND_TYPES.QUEUE_CRAFTING) {
-    const cRes = resolveExecCityResult();
-    if (!cRes.ok) return reject(cRes.reason);
-    const city = cRes.city;
-    const recipeId = typeof payload.recipeId === 'string' && payload.recipeId.trim() ? payload.recipeId.trim() : 'smelt_ingots';
+    const recipeId = cmdType === COMMAND_TYPES.SMELT_INGOTS
+      ? 'smelt_ingots'
+      : (typeof payload.recipeId === 'string' && payload.recipeId.trim() ? payload.recipeId.trim() : 'smelt_ingots');
     const recipe = getBulkCraftingRecipe(recipeId);
     if (!recipe) return reject('Unknown bulk crafting recipe: ' + recipeId);
-
-    const rawBatches = payload.batches === undefined ? 1 : payload.batches;
-    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < recipe.minBatches || rawBatches > recipe.maxBatches) {
-      return reject('Crafting batches must be a whole number between ' + recipe.minBatches + ' and ' + recipe.maxBatches);
-    }
-    const batches = Math.floor(rawBatches);
 
     const cfg = getCityCraftingQueueConfig(state, city, recipe.facilityId);
     if (cfg.allowedRecipes.indexOf(recipe.id) === -1) {
       return reject('Recipe "' + recipe.name + '" is disabled by active policy in ' + city.name);
     }
-    if (typeof cfg.smelteryBatchDurationMs !== 'number' || !isFinite(cfg.smelteryBatchDurationMs) || cfg.smelteryBatchDurationMs <= 0) {
-      return reject('Scheduled crafting batch duration is unconfigured for ' + recipe.name + ' (use immediate smelting when duration is 0).');
-    }
 
-    const facLvl = (city.buildings && city.buildings[recipe.facilityId]) || 0;
+    const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
     if (facLvl < 1) {
       const fDef = CITY_BUILDINGS_CATALOG[recipe.facilityId] || { name: recipe.facilityId };
       return reject('Construct ' + fDef.name + ' in ' + city.name + ' before queuing ' + recipe.name);
     }
 
+    const rawBatches = payload.batches === undefined
+      ? (payload.quantity === undefined ? 1 : payload.quantity)
+      : payload.batches;
+    const spec = resolveCraftingRecipeBoundsAndDuration(state, city, recipe.id, rawBatches);
+    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < spec.minBatches || rawBatches > spec.maxBatches) {
+      return reject('Crafting quantity must be a whole number between ' + spec.minBatches + ' and ' + spec.maxBatches + ' for ' + (CITY_BUILDINGS_CATALOG[recipe.facilityId] ? CITY_BUILDINGS_CATALOG[recipe.facilityId].name : recipe.facilityId) + ' Lv ' + facLvl);
+    }
+    const batches = Math.floor(rawBatches);
+
+    // Compatibility guard for legacy CMD_SMELT_INGOTS callers expecting explicit failure when local materials are absent and queue is empty:
+    // Note: QUEUE_CRAFTING allows queuing pending jobs ahead of stock per MC-004, while CMD_SMELT_INGOTS adapter also enqueues into craftingQueue;
+    // if CMD_SMELT_INGOTS is called with insufficient materials when craftingQueue is empty and caller explicitly omitted allowBlockedEnqueue,
+    // wait — WP-B states: "Remove instant gameplay bypass including legacy command route; compatibility adapter may enqueue under identical validation."
+    // Identical validation means both enqueue into city.craftingQueue under the exact same rules!
     const cQueue = ensureCityCraftingQueue(city);
     if (cQueue.length >= cfg.maxQueueSlots) {
       return reject(city.name + ' crafting queue is full (' + cfg.maxQueueSlots + ' slots)');
@@ -2609,6 +2844,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     return accept({
       cityId: city.id,
+      scheduled: true,
       queueItem: item,
       queueLength: cQueue.length
     });
@@ -4717,16 +4953,21 @@ function _cbRetryBlockedProgressionHeads(state, eventStream) {
 }
 
 function advanceSimClockProgression(state, eventStream) {
-  if (!state || !state.world || !state.world.progression || !state.world.clock) return;
+  if (!state || !state.world || !state.world.progression || !state.world.clock) return false;
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = world.clock.simTimeMs || 0;
   const primaryPid = getCanonicalPlayerId(state);
-  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
+  const hasExplicitGenRateOverride = Boolean(
+    prog.configOverrides &&
+    typeof prog.configOverrides.passive_rp_general_per_sec === 'number' &&
+    isFinite(prog.configOverrides.passive_rp_general_per_sec)
+  );
   const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
   const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
   const trainingCatalog = getAllTrainingDefinitions();
   const activePlayerIds = _cbCollectActiveProgressionPlayerIds(state, prog, primaryPid);
+  let anyResearchCompleted = false;
 
   for (let pIdx = 0; pIdx < activePlayerIds.length; pIdx++) {
     const pid = activePlayerIds[pIdx];
@@ -4735,6 +4976,12 @@ function advanceSimClockProgression(state, eventStream) {
     const acadEffects = getCityAcademyBenefitEffects(academySourceCity);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+
+    // MC-D1.3 WP-C: Passive General RP comes strictly from operational Academies (0.036 * 1.32^(L-1) RP/hr summed across owned cities)
+    // unless an explicit Dev Portal/test configOverride was set — zero double-crediting of legacy passive rate!
+    const playerGenRate = hasExplicitGenRateOverride
+      ? prog.configOverrides.passive_rp_general_per_sec
+      : computePlayerAcademyRpPerSec(state, pid);
 
     if (!prog.lastAccrualAtMsByPlayer || typeof prog.lastAccrualAtMsByPlayer !== 'object') {
       prog.lastAccrualAtMsByPlayer = {};
@@ -4748,13 +4995,19 @@ function advanceSimClockProgression(state, eventStream) {
       // Preserve tests/dev tools that directly adjust prog.lastAccrualAtMs for the primary player
       prog.lastAccrualAtMsByPlayer[pid] = prog.lastAccrualAtMs;
     }
-    if (simNowMs > prog.lastAccrualAtMsByPlayer[pid] && typeof baseGenRate === 'number' && baseGenRate > 0) {
-      processPassiveAccrual(prog, pid, simNowMs, {
-        baseRatePerSec: baseGenRate,
-        generationModifiers: { additiveBonus: genAdditive },
-        perPlayerTimestamp: true,
-        syncLegacyTimestamp: pid === primaryPid
-      });
+    if (simNowMs > prog.lastAccrualAtMsByPlayer[pid]) {
+      if (typeof playerGenRate === 'number' && playerGenRate > 0) {
+        processPassiveAccrual(prog, pid, simNowMs, {
+          baseRatePerSec: playerGenRate,
+          generationModifiers: { additiveBonus: genAdditive },
+          perPlayerTimestamp: true,
+          syncLegacyTimestamp: pid === primaryPid
+        });
+      } else {
+        // Advance accrual timestamp cleanly so building an Academy later does not retroactively mint pre-Academy RP!
+        prog.lastAccrualAtMsByPlayer[pid] = simNowMs;
+        if (pid === primaryPid) prog.lastAccrualAtMs = simNowMs;
+      }
     }
 
     const playerHeroes = (world.heroes || []).filter(function(h) {
@@ -4809,6 +5062,7 @@ function advanceSimClockProgression(state, eventStream) {
 
     // If personal research completed, refresh owned hero derived stats immediately
     if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0) {
+      anyResearchCompleted = true;
       for (let hi = 0; hi < playerHeroes.length; hi++) {
         if (playerHeroes[hi]) refreshHeroDerivedStats(playerHeroes[hi], prog);
       }
@@ -4917,6 +5171,7 @@ function advanceSimClockProgression(state, eventStream) {
       goldTreasury: 'stockpile'
     });
   }
+  return anyResearchCompleted;
 }
 
 // Chronological, monotonic, bounded, idempotent offline elapsed-time catch-up (TR-02 §2.2)
@@ -5015,6 +5270,10 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
         resolveBuildingDemolishJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
         resolveRecruitHeroJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === SETTLER_RECRUIT_JOB_TYPE) {
+        resolveSettlerRecruitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === CITY_ESTABLISHMENT_JOB_TYPE) {
+        resolveCityEstablishmentJob(job, state, scheduler, eventStream, opts && opts.runtime ? opts.runtime : null);
       } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
         resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
@@ -5045,7 +5304,11 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
   }
 
   // Advance sim-time progression queues authoritatively from the simulation clock
-  advanceSimClockProgression(state, eventStream);
+  const researchCompleted = advanceSimClockProgression(state, eventStream);
+  if (researchCompleted && scheduler) {
+    activateAllPlayerConstructionQueues(state, scheduler, eventStream);
+    activateAllCityRecruitQueues(state, scheduler, eventStream);
+  }
 
   return jobsExecuted;
 }

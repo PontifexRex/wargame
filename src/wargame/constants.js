@@ -29,6 +29,9 @@ export const OVERWORLD_TILE_SIZE = 32;
 export const BASE_TICK_INTERVAL_MS = 100; // 10 simulation ticks per second (100ms resolution)
 export const RESOURCE_PRODUCTION_INTERVAL_MS = 5000; // Resource buildings yield every 5s base time
 export const BASE_HERO_RECRUIT_DURATION_MS = 60000; // 60 seconds real-time hero oath / induction duration
+export const SETTLER_RECRUIT_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours scheduled expansion settler recruitment (MC-D1.3)
+export const CITY_ESTABLISHMENT_DURATION_MS = 60 * 60 * 1000; // 1 hour scheduled city establishment after arrival (MC-D1.3)
+export const SETTLER_STRATEGIC_SPEED_MULT = 0.5; // 0.5x baseline Militia strategic travel speed (MC-D1.3)
 export const BASE_BUILD_QUEUE_LIMIT = 3; // Maximum construction projects in queue (1 active + 2 pending)
 export const BASE_RECRUIT_QUEUE_LIMIT = 3; // Maximum heroes in recruitment queue (1 active + 2 pending)
 export const BASE_TROOP_QUEUE_LIMIT = 3; // Maximum troop training batches in city queue (1 active + 2 pending)
@@ -78,6 +81,13 @@ export const STREAM_TOPICS = {
   UNIT_MARCH_COMPLETED: 'unit.marchCompleted',
   UNIT_MARCH_CANCELLED: 'unit.marchCancelled',
   SETTLER_RESPAWNED:    'unit.settlerRespawned',
+  SETTLER_RECRUIT_STARTED:   'city.settlerRecruitStarted',
+  SETTLER_RECRUIT_CANCELLED: 'city.settlerRecruitCancelled',
+  SETTLER_RECRUITED:         'city.settlerRecruited',
+  SETTLER_KILLED:            'unit.settlerKilled',
+  CITY_ESTABLISHMENT_STARTED:   'city.establishmentStarted',
+  CITY_ESTABLISHMENT_CANCELLED: 'city.establishmentCancelled',
+  CITY_ESTABLISHMENT_FAILED:    'city.establishmentFailed',
   CITY_FOUNDED:         'city.founded',
   BUILDING_QUEUED:      'city.buildingQueued',
   BUILDING_CANCELLED:   'city.buildingCancelled',
@@ -146,6 +156,7 @@ export const COMMAND_TYPES = {
   CANCEL_UNIT_MARCH:  'CMD_CANCEL_UNIT_MARCH',
   HARVEST_NODE:       'CMD_HARVEST_NODE',
   FOUND_CITY:             'CMD_FOUND_CITY',
+  CANCEL_CITY_ESTABLISHMENT: 'CMD_CANCEL_CITY_ESTABLISHMENT',
   RESPAWN_SETTLER:        'CMD_RESPAWN_SETTLER',
   SELECT_CITY:            'CMD_SELECT_CITY',
   SELECT_CITY_PLOT:       'CMD_SELECT_CITY_PLOT',
@@ -156,6 +167,7 @@ export const COMMAND_TYPES = {
   CONFIRM_DEMOLISH_COMPLETION: 'CMD_CONFIRM_DEMOLISH_COMPLETION',
   REORDER_BUILDING_QUEUE: 'CMD_REORDER_BUILDING_QUEUE',
   RECRUIT_HERO:          'CMD_RECRUIT_HERO',
+  RECRUIT_SETTLER:       'CMD_RECRUIT_SETTLER',
   CANCEL_RECRUITMENT:    'CMD_CANCEL_RECRUITMENT',
   TRAIN_TROOPS:          'CMD_TRAIN_TROOPS',
   CANCEL_TROOP_TRAINING: 'CMD_CANCEL_TROOP_TRAINING',

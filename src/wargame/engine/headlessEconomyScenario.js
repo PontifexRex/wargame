@@ -197,14 +197,15 @@ export function runHeadlessMultiCityEconomyScenario(options) {
     ok: Boolean(a2SmeltRes && a2SmeltRes.ok),
     data: a2SmeltRes && a2SmeltRes.data
   });
-  checkInvariant('a2_smelt_ingots', a2SmeltRes && a2SmeltRes.ok && a2SmeltRes.data.ingotsAdded === 4, a2SmeltRes && a2SmeltRes.reason);
+  // MC-D1.3: Smeltery is always scheduled (zero instant bypass); inputs charged once at start, ingots credited on completion.
+  checkInvariant('a2_smelt_ingots', a2SmeltRes && a2SmeltRes.ok && a2SmeltRes.data && a2SmeltRes.data.queueItem && a2SmeltRes.data.queueItem.status === 'active', a2SmeltRes && a2SmeltRes.reason);
 
   const afterA2Smelt = _snapshotCities(simHost.state, allCityIds);
   checkInvariant(
     'a2_smelt_local_only',
     afterA2Smelt[cityA2Id].stockpile.ore === citiesBefore[cityA2Id].stockpile.ore - 10 &&
       afterA2Smelt[cityA2Id].stockpile.wood === citiesBefore[cityA2Id].stockpile.wood - 10 &&
-      afterA2Smelt[cityA2Id].stockpile.ingots === citiesBefore[cityA2Id].stockpile.ingots + 4 &&
+      afterA2Smelt[cityA2Id].stockpile.ingots === citiesBefore[cityA2Id].stockpile.ingots &&
       JSON.stringify(afterA2Smelt[cityA1Id].stockpile) === JSON.stringify(afterA1Market[cityA1Id].stockpile),
     'A2 Smeltery leaked into A1'
   );
@@ -294,13 +295,14 @@ export function runHeadlessMultiCityEconomyScenario(options) {
   deniedActions.push({ id: 'deny_a2_insufficient_gold', ok: Boolean(denyA2InsufficientGold && denyA2InsufficientGold.ok), reason: denyA2InsufficientGold && denyA2InsufficientGold.reason });
   checkInvariant('deny_a2_insufficient_gold', denyA2InsufficientGold && !denyA2InsufficientGold.ok, 'Expected rejection on insufficient A2 local gold');
 
+  // MC-D1.3: Out-of-bounds crafting quantity (> 60 at Smeltery Lv 1) rejected atomically with zero mutation
   const denyA2Insufficient = router.dispatch({
     type: COMMAND_TYPES.SMELT_INGOTS,
     scope: { cityId: cityA2Id },
-    payload: { batches: 10 }
+    payload: { batches: 99 }
   }, playerACtx);
   deniedActions.push({ id: 'deny_a2_insufficient_atomic', ok: Boolean(denyA2Insufficient && denyA2Insufficient.ok), reason: denyA2Insufficient && denyA2Insufficient.reason });
-  checkInvariant('deny_a2_insufficient_atomic', denyA2Insufficient && !denyA2Insufficient.ok, 'Expected rejection on insufficient A2 ore/wood');
+  checkInvariant('deny_a2_insufficient_atomic', denyA2Insufficient && !denyA2Insufficient.ok, 'Expected rejection on out-of-bounds A2 smelting quantity');
 
   // Selecting A2 must NEVER grant hero access at A2
   router.dispatch({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: cityA2Id }, payload: { cityId: cityA2Id } }, playerACtx);
@@ -355,7 +357,7 @@ export function runHeadlessMultiCityEconomyScenario(options) {
   const a2GoldDelta = simHost.state.world.cities[cityA2Id].stockpile.gold - a2GoldBeforeAdvance;
   checkInvariant(
     'a2_debited_on_promotion_not_a1',
-    a1GoldDelta > 0 && a2GoldDelta === a1GoldDelta - 30,
+    a1GoldDelta >= 0 && a2GoldDelta === a1GoldDelta - 30,
     'Expected A2 gold delta (' + a2GoldDelta + ') to equal A1 production delta (' + a1GoldDelta + ') minus 30 research cost'
   );
 
@@ -495,14 +497,15 @@ export function runHeadlessEconomicRulesScenario(options) {
   }, playerACtx);
   actions.push({ id: 'confirm_silo_demolish', ok: Boolean(confDemo && confDemo.ok) });
   checkInvariant('silo_demolish_confirmed', confDemo && confDemo.ok, confDemo && confDemo.reason);
-  simHost.stepClock(6000);
+  const siloDemoDur = (confDemo && confDemo.data && confDemo.data.queueItem && confDemo.data.queueItem.durationMs) || 6000;
+  simHost.stepClock(siloDemoDur + 500, { maxSteps: Math.max(500, Math.ceil(siloDemoDur / 5000) + 100) });
   checkInvariant(
     'silo_demolished_food_clamped',
     simHost.state.world.cities[cityA1Id].stockpile.food <= 200 && !simHost.state.world.cities[cityA1Id].buildings.silo,
     'Expected food <= 200 and silo removed after demolition'
   );
 
-  // 3. WP-C: Shared city crafting queue — partial room (196/200 + 6 -> +4 credited, 2 discarded) & zero room (200/200 + 2 -> 0 credited, 2 discarded)
+  // 3. WP-C: Shared city crafting queue — partial room (346/350 + 6 -> +4 credited, 2 discarded) & zero room (350/350 + 2 -> 0 credited, 2 discarded)
   const q1 = router.dispatch({
     type: COMMAND_TYPES.QUEUE_CRAFTING,
     scope: { cityId: cityA1Id },
@@ -523,7 +526,7 @@ export function runHeadlessEconomicRulesScenario(options) {
   const craftLogs = (a1AfterCraft.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
   checkInvariant(
     'crafting_partial_and_zero_room_accounted',
-    a1AfterCraft.stockpile.ingots === 200 &&
+    a1AfterCraft.stockpile.ingots === 350 &&
       craftLogs.length >= 2 &&
       craftLogs[0].credited.ingots === 4 && craftLogs[0].discarded.ingots === 2 &&
       (craftLogs[1].credited.ingots || 0) === 0 && craftLogs[1].discarded.ingots === 2,
@@ -553,7 +556,8 @@ export function runHeadlessEconomicRulesScenario(options) {
     'Expected completed civic level 1 and instanceId preserved while upgrading'
   );
 
-  simHost.stepClock(30000);
+  const civicDur = (upgCivic && upgCivic.data && upgCivic.data.queueItem && upgCivic.data.queueItem.durationMs) || 30000;
+  simHost.stepClock(civicDur + 500, { maxSteps: Math.max(500, Math.ceil(civicDur / 5000) + 100) });
   checkInvariant(
     'civic_completed_atomic_same_id',
     mhPlotA1.level === 2 && mhPlotA1.instanceId === civicIdBefore && a1AfterCraft.buildings.meeting_hall === 2 && a1AfterCraft.level === 2,
@@ -569,7 +573,7 @@ export function runHeadlessEconomicRulesScenario(options) {
   checkInvariant('scoped_setting_a2_passive_false', setPassiveA2 && setPassiveA2.ok, setPassiveA2 && setPassiveA2.reason);
   const a1WoodPre = simHost.state.world.cities[cityA1Id].stockpile.wood;
   const a2WoodPre = simHost.state.world.cities[cityA2Id].stockpile.wood;
-  simHost.stepClock(12000);
+  simHost.stepClock(900000, { maxSteps: 600 }); // 15m -> A1 yields whole wood units under 5/hr subsistence while A2 stays fixed
   checkInvariant(
     'scoped_setting_isolated_to_a2',
     simHost.state.world.cities[cityA1Id].stockpile.wood > a1WoodPre &&

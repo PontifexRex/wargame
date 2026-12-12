@@ -17,6 +17,8 @@ import {
   MARKET_RARITY_BASE_VALUES,
   computeBuildingUpgradeCost,
   computeBuildingDurationMs,
+  computeCityAcademyHourlyRp,
+  computeSmelteryMaxRecipeUnits,
   isBuildingPrerequisiteMet,
   getBuildingPrerequisiteMissingReason,
   evaluateCityBuildingLimit,
@@ -68,6 +70,14 @@ import {
   computeCityPopulation,
   collectOverworldDiscoveries
 } from '../engine/state.js';
+import { resolveCraftingRecipeBoundsAndDuration } from '../engine/economicRules.js';
+import {
+  evaluateSettlerRecruitmentAdmission,
+  getPlayerExpansionCommitments,
+  computeSettlerRecruitmentCost,
+  validateCityEstablishmentFootprint,
+  isExpansionRecruitmentJob
+} from '../engine/expansionRules.js';
 import { previewBuildingDemolition } from '../engine/economicRules.js';
 import { getCanonicalPlayerId } from '../../core/canonicalIdentity.js';
 import { getFormattedTasksList } from '../engine/taskEngine.js';
@@ -1019,67 +1029,60 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
     const caps = computeCityStorageCaps(city);
     const ingotCap = caps.ingots || 100;
     const craftCfg = getCityCraftingQueueConfig(simHost.state, city, 'smeltery');
-    const timedMode = craftCfg && typeof craftCfg.smelteryBatchDurationMs === 'number' && craftCfg.smelteryBatchDurationMs > 0;
+    const unitSpec = resolveCraftingRecipeBoundsAndDuration(simHost.state, city, 'smelt_ingots', 1);
+    const perUnitMs = unitSpec && unitSpec.ok ? unitSpec.perUnitDurationMs : 60000;
+    const maxBatchUnits = unitSpec && unitSpec.ok ? unitSpec.maxBatches : computeSmelteryMaxRecipeUnits(lvl);
     const cQueue = Array.isArray(city.craftingQueue) ? city.craftingQueue : [];
     const simNowMs = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
 
-    let queuePanelHtml = '';
-    if (timedMode) {
-      let firstPendCraft = 0;
-      for (let ci = 0; ci < cQueue.length; ci++) {
-        if (cQueue[ci] && cQueue[ci].status === 'active') firstPendCraft = ci + 1;
-      }
-      const cRows = cQueue.length > 0 ? cQueue.map(function(cq, idx) {
-        const isAct = cq.status === 'active';
-        const isBlk = cq.status === 'blocked';
-        const rem = isAct && typeof cq.dueSimTimeMs === 'number' ? Math.max(0, cq.dueSimTimeMs - simNowMs) : 0;
-        const badge = isAct ? ('[ACTIVE ' + formatSimDuration(rem) + ']') : (isBlk ? '[BLOCKED]' : '[QUEUED]');
-        const canUp = !isAct && idx > firstPendCraft;
-        const canDn = !isAct && idx < cQueue.length - 1;
-        return `
-          <div data-crafting-item-id="${cq.queueItemId}" data-crafting-status="${cq.status}" class="p-1.5 rounded bg-[#111722] border ${isAct ? 'border-[#f97316]/60' : (isBlk ? 'border-[#f87171]/60' : 'border-[#283347]')} text-[10px] font-mono space-y-1">
-            <div class="flex items-center justify-between gap-2">
-              <span class="${isAct ? 'text-[#f97316] font-bold' : (isBlk ? 'text-[#fca5a5] font-bold' : 'text-[#cbd5e1]')}">${badge} ${cq.recipeName} (${cq.batches}x → ${cq.batches * 2} Ingots)</span>
-              <div class="flex items-center gap-1">
-                ${canUp ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'up', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↑</button>` : ''}
-                ${canDn ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'down', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↓</button>` : ''}
-                <button data-action="cancel-crafting" data-queue-item-id="${cq.queueItemId}" onclick="window.WargameApp.handleCancelCrafting('${cq.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
-              </div>
-            </div>
-            ${isBlk && cq.blockedReason ? `<div class="text-[#fca5a5]">[BLOCKED] ${cq.blockedReason}</div>` : ''}
-          </div>
-        `;
-      }).join('') : `<div class="text-[10px] font-mono text-[#64748b] italic">Local crafting queue is empty (${cQueue.length}/${craftCfg.maxQueueSlots} slots).</div>`;
-
-      const recentSmeltAcc = (Array.isArray(city.accountingLog) ? city.accountingLog : [])
-        .filter(function(a) { return a && (a.facilityId === 'smeltery' || a.reason === 'crafting_complete'); })
-        .slice(-2)
-        .reverse();
-      const accHtml = recentSmeltAcc.length > 0 ? recentSmeltAcc.map(function(a) {
-        const cr = (a.credited && a.credited.ingots) || 0;
-        const dc = (a.discarded && a.discarded.ingots) || 0;
-        return `<div data-accounting-entry="smeltery" class="text-[10px] font-mono text-[#94a3b8]">Last Batch: +${cr} Ingots credited${dc > 0 ? (' • ' + dc + ' Ingots discarded at storage cap') : ''}</div>`;
-      }).join('') : '';
-
-      queuePanelHtml = `
-        <div class="flex flex-wrap gap-2">
-          <button data-action="queue-crafting" data-batches="1" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Queue 1x Batch (2 Ingots)</button>
-          <button data-action="queue-crafting" data-batches="3" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 3)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 3x Batch (6 Ingots)</button>
-        </div>
-        <div data-panel="city-crafting-queue" class="space-y-1 pt-1 border-t border-[#283347]">
-          <div class="text-[10px] font-mono uppercase text-[#f97316] font-bold">City Crafting Queue (${cQueue.length}/${craftCfg.maxQueueSlots}) • ${formatSimDuration(craftCfg.smelteryBatchDurationMs)}/batch</div>
-          ${cRows}
-          ${accHtml}
-        </div>
-      `;
-    } else {
-      queuePanelHtml = `
-        <div class="flex gap-2">
-          <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
-          <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
-        </div>
-      `;
+    let firstPendCraft = 0;
+    for (let ci = 0; ci < cQueue.length; ci++) {
+      if (cQueue[ci] && cQueue[ci].status === 'active') firstPendCraft = ci + 1;
     }
+    const cRows = cQueue.length > 0 ? cQueue.map(function(cq, idx) {
+      const isAct = cq.status === 'active';
+      const isBlk = cq.status === 'blocked';
+      const rem = isAct && typeof cq.dueSimTimeMs === 'number' ? Math.max(0, cq.dueSimTimeMs - simNowMs) : 0;
+      const badge = isAct ? ('[ACTIVE ' + formatSimDuration(rem) + ']') : (isBlk ? '[BLOCKED]' : '[QUEUED]');
+      const canUp = !isAct && idx > firstPendCraft;
+      const canDn = !isAct && idx < cQueue.length - 1;
+      return `
+        <div data-crafting-item-id="${cq.queueItemId}" data-crafting-status="${cq.status}" class="p-1.5 rounded bg-[#111722] border ${isAct ? 'border-[#f97316]/60' : (isBlk ? 'border-[#f87171]/60' : 'border-[#283347]')} text-[10px] font-mono space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="${isAct ? 'text-[#f97316] font-bold' : (isBlk ? 'text-[#fca5a5] font-bold' : 'text-[#cbd5e1]')}">${badge} ${cq.recipeName} (${cq.batches}x → ${cq.batches * 2} Ingots)</span>
+            <div class="flex items-center gap-1">
+              ${canUp ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'up', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↑</button>` : ''}
+              ${canDn ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'down', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↓</button>` : ''}
+              <button data-action="cancel-crafting" data-queue-item-id="${cq.queueItemId}" onclick="window.WargameApp.handleCancelCrafting('${cq.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+            </div>
+          </div>
+          ${isBlk && cq.blockedReason ? `<div class="text-[#fca5a5]">[BLOCKED] ${cq.blockedReason}</div>` : ''}
+        </div>
+      `;
+    }).join('') : `<div class="text-[10px] font-mono text-[#64748b] italic">Local crafting queue is empty (${cQueue.length}/${craftCfg.maxQueueSlots} slots).</div>`;
+
+    const recentSmeltAcc = (Array.isArray(city.accountingLog) ? city.accountingLog : [])
+      .filter(function(a) { return a && a.reason === 'crafting_complete' && (!a.facilityId || a.facilityId === 'smeltery'); })
+      .slice(-2)
+      .reverse();
+    const accHtml = recentSmeltAcc.length > 0 ? recentSmeltAcc.map(function(a) {
+      const cr = (a.credited && a.credited.ingots) || 0;
+      const dc = (a.discarded && a.discarded.ingots) || 0;
+      return `<div data-accounting-entry="smeltery" class="text-[10px] font-mono text-[#94a3b8]">Last Batch: +${cr} Ingots credited${dc > 0 ? (' • ' + dc + ' Ingots discarded at storage cap') : ''}</div>`;
+    }).join('') : '';
+
+    const queuePanelHtml = `
+      <div class="flex flex-wrap gap-2">
+        <button data-action="queue-crafting" data-batches="1" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Queue 1x Batch (2 Ingots)</button>
+        <button data-action="queue-crafting" data-batches="3" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 3)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 3x Batch (6 Ingots)</button>
+        <button data-action="queue-crafting" data-batches="5" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 5x Batch (10 Ingots)</button>
+      </div>
+      <div data-panel="city-crafting-queue" class="space-y-1 pt-1 border-t border-[#283347]">
+        <div class="text-[10px] font-mono uppercase text-[#f97316] font-bold">City Crafting Queue (${cQueue.length}/${craftCfg.maxQueueSlots}) • ${formatSimDuration(perUnitMs)}/unit • Max ${maxBatchUnits} units/job</div>
+        ${cRows}
+        ${accHtml}
+      </div>
+    `;
 
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
@@ -1324,16 +1327,16 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   }
 
   if (fac.academy) {
-    const rpBonusPct = lvl * 25;
+    const hourlyRp = computeCityAcademyHourlyRp(city);
     const speedBonusPct = lvl * 10;
     const studyYield = (0.05 * lvl).toFixed(2);
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#c084fc]/50 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <span class="text-[#c084fc] font-bold">🎓 Arcane Academy &amp; Library (Lv ${lvl})</span>
-          <span class="text-[#34d399]">+${rpBonusPct}% General RP • +${speedBonusPct}% Research Speed</span>
+          <span class="text-[#34d399]">+${hourlyRp.toFixed(4)} General RP/hr • +${speedBonusPct}% Research Speed</span>
         </div>
-        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Academy modifiers stack automatically via BenefitService.</p>
+        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Generates passive General RP into the player pool (0.036 × 1.32^(L−1) RP/hr) without double-counting.</p>
         <div class="flex flex-wrap gap-2">
           <button onclick="window.WargameApp.handleCloseFacilityModal(); window.WargameApp.handleOpenResearchHub()" class="px-3 py-1.5 rounded-lg bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-mono font-bold text-xs uppercase cursor-pointer">📚 Open Research Archive →</button>
           <button onclick="window.WargameApp.handleAcademyStudySession()" class="px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#283347] text-[#c084fc] border border-[#c084fc]/50 font-mono font-bold text-xs uppercase cursor-pointer">📘 Fund Study (+${studyYield} RP • 25g, 10 Food)</button>
@@ -1680,6 +1683,48 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
   const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
   const isMH = (bId === 'meeting_hall');
+  if (isMH) {
+    const expCommit = getPlayerExpansionCommitments(simHost.state);
+    const expAdm = evaluateSettlerRecruitmentAdmission(simHost.state, city);
+    const expCost = (expAdm && expAdm.previewCost) ? expAdm.previewCost : computeSettlerRecruitmentCost(expCommit.total);
+    const rawSetFb = simHost.state && simHost.state._settlerFeedback ? simHost.state._settlerFeedback : null;
+    const setFb = (rawSetFb && (!rawSetFb.cityId || rawSetFb.cityId === city.id)) ? rawSetFb : null;
+    const setFbHtml = setFb
+      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${setFb.text}</div>`
+      : '';
+    const settlerJobs = (Array.isArray(city.recruitmentQueue) ? city.recruitmentQueue : []).filter(isExpansionRecruitmentJob);
+    const simNowExp = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+    const settlerJobsHtml = settlerJobs.length > 0 ? settlerJobs.map(function(sj) {
+      const rem = sj.status === 'training' && typeof sj.dueSimTimeMs === 'number' ? Math.max(0, sj.dueSimTimeMs - simNowExp) : 0;
+      const badge = sj.status === 'training' ? ('[RECRUITING ' + formatSimDuration(rem) + ']') : (sj.status === 'blocked' ? '[BLOCKED]' : '[QUEUED]');
+      return `
+        <div data-settler-job-id="${sj.queueItemId}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
+          <span class="text-[#fbbf24]">${badge} Expansion Settler</span>
+          <button onclick="window.WargameApp.handleCancelRecruitment('${sj.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+        </div>
+      `;
+    }).join('') : '';
+    const resC = expCost.resources || {};
+    sections.push(`
+      <div data-panel="city-expansion-settler" class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/40 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#fbbf24] font-bold">🚩 City Expansion &amp; Settlers</span>
+          <span class="text-[#94a3b8]">Allowance: <strong class="${expCommit.canAdmitNew ? 'text-[#34d399]' : 'text-[#f87171]'}">${expCommit.total}/${expCommit.allowance}</strong> (${expCommit.ownedCitiesCount} cities • ${expCommit.pendingOrActiveJobsCount} queued • ${expCommit.unusedUnitsCount} settlers)</span>
+        </div>
+        <div class="text-[10px] font-mono text-[#cbd5e1]">
+          Cost: <span class="text-[#fbbf24]">${resC.food || 0}F • ${resC.water || 0}Wa • ${resC.wood || 0}W • ${resC.stone || 0}S • ${resC.gold || 0}G</span> • <span class="text-[#38bdf8]">${expCost.populationCost || 2} Pop</span> • ⏱ ${formatSimDuration(expCost.durationMs || 14400000)}
+        </div>
+        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${expAdm.reason}</div>` : ''}
+        ${setFbHtml}
+        <div class="flex flex-wrap items-center gap-2">
+          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable')}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+            🚩 Recruit Settler (4h)
+          </button>
+        </div>
+        ${settlerJobsHtml}
+      </div>
+    `);
+  }
   const cappedByMH = !isMH && nextLvl > mhLvl;
   const canAffordUpg = Boolean(
     !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
@@ -2012,11 +2057,33 @@ export function renderLeftCommandSidebar(simHost) {
               🏰 March Home to ${primaryCity.name}
             </button>
           ` : ''}
-          ${selUnit.canFoundCity ? `
-            <button data-action="found-city" onclick="window.WargameApp.handleFoundCity()" ${!canFoundHere ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundHere ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-              🏰 Found Bastion City Here
-            </button>
-          ` : ''}
+          ${selUnit.canFoundCity ? (function() {
+            const ownedCntOw = getOwnedCities(state).length;
+            const isExpSettler = Boolean(selUnit.isExpansionUnit || ownedCntOw >= 1);
+            if (selUnit.status === 'establishing') {
+              const estRem = selUnit.establishmentPlan && typeof selUnit.establishmentPlan.dueSimTimeMs === 'number'
+                ? Math.max(0, selUnit.establishmentPlan.dueSimTimeMs - ((world && world.clock && world.clock.simTimeMs) || 0))
+                : 0;
+              return `
+                <div data-panel="settler-establishing" class="p-2 rounded bg-[#080b11] border border-[#fbbf24]/50 space-y-1.5 text-[10px] font-mono">
+                  <div class="text-[#fbbf24] font-bold">🏗️ Establishing City... (${formatSimDuration(estRem)} remaining)</div>
+                  <button data-action="cancel-city-establishment" onclick="window.WargameApp.handleCancelCityEstablishment('${selUnit.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 font-bold uppercase cursor-pointer">
+                    ✕ Cancel Establishment
+                  </button>
+                </div>
+              `;
+            }
+            const fpCheckOw = validateCityEstablishmentFootprint(state, selUnit.x, selUnit.y, selUnit.id);
+            const canFoundNow = Boolean(canFoundHere && fpCheckOw.ok && selUnit.status !== 'marching' && selUnit.status !== 'returning');
+            const foundLabel = isExpSettler ? '🏰 Establish New City (1h)' : '🏰 Found Bastion City Here';
+            const foundTitle = canFoundNow ? foundLabel : (fpCheckOw.reason || 'Move to a valid buildable tile first');
+            return `
+              <button data-action="found-city" title="${foundTitle}" onclick="window.WargameApp.handleFoundCity()" ${!canFoundNow ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundNow ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+                ${foundLabel}
+              </button>
+              ${!canFoundNow && fpCheckOw.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">${fpCheckOw.reason}</div>` : ''}
+            `;
+          })() : ''}
         </div>
       `;
     }
@@ -2900,13 +2967,13 @@ export function renderCityBuilderPanel(simHost) {
         let unlockedCount = 0;
         const rowsHtml = grp.buildingIds.map(function(bId) {
           const bDef = CITY_BUILDINGS_CATALOG[bId];
-          const prereqMet = isBuildingPrerequisiteMet(city, bId);
+          const prereqMet = isBuildingPrerequisiteMet(city, bId, { state: state });
           const limitInfo = evaluateCityBuildingLimit(city, bId, state);
           const cost = computeBuildingUpgradeCost(bId, 1);
           const durMs = computeBuildingDurationMs(bId, 1);
 
           if (!prereqMet) {
-            const reqText = getBuildingPrerequisiteMissingReason(city, bId) || 'Prerequisite required';
+            const reqText = getBuildingPrerequisiteMissingReason(city, bId, { state: state }) || 'Prerequisite required';
             return `
               <div class="p-2 rounded bg-[#06090f] border border-[#1e293b]/80 flex items-center justify-between gap-2 opacity-70">
                 <div class="flex items-center gap-2 min-w-0">

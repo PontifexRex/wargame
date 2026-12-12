@@ -26,7 +26,7 @@ test.describe('Workflow 13: MCF-02B Economic Rules, Capacity Demolition, Craftin
     });
     expect(snap2).toEqual(snap1);
     expect(snap1.food).toBe(320);
-    expect(snap1.ingots).toBe(196);
+    expect(snap1.ingots).toBe(346);
     await closeDevConsole(page);
 
     // Switch to Flat Grid view so plots are directly clickable by plotIndex
@@ -64,7 +64,7 @@ test.describe('Workflow 13: MCF-02B Economic Rules, Capacity Demolition, Craftin
     await expect(previewPanel).toBeVisible();
     await previewPanel.locator('button[data-action="confirm-demolish-building"]').click();
     await openDevConsoleTerminal(page);
-    await runDevCommand(page, 'stepclock 10');
+    await runDevCommand(page, 'stepclock 700');
     await closeDevConsole(page);
 
     const postDemoState = await page.evaluate(() => {
@@ -78,7 +78,7 @@ test.describe('Workflow 13: MCF-02B Economic Rules, Capacity Demolition, Craftin
     await selectBuildingPlot('smeltery');
     await page.locator('#wgCityPlotInspector button[data-action="enter-facility"]').click();
     await expect(page.locator('#wgPanelGuild')).toBeVisible();
-    await expect(page.locator('#wgPanelGuild')).toContainText('Ingots: 196/200');
+    await expect(page.locator('#wgPanelGuild')).toContainText('Ingots: 346/350');
 
     await page.locator('#wgPanelGuild button[data-action="queue-crafting"][data-batches="3"]').click();
     await page.locator('#wgPanelGuild button[data-action="queue-crafting"][data-batches="1"]').click();
@@ -93,7 +93,7 @@ test.describe('Workflow 13: MCF-02B Economic Rules, Capacity Demolition, Craftin
     await runDevCommand(page, 'stepclock 25');
     await closeDevConsole(page);
 
-    await expect(page.locator('#wgPanelGuild')).toContainText('Ingots: 200/200');
+    await expect(page.locator('#wgPanelGuild')).toContainText('Ingots: 350/350');
     await expect(craftPanel).toContainText('discarded at storage cap');
 
     // Return to City View via visible Exit to City button
@@ -137,11 +137,11 @@ test.describe('Workflow 13: MCF-02B Economic Rules, Capacity Demolition, Craftin
     expect(afterCancelCivic.mapLvl).toBe(1);
     expect(afterCancelCivic.instanceId).toBe(mhOrigId);
 
-    // Re-upgrade to Lv 2 -> complete -> reload page -> persists with unchanged instanceId
+    // Re-upgrade to Lv 2 (40 min MC-D1.3) -> complete -> reload page -> persists with unchanged instanceId
     await selectBuildingPlot('meeting_hall');
     await page.locator('#wgCityPlotInspector button[data-action="queue-building"][data-building-id="meeting_hall"]').click();
     await openDevConsoleTerminal(page);
-    await runDevCommand(page, 'stepclock 30');
+    await runDevCommand(page, 'stepclock 2410');
     await closeDevConsole(page);
 
     await page.reload();

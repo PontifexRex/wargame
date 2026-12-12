@@ -51,7 +51,12 @@ export const SCENARIO_PRESETS = {
   setup_multi_city_economic_rules: {
     id: 'setup_multi_city_economic_rules',
     title: 'Multi-City Economic Rules & Scheduling Fixture (Dev Only)',
-    description: 'Repeat-safe MCF-02B fixture: builds on setup_multi_city_economy; adds Silo (320/400 Food for demolition excess preview) & Warehouse (196/200 Ingots for crafting overflow accounting) in A1, preserves civic instanceId, and sets fixture-only smeltery_batch_duration_ms=5000 on world.'
+    description: 'Repeat-safe MCF-02B fixture: builds on setup_multi_city_economy; adds Silo (320/700 Food for demolition excess preview) & Warehouse (346/350 Ingots for crafting overflow accounting) in A1, preserves civic instanceId, and sets fixture-only smeltery_batch_duration_ms=5000 on world.'
+  },
+  setup_city_expansion_founding: {
+    id: 'setup_city_expansion_founding',
+    title: 'City Expansion & Founding Ready (MCF-02C)',
+    description: 'Repeat-safe MCF-02C playtest fixture: ensures primary city has Meeting Hall Lv 5, four storage families (Silo, Water Storage, Warehouse, Treasury), Academy Lv 1, Smeltery Lv 1, Economy I / Metallurgy I / Military I / Expansion I completed, population >= 10, and stockpiles ready to recruit an Expansion Settler.'
   }
 };
 
@@ -796,16 +801,16 @@ export function applyScenarioPreset(presetId, params, runtime) {
     ensureCivicId(cityA1);
     ensureCivicId(cityA2);
 
-    // City A1: Add Silo Lv1 (+200 Food -> 400 cap) and Warehouse Lv1 (+100 Ingots -> 200 cap, +200 Wood/Stone/Ore)
+    // City A1: Add Silo Lv1 (+500 Food -> 700 cap) and Warehouse Lv1 (+250 Ingots -> 350 cap, +500 Wood/Stone/Ore)
     const siloPlot = ensureFixtureBuilding(cityA1, 'silo', 1);
     const warehousePlot = ensureFixtureBuilding(cityA1, 'warehouse', 1);
     const smelteryPlotA1 = ensureFixtureBuilding(cityA1, 'smeltery', 1);
     if (!cityA1.stockpile) cityA1.stockpile = {};
     // Repeat-safe deterministic floors (or exact on reset):
     // Food 320 (> post-Silo cap 200 -> 120 excess loss on Silo demolition preview!)
-    // Ingots 196 (4 room under Warehouse cap 200 -> 3-batch smelt of 6 yields +4 credited / 2 discarded!)
+    // Ingots 346 (4 room under Warehouse Lv1 cap 350 -> 3-batch smelt of 6 yields +4 credited / 2 discarded!)
     const resetExact = p.resetControlledStocks === true;
-    const a1Targets = { food: 320, wood: 180, stone: 160, gold: 240, water: 120, ore: 50, ingots: 196 };
+    const a1Targets = { food: 320, wood: 180, stone: 160, gold: 240, water: 120, ore: 50, ingots: 346 };
     const a1Keys = Object.keys(a1Targets);
     for (let i = 0; i < a1Keys.length; i++) {
       const k = a1Keys[i];
@@ -865,7 +870,101 @@ export function applyScenarioPreset(presetId, params, runtime) {
         smelteryBatchDurationMs: batchDurMs,
         worldScopeId: worldId
       },
-      summary: 'Scenario setup_multi_city_economic_rules ready (A1=' + cityA1.id + ' [Silo Food 320/400, Warehouse Ingots 196/200, Smeltery batch=' + batchDurMs + 'ms], A2=' + cityA2.id + ', B1=' + cityB1.id + ').'
+      summary: 'Scenario setup_multi_city_economic_rules ready (A1=' + cityA1.id + ' [Silo Food 320/700, Warehouse Ingots 346/350, Smeltery batch=' + batchDurMs + 'ms], A2=' + cityA2.id + ', B1=' + cityB1.id + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. setup_city_expansion_founding (MCF-02C Repeat-Safe Expansion & Founding Fixture)
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_city_expansion_founding') {
+    const city = _scenResolveCity(simHost, p);
+    if (!city) {
+      return { ok: false, code: 'INVALID_STATE', reason: 'Found a Bastion City first before running setup_city_expansion_founding.' };
+    }
+    const pid = getCanonicalPlayerId(simHost.state);
+    if (!city.ownerPlayerId) city.ownerPlayerId = pid;
+
+    function ensureExpBuilding(targetCity, buildingId, minLevel) {
+      if (!targetCity.buildings) targetCity.buildings = {};
+      const lvl = Math.max(1, Number(minLevel || 1));
+      targetCity.buildings[buildingId] = Math.max(targetCity.buildings[buildingId] || 0, lvl);
+      let plot = null;
+      if (Array.isArray(targetCity.plots)) {
+        plot = targetCity.plots.find(function(pl) { return pl && pl.buildingId === buildingId; }) || null;
+        if (plot) {
+          plot.level = Math.max(plot.level || 1, lvl);
+          plot.underConstruction = false;
+          plot.demolishing = false;
+        } else {
+          plot = targetCity.plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; }) || null;
+          if (plot) {
+            plot.buildingId = buildingId;
+            plot.level = lvl;
+            plot.underConstruction = false;
+            plot.demolishing = false;
+          }
+        }
+      }
+      return plot;
+    }
+
+    ensureExpBuilding(city, 'meeting_hall', 5);
+    city.level = Math.max(city.level || 1, 5);
+    ensureExpBuilding(city, 'hut', 2);
+    ensureExpBuilding(city, 'well', 1);
+    ensureExpBuilding(city, 'quarry', 1);
+    ensureExpBuilding(city, 'silo', 4);
+    ensureExpBuilding(city, 'water_storage', 4);
+    ensureExpBuilding(city, 'warehouse', 4);
+    ensureExpBuilding(city, 'treasury', 4);
+    ensureExpBuilding(city, 'arcane_academy', 1);
+    ensureExpBuilding(city, 'smeltery', 1);
+
+    if (!city.population) city.population = { current: 12, max: 20, growthProgress: 0, starving: false, starveTicks: 0 };
+    if (city.population.max < 20) city.population.max = 20;
+    if (city.population.current < 12) city.population.current = 12;
+
+    const prog = ensureProgressionState(w);
+    const reqResearch = ['CITY_ECONOMY_001', 'CITY_METALLURGY_001', 'CITY_MILITARY_001', 'CITY_EXPANSION_001'];
+    for (let ri = 0; ri < reqResearch.length; ri++) {
+      const rId = reqResearch[ri];
+      const key = 'player:' + pid + ':' + rId;
+      if (!prog.researchProgress[key] || (prog.researchProgress[key].currentLevel || 0) < 1) {
+        prog.researchProgress[key] = {
+          researchItemId: rId,
+          ownerId: pid,
+          ownerType: OWNER_TYPES.PLAYER,
+          currentLevel: 1,
+          status: 'completed'
+        };
+      }
+    }
+
+    if (!city.stockpile) city.stockpile = {};
+    const expFloors = { food: 3500, water: 2500, wood: 5500, stone: 5500, gold: 3500, ore: 100 };
+    const eKeys = Object.keys(expFloors);
+    for (let i = 0; i < eKeys.length; i++) {
+      const k = eKeys[i];
+      if (p.resetControlledStocks === true || (city.stockpile[k] || 0) < expFloors[k]) {
+        city.stockpile[k] = expFloors[k];
+      }
+    }
+
+    w.activeCityId = city.id;
+    syncAllCityBuildQueueMirrors(simHost.state);
+    simHost.state._dirty = true;
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        playerId: pid,
+        cityId: city.id,
+        meetingHallLevel: city.buildings.meeting_hall,
+        completedResearch: reqResearch
+      },
+      summary: 'Scenario setup_city_expansion_founding ready (' + city.name + ': Meeting Hall Lv 5, 4 storage families Lv 4, Academy/Smeltery Lv 1, Expansion I complete, stocks ready for Settler recruitment).'
     };
   }
 

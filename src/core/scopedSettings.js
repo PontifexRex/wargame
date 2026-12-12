@@ -100,15 +100,28 @@ export const SCOPED_SETTING_DEFINITIONS = [
   {
     key: 'smeltery_batch_duration_ms',
     type: SETTING_TYPES.INTEGER,
-    min: 0,
+    min: 1,
     max: 3600000,
     units: 'ms',
-    defaultValue: 0,
+    defaultValue: null,
     allowNull: true,
     applicableScopes: ['universe', 'world', 'player', 'city', 'building'],
-    description: 'Duration per Smeltery bulk batch in ms. Default 0/null preserves unconfigured immediate behavior until production duration is approved; fixtures/tests set positive values explicitly.',
+    description: 'Optional test/fixture scoped override for Smeltery per-unit duration in ms. Production default null uses MC-D1.3 level-scaled formula 60s * quantity / 1.32^(L-1).',
     editability: { authoritativeOnly: true, devConsole: true, devPortal: false, playerOptions: false },
     optimization: { eligibility: OPTIMIZATION_CLASSES.EXPERIMENTAL, min: 1000, max: 300000 }
+  },
+  {
+    key: 'player_expansion_allowance_override',
+    type: SETTING_TYPES.INTEGER,
+    min: 1,
+    max: 20,
+    units: 'cities',
+    defaultValue: null,
+    allowNull: true,
+    applicableScopes: ['universe', 'world', 'player'],
+    description: 'Optional test/fixture scoped override for player expansion allowance (null uses production default 1 + Expansion I research bonus).',
+    editability: { authoritativeOnly: true, devConsole: true, devPortal: false, playerOptions: false },
+    optimization: { eligibility: OPTIMIZATION_CLASSES.EXPERIMENTAL, min: 1, max: 10 }
   },
   {
     key: 'city_crafting_active_cancel_refund_ratio',

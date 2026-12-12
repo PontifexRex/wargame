@@ -17,12 +17,21 @@ import {
   HUT_POPULATION_PER_LEVEL,
   BASE_MAX_HERO_ROSTER,
   CITY_STORAGE_BASE_CAPACITY,
-  BASE_TROOP_QUEUE_LIMIT
+  BASE_TROOP_QUEUE_LIMIT,
+  SETTLER_RECRUIT_DURATION_MS,
+  CITY_ESTABLISHMENT_DURATION_MS,
+  SETTLER_STRATEGIC_SPEED_MULT
 } from '../constants.js';
 import { generateOverworldMap, isOverworldTilePassable, createDefaultMilitaryTargets } from './pathfinding.js';
 import { isInOverworldBounds, areHexesAdjacent } from './hexSpatial.js';
 import { createInitialTasksState } from './taskEngine.js';
-import { CITY_PLOT_SLOTS, CITY_BUILDINGS_CATALOG, normalizeBuildingId } from '../data/buildings.js';
+import {
+  CITY_PLOT_SLOTS,
+  CITY_BUILDINGS_CATALOG,
+  normalizeBuildingId,
+  computeBuildingStorageContribution,
+  computeBuildingHousingContribution
+} from '../data/buildings.js';
 import { HERO_RECRUITMENT_CATALOG } from '../data/heroRecruitment.js';
 import { normalizeEquipmentItem, isItemSecured, normalizeHeroConsumablesFromLegacy, syncHeroConsumablesMirror } from '../../data/items.js';
 import { CLASSES, isClassDungeonEligible, normalizeHeroClassId } from '../../data/classes.js';
@@ -419,7 +428,7 @@ export function getCityCraftingQueueConfig(state, city, buildingId) {
     maxActive: maxActive,
     maxPending: maxPending,
     maxQueueSlots: maxActive + maxPending,
-    smelteryBatchDurationMs: (durRes && durRes.ok && typeof durRes.value === 'number') ? durRes.value : 0,
+    smelteryBatchDurationMs: (durRes && durRes.ok && !durRes.isDefault && typeof durRes.value === 'number' && durRes.value > 0) ? durRes.value : null,
     activeCancelRefundRatio: (refundRes && refundRes.ok) ? refundRes.value : 0.5,
     allowedRecipes: (recipesRes && recipesRes.ok && Array.isArray(recipesRes.value)) ? recipesRes.value : ['smelt_ingots'],
     schedulingMode: (modeRes && modeRes.ok) ? modeRes.value : 'sequential'
@@ -676,19 +685,41 @@ export function computeCityStorageCaps(city, options) {
   const caps = Object.assign({}, DEFAULT_STORAGE_CAPS || {
     food: 200, wood: 200, stone: 200, ore: 100, ingots: 100, water: 200, gold: 300
   });
-  if (!city || !Array.isArray(city.plots)) return caps;
+  if (!city) return caps;
   const excludeIdx = (options && typeof options.excludePlotIndex === 'number') ? options.excludePlotIndex : -1;
-  for (let i = 0; i < city.plots.length; i++) {
-    const p = city.plots[i];
-    if (!p || p.plotIndex === excludeIdx) continue;
-    // Completed building level remains operational during upgrades & pending/scheduled demolition (MC-038 / MC-044)
-    if (!p.buildingId || (p.level || 0) <= 0) continue;
-    const bDef = CITY_BUILDINGS_CATALOG[p.buildingId];
-    if (bDef && bDef.storageBonus) {
-      const keys = Object.keys(bDef.storageBonus);
+  const seenStorageBuildingPlots = {};
+  if (Array.isArray(city.plots)) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const p = city.plots[i];
+      if (!p) continue;
+      if (p.buildingId && (p.level || 0) > 0) {
+        seenStorageBuildingPlots[p.buildingId] = true;
+      }
+      if (p.plotIndex === excludeIdx) continue;
+      // Completed building level remains operational during upgrades & pending/scheduled demolition (MC-038 / MC-044).
+      // No premature upgrade benefit before completion.
+      if (!p.buildingId || (p.level || 0) <= 0) continue;
+      const contrib = computeBuildingStorageContribution(p.buildingId, p.level || 1);
+      const keys = Object.keys(contrib);
       for (let k = 0; k < keys.length; k++) {
         const resKey = keys[k];
-        caps[resKey] = (caps[resKey] || 0) + ((bDef.storageBonus[resKey] || 0) * (p.level || 1));
+        caps[resKey] = (caps[resKey] || 0) + (contrib[resKey] || 0);
+      }
+    }
+  }
+  // Safe fallback for legacy/synthetic city snapshots where city.buildings was seeded directly without plot entries
+  if (excludeIdx === -1 && city.buildings && typeof city.buildings === 'object') {
+    const bIds = Object.keys(city.buildings);
+    for (let bi = 0; bi < bIds.length; bi++) {
+      const bId = bIds[bi];
+      if (seenStorageBuildingPlots[bId]) continue;
+      const lvl = Math.floor(Number(city.buildings[bId] || 0));
+      if (lvl <= 0) continue;
+      const contrib = computeBuildingStorageContribution(bId, lvl);
+      const keys = Object.keys(contrib);
+      for (let k = 0; k < keys.length; k++) {
+        const resKey = keys[k];
+        caps[resKey] = (caps[resKey] || 0) + (contrib[resKey] || 0);
       }
     }
   }
@@ -697,13 +728,18 @@ export function computeCityStorageCaps(city, options) {
 
 export function computeCityPopulation(city, world = null) {
   let maxPop = BASE_POPULATION_CAP || 10;
+  let foundHutPlot = false;
   if (city && Array.isArray(city.plots)) {
     for (let i = 0; i < city.plots.length; i++) {
       const p = city.plots[i];
-      if (p.buildingId === 'hut' && (p.level || 0) > 0 && !p.demolishing) {
-        maxPop += (p.level || 1) * (HUT_POPULATION_PER_LEVEL || 5);
+      if (p && p.buildingId === 'hut' && (p.level || 0) > 0 && !p.demolishing) {
+        foundHutPlot = true;
+        maxPop += computeBuildingHousingContribution('hut', p.level || 1);
       }
     }
+  }
+  if (!foundHutPlot && city && city.buildings && (city.buildings.hut || 0) > 0) {
+    maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
   }
 
   if (city && city.population && typeof city.population.current === 'number') {
@@ -1133,7 +1169,10 @@ export function reconcileLoadedWorldIntegrity(parsed) {
         u.marchPlan = null;
       } else if (!mp.activeJobId || !jobMap[mp.activeJobId]) {
         const nextStep = mp.remainingPath[0];
-        const stepDur = Math.max(250, nextStep.stepDurationMs || 3000);
+        const speedMult = (typeof u.speedMultiplier === 'number' && isFinite(u.speedMultiplier) && u.speedMultiplier > 0)
+          ? u.speedMultiplier
+          : ((u.isExpansionUnit === true && u.unitType === 'settler') ? (SETTLER_STRATEGIC_SPEED_MULT || 0.5) : 1.0);
+        const stepDur = Math.max(250, Math.round((nextStep.stepDurationMs || 3000) / speedMult));
         const recoveryJobId = 'job_recover_march_' + u.id + '_' + simTimeMs;
         const dueMs = Math.max(simTimeMs + 250, mp.stepDueSimTimeMs || (simTimeMs + stepDur));
         const recJob = {
@@ -1196,6 +1235,76 @@ export function reconcileLoadedWorldIntegrity(parsed) {
         u.marchPlan = null;
         u.activeDungeonPoiId = null;
         u.activeDungeonId = null;
+      }
+    } else if (u.status === 'establishing') {
+      const ep = u.establishmentPlan;
+      if (!ep || typeof ep.x !== 'number' || typeof ep.y !== 'number') {
+        u.status = 'idle';
+        u.establishmentPlan = null;
+      } else {
+        if (!w.footprintClaims || typeof w.footprintClaims !== 'object' || Array.isArray(w.footprintClaims)) {
+          w.footprintClaims = {};
+        }
+        const claimKey = ep.claimKey || (Math.floor(ep.x) + ',' + Math.floor(ep.y));
+        ep.claimKey = claimKey;
+        const estJobId = ep.jobId || ('job_recover_establish_' + u.id + '_' + simTimeMs);
+        const dueMs = Math.max(simTimeMs + 250, ep.dueSimTimeMs || (simTimeMs + (CITY_ESTABLISHMENT_DURATION_MS || 3600000)));
+        if (!ep.jobId || !jobMap[ep.jobId]) {
+          const recEstJob = {
+            jobId: estJobId,
+            jobType: 'CITY_ESTABLISHMENT_COMPLETE',
+            ownerId: u.id,
+            startSimTimeMs: ep.startSimTimeMs || simTimeMs,
+            dueSimTimeMs: dueMs,
+            durationMs: Math.max(1, dueMs - (ep.startSimTimeMs || simTimeMs)),
+            payload: {
+              unitId: u.id,
+              ownerPlayerId: u.ownerPlayerId || getCanonicalPlayerId(parsed),
+              x: Math.floor(ep.x),
+              y: Math.floor(ep.y),
+              claimKey: claimKey,
+              cityName: ep.cityName || null
+            }
+          };
+          ep.jobId = estJobId;
+          ep.dueSimTimeMs = dueMs;
+          jobMap[estJobId] = recEstJob;
+          cleanJobs.push(recEstJob);
+        }
+        if (!w.footprintClaims[claimKey] || w.footprintClaims[claimKey].unitId === u.id) {
+          w.footprintClaims[claimKey] = {
+            claimKey: claimKey,
+            x: Math.floor(ep.x),
+            y: Math.floor(ep.y),
+            unitId: u.id,
+            ownerPlayerId: u.ownerPlayerId || getCanonicalPlayerId(parsed),
+            cityName: ep.cityName || null,
+            jobId: ep.jobId,
+            startSimTimeMs: ep.startSimTimeMs || simTimeMs,
+            dueSimTimeMs: ep.dueSimTimeMs || dueMs
+          };
+        }
+      }
+    }
+  }
+
+  // Reconcile footprintClaims: remove stale claims whose claiming unit is missing, dead, or no longer establishing
+  if (!w.footprintClaims || typeof w.footprintClaims !== 'object' || Array.isArray(w.footprintClaims)) {
+    w.footprintClaims = {};
+  } else {
+    const aliveEstablishingById = {};
+    for (let ui = 0; ui < units.length; ui++) {
+      const eu = units[ui];
+      if (eu && eu.alive && eu.status === 'establishing' && eu.id) {
+        aliveEstablishingById[eu.id] = eu;
+      }
+    }
+    const claimKeys = Object.keys(w.footprintClaims);
+    for (let ck = 0; ck < claimKeys.length; ck++) {
+      const k = claimKeys[ck];
+      const cl = w.footprintClaims[k];
+      if (!cl || !cl.unitId || !aliveEstablishingById[cl.unitId]) {
+        delete w.footprintClaims[k];
       }
     }
   }
@@ -1467,16 +1576,25 @@ export function reconcileLoadedWorldIntegrity(parsed) {
       for (let ri = 0; ri < c.recruitmentQueue.length; ri++) {
         const rq = c.recruitmentQueue[ri];
         if (rq && rq.status === 'training' && (!rq.jobId || !jobMap[rq.jobId])) {
-          const recJobId = rq.jobId || ('job_recover_recruit_' + c.id + '_' + ri);
-          const dueMs = Math.max(simTimeMs + 250, rq.dueSimTimeMs || (simTimeMs + 10000));
+          const isExpUnit = Boolean(rq.itemKind === 'expansion_unit' || rq.unitType === 'settler' || rq.expansionRole === 'settler');
+          const recJobId = rq.jobId || ((isExpUnit ? 'job_recover_settler_' : 'job_recover_recruit_') + c.id + '_' + ri);
+          const defaultDur = isExpUnit ? (rq.lockedDurationMs || SETTLER_RECRUIT_DURATION_MS || 14400000) : 10000;
+          const dueMs = Math.max(simTimeMs + 250, rq.dueSimTimeMs || (simTimeMs + defaultDur));
           const recJob = {
             jobId: recJobId,
-            jobType: 'HERO_RECRUIT_COMPLETE',
+            jobType: isExpUnit ? 'SETTLER_RECRUIT_COMPLETE' : 'HERO_RECRUIT_COMPLETE',
             ownerId: c.id,
             startSimTimeMs: rq.startSimTimeMs || simTimeMs,
             dueSimTimeMs: dueMs,
             durationMs: Math.max(1, dueMs - (rq.startSimTimeMs || simTimeMs)),
-            payload: {
+            payload: isExpUnit ? {
+              cityId: c.id,
+              ownerPlayerId: rq.ownerPlayerId || getCityOwnerPlayerId(c, parsed),
+              queueItemId: rq.queueItemId,
+              unitType: rq.unitType || 'settler',
+              expansionRole: rq.expansionRole || 'settler',
+              unitName: rq.unitName || 'Pioneer Settler'
+            } : {
               cityId: c.id,
               classId: rq.classId,
               heroName: rq.heroName,
@@ -1485,6 +1603,7 @@ export function reconcileLoadedWorldIntegrity(parsed) {
           };
           rq.jobId = recJobId;
           rq.dueSimTimeMs = dueMs;
+          if (isExpUnit) rq.paid = true;
           jobMap[recJobId] = recJob;
           cleanJobs.push(recJob);
         }

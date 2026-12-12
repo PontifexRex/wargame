@@ -34,6 +34,9 @@ const OVERWORLD_TILE_SIZE = 32;
 const BASE_TICK_INTERVAL_MS = 100; // 10 simulation ticks per second (100ms resolution)
 const RESOURCE_PRODUCTION_INTERVAL_MS = 5000; // Resource buildings yield every 5s base time
 const BASE_HERO_RECRUIT_DURATION_MS = 60000; // 60 seconds real-time hero oath / induction duration
+const SETTLER_RECRUIT_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours scheduled expansion settler recruitment (MC-D1.3)
+const CITY_ESTABLISHMENT_DURATION_MS = 60 * 60 * 1000; // 1 hour scheduled city establishment after arrival (MC-D1.3)
+const SETTLER_STRATEGIC_SPEED_MULT = 0.5; // 0.5x baseline Militia strategic travel speed (MC-D1.3)
 const BASE_BUILD_QUEUE_LIMIT = 3; // Maximum construction projects in queue (1 active + 2 pending)
 const BASE_RECRUIT_QUEUE_LIMIT = 3; // Maximum heroes in recruitment queue (1 active + 2 pending)
 const BASE_TROOP_QUEUE_LIMIT = 3; // Maximum troop training batches in city queue (1 active + 2 pending)
@@ -83,6 +86,13 @@ const STREAM_TOPICS = {
   UNIT_MARCH_COMPLETED: 'unit.marchCompleted',
   UNIT_MARCH_CANCELLED: 'unit.marchCancelled',
   SETTLER_RESPAWNED:    'unit.settlerRespawned',
+  SETTLER_RECRUIT_STARTED:   'city.settlerRecruitStarted',
+  SETTLER_RECRUIT_CANCELLED: 'city.settlerRecruitCancelled',
+  SETTLER_RECRUITED:         'city.settlerRecruited',
+  SETTLER_KILLED:            'unit.settlerKilled',
+  CITY_ESTABLISHMENT_STARTED:   'city.establishmentStarted',
+  CITY_ESTABLISHMENT_CANCELLED: 'city.establishmentCancelled',
+  CITY_ESTABLISHMENT_FAILED:    'city.establishmentFailed',
   CITY_FOUNDED:         'city.founded',
   BUILDING_QUEUED:      'city.buildingQueued',
   BUILDING_CANCELLED:   'city.buildingCancelled',
@@ -151,6 +161,7 @@ const COMMAND_TYPES = {
   CANCEL_UNIT_MARCH:  'CMD_CANCEL_UNIT_MARCH',
   HARVEST_NODE:       'CMD_HARVEST_NODE',
   FOUND_CITY:             'CMD_FOUND_CITY',
+  CANCEL_CITY_ESTABLISHMENT: 'CMD_CANCEL_CITY_ESTABLISHMENT',
   RESPAWN_SETTLER:        'CMD_RESPAWN_SETTLER',
   SELECT_CITY:            'CMD_SELECT_CITY',
   SELECT_CITY_PLOT:       'CMD_SELECT_CITY_PLOT',
@@ -161,6 +172,7 @@ const COMMAND_TYPES = {
   CONFIRM_DEMOLISH_COMPLETION: 'CMD_CONFIRM_DEMOLISH_COMPLETION',
   REORDER_BUILDING_QUEUE: 'CMD_REORDER_BUILDING_QUEUE',
   RECRUIT_HERO:          'CMD_RECRUIT_HERO',
+  RECRUIT_SETTLER:       'CMD_RECRUIT_SETTLER',
   CANCEL_RECRUITMENT:    'CMD_CANCEL_RECRUITMENT',
   TRAIN_TROOPS:          'CMD_TRAIN_TROOPS',
   CANCEL_TROOP_TRAINING: 'CMD_CANCEL_TROOP_TRAINING',
@@ -930,15 +942,28 @@ const SCOPED_SETTING_DEFINITIONS = [
   {
     key: 'smeltery_batch_duration_ms',
     type: SETTING_TYPES.INTEGER,
-    min: 0,
+    min: 1,
     max: 3600000,
     units: 'ms',
-    defaultValue: 0,
+    defaultValue: null,
     allowNull: true,
     applicableScopes: ['universe', 'world', 'player', 'city', 'building'],
-    description: 'Duration per Smeltery bulk batch in ms. Default 0/null preserves unconfigured immediate behavior until production duration is approved; fixtures/tests set positive values explicitly.',
+    description: 'Optional test/fixture scoped override for Smeltery per-unit duration in ms. Production default null uses MC-D1.3 level-scaled formula 60s * quantity / 1.32^(L-1).',
     editability: { authoritativeOnly: true, devConsole: true, devPortal: false, playerOptions: false },
     optimization: { eligibility: OPTIMIZATION_CLASSES.EXPERIMENTAL, min: 1000, max: 300000 }
+  },
+  {
+    key: 'player_expansion_allowance_override',
+    type: SETTING_TYPES.INTEGER,
+    min: 1,
+    max: 20,
+    units: 'cities',
+    defaultValue: null,
+    allowNull: true,
+    applicableScopes: ['universe', 'world', 'player'],
+    description: 'Optional test/fixture scoped override for player expansion allowance (null uses production default 1 + Expansion I research bonus).',
+    editability: { authoritativeOnly: true, devConsole: true, devPortal: false, playerOptions: false },
+    optimization: { eligibility: OPTIMIZATION_CLASSES.EXPERIMENTAL, min: 1, max: 10 }
   },
   {
     key: 'city_crafting_active_cancel_refund_ratio',
@@ -1423,3927 +1448,539 @@ function evaluateCappedContributions(baseValue, contributions, options) {
   };
 }
 
-  // --- Module: src/wargame/data/buildings.js ---
-// City Building Definitions, Paced Tier 1 Catalog, Construction Costs & Doubling Build Durations
+  // --- Module: src/progression/currencyService.js ---
+// =============================================================================
+// GENERIC FIXED-PRECISION CURRENCY & TRANSACTION LEDGER SERVICE (Inc 10.1 / ADR-0015)
+// Supports scaled-integer fractional balances (0.00001 precision, zero float drift),
+// multi-owner accounts (player, guild, alliance, hero), idempotent auditable ledger,
+// balance reconstruction, and unified atomic payments across currencies + stockpiles.
+// =============================================================================
 
-
-// Canonical normalization map for legacy & removed building IDs (HR-02)
-const LEGACY_BUILDING_ID_MAP = {
-  town_hall: 'meeting_hall',
-  farmstead: 'garden',
-  lumber_hut: 'lumber_camp',
-  sawmill: 'lumber_camp',
-  shrine: 'temple_chapterhouse',
-  mage_guild: 'mages_guild',
-  star_forge: 'blacksmith',
-  temple_of_war: null
+const OWNER_TYPES = {
+  PLAYER: 'player',
+  GUILD: 'guild',
+  ALLIANCE: 'alliance',
+  HERO: 'hero',
+  CITY: 'city'
 };
 
-function normalizeBuildingId(buildingId) {
-  if (!buildingId || typeof buildingId !== 'string') return null;
-  if (Object.prototype.hasOwnProperty.call(LEGACY_BUILDING_ID_MAP, buildingId)) {
-    return LEGACY_BUILDING_ID_MAP[buildingId];
-  }
-  return buildingId;
-}
+const TRANSACTION_TYPES = {
+  AWARD: 'award',
+  SPEND: 'spend',
+  TRANSFER_IN: 'transfer_in',
+  TRANSFER_OUT: 'transfer_out',
+  REFUND: 'refund',
+  CONTRIBUTION: 'contribution',
+  ADJUSTMENT: 'adjustment'
+};
 
-const BUILDING_MENU_CATEGORIES = Object.freeze([
-  { id: 'administration',        label: 'Administration & Housing',  icon: '🏛️' },
-  { id: 'resource_gathering',    label: 'Resource Gathering',        icon: '⛏️' },
-  { id: 'processing_production', label: 'Processing & Production',   icon: '🔥' },
-  { id: 'crafting',              label: 'Crafting',                  icon: '🔨' },
-  { id: 'commerce_logistics',    label: 'Commerce & Logistics',      icon: '📦' },
-  { id: 'hero_guilds',           label: 'Hero Recruitment & Guilds', icon: '⚔️' },
-  { id: 'religion',              label: 'Religion',                  icon: '⛪' },
-  { id: 'military',              label: 'Military & Defense',        icon: '🛡️' },
-  { id: 'research_learning',     label: 'Research & Learning',       icon: '🎓' }
-]);
-
-const BUILDING_MENU_CATEGORY_MAP = Object.freeze({
-  meeting_hall:        'administration',
-  hut:                 'administration',
-  well:                'administration',
-  garden:              'resource_gathering',
-  lumber_camp:         'resource_gathering',
-  quarry:              'resource_gathering',
-  mine:                'resource_gathering',
-  smeltery:            'processing_production',
-  apothecary:          'processing_production',
-  windmill:            'processing_production',
-  blacksmith:          'crafting',
-  lapidary:            'crafting',
-  silo:                'commerce_logistics',
-  warehouse:           'commerce_logistics',
-  market_post:         'commerce_logistics',
-  guild_hall:          'hero_guilds',
-  fighters_guild:      'hero_guilds',
-  mages_guild:         'hero_guilds',
-  rangers_lodge:       'hero_guilds',
-  thieves_guild:       'hero_guilds',
-  temple_chapterhouse: 'religion',
-  barracks:            'military',
-  fighter_camp:        'military',
-  archer_camp:         'military',
-  garrison:            'military',
-  arcane_academy:      'research_learning'
-});
-
-const CITY_BUILDINGS_CATALOG = {
-  // ---------------------------------------------------------------------------
-  // 1. CIVIC STRUCTURES
-  // ---------------------------------------------------------------------------
-  meeting_hall: {
-    id: 'meeting_hall',
-    name: 'Meeting Hall',
-    icon: '🏛️',
-    category: 'civic',
-    color: '#fbbf24',
-    maxLevel: 5,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 40, stone: 40, gold: 20 },
-    productionPerTick: { food: 1, wood: 1, stone: 1, gold: 1, water: 1 },
-    desc: 'The central administration hall of your settlement. Governs town decisions and sets the maximum level cap for all structures.'
+const DEFAULT_CURRENCY_DEFINITIONS = {
+  rp_general: {
+    currencyId: 'rp_general',
+    name: 'General Research Points',
+    description: 'Foundational scholarly insight accrued passively over time and via general milestones.',
+    icon: '📘',
+    category: 'personal_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  hut: {
-    id: 'hut',
-    name: 'Hut',
-    icon: '🛖',
-    category: 'civic',
-    color: '#e2e8f0',
-    maxLevel: 5,
-    baseBuildTimeMs: 3000,
-    baseCost: { wood: 15, stone: 10, gold: 0 },
-    providesPopulation: 5,
-    requires: { meeting_hall: 1 },
-    desc: 'Provides shelter for citizens. Each Hut expands the town\'s maximum population by +5.'
+  rp_adventurer: {
+    currencyId: 'rp_adventurer',
+    name: 'Adventurer Research Points',
+    description: 'Field knowledge earned through dungeon delving, exploration, and chest recovery.',
+    icon: '🧭',
+    category: 'personal_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  well: {
-    id: 'well',
-    name: 'Well',
-    icon: '🪣',
-    category: 'civic',
-    color: '#38bdf8',
-    maxLevel: 5,
-    baseBuildTimeMs: 3500,
-    baseCost: { wood: 10, stone: 20, gold: 0 },
-    productionPerTick: { water: 5 },
-    requires: { meeting_hall: 1, garden: 1 },
-    desc: 'Draws fresh drinking water to sustain your citizens and prevent dehydration.'
+  rp_warrior: {
+    currencyId: 'rp_warrior',
+    name: 'Warrior Research Points',
+    description: 'Martial combat points earned by killing monsters with any class or performing actions with a Warrior class.',
+    icon: '⚔️',
+    category: 'personal_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-
-  // ---------------------------------------------------------------------------
-  // 2. RESOURCE & INDUSTRY STRUCTURES
-  // ---------------------------------------------------------------------------
-  garden: {
-    id: 'garden',
-    name: 'Garden',
-    icon: '🌱',
-    category: 'economy',
-    color: '#f97316',
-    maxLevel: 5,
-    baseBuildTimeMs: 3500,
-    baseCost: { wood: 20, stone: 5, gold: 0 },
-    productionPerTick: { food: 6 },
-    requires: { meeting_hall: 1, hut: 1 },
-    desc: 'Grows vegetables and staple crops to feed your population and prevent starvation.'
+  rp_guild_adventurer: {
+    currencyId: 'rp_guild_adventurer',
+    name: 'Adventurers Guild RP',
+    description: 'Guild-owned research points generated by member dungeon expeditions and discoveries.',
+    icon: '⚔️',
+    category: 'guild_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  lumber_camp: {
-    id: 'lumber_camp',
-    name: 'Lumber Camp',
-    icon: '🪓',
-    category: 'economy',
-    color: '#4ade80',
-    maxLevel: 5,
-    baseBuildTimeMs: 4000,
-    baseCost: { wood: 15, stone: 10, gold: 0 },
-    productionPerTick: { wood: 6 },
-    requires: { meeting_hall: 1, well: 1 },
-    requiredPopulation: 12,
-    desc: 'Fells and cuts seasoned timber to supply construction materials for the town.'
+  rp_guild_war: {
+    currencyId: 'rp_guild_war',
+    name: 'War Guild RP',
+    description: 'Guild-owned research points generated through military skirmishes and tactical victories.',
+    icon: '🛡️',
+    category: 'guild_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  quarry: {
-    id: 'quarry',
-    name: 'Quarry',
-    icon: '⛏️',
-    category: 'economy',
-    color: '#cbd5e1',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 20, stone: 15, gold: 0 },
-    productionPerTick: { stone: 6 },
-    requires: { meeting_hall: 1, lumber_camp: 1 },
-    requiredPopulation: 15,
-    desc: 'Extracts granite and stone blocks for sturdy construction and guild halls.'
-  },
-  mine: {
-    id: 'mine',
-    name: 'Mine',
-    icon: '🪨',
-    category: 'economy',
-    color: '#a78bfa',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 25, stone: 20, gold: 5 },
-    productionPerTick: { ore: 4 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    desc: 'Extracts iron and veins of star-metal for tool crafting and forging.'
-  },
-
-  // ---------------------------------------------------------------------------
-  // 3. STORAGE DEPOTS
-  // ---------------------------------------------------------------------------
-  silo: {
-    id: 'silo',
-    name: 'Silo',
-    icon: '🏺',
-    category: 'storage',
-    color: '#fdba74',
-    maxLevel: 5,
-    baseBuildTimeMs: 4000,
-    baseCost: { wood: 25, stone: 25, gold: 0 },
-    storageBonus: { food: 200 },
-    requires: { meeting_hall: 1, garden: 1 },
-    desc: 'Sealed storage tower that increases food storage capacity by +200 per level.'
-  },
-  warehouse: {
-    id: 'warehouse',
-    name: 'Warehouse',
-    icon: '📦',
-    category: 'storage',
-    color: '#94a3b8',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 30, stone: 30, gold: 0 },
-    storageBonus: { wood: 200, stone: 200, ore: 200, ingots: 100 },
-    inventorySlotBonus: 50,
-    interiorAssetId: 'city_interior_warehouse_default_static',
-    facilities: {
-      storage: { slotBonusPerLevel: 50 }
-    },
-    requires: { meeting_hall: 1, lumber_camp: 1, quarry: 1 },
-    desc: 'Dry storage depot that expands wood/stone/ore caps by +200 and City Vault Storage by +50 item slots per level.'
-  },
-  smeltery: {
-    id: 'smeltery',
-    name: 'Dwarven Smeltery',
-    icon: '🔥',
-    category: 'resource',
-    color: '#f97316',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 35, stone: 45, gold: 20 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    interiorAssetId: 'city_interior_smeltery_default_static',
-    facilities: {
-      smelting: { oreCost: 5, woodCost: 5, ingotYield: 2 }
-    },
-    desc: 'High-heat furnace refining raw dungeon ores and timber into Forged Ingots for Tier 2 gear and buildings.'
-  },
-  apothecary: {
-    id: 'apothecary',
-    name: 'Alchemist Apothecary',
-    icon: '🧪',
-    category: 'civic',
-    color: '#34d399',
-    maxLevel: 5,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 35, stone: 30, gold: 25 },
-    requires: { meeting_hall: 1, garden: 1, well: 1 },
-    interiorAssetId: 'city_interior_apothecary_default_static',
-    facilities: {
-      brewing: true
-    },
-    desc: 'Alchemical workshop brewing Healing Tonics and scribing Astral Recall Scrolls to provision Hero Parties.'
-  },
-  blacksmith: {
-    id: 'blacksmith',
-    name: 'Blacksmith & Star-Forge',
+  rp_guild_artisan: {
+    currencyId: 'rp_guild_artisan',
+    name: 'Artisan Guild RP',
+    description: 'Guild-owned research points generated through construction, smelting, forging, and crafting.',
     icon: '🔨',
-    category: 'military',
-    color: '#fb923c',
-    maxLevel: 5,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 40, stone: 50, gold: 30 },
-    requires: { meeting_hall: 1, smeltery: 1 },
-    interiorAssetId: 'city_interior_blacksmith_default_static',
-    facilities: {
-      blacksmithing: true
-    },
-    desc: 'Master forge crafting weapons, armor, and pickaxes from Forged Ingots and tempering gear affixes. Higher levels forge rarer socketed gear.'
+    category: 'guild_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  lapidary: {
-    id: 'lapidary',
-    name: 'Lapidary Workshop',
-    icon: '💎',
-    category: 'arcane',
-    color: '#a78bfa',
-    maxLevel: 5,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 35, stone: 45, gold: 35 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    interiorAssetId: 'city_interior_lapidary_default_static',
-    facilities: {
-      lapidary: true
-    },
-    desc: 'Jewelcrafter bench for punching Gem Sockets into equipment and socketing or extracting Astral Gems.'
+  rp_alliance: {
+    currencyId: 'rp_alliance',
+    name: 'Alliance Research Points',
+    description: 'Shared alliance research currency funded by member contributions and alliance objectives.',
+    icon: '🏛️',
+    category: 'alliance_research',
+    decimalPrecision: 5,
+    tradable: false,
+    transferable: true,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  arcane_academy: {
-    id: 'arcane_academy',
-    name: 'Arcane Academy & Library',
-    icon: '🎓',
-    category: 'arcane',
-    color: '#c084fc',
-    maxLevel: 5,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 40, stone: 50, gold: 40 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    interiorAssetId: 'city_interior_mages_guild_default_static',
-    facilities: {
-      academy: true
-    },
-    desc: 'Scholarly archive & city gateway into Personal Research Trees. Boosts passive General RP accrual (+25%/lv) and Personal Research speed (+10%/lv) via BenefitService.'
+  gold: {
+    currencyId: 'gold',
+    name: 'Imperial Gold',
+    description: 'Universal realm coinage used for trade, recruitment, crafting, and research funding.',
+    icon: '💰',
+    category: 'general',
+    decimalPrecision: 0,
+    tradable: true,
+    transferable: true,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   },
-  market_post: {
-    id: 'market_post',
-    name: 'Market & Trade Post',
-    icon: '⚖️',
-    category: 'civic',
-    color: '#fbbf24',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 45, stone: 35, gold: 25 },
-    requires: { meeting_hall: 1, lumber_camp: 1 },
-    interiorAssetId: 'city_interior_warehouse_default_static',
-    facilities: {
-      market: true
-    },
-    desc: 'Equipment merchant post for purchasing canonical gear into local City Vault Storage and appraising/selling vaulted equipment for local City Gold (+5% appraisal yield per level).'
-  },
-
-  // ---------------------------------------------------------------------------
-  // 4. SYNERGY STRUCTURES
-  // ---------------------------------------------------------------------------
-  windmill: {
-    id: 'windmill',
-    name: 'Windmill',
-    icon: '💨',
-    category: 'synergy',
-    color: '#e879f9',
-    maxLevel: 3,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 35, stone: 25, gold: 10 },
-    adjacencyBonus: { ratio: 0.20, targets: ['garden', 'mine', 'lumber_camp', 'quarry'] },
-    requires: { meeting_hall: 1, garden: 1, lumber_camp: 1 },
-    desc: 'Harnesses wind energy to boost productivity of adjacent Gardens, Mines, and Lumber Camps by +20%.'
-  },
-
-  // ---------------------------------------------------------------------------
-  // 5. MILITARY & TRAINING
-  // ---------------------------------------------------------------------------
-  barracks: {
-    id: 'barracks',
-    name: 'Barracks',
-    icon: '🛡️',
-    category: 'military',
-    color: '#f87171',
-    maxLevel: 5,
-    baseBuildTimeMs: 5000,
-    baseCost: { wood: 35, stone: 30, gold: 15 },
-    troopCapacityBonus: 10,
-    requires: { meeting_hall: 1, quarry: 1 },
-    facilities: {
-      troopRecruitment: true
-    },
-    desc: 'Central military recruitment, upgrade, and troop management facility. Expands Barracks troop capacity by +10 per level.'
-  },
-  fighter_camp: {
-    id: 'fighter_camp',
-    name: 'Fighter Camp',
-    icon: '🎯',
-    category: 'military',
-    color: '#f43f5e',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 25, stone: 20, gold: 10 },
-    trainingSpeedBonus: 0.25,
-    requires: { meeting_hall: 1, barracks: 1 },
-    desc: 'Unlocks Basic Infantry (Lv 1–5 matching camp level) at the Barracks and accelerates troop training speed (+25% per level).'
-  },
-  archer_camp: {
-    id: 'archer_camp',
-    name: 'Archer Camp',
-    icon: '🏹',
-    category: 'military',
-    color: '#34d399',
-    maxLevel: 5,
-    baseBuildTimeMs: 4500,
-    baseCost: { wood: 30, stone: 20, gold: 15 },
-    requires: { meeting_hall: 1, barracks: 1 },
-    desc: 'Unlocks Archers (Lv 1–5 matching camp level) for recruitment and upgrading at the Barracks.'
-  },
-
-  // ---------------------------------------------------------------------------
-  // 6. GUILDS & SANCTUARIES
-  // ---------------------------------------------------------------------------
-  guild_hall: {
-    id: 'guild_hall',
-    name: 'Adventurers Guild',
-    icon: '⚔️',
-    category: 'military',
-    maxPerCity: 1,
-    color: '#60a5fa',
-    maxLevel: 3,
-    baseBuildTimeMs: 6000,
-    baseCost: { wood: 40, stone: 40, gold: 25 },
-    productionPerTick: { gold: 2 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    requiredPopulation: 20,
-    interiorAssetId: 'city_interior_adventurers_guild_default_static',
-    facilities: {
-      recruitment: { classes: [{ classId: 'adventurer', minLevel: 1 }] },
-      questBoard: { domain: 'adventurers' },
-      training: { domain: 'adventurers' },
-      research: { domain: 'adventurers' },
-      shop: { catalogId: 'shop_adventurers' }
-    },
-    desc: 'Guild dedicated to the Adventurer class & dungeon delving: recruits Adventurers, hosts dungeon quests, training, research, and delve-gear shop.'
-  },
-  garrison: {
-    id: 'garrison',
-    name: 'City Garrison',
-    icon: '🏰',
-    category: 'military',
-    color: '#fb923c',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 45, stone: 45, gold: 30 },
-    requires: { meeting_hall: 1, guild_hall: 1 },
-    interiorAssetId: 'city_interior_garrison_default_static',
-    facilities: {
-      partyManagement: { baseBonus: 1 }
-    },
-    desc: 'Command headquarters for forming multi-hero Parties. Each Garrison level increases maximum Heroes per Party by +1.'
-  },
-  temple_chapterhouse: {
-    id: 'temple_chapterhouse',
-    name: 'Temple Chapterhouse',
-    icon: '⛪',
-    category: 'arcane',
-    maxPerCity: 1,
-    color: '#fef08a',
-    maxLevel: 5,
-    baseBuildTimeMs: 6500,
-    baseCost: { wood: 40, stone: 55, gold: 35 },
-    requires: { meeting_hall: 1, guild_hall: 1 },
-    interiorAssetId: 'city_interior_temple_chapterhouse_default_static',
-    facilities: {
-      recruitment: {
-        classes: [
-          { classId: 'acolyte', minLevel: 1 },
-          { classId: 'paladin', minLevel: 2 }
-        ]
-      },
-      questBoard: { domain: 'temple' },
-      training:   { domain: 'temple' },
-      research:   { domain: 'temple' },
-      shop:       { catalogId: 'shop_temple_exclusive' }
-    },
-    desc: 'Sacred sanctuary recruiting Acolytes (Lv 1) and Paladins (Lv 2+), with holy quests, training, research, and exclusive temple relics.'
-  },
-  fighters_guild: {
-    id: 'fighters_guild',
-    name: 'Fighters Guild',
-    icon: '🛡️',
-    category: 'military',
-    maxPerCity: 1,
-    color: '#f87171',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 40, stone: 45, gold: 30 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    interiorAssetId: 'city_interior_fighters_guild_default_static',
-    facilities: {
-      recruitment: { classes: [{ classId: 'bruiser', minLevel: 1 }] },
-      questBoard: { domain: 'fighters' },
-      training:   { domain: 'fighters' },
-      research:   { domain: 'fighters' },
-      shop:       { catalogId: 'shop_fighters_exclusive' }
-    },
-    desc: 'Martial brotherhood recruiting Bruisers, offering martial quests, training, research, and exclusive arms.'
-  },
-  thieves_guild: {
-    id: 'thieves_guild',
-    name: 'Thieves Guild',
-    icon: '🗡️',
-    category: 'military',
-    color: '#c084fc',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 40, stone: 35, gold: 35 },
-    requires: { meeting_hall: 1, lumber_camp: 1 },
-    interiorAssetId: 'city_interior_thieves_guild_default_static',
-    facilities: {
-      recruitment: { classes: [{ classId: 'thief', minLevel: 1 }] },
-      questBoard: { domain: 'thieves' },
-      training:   { domain: 'thieves' },
-      research:   { domain: 'thieves' },
-      shop:       { catalogId: 'shop_thieves_exclusive' }
-    },
-    desc: 'Shadow network recruiting Thieves, offering heist contracts, stealth training, research, and black-market gear.'
-  },
-  mages_guild: {
-    id: 'mages_guild',
-    name: 'Mages Guild',
-    icon: '✨',
-    category: 'arcane',
-    maxPerCity: 1,
-    color: '#60a5fa',
-    maxLevel: 5,
-    baseBuildTimeMs: 6500,
-    baseCost: { wood: 35, stone: 50, gold: 40 },
-    requires: { meeting_hall: 1, quarry: 1 },
-    interiorAssetId: 'city_interior_mages_guild_default_static',
-    facilities: {
-      recruitment: { classes: [{ classId: 'mage', minLevel: 1 }] },
-      questBoard: { domain: 'mages' },
-      training:   { domain: 'mages' },
-      research:   { domain: 'mages' },
-      shop:       { catalogId: 'shop_mages_exclusive' }
-    },
-    desc: 'Arcane spire recruiting Mages, offering spellcraft quests, arcane training, research, and staff/tome relics.'
-  },
-  rangers_lodge: {
-    id: 'rangers_lodge',
-    name: 'Rangers Lodge',
-    icon: '🏹',
-    category: 'military',
-    maxPerCity: 1,
-    color: '#34d399',
-    maxLevel: 5,
-    baseBuildTimeMs: 5500,
-    baseCost: { wood: 50, stone: 30, gold: 25 },
-    requires: { meeting_hall: 1, lumber_camp: 1 },
-    interiorAssetId: 'city_interior_rangers_lodge_default_static',
-    facilities: {
-      recruitment: {
-        classes: [
-          { classId: 'scout',  minLevel: 1 },
-          { classId: 'ranger', minLevel: 1 }
-        ]
-      },
-      questBoard: { domain: 'rangers' },
-      training:   { domain: 'rangers' },
-      research:   { domain: 'rangers' },
-      shop:       { catalogId: 'shop_rangers_exclusive' }
-    },
-    desc: 'Frontier pathfinder lodge recruiting Rangers, offering scouting quests, archery training, research, and bows.'
+  divine_favor: {
+    currencyId: 'divine_favor',
+    name: 'Divine Favor',
+    description: 'Sacred devotion earned through Pantheon worship, temple rites, and honorable warfare.',
+    icon: '☀️',
+    category: 'religion',
+    decimalPrecision: 2,
+    tradable: false,
+    transferable: false,
+    maximumBalance: null,
+    expirationPolicy: 'none',
+    enabled: true,
+    version: '1.0.0'
   }
 };
 
-// Populate data-driven menuCategory metadata onto every catalog entry
-(function attachBuildingMenuCategories() {
-  const keys = Object.keys(CITY_BUILDINGS_CATALOG);
-  for (let i = 0; i < keys.length; i++) {
-    const id = keys[i];
-    if (!CITY_BUILDINGS_CATALOG[id].menuCategory) {
-      CITY_BUILDINGS_CATALOG[id].menuCategory = BUILDING_MENU_CATEGORY_MAP[id] || 'administration';
-    }
-  }
-})();
-
-function getBuildingMaxPerCity(buildingId) {
-  const def = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!def || typeof def.maxPerCity !== 'number' || !isFinite(def.maxPerCity) || def.maxPerCity <= 0) {
-    return null;
-  }
-  return Math.floor(def.maxPerCity);
+function getPrecisionScale(decimalPrecision) {
+  const p = typeof decimalPrecision === 'number' && decimalPrecision >= 0 ? Math.floor(decimalPrecision) : 0;
+  return Math.pow(10, p);
 }
 
-function evaluateCityBuildingLimit(city, buildingId, state) {
-  let maxPerCity = getBuildingMaxPerCity(buildingId);
-  const def = CITY_BUILDINGS_CATALOG[buildingId];
-  // Architectural invariant (MC-044): sole primary civic building (meeting_hall) is always capped at 1 per city.
-  if (buildingId === 'meeting_hall') {
-    maxPerCity = 1;
-  } else if (state && city) {
-    const worldId = (state.world && state.world.id) || 'world_1';
-    const ownerId = city.ownerPlayerId || city.ownerId || (state.world && state.world.player && state.world.player.id) || 'player_1';
-    const scopedRes = resolveScopedSetting(state, 'city_building_max_per_type_override', {
-      universe: 'default',
-      world: worldId,
-      player: ownerId,
-      city: city.id,
-      building: buildingId
-    });
-    if (scopedRes && scopedRes.ok && typeof scopedRes.value === 'number' && scopedRes.value >= 1) {
-      maxPerCity = Math.floor(scopedRes.value);
-    }
-  }
-  if (!maxPerCity) {
-    return {
-      limited: false,
-      maxPerCity: null,
-      builtCount: 0,
-      queuedNewCount: 0,
-      totalCount: 0,
-      atLimit: false,
-      duplicateDetected: false,
-      reason: null
-    };
-  }
-  let builtCount = 0;
-  let queuedNewCount = 0;
-  if (city) {
-    if (Array.isArray(city.plots) && city.plots.length > 0) {
-      for (let i = 0; i < city.plots.length; i++) {
-        const p = city.plots[i];
-        if (p && p.buildingId === buildingId && (p.level || 0) > 0) {
-          builtCount++;
-        }
-      }
-    }
-    // Fallback for legacy/synthetic city snapshots where city.buildings was seeded directly without plot entries
-    if (builtCount === 0 && city.buildings && (city.buildings[buildingId] || 0) > 0) {
-      builtCount = 1;
-    }
-    if (Array.isArray(city.buildQueue)) {
-      for (let q = 0; q < city.buildQueue.length; q++) {
-        const item = city.buildQueue[q];
-        if (!item || item.buildingId !== buildingId) continue;
-        const itemType = item.type || 'build';
-        // Count only queued/in-progress NEW builds (previousLevel === 0), not upgrades/moves/demolitions
-        if (itemType === 'build' && (item.previousLevel || 0) === 0) {
-          queuedNewCount++;
-        }
-      }
-    }
-  }
-  const totalCount = builtCount + queuedNewCount;
-  const atLimit = totalCount >= maxPerCity;
-  const duplicateDetected = builtCount > maxPerCity;
-  let reason = null;
-  if (atLimit) {
-    const label = (def && def.name) ? def.name : buildingId;
-    if (builtCount >= maxPerCity) {
-      reason = 'Limit ' + maxPerCity + '/city — ' + label + ' already built' + (duplicateDetected ? ' (duplicate detected)' : '');
-    } else {
-      reason = 'Limit ' + maxPerCity + '/city — ' + label + ' construction already queued';
-    }
-  }
-  return {
-    limited: true,
-    maxPerCity: maxPerCity,
-    builtCount: builtCount,
-    queuedNewCount: queuedNewCount,
-    totalCount: totalCount,
-    atLimit: atLimit,
-    duplicateDetected: duplicateDetected,
-    reason: reason
-  };
+function toScaledInt(amount, decimalPrecision) {
+  const scale = getPrecisionScale(decimalPrecision);
+  return Math.round(Number(amount || 0) * scale);
 }
 
-function getBuildingsGroupedByMenuCategory(city, opts) {
-  const includeMeetingHall = Boolean(opts && opts.includeMeetingHall);
-  const buckets = {};
-  for (let i = 0; i < BUILDING_MENU_CATEGORIES.length; i++) {
-    buckets[BUILDING_MENU_CATEGORIES[i].id] = [];
-  }
-  const allKeys = Object.keys(CITY_BUILDINGS_CATALOG);
-  for (let i = 0; i < allKeys.length; i++) {
-    const bId = allKeys[i];
-    if (!includeMeetingHall && bId === 'meeting_hall') continue;
-    const bDef = CITY_BUILDINGS_CATALOG[bId];
-    const catId = (bDef && bDef.menuCategory && buckets[bDef.menuCategory]) ? bDef.menuCategory : 'administration';
-    buckets[catId].push(bId);
-  }
-  const groups = [];
-  for (let i = 0; i < BUILDING_MENU_CATEGORIES.length; i++) {
-    const cat = BUILDING_MENU_CATEGORIES[i];
-    const items = buckets[cat.id];
-    if (items && items.length > 0) {
-      groups.push({
-        id: cat.id,
-        label: cat.label,
-        icon: cat.icon,
-        buildingIds: items
-      });
-    }
-  }
-  return groups;
+function fromScaledInt(scaledInt, decimalPrecision) {
+  const scale = getPrecisionScale(decimalPrecision);
+  return Number(scaledInt || 0) / scale;
 }
 
-const CITY_PLOT_SLOTS = [
-  { plotIndex: 0, label: 'Meeting Hall Plot', defaultBuilding: 'meeting_hall', lockedTo: 'meeting_hall' },
-  { plotIndex: 1, label: 'Plot 1', recommended: 'hut' },
-  { plotIndex: 2, label: 'Plot 2', recommended: 'garden' },
-  { plotIndex: 3, label: 'Plot 3', recommended: 'well' },
-  { plotIndex: 4, label: 'Plot 4', recommended: 'lumber_camp' },
-  { plotIndex: 5, label: 'Plot 5', recommended: 'quarry' },
-  { plotIndex: 6, label: 'Plot 6', recommended: 'guild_hall' },
-  { plotIndex: 7, label: 'Plot 7', recommended: 'barracks' }
-];
-
-function isBuildingPrerequisiteMet(city, buildingId) {
-  if (!city) return false;
-  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!bDef) return false;
-
-  // 1. Check required population
-  if (bDef.requiredPopulation) {
-    const curPop = (city.population && typeof city.population.current === 'number')
-      ? city.population.current
-      : 5;
-    if (curPop < bDef.requiredPopulation) {
-      return false;
-    }
-  }
-
-  // 2. Check required building prerequisites
-  if (bDef.requires) {
-    const bldgs = city.buildings || {};
-    const reqKeys = Object.keys(bDef.requires);
-    for (let i = 0; i < reqKeys.length; i++) {
-      const reqB = normalizeBuildingId(reqKeys[i]);
-      const reqLvl = bDef.requires[reqKeys[i]];
-      const curLvl = (reqB && bldgs[reqB]) ? bldgs[reqB] : 0;
-      if (curLvl < reqLvl) {
-        return false;
-      }
-    }
-  }
-
-  return true;
+function formatCurrencyAmount(scaledInt, currencyDef) {
+  const p = (currencyDef && typeof currencyDef.decimalPrecision === 'number') ? currencyDef.decimalPrecision : 0;
+  const val = fromScaledInt(scaledInt, p);
+  if (p === 0) return String(Math.round(val));
+  return val.toFixed(Math.min(p, 5));
 }
 
-function getBuildingPrerequisiteMissingReason(city, buildingId) {
-  if (!city) return 'No city established';
-  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!bDef) return 'Unknown building';
-
-  if (bDef.requiredPopulation) {
-    const curPop = (city.population && typeof city.population.current === 'number')
-      ? city.population.current
-      : 5;
-    if (curPop < bDef.requiredPopulation) {
-      return 'Requires Population ' + bDef.requiredPopulation + ' (Current: ' + curPop + ')';
-    }
-  }
-
-  if (bDef.requires) {
-    const bldgs = city.buildings || {};
-    const reqKeys = Object.keys(bDef.requires);
-    for (let i = 0; i < reqKeys.length; i++) {
-      const reqB = normalizeBuildingId(reqKeys[i]);
-      const reqLvl = bDef.requires[reqKeys[i]];
-      const curLvl = (reqB && bldgs[reqB]) ? bldgs[reqB] : 0;
-      if (curLvl < reqLvl) {
-        const reqDef = CITY_BUILDINGS_CATALOG[reqB];
-        return 'Requires ' + (reqDef ? reqDef.name : reqB) + ' Level ' + reqLvl;
-      }
-    }
-  }
-
-  return '';
-}
-
-function computeBuildingUpgradeCost(buildingId, targetLevel) {
-  const def = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!def) return { wood: 50, stone: 50, gold: 0, water: 0, ore: 0 };
-  const mult = Math.pow(1.45, Math.max(0, targetLevel - 1));
-  const base = def.baseCost || {};
-  const cost = {};
-  const keys = Object.keys(base);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    cost[k] = Math.round((base[k] || 0) * mult);
-  }
-  if (cost.wood === undefined) cost.wood = 0;
-  if (cost.stone === undefined) cost.stone = 0;
-  if (cost.gold === undefined) cost.gold = 0;
-  if (cost.water === undefined) cost.water = 0;
-  if (cost.ore === undefined) cost.ore = 0;
-  return cost;
-}
-
-// Doubling duration for each upgrade level (e.g. 1x, 2x, 4x, 8x, 16x)
-function computeBuildingDurationMs(buildingId, targetLevel) {
-  const def = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!def) return 5000;
-  const mult = Math.pow(2.0, Math.max(0, targetLevel - 1));
-  return Math.round(def.baseBuildTimeMs * mult);
-}
-
-// Garrison Party Size Scaling (ADR-0012): 1 hero solo pre-Garrison; +1 per Garrison level
-function computeMaxPartySize(city) {
-  if (!city || !city.buildings) return 1;
-  const garLvl = city.buildings.garrison || 0;
-  return 1 + garLvl;
-}
-
-// Compute all Hero classIds recruitable in this city based on declarative building facilities
-function getCityRecruitableClasses(city) {
-  const unlocked = {};
-  if (!city || !city.buildings) return [];
-  const bKeys = Object.keys(city.buildings);
-  for (let i = 0; i < bKeys.length; i++) {
-    const bId = bKeys[i];
-    const lvl = city.buildings[bId] || 0;
-    if (lvl <= 0) continue;
-    const def = CITY_BUILDINGS_CATALOG[bId];
-    if (def && def.facilities && def.facilities.recruitment && Array.isArray(def.facilities.recruitment.classes)) {
-      const list = def.facilities.recruitment.classes;
-      for (let j = 0; j < list.length; j++) {
-        if (lvl >= (list[j].minLevel || 1)) {
-          unlocked[list[j].classId] = true;
-        }
-      }
-    }
-  }
-  return Object.keys(unlocked);
-}
-
-// Declarative Guild Service Catalogs (Config-driven single Guild Screen per ADR-0012)
-const GUILD_SERVICE_CATALOGS = {
-  adventurers: {
-    quests: [
-      { id: 'q_adv_delve1', name: 'Chart Starfall Floor 1', desc: 'Map the outer masonry vaults and extract safely.', reward: '60g • 25 XP' },
-      { id: 'q_adv_ore',    name: 'Subterranean Ore Assay', desc: 'Mine 10 raw ore seams and return them to the surface.', reward: '80g • 5 Ingots' }
-    ],
-    training: [
-      { id: 'tr_adv_stride', name: 'Delver Conditioning', desc: '+10% Torchlight duration & reduced fatigue on deep floors.', cost: '40g' },
-      { id: 'tr_adv_mine',   name: 'Reinforced Pickcraft', desc: '+4 Pickaxe durability for Adventurer delves.', cost: '35g • 4 Ingots' }
-    ],
-    research: [
-      { id: 'rs_adv_geo',    name: 'Subterranean Geology', desc: 'Unlocks mining of dense Iron, Mithril, and Astral ore seams.', cost: '75g • 15 Ore' },
-      { id: 'rs_adv_pact',   name: 'Vanguard Recovery Pact', desc: 'Increases gold salvaged by Guild Scouts upon expedition defeat.', cost: '90g • 10 Ore' }
-    ],
-    shop: [
-      { id: 'sh_adv_compass', name: 'Brass Delver Compass', desc: 'Accessory • +1 Vision, +3% Crit', cost: '45g' },
-      { id: 'sh_adv_pick',    name: 'Tempered Star-Pick', desc: 'Pickaxe • 45 Durability', cost: '60g' }
-    ]
-  },
-  fighters: {
-    quests: [
-      { id: 'q_fgt_clear', name: 'Break the Vanguard Line', desc: 'Defeat 12 subterranean monsters in melee combat.', reward: '75g • 35 XP' }
-    ],
-    training: [
-      { id: 'tr_fgt_cleave', name: 'Heavy Shield Drills', desc: '+2 Base DEF for sworn Fighters.', cost: '50g' }
-    ],
-    research: [
-      { id: 'rs_fgt_plate', name: 'Riveted Plate Forging', desc: 'Improves heavy armor mitigation across the roster.', cost: '85g • 8 Ingots' }
-    ],
-    shop: [
-      { id: 'sh_fgt_blade', name: 'Guildmaster Greatsword', desc: 'Weapon • +12 ATK, +2 STR', cost: '80g' }
-    ]
-  },
-  thieves: {
-    quests: [
-      { id: 'q_thf_chest', name: 'Silent Vault Recovery', desc: 'Open 3 gilded dungeon chests without triggering traps.', reward: '90g • 30 XP' }
-    ],
-    training: [
-      { id: 'tr_thf_lock', name: 'Master Lockpicking', desc: '+10% Crit & improved chest disarming.', cost: '50g' }
-    ],
-    research: [
-      { id: 'rs_thf_map', name: 'Hidden Passage Cipher', desc: 'Increases chance to detect secret doors and levers.', cost: '80g' }
-    ],
-    shop: [
-      { id: 'sh_thf_dagger', name: 'Nightshade Stiletto', desc: 'Weapon • +10 ATK, +12% Crit', cost: '75g' }
-    ]
-  },
-  mages: {
-    quests: [
-      { id: 'q_mag_rune', name: 'Astral Leyline Resonance', desc: 'Harvest 5 Astral Gems from deep crystalline chambers.', reward: '110g • 40 XP' }
-    ],
-    training: [
-      { id: 'tr_mag_focus', name: 'Mana Conduit Meditation', desc: '+15 Max MP & faster arcane regeneration.', cost: '55g' }
-    ],
-    research: [
-      { id: 'rs_mag_star', name: 'Starlight Amplification', desc: 'Boosts spell damage and elemental hazard mastery.', cost: '100g • 12 Ore' }
-    ],
-    shop: [
-      { id: 'sh_mag_staff', name: 'Vespera Runestaff', desc: 'Weapon • +8 ATK, +5 INT, +20 MP', cost: '90g' }
-    ]
-  },
-  rangers: {
-    quests: [
-      { id: 'q_rng_scout', name: 'Frontier Patrol Sweep', desc: 'Defeat 2 wandering Overworld hostile bands.', reward: '85g • 30 XP' }
-    ],
-    training: [
-      { id: 'tr_rng_eye', name: 'Hawkeye Marksmanship', desc: '+1 Overworld Vision & +8% Dodge.', cost: '50g' }
-    ],
-    research: [
-      { id: 'rs_rng_trail', name: 'Pathfinder Logistics', desc: 'Reduces Overworld march times across forests and hills.', cost: '85g • 20 Wood' }
-    ],
-    shop: [
-      { id: 'sh_rng_bow', name: 'Heartwood Longbow', desc: 'Weapon • +11 ATK, +3 DEX', cost: '80g' }
-    ]
-  },
-  temple: {
-    quests: [
-      { id: 'q_tmp_ward', name: 'Sanctify the Deep Crypts', desc: 'Vanquish undead guardians beneath the Starfall Vaults.', reward: '95g • 40 XP' }
-    ],
-    training: [
-      { id: 'tr_tmp_vow', name: 'Vow of Radiance', desc: '+15 Max HP & stronger healing blessings.', cost: '55g' }
-    ],
-    research: [
-      { id: 'rs_tmp_sanct', name: 'Chapterhouse Reliquary', desc: 'Enhances divine wards and Paladin aura potency.', cost: '95g • 10 Ingots' }
-    ],
-    shop: [
-      { id: 'sh_tmp_mace', name: 'Sunburst Morningstar', desc: 'Weapon • +11 ATK, +3 VIT', cost: '85g' }
-    ]
-  }
-};
-
-// Market Trade Post exchange rates (Inc 9.8 — Unified Atomic Payment Interface)
-const MARKET_EXCHANGE_RATES = {
-  wood:   { label: 'Timber',        icon: '♠',  lotSize: 20, sellGold: 12, buyGold: 22 },
-  stone:  { label: 'Granite',       icon: '■',  lotSize: 20, sellGold: 14, buyGold: 25 },
-  food:   { label: 'Food',          icon: '🌾', lotSize: 20, sellGold: 10, buyGold: 20 },
-  water:  { label: 'Water',         icon: '💧', lotSize: 20, sellGold: 10, buyGold: 20 },
-  ore:    { label: 'Dungeon Ore',   icon: '⛏️', lotSize: 10, sellGold: 25, buyGold: 45 },
-  ingots: { label: 'Forged Ingots', icon: '🔥', lotSize: 5,  sellGold: 40, buyGold: 70 }
-};
-
-const MARKET_RARITY_BASE_VALUES = {
-  common: 25,
-  uncommon: 55,
-  rare: 110,
-  epic: 220,
-  legendary: 450
-};
-
-// Returns BenefitService-compatible modifier descriptors contributed by a City's Arcane Academy
-function getCityAcademyBenefitEffects(city) {
-  const lvl = (city && city.buildings && city.buildings.arcane_academy) ? Number(city.buildings.arcane_academy) : 0;
-  if (lvl <= 0) return [];
-  return [
-    {
-      sourceType: 'city_building',
-      sourceId: 'arcane_academy',
-      sourceLevel: lvl,
-      effectType: 'accrual_modifier',
-      target: 'rp_general',
-      op: 'additive',
-      value: 0.25 * lvl
-    },
-    {
-      sourceType: 'city_building',
-      sourceId: 'arcane_academy',
-      sourceLevel: lvl,
-      effectType: 'research_speed_modifier',
-      target: 'personal',
-      op: 'additive',
-      value: 0.10 * lvl
-    }
-  ];
-}
-
-// Check per-button prerequisite (e.g. facilities.shop.minLevel)
-function isFacilityButtonUnlocked(facConfig, buildingLevel) {
-  if (!facConfig) return { unlocked: false, minLevel: 1 };
-  const minLvl = (typeof facConfig === 'object' && typeof facConfig.minLevel === 'number') ? facConfig.minLevel : 1;
-  return { unlocked: Number(buildingLevel || 1) >= minLvl, minLevel: minLvl };
-}
-
-// Generate full level-by-level configuration table (cost, build time, benefits) for any building
-function getBuildingLevelsTable(buildingId) {
-  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
-  if (!bDef) return [];
-  const maxLvl = bDef.maxLevel || 5;
-  const rows = [];
-  for (let lv = 1; lv <= maxLvl; lv++) {
-    const cost = computeBuildingUpgradeCost(buildingId, lv);
-    const durationMs = computeBuildingDurationMs(buildingId, lv);
-    const benefits = [];
-    if (bDef.productionPerTick) {
-      Object.entries(bDef.productionPerTick).forEach(function(e) {
-        if (e[1] > 0) benefits.push('+' + (e[1] * lv) + ' ' + e[0] + '/tick');
-      });
-    }
-    if (bDef.providesPopulation) benefits.push('+' + (bDef.providesPopulation * lv) + ' Max Pop');
-    if (bDef.storageBonus) {
-      Object.entries(bDef.storageBonus).forEach(function(e) {
-        benefits.push('+' + (e[1] * lv) + ' ' + e[0] + ' Cap');
-      });
-    }
-    if (bDef.troopCapacityBonus) benefits.push('+' + (bDef.troopCapacityBonus * lv) + ' Troops');
-    if (buildingId === 'garrison') benefits.push('Party Size: ' + (1 + lv));
-    if (buildingId === 'warehouse') benefits.push('+' + (50 * lv) + ' Vault Slots');
-    if (buildingId === 'arcane_academy') benefits.push('+' + (25 * lv) + '% Gen RP, +' + (10 * lv) + '% Res Speed');
-    if (buildingId === 'market_post' && lv > 1) benefits.push('+' + ((lv - 1) * 5) + '% Sell Yield');
-    if (bDef.facilities && bDef.facilities.recruitment && Array.isArray(bDef.facilities.recruitment.classes)) {
-      const unlockedHere = bDef.facilities.recruitment.classes
-        .filter(function(c) { return (c.minLevel || 1) === lv; })
-        .map(function(c) { return 'Recruit ' + c.classId; });
-      if (unlockedHere.length > 0) benefits.push(unlockedHere.join(', '));
-    }
-    if (bDef.facilities) {
-      Object.keys(bDef.facilities).forEach(function(fk) {
-        const fc = bDef.facilities[fk];
-        if (fc && typeof fc === 'object' && fc.minLevel === lv && lv > 1) {
-          benefits.push('Unlocks ' + fk);
-        }
-      });
-    }
-    rows.push({
-      level: lv,
-      cost: cost,
-      durationMs: durationMs,
-      benefits: benefits.length > 0 ? benefits.join(' • ') : 'Tier ' + lv + ' Operations'
-    });
-  }
-  return rows;
-}
-
-// ============================================================================
-// SHARED BLACKSMITH FORGE RECIPE & TEMPERING PREVIEW RULES (IS-01)
-// Single source of truth consumed by BOTH commandBus.js and wargameUiSync.js.
-// ============================================================================
-const BLACKSMITH_FORGE_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
-
-function getBlacksmithForgeRecipePreview(slot, blacksmithLevel) {
-  const sl = BLACKSMITH_FORGE_SLOTS.indexOf(slot) !== -1 ? slot : 'weapon';
-  const bsLvl = Math.max(1, Math.round(Number(blacksmithLevel) || 1));
-  const ingotCost = 3 + bsLvl;
-  const goldCost = 20 + bsLvl * 10;
-  const rarity = bsLvl >= 3 ? 'epic' : (bsLvl >= 2 ? 'rare' : 'uncommon');
-  const maxSockets = sl === 'pickaxe' ? 0 : (bsLvl >= 3 ? 2 : (bsLvl >= 2 ? 1 : 0));
-  const tierName = bsLvl >= 3 ? 'Star-Forged' : (bsLvl >= 2 ? 'Tempered' : 'Forged');
-  const slotNames = {
-    weapon: 'Greatsword',
-    armor: 'Plate Cuirass',
-    helm: 'Greathelm',
-    boots: 'War Greaves',
-    accessory: 'Runic Signet',
-    pickaxe: 'Mithril Pickaxe'
-  };
-
-  const atk = sl === 'weapon' ? (10 + bsLvl * 4) : (sl === 'accessory' ? (3 + bsLvl * 2) : 0);
-  const def = (sl === 'armor' || sl === 'helm' || sl === 'boots') ? (5 + bsLvl * 3) : (sl === 'accessory' ? (2 + bsLvl) : 0);
-  const maxHp = sl === 'armor' ? (10 + bsLvl * 6) : 0;
-  const tier = sl === 'pickaxe' ? Math.min(4, 1 + bsLvl) : undefined;
-  const maxDur = sl === 'pickaxe' ? (30 + bsLvl * 10) : undefined;
-  const value = 45 + bsLvl * 30;
-
-  return {
-    slot: sl,
-    blacksmithLevel: bsLvl,
-    name: tierName + ' ' + slotNames[sl],
-    rarity: rarity,
-    deterministic: true,
-    ingotCost: ingotCost,
-    goldCost: goldCost,
-    destination: 'City Vault Storage',
-    atk: atk,
-    def: def,
-    maxHp: maxHp,
-    tier: tier,
-    maxDur: maxDur,
-    curDur: maxDur,
-    maxSockets: maxSockets,
-    value: value
-  };
-}
-
-function getBlacksmithTemperPreview(item) {
-  if (!item || typeof item !== 'object') {
-    return { eligible: false, reason: 'No item selected.' };
-  }
-  const curRank = item.temperRank || 0;
-  const maxRank = 3;
-  const ingotCost = 2;
-  const goldCost = 20;
-
-  if (item.slot === 'pickaxe') {
-    return {
-      eligible: false,
-      reason: 'Pickaxes are non-combat tools and cannot be tempered.',
-      curRank: curRank,
-      maxRank: maxRank,
-      ingotCost: ingotCost,
-      goldCost: goldCost
-    };
-  }
-  if (curRank >= maxRank) {
-    return {
-      eligible: false,
-      reason: 'Maximum Temper Rank (+3) reached.',
-      curRank: curRank,
-      maxRank: maxRank,
-      ingotCost: ingotCost,
-      goldCost: goldCost
-    };
-  }
-
-  const statKey = (item.slot === 'weapon' || item.slot === 'accessory') ? 'atk' : 'def';
-  const statLabel = statKey === 'atk' ? 'ATK' : 'DEF';
-  const delta = 2;
-  const currentStat = item[statKey] || 0;
-  const nextStat = currentStat + delta;
-  const valueDelta = 25;
-
-  return {
-    eligible: true,
-    reason: null,
-    curRank: curRank,
-    nextRank: curRank + 1,
-    maxRank: maxRank,
-    ingotCost: ingotCost,
-    goldCost: goldCost,
-    statKey: statKey,
-    statLabel: statLabel,
-    delta: delta,
-    currentStat: currentStat,
-    nextStat: nextStat,
-    valueDelta: valueDelta
-  };
-}
-
-// Conservative authoritative city-presence check for hero-owned city/guild/workshop actions (TR-02).
-// Rejects heroes whose party/unit is in_dungeon, marching, or standing away from (city.x, city.y).
-// Also checks world.parties[].memberIds and unassigned hero.stationedCityId.
-function isHeroPresentAtCity(world, city, hero) {
-  if (!world || !city || !hero) return false;
-  const ow = world.overworld;
-  const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
-  const parties = Array.isArray(world.parties) ? world.parties : [];
-
-  // Check if hero belongs to any party referencing an Overworld unit
-  const memberParty = parties.find(function(p) {
-    return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
-  }) || null;
-
-  const partyUnit = units.find(function(u) {
-    if (!u || !u.alive) return false;
-    if (memberParty && (u.partyId === memberParty.id || (memberParty.unitId && u.id === memberParty.unitId))) return true;
-    if (u.leaderHeroId === hero.id) return true;
-    return Array.isArray(u.heroIds) && u.heroIds.indexOf(hero.id) !== -1;
-  }) || null;
-
-  if (!partyUnit) {
-    // Garrisoned / unassigned hero: respect explicit stationedCityId if set
-    if (hero.stationedCityId && hero.stationedCityId !== city.id) {
-      return false;
-    }
-    return true;
-  }
-  if (partyUnit.status === 'in_dungeon' || partyUnit.status === 'marching') {
-    return false;
-  }
-  return partyUnit.x === city.x && partyUnit.y === city.y;
-}
-
-  // --- Module: src/wargame/data/troops.js ---
-// Military Troop Archetype Definitions, Level Progression, Upgrade Formulas & Barracks Inventory Helpers (Task 05A / C2 / C3)
-// Strictly separates Barracks military troops (locationType: 'barracks') from City Garrison militia.
-
-
-
-const TROOP_ROLES = {
-  INFANTRY: 'infantry',
-  RANGED: 'ranged'
-};
-
-const TROOP_LOCATION_TYPES = {
-  BARRACKS: 'barracks',
-  ARMY: 'army'
-};
-
-const ARMY_OBJECTIVE_TYPES = {
-  PATROL_HEX: 'patrol_hex',
-  ENGAGE_TARGET: 'engage_target',
-  RETURN_HOME: 'return_home'
-};
-
-const ARMY_OBJECTIVE_STATUS = {
-  ACCEPTED: 'accepted',
-  TRAVELING: 'traveling',
-  ARRIVED: 'arrived',
-  IN_PROGRESS: 'in_progress',
-  COMPLETED: 'completed',
-  FAILED: 'failed',
-  INTERRUPTED: 'interrupted'
-};
-
-const TROOP_AVAILABILITY_STATES = {
-  AVAILABLE: 'available',
-  LOCKED: 'locked',
-  INSUFFICIENT_RESOURCES: 'insufficient_resources',
-  INSUFFICIENT_CAPACITY: 'insufficient_capacity',
-  QUEUE_FULL: 'queue_full'
-};
-
-// Simplified, role-defined MVP1 Troop Catalog (camps unlock troop types & max recruitable levels)
-const TROOP_CATALOG = {
-  infantry: {
-    id: 'infantry',
-    name: 'Basic Infantry',
-    icon: '🛡️',
-    role: TROOP_ROLES.INFANTRY,
-    roleLabel: 'Frontline Infantry',
-    tier: 1,
-    requiredBuildings: { barracks: 1, fighter_camp: 1 },
-    levelCampBuilding: 'fighter_camp',
-    cost: { food: 10, wood: 5, gold: 5 },
-    trainTimeMsPerUnit: 8000,
-    capacityWeight: 1,
-    upkeepPerTick: { food: 0.2, gold: 0 },
-    baseStats: { hp: 35, atk: 6, def: 4, speed: 1.0 },
-    desc: 'Core frontline melee soldiers with balanced durability and defense. Unlocked and leveled by the Fighter Camp.'
-  },
-  archer: {
-    id: 'archer',
-    name: 'Archers',
-    icon: '🏹',
-    role: TROOP_ROLES.RANGED,
-    roleLabel: 'Ranged Support',
-    tier: 1,
-    requiredBuildings: { barracks: 1, archer_camp: 1 },
-    levelCampBuilding: 'archer_camp',
-    cost: { food: 10, wood: 10, gold: 8 },
-    trainTimeMsPerUnit: 10000,
-    capacityWeight: 1,
-    upkeepPerTick: { food: 0.2, gold: 0.1 },
-    baseStats: { hp: 25, atk: 8, def: 2, speed: 1.0 },
-    desc: 'Ranged bowmen with higher attack power and lower durability. Unlocked and leveled by the Archer Camp.'
-  }
-};
-
-function normalizeLegacyTroopDefId(troopDefId) {
-  if (troopDefId === 'militia') return 'infantry';
-  return troopDefId;
-}
-
-function getTroopDefinition(troopDefId) {
-  if (!troopDefId || !TROOP_CATALOG[troopDefId]) return null;
-  return TROOP_CATALOG[troopDefId];
-}
-
-function getAllTroopDefinitions() {
-  return Object.keys(TROOP_CATALOG).map(function(k) { return TROOP_CATALOG[k]; });
-}
-
-function getCityCompletedBuildingLevel(city, buildingId) {
-  if (!city || !buildingId) return 0;
-  let maxLvl = 0;
-  if (Array.isArray(city.plots)) {
-    for (let i = 0; i < city.plots.length; i++) {
-      const p = city.plots[i];
-      if (!p || p.buildingId !== buildingId || (p.level || 0) <= 0) continue;
-      if (p.demolishing) continue;
-      if (p.underConstruction && (p.level || 0) <= 0) continue;
-      if (p.level > maxLvl) maxLvl = p.level;
-    }
-  }
-  if (maxLvl === 0 && city.buildings && typeof city.buildings[buildingId] === 'number' && city.buildings[buildingId] > 0) {
-    maxLvl = city.buildings[buildingId];
-  }
-  return maxLvl;
-}
-
-function getMissingTroopPrerequisites(city, troopDef) {
-  if (!troopDef) return [];
-  const reqs = troopDef.requiredBuildings || {};
-  const keys = Object.keys(reqs);
-  const missing = [];
-  for (let i = 0; i < keys.length; i++) {
-    const bId = keys[i];
-    const reqLvl = reqs[bId] || 1;
-    const curLvl = getCityCompletedBuildingLevel(city, bId);
-    if (curLvl < reqLvl) {
-      const bDef = CITY_BUILDINGS_CATALOG[bId];
-      missing.push({
-        buildingId: bId,
-        buildingName: bDef ? bDef.name : bId,
-        requiredLevel: reqLvl,
-        currentLevel: curLvl
-      });
-    }
-  }
-  return missing;
-}
-
-function getTroopMaxUnlockedLevel(city, troopDef) {
-  if (!city || !troopDef) return 0;
-  if (getMissingTroopPrerequisites(city, troopDef).length > 0) return 0;
-  const campId = troopDef.levelCampBuilding || 'barracks';
-  const campDef = CITY_BUILDINGS_CATALOG[campId];
-  const campCap = (campDef && typeof campDef.maxLevel === 'number') ? campDef.maxLevel : 5;
-  const campLvl = getCityCompletedBuildingLevel(city, campId);
-  return Math.max(0, Math.min(campCap, campLvl));
-}
-
-function computeTroopStatsForLevel(troopDef, level) {
-  const lvl = Math.max(1, Math.floor(Number(level || 1)));
-  const base = (troopDef && troopDef.baseStats) || { hp: 30, atk: 5, def: 3, speed: 1.0 };
-  const mult = 1 + 0.20 * (lvl - 1);
-  return {
-    hp: Math.round((base.hp || 0) * mult),
-    atk: Math.round((base.atk || 0) * mult),
-    def: Math.round((base.def || 0) * mult),
-    speed: base.speed || 1.0
-  };
-}
-
-function computeTroopCostForLevel(troopDef, level) {
-  const lvl = Math.max(1, Math.floor(Number(level || 1)));
-  const base = (troopDef && troopDef.cost) || {};
-  const mult = 1 + 0.25 * (lvl - 1);
-  const scaled = {};
-  const keys = Object.keys(base);
-  for (let i = 0; i < keys.length; i++) {
-    const rk = keys[i];
-    const amt = base[rk] || 0;
-    if (amt > 0) {
-      scaled[rk] = Math.round(amt * mult);
-    }
-  }
-  return scaled;
-}
-
-function computeCityTroopCapacity(city) {
-  if (!city) return 0;
-  let cap = 0;
-  let foundPlotBarracks = false;
-  if (Array.isArray(city.plots)) {
-    for (let i = 0; i < city.plots.length; i++) {
-      const p = city.plots[i];
-      if (!p || p.buildingId !== 'barracks' || (p.level || 0) <= 0 || p.demolishing) continue;
-      foundPlotBarracks = true;
-      cap += (p.level || 0) * 10;
-    }
-  }
-  if (!foundPlotBarracks && city.buildings && (city.buildings.barracks || 0) > 0) {
-    cap = (city.buildings.barracks || 0) * 10;
-  }
-  return cap;
-}
-
-function computeCityTrainingSpeedMultiplier(city) {
-  if (!city) return 1.0;
-  let bonus = 0;
-  let foundPlotCamp = false;
-  if (Array.isArray(city.plots)) {
-    for (let i = 0; i < city.plots.length; i++) {
-      const p = city.plots[i];
-      if (!p || p.buildingId !== 'fighter_camp' || (p.level || 0) <= 0 || p.demolishing) continue;
-      foundPlotCamp = true;
-      bonus += (p.level || 0) * 0.25;
-    }
-  }
-  if (!foundPlotCamp && city.buildings && (city.buildings.fighter_camp || 0) > 0) {
-    bonus = (city.buildings.fighter_camp || 0) * 0.25;
-  }
-  return Math.min(3.0, 1.0 + bonus);
-}
-
-function computeTroopTrainingDurationMs(city, troopDef, level) {
-  if (!troopDef) return 10000;
-  const lvl = Math.max(1, Math.floor(Number(level || 1)));
-  const baseMs = (troopDef.trainTimeMsPerUnit || 10000) * (1 + 0.20 * (lvl - 1));
-  const mult = computeCityTrainingSpeedMultiplier(city);
-  return Math.max(1500, Math.round(baseMs / mult));
-}
-
-function computeTroopUpgradeCost(troopDef, fromLevel, toLevel) {
-  if (!troopDef) return {};
-  const srcCost = computeTroopCostForLevel(troopDef, fromLevel);
-  const dstCost = computeTroopCostForLevel(troopDef, toLevel);
-  const delta = {};
-  const keys = Object.keys(dstCost);
-  for (let i = 0; i < keys.length; i++) {
-    const rk = keys[i];
-    const diff = Math.max(0, (dstCost[rk] || 0) - (srcCost[rk] || 0));
-    delta[rk] = diff;
-  }
-  return delta;
-}
-
-function computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel) {
-  const trainDur = computeTroopTrainingDurationMs(city, troopDef, toLevel);
-  return Math.max(1500, Math.round(trainDur * 0.60));
-}
-
-function getCityBarracksTroopGroups(world, cityId) {
-  if (!world || !Array.isArray(world.troopGroups) || !cityId) return [];
-  return world.troopGroups.filter(function(g) {
-    return g && g.locationType === TROOP_LOCATION_TYPES.BARRACKS && g.locationId === cityId && (g.count || 0) > 0;
-  });
-}
-
-function getArmyTroopGroups(world, armyId) {
-  if (!world || !Array.isArray(world.troopGroups) || !armyId) return [];
-  return world.troopGroups.filter(function(g) {
-    return g && g.locationType === TROOP_LOCATION_TYPES.ARMY && g.locationId === armyId && (g.count || 0) > 0;
-  });
-}
-
-function getArmyTotalTroopCount(world, armyId) {
-  const groups = getArmyTroopGroups(world, armyId);
-  let total = 0;
-  for (let i = 0; i < groups.length; i++) {
-    total += (groups[i].count || 0);
-  }
-  return total;
-}
-
-function getCityDeployedArmyTroopCount(world, cityId) {
-  if (!world || !cityId || !world.overworld || !Array.isArray(world.overworld.units)) return 0;
-  const activeHomeArmyIds = {};
-  for (let u = 0; u < world.overworld.units.length; u++) {
-    const unit = world.overworld.units[u];
-    if (unit && unit.alive && unit.unitType === 'army' && !unit.reintegrated && unit.homeCityId === cityId) {
-      activeHomeArmyIds[unit.id] = true;
-    }
-  }
-  if (!Array.isArray(world.troopGroups)) return 0;
-  let deployed = 0;
-  for (let i = 0; i < world.troopGroups.length; i++) {
-    const g = world.troopGroups[i];
-    if (!g || g.locationType !== TROOP_LOCATION_TYPES.ARMY || !activeHomeArmyIds[g.locationId] || (g.count || 0) <= 0) continue;
-    const def = getTroopDefinition(g.troopDefId);
-    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
-    deployed += (g.count || 0) * weight;
-  }
-  return deployed;
-}
-
-function getCityTroopCountAtLevel(world, cityId, troopDefId, level) {
-  const lvl = Math.max(1, Math.floor(Number(level || 1)));
-  const groups = getCityBarracksTroopGroups(world, cityId);
-  let total = 0;
-  for (let i = 0; i < groups.length; i++) {
-    if (groups[i].troopDefId === troopDefId && (groups[i].level || 1) === lvl) {
-      total += (groups[i].count || 0);
-    }
-  }
-  return total;
-}
-
-function getCityTroopCapacityUsage(world, city) {
-  const maxCapacity = computeCityTroopCapacity(city);
-  if (!world || !city) {
-    return { stationed: 0, deployed: 0, queuedRecruit: 0, upgrading: 0, queued: 0, totalUsed: 0, maxCapacity: maxCapacity, available: maxCapacity };
-  }
-  const groups = getCityBarracksTroopGroups(world, city.id);
-  let stationed = 0;
-  for (let i = 0; i < groups.length; i++) {
-    const def = getTroopDefinition(groups[i].troopDefId);
-    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
-    stationed += (groups[i].count || 0) * weight;
-  }
-  const deployed = getCityDeployedArmyTroopCount(world, city.id);
-  let queuedRecruit = 0;
-  let upgrading = 0;
-  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
-  for (let q = 0; q < tq.length; q++) {
-    const item = tq[q];
-    if (!item) continue;
-    const rem = Math.max(0, (item.quantity || 0) - (item.completedCount || 0));
-    const def = getTroopDefinition(item.troopDefId);
-    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
-    if (item.jobKind === 'upgrade') {
-      upgrading += rem * weight;
-    } else {
-      queuedRecruit += rem * weight;
-    }
-  }
-  // Each troop is counted exactly once: Barracks stationed + Deployed armies + Queued recruits + Upgrading troops
-  const totalUsed = stationed + deployed + queuedRecruit + upgrading;
-  const available = Math.max(0, maxCapacity - totalUsed);
-  return {
-    stationed: stationed,
-    deployed: deployed,
-    queuedRecruit: queuedRecruit,
-    upgrading: upgrading,
-    queued: queuedRecruit,
-    totalUsed: totalUsed,
-    maxCapacity: maxCapacity,
-    available: available
-  };
-}
-
-function computeMaxRecruitableQuantity(world, city, troopDef, level) {
-  if (!world || !city || !troopDef) return 0;
-  const maxLvl = getTroopMaxUnlockedLevel(city, troopDef);
-  const reqLvl = level !== undefined && level !== null ? Math.floor(Number(level)) : maxLvl;
-  if (maxLvl <= 0 || isNaN(reqLvl) || reqLvl < 1 || reqLvl > maxLvl) return 0;
-
-  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
-  const maxSlots = city.maxTroopQueueSlots || BASE_TROOP_QUEUE_LIMIT || 3;
-  if (tq.length >= maxSlots) return 0;
-
-  const usage = getCityTroopCapacityUsage(world, city);
-  const weight = troopDef.capacityWeight || 1;
-  const maxByCap = Math.floor(usage.available / weight);
-  if (maxByCap <= 0) return 0;
-
-  let maxByRes = Infinity;
-  const cost = computeTroopCostForLevel(troopDef, reqLvl);
-  const keys = Object.keys(cost);
-  for (let i = 0; i < keys.length; i++) {
-    const rk = keys[i];
-    const unitCost = cost[rk] || 0;
-    if (unitCost > 0) {
-      const have = (city.stockpile && city.stockpile[rk]) || 0;
-      const afford = Math.floor(have / unitCost);
-      if (afford < maxByRes) maxByRes = afford;
-    }
-  }
-  if (!isFinite(maxByRes)) maxByRes = maxByCap;
-  return Math.max(0, Math.min(maxByCap, maxByRes));
-}
-
-function computeMaxUpgradeableQuantity(world, city, troopDef, fromLevel, toLevel) {
-  if (!world || !city || !troopDef) return 0;
-  const maxLvl = getTroopMaxUnlockedLevel(city, troopDef);
-  const srcLvl = Math.floor(Number(fromLevel || 0));
-  const dstLvl = toLevel !== undefined && toLevel !== null ? Math.floor(Number(toLevel)) : maxLvl;
-  if (maxLvl <= 0 || isNaN(srcLvl) || isNaN(dstLvl) || srcLvl < 1 || dstLvl <= srcLvl || dstLvl > maxLvl) return 0;
-
-  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
-  const maxSlots = city.maxTroopQueueSlots || BASE_TROOP_QUEUE_LIMIT || 3;
-  if (tq.length >= maxSlots) return 0;
-
-  const ownedAtLevel = getCityTroopCountAtLevel(world, city.id, troopDef.id, srcLvl);
-  if (ownedAtLevel <= 0) return 0;
-
-  let maxByRes = ownedAtLevel;
-  const upgCost = computeTroopUpgradeCost(troopDef, srcLvl, dstLvl);
-  const keys = Object.keys(upgCost);
-  for (let i = 0; i < keys.length; i++) {
-    const rk = keys[i];
-    const unitCost = upgCost[rk] || 0;
-    if (unitCost > 0) {
-      const have = (city.stockpile && city.stockpile[rk]) || 0;
-      const afford = Math.floor(have / unitCost);
-      if (afford < maxByRes) maxByRes = afford;
-    }
-  }
-  return Math.max(0, Math.min(ownedAtLevel, maxByRes));
-}
-
-function evaluateTroopAvailability(world, city, troopDef, selectedQty, selectedLevel) {
-  const qty = Math.max(1, Math.floor(Number(selectedQty || 1)));
-  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
-  const maxUnlockedLevel = getTroopMaxUnlockedLevel(city, troopDef);
-  const lvl = (selectedLevel !== undefined && selectedLevel !== null)
-    ? Math.floor(Number(selectedLevel))
-    : Math.max(1, maxUnlockedLevel);
-  const levelLocked = maxUnlockedLevel <= 0 || isNaN(lvl) || lvl < 1 || lvl > maxUnlockedLevel;
-
-  const usage = getCityTroopCapacityUsage(world, city);
-  const weight = (troopDef && troopDef.capacityWeight) ? troopDef.capacityWeight : 1;
-  const tq = (city && Array.isArray(city.troopTrainingQueue)) ? city.troopTrainingQueue : [];
-  const maxSlots = (city && city.maxTroopQueueSlots) || BASE_TROOP_QUEUE_LIMIT || 3;
-  const queueFull = tq.length >= maxSlots;
-  const maxByCapacity = Math.floor(usage.available / weight);
-
-  let maxByResources = Infinity;
-  const missingResources = [];
-  const cost = computeTroopCostForLevel(troopDef, Math.max(1, lvl));
-  const keys = Object.keys(cost);
-  for (let i = 0; i < keys.length; i++) {
-    const rk = keys[i];
-    const unitCost = cost[rk] || 0;
-    if (unitCost > 0) {
-      const have = (city && city.stockpile && city.stockpile[rk]) || 0;
-      const afford = Math.floor(have / unitCost);
-      if (afford < maxByResources) maxByResources = afford;
-      if (have < unitCost * qty) {
-        missingResources.push({ resource: rk, need: unitCost * qty, have: have });
-      }
-    }
-  }
-  if (!isFinite(maxByResources)) maxByResources = maxByCapacity;
-
-  const maxRecruitable = (missingPrereqs.length > 0 || levelLocked || queueFull)
-    ? 0
-    : Math.max(0, Math.min(maxByCapacity, maxByResources));
-
-  let state = TROOP_AVAILABILITY_STATES.AVAILABLE;
-  if (missingPrereqs.length > 0 || levelLocked) {
-    state = TROOP_AVAILABILITY_STATES.LOCKED;
-  } else if (queueFull) {
-    state = TROOP_AVAILABILITY_STATES.QUEUE_FULL;
-  } else if (usage.available < qty * weight) {
-    state = TROOP_AVAILABILITY_STATES.INSUFFICIENT_CAPACITY;
-  } else if (missingResources.length > 0) {
-    state = TROOP_AVAILABILITY_STATES.INSUFFICIENT_RESOURCES;
-  }
-
-  return {
-    state: state,
-    level: lvl,
-    maxUnlockedLevel: maxUnlockedLevel,
-    missingPrerequisites: missingPrereqs,
-    missingResources: missingResources,
-    queueFull: queueFull,
-    maxByCapacity: maxByCapacity,
-    maxByResources: maxByResources,
-    maxRecruitable: maxRecruitable,
-    capacityNeeded: qty * weight,
-    capacityAvailable: usage.available
-  };
-}
-
-function getCityTroopInventorySummary(world, city) {
-  const defs = getAllTroopDefinitions();
-  const capacity = getCityTroopCapacityUsage(world, city);
-  const groups = (world && city) ? getCityBarracksTroopGroups(world, city.id) : [];
-  const tq = (city && Array.isArray(city.troopTrainingQueue)) ? city.troopTrainingQueue : [];
-
-  const rowMap = {};
-  function ensureRow(td, level) {
-    const key = td.id + ':' + level;
-    if (!rowMap[key]) {
-      rowMap[key] = {
-        key: key,
-        troopDefId: td.id,
-        name: td.name,
-        icon: td.icon,
-        role: td.role,
-        roleLabel: td.roleLabel || td.role,
-        level: level,
-        trained: 0,
-        training: 0,
-        upgradingIn: 0,
-        projectedTotal: 0,
-        maxUnlockedLevel: getTroopMaxUnlockedLevel(city, td)
-      };
-    }
-    return rowMap[key];
-  }
-
-  for (let gi = 0; gi < groups.length; gi++) {
-    const g = groups[gi];
-    const td = getTroopDefinition(g.troopDefId);
-    if (!td) continue;
-    const row = ensureRow(td, g.level || 1);
-    row.trained += (g.count || 0);
-  }
-
-  for (let qi = 0; qi < tq.length; qi++) {
-    const item = tq[qi];
-    if (!item) continue;
-    const td = getTroopDefinition(item.troopDefId);
-    if (!td) continue;
-    const rem = Math.max(0, (item.quantity || 0) - (item.completedCount || 0));
-    if (rem <= 0) continue;
-    if (item.jobKind === 'upgrade') {
-      const dstRow = ensureRow(td, item.toLevel || 2);
-      dstRow.upgradingIn += rem;
-    } else {
-      const rRow = ensureRow(td, item.level || 1);
-      rRow.training += rem;
-    }
-  }
-
-  const byTypeAndLevel = [];
-  let totalTrained = 0;
-  let totalTraining = 0;
-  let totalUpgrading = 0;
-
-  const byTypeTotals = defs.map(function(td) {
-    let typeTrained = 0;
-    let typeTraining = 0;
-    let typeUpgrading = 0;
-    const typeRows = Object.keys(rowMap)
-      .filter(function(k) { return rowMap[k].troopDefId === td.id; })
-      .map(function(k) { return rowMap[k]; })
-      .sort(function(a, b) { return a.level - b.level; });
-
-    for (let i = 0; i < typeRows.length; i++) {
-      const r = typeRows[i];
-      r.projectedTotal = r.trained + r.training + r.upgradingIn;
-      typeTrained += r.trained;
-      typeTraining += r.training;
-      typeUpgrading += r.upgradingIn;
-      byTypeAndLevel.push(r);
-    }
-
-    totalTrained += typeTrained;
-    totalTraining += typeTraining;
-    totalUpgrading += typeUpgrading;
-
-    return {
-      troopDefId: td.id,
-      name: td.name,
-      icon: td.icon,
-      role: td.role,
-      roleLabel: td.roleLabel || td.role,
-      maxUnlockedLevel: getTroopMaxUnlockedLevel(city, td),
-      unlocked: getTroopMaxUnlockedLevel(city, td) >= 1,
-      trained: typeTrained,
-      training: typeTraining,
-      upgrading: typeUpgrading,
-      projectedTotal: typeTrained + typeTraining + typeUpgrading
-    };
-  });
-
-  return {
-    byTypeAndLevel: byTypeAndLevel,
-    byType: byTypeTotals,
-    totals: {
-      trained: totalTrained,
-      training: totalTraining,
-      upgrading: totalUpgrading,
-      projectedTotal: totalTrained + totalTraining + totalUpgrading
-    },
-    capacity: capacity
-  };
-}
-
-// Reusable Deployed Army Display Number helpers (Task 05B-1-C1)
-// Display numbers are strictly user-facing labels derived from currently active deployed armies
-// and are completely separate from the persistent, never-reused internal army.id.
-function isActiveDeployedArmy(unit) {
-  return Boolean(
-    unit &&
-    unit.unitType === 'army' &&
-    unit.alive &&
-    !unit.reintegrated &&
-    unit.status !== 'retired'
-  );
-}
-
-function parseArmyDisplayNumber(unit) {
-  if (!unit) return null;
-  if (typeof unit.displayNumber === 'number' && isFinite(unit.displayNumber) && unit.displayNumber >= 1 && Math.floor(unit.displayNumber) === unit.displayNumber) {
-    return unit.displayNumber;
-  }
-  const label = String(unit.shortName || unit.name || '');
-  const m = label.match(/#(\d+)/);
-  if (m && m[1]) {
-    const parsed = parseInt(m[1], 10);
-    if (isFinite(parsed) && parsed >= 1) return parsed;
-  }
-  return null;
-}
-
-function allocateLowestArmyDisplayNumber(units, excludeArmyId) {
-  const used = {};
-  const list = Array.isArray(units) ? units : [];
-  for (let i = 0; i < list.length; i++) {
-    const u = list[i];
-    if (!isActiveDeployedArmy(u)) continue;
-    if (excludeArmyId && u.id === excludeArmyId) continue;
-    const n = parseArmyDisplayNumber(u);
-    if (n !== null) {
-      used[n] = true;
-    }
-  }
-  let candidate = 1;
-  while (used[candidate]) {
-    candidate++;
-  }
-  return candidate;
-}
-
-// =============================================================================
-// Military Targets, Typed Access-Gating & Deterministic Combat (Task 05B-2)
-// =============================================================================
-const MILITARY_TARGET_STATUS = {
-  ACTIVE: 'active',
-  CLEARED: 'cleared'
-};
-
-const MILITARY_TARGET_ARCHETYPES = {
-  raider_blockade: {
-    id: 'raider_blockade',
-    name: 'Hostile Military Blockade',
-    icon: '⚔️',
-    accentColor: '#ef4444',
-    clearedColor: '#34d399',
-    enemyLabel: 'Organized Raider Warband',
-    desc: 'A fortified hostile military position denying safe Hero access to surrounding frontier locations.'
-  }
-};
-
-// Deterministic initial military targets (never blocks poi_dungeon_starfall so early onboarding stays intact)
-// PF-01: Ironjaw Blockade Camp sits at hex distance 5 from spawn so it is immediately discovered & visible
-// as soon as the player founds their starting Bastion City (city vision radius 5).
-const DEFAULT_MILITARY_TARGET_SPECS = [
-  {
-    id: 'mtarget_quarry_blockade',
-    archetypeId: 'raider_blockade',
-    name: 'Ironjaw Blockade Camp',
-    desiredDx: -4,
-    desiredDy: 2,
-    enemyPower: 100,
-    enemyLabel: 'Ironjaw Raider Warband',
-    desc: 'Nearby fortified raider blockade barring Hero access to the Sunken Copper Quarry.',
-    blocksAccess: [
-      {
-        accessType: 'overworld_poi',
-        targetRef: 'poi_dungeon_quarry',
-        label: 'Sunken Copper Quarry'
-      }
-    ]
-  },
-  {
-    id: 'mtarget_mycelium_war_camp',
-    archetypeId: 'raider_blockade',
-    name: 'Ashveil War-Camp',
-    desiredDx: 10,
-    desiredDy: 6,
-    enemyPower: 180,
-    enemyLabel: 'Ashveil Vanguard Cohort',
-    desc: 'Entrenched frontier war-camp blocking safe Hero approaches to the Whispering Mycelium Labyrinth.',
-    blocksAccess: [
-      {
-        accessType: 'overworld_poi',
-        targetRef: 'poi_dungeon_mycelium',
-        label: 'Whispering Mycelium Labyrinth'
-      }
-    ]
-  }
-];
-
-function getMilitaryTargetById(overworld, targetId) {
-  if (!overworld || !Array.isArray(overworld.militaryTargets) || !targetId) return null;
-  for (let i = 0; i < overworld.militaryTargets.length; i++) {
-    const t = overworld.militaryTargets[i];
-    if (t && t.id === targetId) return t;
-  }
-  return null;
-}
-
-function getMilitaryTargetAtHex(overworld, x, y) {
-  if (!overworld || !Array.isArray(overworld.militaryTargets)) return null;
-  for (let i = 0; i < overworld.militaryTargets.length; i++) {
-    const t = overworld.militaryTargets[i];
-    if (t && t.x === x && t.y === y) return t;
-  }
-  return null;
-}
-
-// Authoritative access-gate query derived strictly from militaryTargets[].status
-function getBlockingMilitaryTargetForAccess(overworld, accessType, targetRef) {
-  if (!overworld || !Array.isArray(overworld.militaryTargets) || !accessType || !targetRef) return null;
-  for (let i = 0; i < overworld.militaryTargets.length; i++) {
-    const t = overworld.militaryTargets[i];
-    if (!t || t.status === MILITARY_TARGET_STATUS.CLEARED) continue;
-    const blocks = Array.isArray(t.blocksAccess) ? t.blocksAccess : [];
-    for (let b = 0; b < blocks.length; b++) {
-      const desc = blocks[b];
-      if (desc && desc.accessType === accessType && desc.targetRef === targetRef) {
-        return t;
-      }
-    }
-  }
-  return null;
-}
-
-function computeSingleTroopCombatPower(troopDef, level) {
-  if (!troopDef) return 0;
-  const stats = computeTroopStatsForLevel(troopDef, level || 1);
-  return Math.max(1, Math.round((stats.atk || 0) * 2 + (stats.def || 0) * 1.5 + (stats.hp || 0) * 0.2));
-}
-
-function computeTroopListCombatPower(troopEntries) {
-  if (!Array.isArray(troopEntries) || troopEntries.length === 0) return 0;
-  let total = 0;
-  for (let i = 0; i < troopEntries.length; i++) {
-    const e = troopEntries[i];
-    if (!e) continue;
-    const cnt = Math.max(0, Math.floor(Number(e.count !== undefined ? e.count : (e.quantity || 0))));
-    if (cnt <= 0) continue;
-    const td = getTroopDefinition(e.troopDefId);
-    if (!td) continue;
-    total += cnt * computeSingleTroopCombatPower(td, e.level || 1);
-  }
-  return total;
-}
-
-function computeArmyCombatPower(world, armyId) {
-  const groups = getArmyTroopGroups(world, armyId);
-  return computeTroopListCombatPower(groups);
-}
-
-// Deterministic Proportional Largest-Remainder Casualty Allocation (zero role bias)
-// Returns an array of { groupId, troopDefId, level, initialCount, lost, surviving }
-function allocateProportionalCasualties(armyGroups, totalLosses) {
-  const validGroups = (Array.isArray(armyGroups) ? armyGroups : [])
-    .filter(function(g) { return g && (g.count || 0) > 0; })
-    .slice()
-    .sort(function(a, b) {
-      if (a.troopDefId !== b.troopDefId) return a.troopDefId < b.troopDefId ? -1 : 1;
-      const la = a.level || 1;
-      const lb = b.level || 1;
-      if (la !== lb) return la - lb;
-      const ia = String(a.id || '');
-      const ib = String(b.id || '');
-      return ia < ib ? -1 : (ia > ib ? 1 : 0);
-    });
-
-  let totalTroops = 0;
-  for (let i = 0; i < validGroups.length; i++) {
-    totalTroops += Math.floor(validGroups[i].count || 0);
-  }
-
-  const clampedLosses = Math.max(0, Math.min(Math.max(0, totalTroops - 1), Math.floor(Number(totalLosses || 0))));
-  const rows = validGroups.map(function(g) {
-    const cnt = Math.floor(g.count || 0);
-    const exact = totalTroops > 0 ? (clampedLosses * (cnt / totalTroops)) : 0;
-    const base = Math.min(cnt, Math.floor(exact));
-    return {
-      groupId: g.id,
-      troopDefId: g.troopDefId,
-      level: g.level || 1,
-      initialCount: cnt,
-      lost: base,
-      remainder: exact - base
-    };
-  });
-
-  let assigned = 0;
-  for (let i = 0; i < rows.length; i++) assigned += rows[i].lost;
-  let leftover = clampedLosses - assigned;
-
-  if (leftover > 0 && rows.length > 0) {
-    const order = rows.slice().sort(function(a, b) {
-      if (Math.abs(b.remainder - a.remainder) > 1e-9) return b.remainder - a.remainder;
-      if (b.initialCount !== a.initialCount) return b.initialCount - a.initialCount;
-      if (a.troopDefId !== b.troopDefId) return a.troopDefId < b.troopDefId ? -1 : 1;
-      if (a.level !== b.level) return a.level - b.level;
-      return String(a.groupId || '') < String(b.groupId || '') ? -1 : 1;
-    });
-
-    let guard = 0;
-    while (leftover > 0 && guard < rows.length * 4) {
-      let progressed = false;
-      for (let i = 0; i < order.length && leftover > 0; i++) {
-        const row = order[i];
-        if (row.lost < row.initialCount) {
-          row.lost++;
-          leftover--;
-          progressed = true;
-        }
-      }
-      if (!progressed) break;
-      guard++;
-    }
-  }
-
-  return rows.map(function(r) {
-    return {
-      groupId: r.groupId,
-      troopDefId: r.troopDefId,
-      level: r.level,
-      initialCount: r.initialCount,
-      lost: r.lost,
-      surviving: Math.max(0, r.initialCount - r.lost)
-    };
-  });
-}
-
-// Isolated, tunable deterministic combat resolver for Task 05B-2:
-// - Victory: armyPower >= enemyPower; lossRate = clamp(0.05, 0.25, (enemyPower / armyPower) * 0.25)
-// - Defeat:  armyPower < enemyPower;  lossRate = clamp(0.20, 0.45, 0.45 - (armyPower / enemyPower) * 0.20)
-// - Always leaves >= 1 surviving troop so army lifecycle & return/reintegration remain intact.
-function resolveMilitaryTargetCombat(world, armyId, target) {
-  const groups = getArmyTroopGroups(world, armyId);
-  let totalTroops = 0;
-  for (let i = 0; i < groups.length; i++) {
-    totalTroops += Math.floor(groups[i].count || 0);
-  }
-  const armyPower = computeTroopListCombatPower(groups);
-  const enemyPower = Math.max(1, Math.floor(Number((target && target.enemyPower) || 100)));
-  const victory = totalTroops > 0 && armyPower >= enemyPower;
-
-  let lossRate = 0;
-  let totalLosses = 0;
-  if (totalTroops > 0) {
-    if (victory) {
-      const rawRate = (enemyPower / Math.max(1, armyPower)) * 0.25;
-      lossRate = Math.max(0.05, Math.min(0.25, rawRate));
-      totalLosses = Math.min(totalTroops - 1, Math.round(totalTroops * lossRate));
-    } else {
-      const rawRate = 0.45 - (armyPower / enemyPower) * 0.20;
-      lossRate = Math.max(0.20, Math.min(0.45, rawRate));
-      const minLoss = totalTroops > 1 ? 1 : 0;
-      totalLosses = Math.min(totalTroops - 1, Math.max(minLoss, Math.round(totalTroops * lossRate)));
-    }
-  }
-
-  const allocations = allocateProportionalCasualties(groups, totalLosses);
-  let actualLosses = 0;
-  for (let i = 0; i < allocations.length; i++) {
-    actualLosses += allocations[i].lost;
-  }
-
-  return {
-    victory: victory,
-    armyPower: armyPower,
-    enemyPower: enemyPower,
-    lossRate: lossRate,
-    initialTroops: totalTroops,
-    totalLosses: actualLosses,
-    survivingTroops: Math.max(0, totalTroops - actualLosses),
-    allocations: allocations
-  };
-}
-
-// =============================================================================
-// Timed Round-Based Battle State & Step Calculator (CB-01 & CB-05)
-// Preserves exact 05B-2 combat outcome and total casualty formulas while
-// executing discrete, authoritative rounds separated from UI animations.
-// =============================================================================
-function computePlannedCombatRounds(armyPower, enemyPower, maxRounds) {
-  const cap = typeof maxRounds === 'number' && maxRounds >= 1 ? Math.floor(maxRounds) : (MAX_MILITARY_COMBAT_ROUNDS || 10);
-  const ratio = (armyPower || 0) / Math.max(1, enemyPower || 1);
-  let planned = 3;
-  if (ratio >= 2.0) {
-    planned = 1; // Overwhelming force vs very weak enemy finishes in 1 round
-  } else if (ratio >= 1.35 || ratio < 0.60) {
-    planned = 2; // Clear advantage or heavy mismatch finishes in 2 rounds
+// Human-readable fractional RP formatter: never misleadingly displays "0.0" for non-zero fractional balances
+function formatRpDisplay(val) {
+  const num = Number(val || 0);
+  if (!isFinite(num) || Math.abs(num) < 1e-9) return '0';
+  const abs = Math.abs(num);
+  let str;
+  if (abs >= 100) {
+    str = num.toFixed(1);
+  } else if (abs >= 1) {
+    str = num.toFixed(2);
+  } else if (abs >= 0.01) {
+    str = num.toFixed(3);
   } else {
-    planned = 3; // Close / equal-strength engagement plays across 3 rounds
+    str = num.toFixed(5);
   }
-  return Math.max(1, Math.min(cap, planned));
+  return str.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
 }
 
-function createMilitaryBattleState(world, army, target, simTimeMs, roundDurationMs) {
-  const baseRes = resolveMilitaryTargetCombat(world, army ? army.id : null, target);
-  const maxRounds = MAX_MILITARY_COMBAT_ROUNDS || 10;
-  const plannedRounds = computePlannedCombatRounds(baseRes.armyPower, baseRes.enemyPower, maxRounds);
-  const rDur = Math.max(250, typeof roundDurationMs === 'number' && isFinite(roundDurationMs) ? roundDurationMs : (ARMY_COMBAT_ROUND_DURATION_MS || 3000));
+function makeAccountKey(ownerType, ownerId, currencyId) {
+  return String(ownerType) + ':' + String(ownerId) + ':' + String(currencyId);
+}
 
-  const plannedEnemyTotalLoss = baseRes.victory
-    ? baseRes.enemyPower
-    : Math.max(1, Math.min(baseRes.enemyPower - 1, Math.round(baseRes.enemyPower * Math.min(0.65, (baseRes.armyPower / Math.max(1, baseRes.enemyPower)) * 0.60))));
-
-  const unlockedLabels = baseRes.victory && target && Array.isArray(target.blocksAccess)
-    ? target.blocksAccess.map(function(b) { return b.label || b.targetRef; })
-    : [];
-
+function createCurrencyLedgerState(customDefinitions) {
+  const defs = Object.assign({}, DEFAULT_CURRENCY_DEFINITIONS, customDefinitions || {});
   return {
-    battleId: 'battle_' + (army ? army.id : 'army') + '_' + (target ? target.id : 'target') + '_' + (simTimeMs || 0),
-    participants: {
-      friendly: {
-        armyId: army ? army.id : null,
-        armyName: army ? (army.shortName || army.name) : 'Field Army',
-        homeCityId: army ? (army.homeCityId || null) : null
-      },
-      enemy: {
-        targetId: target ? target.id : null,
-        targetName: target ? target.name : 'Military Target',
-        enemyLabel: target ? (target.enemyLabel || 'Hostile Force') : 'Hostile Force'
-      }
-    },
-    location: {
-      x: target ? target.x : (army ? army.x : 0),
-      y: target ? target.y : (army ? army.y : 0)
-    },
-    targetId: target ? target.id : null,
-    targetName: target ? target.name : 'Military Target',
-    startedAtSimMs: simTimeMs || 0,
-    endedAtSimMs: null,
-    roundDurationMs: rDur,
-    currentRound: 0,
-    maxRounds: maxRounds,
-    plannedRounds: plannedRounds,
-    expectedVictory: baseRes.victory,
-    initialStrengths: {
-      friendlyTroops: baseRes.initialTroops,
-      friendlyPower: baseRes.armyPower,
-      enemyPower: baseRes.enemyPower
-    },
-    finalStrengths: {
-      friendlyTroops: baseRes.initialTroops,
-      friendlyPower: baseRes.armyPower,
-      enemyPower: baseRes.enemyPower
-    },
-    friendlyTotalLosses: 0,
-    enemyTotalLosses: 0,
-    plannedFriendlyLossesRemaining: baseRes.totalLosses,
-    plannedEnemyLossesRemaining: plannedEnemyTotalLoss,
-    outcome: null,
-    rounds: [],
-    casualtyEvents: [],
-    rewards: {
-      unlockedLabels: unlockedLabels
-    }
+    schemaVersion: '1.0.0',
+    definitions: defs,
+    accounts: {},
+    transactions: [],
+    idempotencyIndex: {},
+    nextTxSeq: 1
   };
 }
 
-// Pure per-round combat step calculator (returns round delta & terminal status without mutating troopGroups directly)
-function computeNextBattleRoundStep(world, armyId, battle, simTimeMs) {
-  if (!battle || battle.outcome) {
-    return { skipped: true, terminal: true };
-  }
-  const nextRound = (battle.currentRound || 0) + 1;
-  const remainingRounds = Math.max(1, (battle.plannedRounds || 1) - (battle.currentRound || 0));
-  const isFinalPlanned = nextRound >= (battle.plannedRounds || 1);
-  const isStalemateCap = nextRound >= (battle.maxRounds || MAX_MILITARY_COMBAT_ROUNDS || 10);
-
-  const liveGroups = getArmyTroopGroups(world, armyId);
-  let liveTroops = 0;
-  for (let i = 0; i < liveGroups.length; i++) {
-    liveTroops += Math.floor(liveGroups[i].count || 0);
-  }
-
-  // Distribute remaining planned friendly losses evenly across remaining rounds
-  const remFriendly = Math.max(0, Math.floor(battle.plannedFriendlyLossesRemaining || 0));
-  const rawFriendlyThisRound = isFinalPlanned || isStalemateCap
-    ? remFriendly
-    : Math.floor(remFriendly / remainingRounds);
-  const friendlyLossesTarget = Math.min(Math.max(0, liveTroops - 1), rawFriendlyThisRound);
-  const allocations = allocateProportionalCasualties(liveGroups, friendlyLossesTarget);
-  let friendlyLosses = 0;
-  for (let i = 0; i < allocations.length; i++) {
-    friendlyLosses += allocations[i].lost;
-  }
-
-  // Distribute remaining planned enemy power loss evenly across remaining rounds
-  const remEnemy = Math.max(0, Math.floor(battle.plannedEnemyLossesRemaining || 0));
-  const enemyPowerLost = isFinalPlanned || isStalemateCap
-    ? remEnemy
-    : Math.max(remEnemy > 0 ? 1 : 0, Math.floor(remEnemy / remainingRounds));
-
-  const friendlyTroopsAfter = Math.max(0, liveTroops - friendlyLosses);
-  const enemyPowerAfter = Math.max(0, (battle.finalStrengths ? battle.finalStrengths.enemyPower : 0) - enemyPowerLost);
-
-  // Terminal condition check (including stalemate safety cap)
-  const terminal = Boolean(
-    isFinalPlanned ||
-    isStalemateCap ||
-    enemyPowerAfter <= 0 ||
-    liveTroops <= 0
-  );
-  const outcome = terminal
-    ? (battle.expectedVictory && liveTroops > 0 ? 'victory' : 'defeat')
-    : null;
-
-  const casualtyEvents = [];
-  if (friendlyLosses > 0) {
-    casualtyEvents.push({
-      round: nextRound,
-      simTimeMs: simTimeMs || 0,
-      side: 'friendly',
-      amount: friendlyLosses,
-      unitLabel: 'Troops'
-    });
-  }
-  if (enemyPowerLost > 0) {
-    casualtyEvents.push({
-      round: nextRound,
-      simTimeMs: simTimeMs || 0,
-      side: 'enemy',
-      amount: enemyPowerLost,
-      unitLabel: 'Threat'
-    });
-  }
-
-  return {
-    skipped: false,
-    round: nextRound,
-    simTimeMs: simTimeMs || 0,
-    friendlyLosses: friendlyLosses,
-    enemyPowerLost: enemyPowerLost,
-    allocations: allocations,
-    friendlyTroopsAfter: friendlyTroopsAfter,
-    enemyPowerAfter: enemyPowerAfter,
-    casualtyEvents: casualtyEvents,
-    terminal: terminal,
-    stalemateCapped: Boolean(isStalemateCap && !isFinalPlanned),
-    outcome: outcome
-  };
+function getCurrencyDefinition(ledger, currencyId) {
+  if (!ledger || !ledger.definitions) return DEFAULT_CURRENCY_DEFINITIONS[currencyId] || null;
+  return ledger.definitions[currencyId] || DEFAULT_CURRENCY_DEFINITIONS[currencyId] || null;
 }
 
-  // --- Module: src/engine/rng.js ---
-// Deterministic Seeded PRNG (Mulberry32) & Seed String Hashing
-
-function hashSeedString(seedStr, salt = 0) {
-  const str = String(seedStr || 'STAR-1000') + ':' + String(salt);
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) || 1;
-}
-
-function createSeededRng(numericSeed) {
-  let state = (numericSeed >>> 0) || 1;
-  return function nextRand() {
-    state = (state + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function randomSeedCode(prefix = 'STAR') {
-  const num = 1000 + Math.floor(Math.random() * 8999);
-  return `${prefix}-${num}`;
-}
-
-  // --- Module: src/ui/shared/gridAdapters.js ---
-// =============================================================================
-// UNIFIED GRID ADAPTERS (ADR-0014 — Path A: Best-in-Class Domain Projections)
-// Pure, deterministic, zero-DOM ES2017 coordinate & topology math shared across:
-//   1. OrthoGridAdapter (Dungeon 2.5D Oblique Square Grid)
-//   2. IsoGridAdapter   (Bastion City 2:1 Rotated Square Isometric Diamond Grid)
-//   3. HexGridAdapter   (Overworld Pointy-Top Hexagonal Axial/Cube Grid)
-// =============================================================================
-
-const SQRT3 = Math.sqrt(3);
-
-const GRID_TYPES = {
-  ORTHO: 'ortho',
-  ISO: 'iso',
-  HEX_POINTY: 'hex_pointy'
-};
-
-// ---------------------------------------------------------------------------
-// 1. ORTHOGONAL SQUARE GRID ADAPTER (Starfall Vaults — 2.5D Oblique Dungeon)
-// ---------------------------------------------------------------------------
-function createOrthoGridAdapter(options) {
-  const opts = options || {};
-  const tw = opts.tileWidth || 32;
-  const th = opts.tileHeight || 32;
-
-  return {
-    type: GRID_TYPES.ORTHO,
-    tileWidth: tw,
-    tileHeight: th,
-
-    tileToWorld: function(coord) {
-      return {
-        wx: (coord.x + 0.5) * tw,
-        wy: (coord.y + 0.5) * th
-      };
-    },
-
-    worldToTile: function(wx, wy) {
-      return {
-        x: Math.floor(wx / tw),
-        y: Math.floor(wy / th)
-      };
-    },
-
-    getNeighbors: function(coord, includeDiagonals) {
-      const x = coord.x;
-      const y = coord.y;
-      const list = [
-        { x: x, y: y - 1 },
-        { x: x + 1, y: y },
-        { x: x, y: y + 1 },
-        { x: x - 1, y: y }
-      ];
-      if (includeDiagonals) {
-        list.push(
-          { x: x + 1, y: y - 1 },
-          { x: x + 1, y: y + 1 },
-          { x: x - 1, y: y + 1 },
-          { x: x - 1, y: y - 1 }
-        );
-      }
-      return list;
-    },
-
-    getDistance: function(a, b) {
-      return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-    },
-
-    getTilePolygon: function(coord) {
-      const x0 = coord.x * tw;
-      const y0 = coord.y * th;
-      return [
-        { wx: x0, wy: y0 },
-        { wx: x0 + tw, wy: y0 },
-        { wx: x0 + tw, wy: y0 + th },
-        { wx: x0, wy: y0 + th }
-      ];
-    }
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 2. ROTATED SQUARE (2:1 ISOMETRIC DIAMOND) ADAPTER (Bastion City 8x8 Plots)
-// ---------------------------------------------------------------------------
-function createIsoGridAdapter(options) {
-  const opts = options || {};
-  const tw = opts.tileWidth || 96;
-  const th = opts.tileHeight || 48;
-  const halfW = tw / 2;
-  const halfH = th / 2;
-
-  return {
-    type: GRID_TYPES.ISO,
-    tileWidth: tw,
-    tileHeight: th,
-
-    tileToWorld: function(coord) {
-      return {
-        wx: (coord.x - coord.y) * halfW,
-        wy: (coord.x + coord.y) * halfH
-      };
-    },
-
-    worldToTile: function(wx, wy) {
-      const fx = (wx / halfW + wy / halfH) * 0.5;
-      const fy = (wy / halfH - wx / halfW) * 0.5;
-      return {
-        x: Math.round(fx),
-        y: Math.round(fy)
-      };
-    },
-
-    getNeighbors: function(coord) {
-      const x = coord.x;
-      const y = coord.y;
-      return [
-        { x: x, y: y - 1 },
-        { x: x + 1, y: y },
-        { x: x, y: y + 1 },
-        { x: x - 1, y: y }
-      ];
-    },
-
-    getDistance: function(a, b) {
-      return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-    },
-
-    getTilePolygon: function(coord) {
-      const c = this.tileToWorld(coord);
-      return [
-        { wx: c.wx, wy: c.wy - halfH },
-        { wx: c.wx + halfW, wy: c.wy },
-        { wx: c.wx, wy: c.wy + halfH },
-        { wx: c.wx - halfW, wy: c.wy }
-      ];
-    },
-
-    // Back-to-front painter's sort order for isometric 3D building overlap
-    getDrawOrder: function(cols, rows) {
-      const order = [];
-      for (let sum = 0; sum <= (cols - 1) + (rows - 1); sum++) {
-        for (let x = 0; x < cols; x++) {
-          const y = sum - x;
-          if (y >= 0 && y < rows) {
-            order.push({ x: x, y: y, plotIndex: y * cols + x });
-          }
-        }
-      }
-      return order;
-    }
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 3. POINTY-TOP HEXAGONAL GRID ADAPTER (Overworld Macro Strategy — Axial/Cube)
-// Implements Red Blob Games canonical axial (q, r) & cube (q, r, s) math.
-// ---------------------------------------------------------------------------
-const HEX_DIRECTIONS = [
-  { q: 1, r: 0 },
-  { q: 1, r: -1 },
-  { q: 0, r: -1 },
-  { q: -1, r: 0 },
-  { q: -1, r: 1 },
-  { q: 0, r: 1 }
-];
-
-function cubeRound(fq, fr) {
-  const fs = -fq - fr;
-  let rq = Math.round(fq);
-  let rr = Math.round(fr);
-  const rs = Math.round(fs);
-
-  const qDiff = Math.abs(rq - fq);
-  const rDiff = Math.abs(rr - fr);
-  const sDiff = Math.abs(rs - fs);
-
-  if (qDiff > rDiff && qDiff > sDiff) {
-    rq = -rr - rs;
-  } else if (rDiff > sDiff) {
-    rr = -rq - rs;
-  }
-  return { q: rq === 0 ? 0 : rq, r: rr === 0 ? 0 : rr };
-}
-
-function createHexGridAdapter(options) {
-  const opts = options || {};
-  const size = opts.hexSize || 28;
-
-  return {
-    type: GRID_TYPES.HEX_POINTY,
-    hexSize: size,
-    tileWidth: SQRT3 * size,
-    tileHeight: 2 * size,
-
-    tileToWorld: function(coord) {
-      const q = coord.q;
-      const r = coord.r;
-      return {
-        wx: size * (SQRT3 * q + (SQRT3 * 0.5) * r),
-        wy: size * (1.5 * r)
-      };
-    },
-
-    worldToTile: function(wx, wy) {
-      const fq = ((SQRT3 / 3) * wx - (1 / 3) * wy) / size;
-      const fr = ((2 / 3) * wy) / size;
-      return cubeRound(fq, fr);
-    },
-
-    getNeighbors: function(coord) {
-      const out = [];
-      for (let i = 0; i < HEX_DIRECTIONS.length; i++) {
-        out.push({
-          q: coord.q + HEX_DIRECTIONS[i].q,
-          r: coord.r + HEX_DIRECTIONS[i].r
-        });
-      }
-      return out;
-    },
-
-    getDistance: function(a, b) {
-      const dq = a.q - b.q;
-      const dr = a.r - b.r;
-      return (Math.abs(dq) + Math.abs(dq + dr) + Math.abs(dr)) * 0.5;
-    },
-
-    getRing: function(center, radius) {
-      if (radius <= 0) return [{ q: center.q, r: center.r }];
-      const results = [];
-      let curQ = center.q + HEX_DIRECTIONS[4].q * radius;
-      let curR = center.r + HEX_DIRECTIONS[4].r * radius;
-      for (let side = 0; side < 6; side++) {
-        for (let step = 0; step < radius; step++) {
-          results.push({ q: curQ, r: curR });
-          curQ += HEX_DIRECTIONS[side].q;
-          curR += HEX_DIRECTIONS[side].r;
-        }
-      }
-      return results;
-    },
-
-    getSpiral: function(center, maxRadius) {
-      const results = [{ q: center.q, r: center.r }];
-      for (let rad = 1; rad <= maxRadius; rad++) {
-        const ring = this.getRing(center, rad);
-        for (let i = 0; i < ring.length; i++) {
-          results.push(ring[i]);
-        }
-      }
-      return results;
-    },
-
-    // Odd-r offset (col, row) <-> Axial (q, r) for lossless legacy Overworld coordinate migration
-    offsetToAxial: function(col, row) {
-      const q = col - Math.floor((row - (row & 1)) / 2);
-      return { q: q, r: row };
-    },
-
-    axialToOffset: function(q, r) {
-      const col = q + Math.floor((r - (r & 1)) / 2);
-      return { col: col, row: r };
-    },
-
-    getTilePolygon: function(coord) {
-      const c = this.tileToWorld(coord);
-      const pts = [];
-      for (let i = 0; i < 6; i++) {
-        const angleRad = (Math.PI / 180) * (60 * i - 30);
-        pts.push({
-          wx: c.wx + size * Math.cos(angleRad),
-          wy: c.wy + size * Math.sin(angleRad)
-        });
-      }
-      return pts;
-    }
-  };
-}
-
-  // --- Module: src/wargame/engine/hexSpatial.js ---
-// Overworld Hex Spatial Primitives — Single Source of Truth (Task 03)
-// Delegates all axial/cube/odd-r hex math to the canonical createHexGridAdapter() in src/ui/shared/gridAdapters.js.
-// Preserves odd-r offset (x = col, y = row) storage for 100% compatibility with existing Overworld maps & saves.
-
-
-// Matches HEX_DIRECTIONS order in src/ui/shared/gridAdapters.js:
-// 0: E (+1, 0), 1: NE (+1, -1), 2: NW (0, -1), 3: W (-1, 0), 4: SW (-1, +1), 5: SE (0, +1)
-const HEX_DIR_NAMES = ['E', 'NE', 'NW', 'W', 'SW', 'SE'];
-
-const overworldHexAdapter = createHexGridAdapter({ hexSize: 22 });
-
-function getOverworldHexAdapter() {
-  return overworldHexAdapter;
-}
-
-function isInOverworldBounds(overworld, x, y) {
-  if (!overworld || typeof overworld.width !== 'number' || typeof overworld.height !== 'number') return false;
-  return x >= 0 && x < overworld.width && y >= 0 && y < overworld.height;
-}
-
-function resolveHexDirectionIndex(dirIndexOrName) {
-  if (typeof dirIndexOrName === 'number' && Number.isInteger(dirIndexOrName)) {
-    return (dirIndexOrName >= 0 && dirIndexOrName < 6) ? dirIndexOrName : -1;
-  }
-  if (typeof dirIndexOrName === 'string') {
-    const upper = dirIndexOrName.trim().toUpperCase();
-    for (let i = 0; i < HEX_DIR_NAMES.length; i++) {
-      if (HEX_DIR_NAMES[i] === upper) return i;
-    }
-  }
-  return -1;
-}
-
-function getHexNeighbors(x, y, overworld) {
-  const axial = overworldHexAdapter.offsetToAxial(x, y);
-  const rawNeighbors = overworldHexAdapter.getNeighbors(axial);
-  const results = [];
-  for (let i = 0; i < rawNeighbors.length; i++) {
-    const off = overworldHexAdapter.axialToOffset(rawNeighbors[i].q, rawNeighbors[i].r);
-    if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
-      continue;
-    }
-    results.push({
-      x: off.col,
-      y: off.row,
-      dirIndex: i,
-      dirName: HEX_DIR_NAMES[i]
-    });
-  }
-  return results;
-}
-
-function getHexNeighborInDirection(x, y, dirIndexOrName, overworld) {
-  const dirIdx = resolveHexDirectionIndex(dirIndexOrName);
-  if (dirIdx === -1) return null;
-  const axial = overworldHexAdapter.offsetToAxial(x, y);
-  const rawNeighbors = overworldHexAdapter.getNeighbors(axial);
-  const n = rawNeighbors[dirIdx];
-  if (!n) return null;
-  const off = overworldHexAdapter.axialToOffset(n.q, n.r);
-  if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
-    return null;
-  }
-  return {
-    x: off.col,
-    y: off.row,
-    dirIndex: dirIdx,
-    dirName: HEX_DIR_NAMES[dirIdx]
-  };
-}
-
-function getHexDistance(x1, y1, x2, y2) {
-  if (x1 === x2 && y1 === y2) return 0;
-  const a = overworldHexAdapter.offsetToAxial(x1, y1);
-  const b = overworldHexAdapter.offsetToAxial(x2, y2);
-  return overworldHexAdapter.getDistance(a, b);
-}
-
-function areHexesAdjacent(x1, y1, x2, y2) {
-  return getHexDistance(x1, y1, x2, y2) === 1;
-}
-
-function getHexesInRange(cx, cy, radius, overworld) {
-  const r = Math.max(0, Math.floor(typeof radius === 'number' ? radius : 0));
-  const centerAxial = overworldHexAdapter.offsetToAxial(cx, cy);
-  const spiral = overworldHexAdapter.getSpiral(centerAxial, r);
-  const results = [];
-  for (let i = 0; i < spiral.length; i++) {
-    const off = overworldHexAdapter.axialToOffset(spiral[i].q, spiral[i].r);
-    if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
-      continue;
-    }
-    results.push({ x: off.col, y: off.row });
-  }
-  return results;
-}
-
-  // --- Module: src/wargame/engine/pathfinding.js ---
-// A* Terrain-Weighted Pathfinding & Overworld Procedural Generation Engine
-
-
-
-
-
-
-function computeMinOverworldMarchCostMs() {
-  let minCost = Infinity;
-  const keys = Object.keys(OVERWORLD_TERRAIN_DEFS || {});
-  for (let i = 0; i < keys.length; i++) {
-    const def = OVERWORLD_TERRAIN_DEFS[keys[i]];
-    if (def && def.passable && typeof def.marchTimeMs === 'number' && isFinite(def.marchTimeMs) && def.marchTimeMs > 0) {
-      if (def.marchTimeMs < minCost) minCost = def.marchTimeMs;
-    }
-  }
-  return isFinite(minCost) ? minCost : 3000;
-}
-
-const MIN_OVERWORLD_MARCH_COST_MS = computeMinOverworldMarchCostMs();
-
-function generateOverworldMap(width = OVERWORLD_MAP_W, height = OVERWORLD_MAP_H, seedCode = 'STAR-7777') {
-  const numSeed = typeof seedCode === 'number' ? seedCode : hashSeedString(String(seedCode), 404);
-  const rng = createSeededRng(numSeed);
-
-  const tiles = [];
-  const explored = [];
-
-  for (let y = 0; y < height; y++) {
-    const row = [];
-    const expRow = [];
-    for (let x = 0; x < width; x++) {
-      expRow.push(false);
-
-      // Outer border is impassable Star-Spire Mountains
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
-        row.push(OW_TERRAIN_MOUNTAINS);
-        continue;
-      }
-
-      const nx = x / width;
-      const ny = y / height;
-      const distCenter = Math.hypot(nx - 0.5, ny - 0.5);
-      const r = rng();
-
-      if (distCenter > 0.43 && r < 0.65) {
-        row.push(r < 0.35 ? OW_TERRAIN_MOUNTAINS : OW_TERRAIN_HILLS);
-      } else if (distCenter > 0.30 && r < 0.32) {
-        row.push(OW_TERRAIN_HILLS);
-      } else if (r < 0.22) {
-        row.push(OW_TERRAIN_FOREST);
-      } else if (r < 0.28) {
-        row.push(OW_TERRAIN_HILLS);
-      } else if (r < 0.33 && ny > 0.58) {
-        row.push(OW_TERRAIN_WATER);
-      } else if (r > 0.90) {
-        row.push(OW_TERRAIN_FERTILE_VALE);
-      } else {
-        row.push(OW_TERRAIN_PLAINS);
-      }
-    }
-    tiles.push(row);
-    explored.push(expRow);
-  }
-
-  // Carve fertile pioneer starting valley near center
-  const spawnX = Math.floor(width / 2);
-  const spawnY = Math.floor(height / 2);
-
-  for (let dy = -3; dy <= 3; dy++) {
-    for (let dx = -3; dx <= 3; dx++) {
-      const ty = spawnY + dy;
-      const tx = spawnX + dx;
-      if (ty > 0 && ty < height - 1 && tx > 0 && tx < width - 1) {
-        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
-          tiles[ty][tx] = OW_TERRAIN_FERTILE_VALE;
-        } else {
-          tiles[ty][tx] = OW_TERRAIN_PLAINS;
-        }
-      }
-    }
-  }
-
-  // Guarantee accessible forest & hills near starting basin
-  tiles[spawnY - 2][spawnX - 2] = OW_TERRAIN_FOREST;
-  tiles[spawnY - 2][spawnX - 1] = OW_TERRAIN_FOREST;
-  tiles[spawnY + 2][spawnX + 2] = OW_TERRAIN_HILLS;
-  tiles[spawnY + 2][spawnX + 1] = OW_TERRAIN_HILLS;
-
-  // Points of Interest (Resource Caches, Timber Camps, Quarries, and Dungeon Entrances)
-  const pois = [
-    {
-      id: 'poi_cache_1',
-      type: 'resource_cache',
-      name: 'Pioneer Supply Cache',
-      x: spawnX - 2,
-      y: spawnY,
-      depleted: false,
-      yield: { wood: 35, stone: 25, food: 20 }
-    },
-    {
-      id: 'poi_timber_1',
-      type: 'timber_camp',
-      name: 'Elderwood Timber Grove',
-      x: spawnX - 3,
-      y: spawnY - 2,
-      depleted: false,
-      yield: { wood: 45 }
-    },
-    {
-      id: 'poi_quarry_1',
-      type: 'stone_outcrop',
-      name: 'Dwarven Mason Quarry',
-      x: spawnX + 3,
-      y: spawnY + 2,
-      depleted: false,
-      yield: { stone: 45 }
-    }
-  ];
-
-  // Register curated Dungeon Entrance POIs across the Overworld frontier
-  const dngCatalog = OVERWORLD_DUNGEON_CATALOG || [];
-  for (let d = 0; d < dngCatalog.length; d++) {
-    const def = dngCatalog[d];
-    const px = Math.max(2, Math.min(width - 3, spawnX + def.offsetDx));
-    const py = Math.max(2, Math.min(height - 3, spawnY + def.offsetDy));
-    pois.push({
-      id: def.poiId,
-      type: 'dungeon_entrance',
-      name: def.name,
-      dungeonId: def.dungeonId,
-      profileId: def.profileId,
-      recommendedLevel: def.recommendedLevel || 1,
-      accentColor: def.accentColor || '#f87171',
-      x: px,
-      y: py,
-      discovered: false,
-      depleted: false
-    });
-  }
-
-  // Ensure all POIs sit on passable terrain and have a clear path from spawn
-  for (let i = 0; i < pois.length; i++) {
-    const p = pois[i];
-    if (tiles[p.y] && (tiles[p.y][p.x] === OW_TERRAIN_MOUNTAINS || tiles[p.y][p.x] === OW_TERRAIN_WATER)) {
-      tiles[p.y][p.x] = OW_TERRAIN_PLAINS;
-    }
-  }
-
-  // Spawn deterministic Overworld Wandering Hostiles outside the safe starting basin (radius >= 5)
-  const hostiles = [];
-  const hostileKeys = Object.keys(OVERWORLD_HOSTILE_ARCHETYPES || {});
-  const hostilePlacements = [
-    { dx: 3,   dy: -2,  archId: 'raider_pack' },
-    { dx: -6,  dy: 3,   archId: 'brood_swarm' },
-    { dx: 8,   dy: 4,   archId: 'raider_pack' },
-    { dx: -8,  dy: -5,  archId: 'cultist_patrol' },
-    { dx: 10,  dy: -6,  archId: 'brood_swarm' },
-    { dx: -11, dy: 7,   archId: 'cultist_patrol' }
-  ];
-  for (let h = 0; h < hostilePlacements.length; h++) {
-    const hp = hostilePlacements[h];
-    const hx = Math.max(2, Math.min(width - 3, spawnX + hp.dx));
-    const hy = Math.max(2, Math.min(height - 3, spawnY + hp.dy));
-    // Never overlap spawn or any POI
-    const overlapsPoi = pois.some(function(p) { return p.x === hx && p.y === hy; });
-    if (overlapsPoi) continue;
-    if (tiles[hy] && (tiles[hy][hx] === OW_TERRAIN_MOUNTAINS || tiles[hy][hx] === OW_TERRAIN_WATER)) {
-      tiles[hy][hx] = OW_TERRAIN_PLAINS;
-    }
-    const arch = OVERWORLD_HOSTILE_ARCHETYPES[hp.archId] || OVERWORLD_HOSTILE_ARCHETYPES[hostileKeys[0]];
-    if (!arch) continue;
-    hostiles.push({
-      id: 'ow_hostile_' + (h + 1),
-      archetypeId: arch.id,
-      name: arch.name,
-      icon: arch.icon,
-      color: arch.color || '#f87171',
-      level: arch.level || 1,
-      power: arch.power || 18,
-      hp: arch.maxHp || 60,
-      maxHp: arch.maxHp || 60,
-      rewardGold: arch.rewardGold || 20,
-      rewardOre: arch.rewardOre || 4,
-      rewardXp: arch.rewardXp || 25,
-      x: hx,
-      y: hy,
-      homeX: hx,
-      homeY: hy,
-      alive: true
-    });
-  }
-
-  // Spawn ONLY the Pioneer Settler unit initially (NO Dungeon Hero exists yet!)
-  const settlerArch = UNIT_ARCHETYPES.settler;
-  const settlerUnit = {
-    id: 'unit_settler_1',
-    name: settlerArch.name,
-    shortName: settlerArch.shortName,
-    unitType: 'settler',
-    x: spawnX,
-    y: spawnY,
-    hp: settlerArch.maxHp,
-    maxHp: settlerArch.maxHp,
-    visionRadius: settlerArch.visionRadius,
-    canFoundCity: true,
-    canEnterDungeon: false,
-    alive: true,
-    status: 'idle', // 'idle' | 'marching' | 'settled'
-    cargo: null,
-    marchPlan: null
-  };
-
-  const ow = {
-    width: width,
-    height: height,
-    seedCode: String(seedCode),
-    spawnX: spawnX,
-    spawnY: spawnY,
-    tiles: tiles,
-    explored: explored,
-    pois: pois,
-    hostiles: hostiles,
-    militaryTargets: [],
-    units: [settlerUnit],
-    selectedUnitId: settlerUnit.id
-  };
-
-  ow.militaryTargets = createDefaultMilitaryTargets(ow, null, spawnX, spawnY);
-
-  revealOverworldVision(ow, spawnX, spawnY, settlerUnit.visionRadius);
-
-  return ow;
-}
-
-// Non-destructive deterministic military target placement (Task 05B-2):
-// Never modifies terrain tiles; validates passability, non-overlap & A* reachability.
-function findValidMilitaryTargetHex(overworld, desiredX, desiredY, occupiedSet, reachOriginX, reachOriginY, maxSearchRadius) {
-  if (!overworld || !overworld.tiles) return null;
-  const searchR = typeof maxSearchRadius === 'number' && maxSearchRadius >= 0 ? maxSearchRadius : 8;
-  const clampedX = Math.max(1, Math.min(overworld.width - 2, Math.floor(desiredX)));
-  const clampedY = Math.max(1, Math.min(overworld.height - 2, Math.floor(desiredY)));
-  const candidates = getHexesInRange(clampedX, clampedY, searchR, overworld).slice().sort(function(a, b) {
-    const da = getHexDistance(a.x, a.y, clampedX, clampedY);
-    const db = getHexDistance(b.x, b.y, clampedX, clampedY);
-    if (da !== db) return da - db;
-    if (a.y !== b.y) return a.y - b.y;
-    return a.x - b.x;
-  });
-
-  const occ = occupiedSet || {};
-  const hasOrigin = typeof reachOriginX === 'number' && typeof reachOriginY === 'number' &&
-    isInOverworldBounds(overworld, reachOriginX, reachOriginY);
-
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    if (c.x <= 0 || c.y <= 0 || c.x >= overworld.width - 1 || c.y >= overworld.height - 1) continue;
-    const key = c.x + ',' + c.y;
-    if (occ[key]) continue;
-    if (!isOverworldTilePassable(overworld, c.x, c.y)) continue;
-    if (hasOrigin) {
-      if (c.x === reachOriginX && c.y === reachOriginY) continue;
-      const path = findOverworldPath(overworld, reachOriginX, reachOriginY, c.x, c.y);
-      if (!path || path.length === 0) continue;
-    }
-    return { x: c.x, y: c.y };
-  }
-  return null;
-}
-
-function createDefaultMilitaryTargets(overworld, citiesMap, reachOriginX, reachOriginY) {
-  if (!overworld || !overworld.tiles) return [];
-  const occupied = {};
-  const markOccupied = function(x, y) {
-    if (typeof x === 'number' && typeof y === 'number') {
-      occupied[x + ',' + y] = true;
-    }
-  };
-
-  markOccupied(overworld.spawnX, overworld.spawnY);
-  const pois = Array.isArray(overworld.pois) ? overworld.pois : [];
-  for (let i = 0; i < pois.length; i++) {
-    if (pois[i]) markOccupied(pois[i].x, pois[i].y);
-  }
-  const hostiles = Array.isArray(overworld.hostiles) ? overworld.hostiles : [];
-  for (let i = 0; i < hostiles.length; i++) {
-    if (hostiles[i] && hostiles[i].alive !== false) markOccupied(hostiles[i].x, hostiles[i].y);
-  }
-  const units = Array.isArray(overworld.units) ? overworld.units : [];
-  for (let i = 0; i < units.length; i++) {
-    if (units[i] && units[i].alive !== false) markOccupied(units[i].x, units[i].y);
-  }
-  if (citiesMap && typeof citiesMap === 'object') {
-    const cKeys = Object.keys(citiesMap);
-    for (let i = 0; i < cKeys.length; i++) {
-      const c = citiesMap[cKeys[i]];
-      if (c) markOccupied(c.x, c.y);
-    }
-  }
-
-  const originX = typeof reachOriginX === 'number' ? reachOriginX : overworld.spawnX;
-  const originY = typeof reachOriginY === 'number' ? reachOriginY : overworld.spawnY;
-  const specs = Array.isArray(DEFAULT_MILITARY_TARGET_SPECS) ? DEFAULT_MILITARY_TARGET_SPECS : [];
-  const targets = [];
-
-  for (let i = 0; i < specs.length; i++) {
-    const spec = specs[i];
-    if (!spec) continue;
-    const arch = (MILITARY_TARGET_ARCHETYPES && MILITARY_TARGET_ARCHETYPES[spec.archetypeId]) || {
-      id: 'raider_blockade',
-      icon: '⚔️',
-      accentColor: '#ef4444',
-      clearedColor: '#34d399',
-      enemyLabel: 'Organized Hostile Force'
+function ensureCurrencyAccount(ledger, ownerId, ownerType, currencyId, nowMs) {
+  const key = makeAccountKey(ownerType, ownerId, currencyId);
+  if (!ledger.accounts[key]) {
+    ledger.accounts[key] = {
+      accountId: 'acc_' + key,
+      ownerId: String(ownerId),
+      ownerType: String(ownerType),
+      currencyId: String(currencyId),
+      availableScaled: 0,
+      reservedScaled: 0,
+      lastUpdated: typeof nowMs === 'number' ? nowMs : 0,
+      status: 'active'
     };
-    const desiredX = overworld.spawnX + (spec.desiredDx || 0);
-    const desiredY = overworld.spawnY + (spec.desiredDy || 0);
-    const pos = findValidMilitaryTargetHex(overworld, desiredX, desiredY, occupied, originX, originY, 8);
-    if (!pos) continue; // Safe omission without altering world geography
-    markOccupied(pos.x, pos.y);
-
-    const blocksCopy = Array.isArray(spec.blocksAccess)
-      ? spec.blocksAccess.map(function(b) {
-          return {
-            accessType: b.accessType,
-            targetRef: b.targetRef,
-            label: b.label || b.targetRef
-          };
-        })
-      : [];
-
-    targets.push({
-      id: spec.id,
-      archetypeId: spec.archetypeId || arch.id,
-      name: spec.name,
-      icon: spec.icon || arch.icon || '⚔️',
-      accentColor: spec.accentColor || arch.accentColor || '#ef4444',
-      clearedColor: spec.clearedColor || arch.clearedColor || '#34d399',
-      x: pos.x,
-      y: pos.y,
-      discovered: false,
-      status: MILITARY_TARGET_STATUS.ACTIVE,
-      enemyPower: spec.enemyPower || 100,
-      enemyLabel: spec.enemyLabel || arch.enemyLabel || 'Organized Hostile Force',
-      desc: spec.desc || arch.desc || '',
-      blocksAccess: blocksCopy,
-      clearedAtSimMs: null,
-      clearedByArmyId: null
-    });
   }
-
-  return targets;
+  return ledger.accounts[key];
 }
 
-// DC-01: Developer-only military combat site spawner reusing the exact same target model,
-// non-destructive placement rules, and discovery/visibility contract as standard targets.
-function spawnMilitaryCombatSite(world, options) {
-  if (!world || !world.overworld || !world.overworld.tiles) {
-    return { ok: false, reason: 'No active Overworld map' };
-  }
-  const ow = world.overworld;
-  const opts = options || {};
-  const archId = opts.archetypeId && MILITARY_TARGET_ARCHETYPES[opts.archetypeId]
-    ? opts.archetypeId
-    : 'raider_blockade';
-  const arch = MILITARY_TARGET_ARCHETYPES[archId];
-  if (!arch) {
-    return { ok: false, reason: 'Unknown military target archetype: ' + String(opts.archetypeId || '') };
-  }
-
-  const citiesMap = world.cities || {};
-  const primaryCity = (world.activeCityId && citiesMap[world.activeCityId])
-    ? citiesMap[world.activeCityId]
-    : (Object.keys(citiesMap).length > 0 ? citiesMap[Object.keys(citiesMap)[0]] : null);
-  const reachOriginX = primaryCity ? primaryCity.x : ow.spawnX;
-  const reachOriginY = primaryCity ? primaryCity.y : ow.spawnY;
-
-  if (!Array.isArray(ow.militaryTargets)) {
-    ow.militaryTargets = [];
-  }
-
-  const occupied = {};
-  const markOcc = function(x, y) {
-    if (typeof x === 'number' && typeof y === 'number') {
-      occupied[x + ',' + y] = true;
-    }
+function getCurrencyBalance(ledger, ownerId, ownerType, currencyId) {
+  const def = getCurrencyDefinition(ledger, currencyId);
+  const precision = def ? def.decimalPrecision : 0;
+  const key = makeAccountKey(ownerType, ownerId, currencyId);
+  const acc = ledger && ledger.accounts ? ledger.accounts[key] : null;
+  const availableScaled = acc ? acc.availableScaled : 0;
+  const reservedScaled = acc ? acc.reservedScaled : 0;
+  return {
+    currencyId: currencyId,
+    decimalPrecision: precision,
+    availableScaled: availableScaled,
+    reservedScaled: reservedScaled,
+    available: fromScaledInt(availableScaled, precision),
+    reserved: fromScaledInt(reservedScaled, precision),
+    formatted: formatCurrencyAmount(availableScaled, def)
   };
-  markOcc(ow.spawnX, ow.spawnY);
-  const pois = Array.isArray(ow.pois) ? ow.pois : [];
-  for (let i = 0; i < pois.length; i++) {
-    if (pois[i]) markOcc(pois[i].x, pois[i].y);
-  }
-  const hostiles = Array.isArray(ow.hostiles) ? ow.hostiles : [];
-  for (let i = 0; i < hostiles.length; i++) {
-    if (hostiles[i] && hostiles[i].alive !== false) markOcc(hostiles[i].x, hostiles[i].y);
-  }
-  const units = Array.isArray(ow.units) ? ow.units : [];
-  for (let i = 0; i < units.length; i++) {
-    if (units[i] && units[i].alive !== false) markOcc(units[i].x, units[i].y);
-  }
-  const cKeys = Object.keys(citiesMap);
-  for (let i = 0; i < cKeys.length; i++) {
-    const c = citiesMap[cKeys[i]];
-    if (c) markOcc(c.x, c.y);
-  }
-  for (let i = 0; i < ow.militaryTargets.length; i++) {
-    const mt = ow.militaryTargets[i];
-    if (mt) markOcc(mt.x, mt.y);
+}
+
+function recordCurrencyTransaction(ledger, params) {
+  if (!ledger || !params) return { ok: false, reason: 'invalid_params' };
+  const ownerId = params.ownerId;
+  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
+  const currencyId = params.currencyId;
+  const txType = params.transactionType || TRANSACTION_TYPES.AWARD;
+  const source = params.source || 'system';
+  const referenceId = params.referenceId || null;
+  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
+  const idempotencyKey = params.idempotencyKey || null;
+
+  const def = getCurrencyDefinition(ledger, currencyId);
+  if (!def || def.enabled === false) {
+    return { ok: false, reason: 'invalid_or_disabled_currency' };
   }
 
-  const hasExplicitCoords = typeof opts.x === 'number' && typeof opts.y === 'number' && isFinite(opts.x) && isFinite(opts.y);
-  const desiredX = hasExplicitCoords ? Math.floor(opts.x) : (reachOriginX - 2);
-  const desiredY = hasExplicitCoords ? Math.floor(opts.y) : (reachOriginY + 1);
-  const strictLocation = Boolean(opts.strictLocation);
+  // Idempotency guard: prevent duplicate awards or double-spends
+  if (idempotencyKey && ledger.idempotencyIndex[idempotencyKey]) {
+    const existingId = ledger.idempotencyIndex[idempotencyKey];
+    const existingTx = ledger.transactions.find(function(t) { return t.transactionId === existingId; }) || null;
+    return { ok: true, duplicate: true, transaction: existingTx };
+  }
 
-  let chosenPos = null;
-  let usedFallbackLocation = false;
+  const acc = ensureCurrencyAccount(ledger, ownerId, ownerType, currencyId, nowMs);
+  if (acc.status !== 'active') {
+    return { ok: false, reason: 'account_inactive' };
+  }
 
-  if (hasExplicitCoords) {
-    const inInnerBounds = desiredX > 0 && desiredY > 0 && desiredX < ow.width - 1 && desiredY < ow.height - 1;
-    const exactKey = desiredX + ',' + desiredY;
-    const exactPassable = inInnerBounds && !occupied[exactKey] && isOverworldTilePassable(ow, desiredX, desiredY);
-    const exactReachable = exactPassable && !(desiredX === reachOriginX && desiredY === reachOriginY) &&
-      Boolean(findOverworldPath(ow, reachOriginX, reachOriginY, desiredX, desiredY));
-    if (exactReachable) {
-      chosenPos = { x: desiredX, y: desiredY };
-    } else if (strictLocation) {
-      return { ok: false, reason: 'Requested hex (' + desiredX + ', ' + desiredY + ') is invalid, occupied, impassable, or unreachable' };
-    } else {
-      chosenPos = findValidMilitaryTargetHex(ow, desiredX, desiredY, occupied, reachOriginX, reachOriginY, 8);
-      usedFallbackLocation = Boolean(chosenPos);
+  const rawScaled = typeof params.amountScaled === 'number'
+    ? Math.round(params.amountScaled)
+    : toScaledInt(params.amount, def.decimalPrecision);
+
+  if (rawScaled === 0) {
+    return { ok: false, reason: 'zero_amount' };
+  }
+
+  let deltaScaled = rawScaled;
+  if (txType === TRANSACTION_TYPES.SPEND || txType === TRANSACTION_TYPES.TRANSFER_OUT) {
+    deltaScaled = -Math.abs(rawScaled);
+  } else if (txType === TRANSACTION_TYPES.AWARD || txType === TRANSACTION_TYPES.REFUND || txType === TRANSACTION_TYPES.TRANSFER_IN) {
+    deltaScaled = Math.abs(rawScaled);
+  }
+
+  let nextAvailable = acc.availableScaled + deltaScaled;
+  if (nextAvailable < 0) {
+    return { ok: false, reason: 'insufficient_funds', availableScaled: acc.availableScaled, requiredScaled: Math.abs(deltaScaled) };
+  }
+
+  if (typeof def.maximumBalance === 'number' && def.maximumBalance !== null) {
+    const maxScaled = toScaledInt(def.maximumBalance, def.decimalPrecision);
+    if (nextAvailable > maxScaled) {
+      deltaScaled = maxScaled - acc.availableScaled;
+      nextAvailable = maxScaled;
     }
-  } else {
-    chosenPos = findValidMilitaryTargetHex(ow, desiredX, desiredY, occupied, reachOriginX, reachOriginY, 8);
   }
 
-  if (!chosenPos) {
-    return { ok: false, reason: 'No valid reachable hex available near (' + desiredX + ', ' + desiredY + ')' };
-  }
+  acc.availableScaled = nextAvailable;
+  acc.lastUpdated = nowMs;
 
-  const simTimeMs = (world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
-  const existingDevCount = ow.militaryTargets.filter(function(t) { return t && t.devSpawned; }).length;
-  const seq = existingDevCount + 1;
-  const targetId = 'mtarget_dev_' + seq + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000);
-  const enemyPower = (typeof opts.enemyPower === 'number' && isFinite(opts.enemyPower) && opts.enemyPower >= 1)
-    ? Math.floor(opts.enemyPower)
-    : 100;
-  const isAlreadyExplored = Boolean(ow.explored && ow.explored[chosenPos.y] && ow.explored[chosenPos.y][chosenPos.x]);
-
-  const newTarget = {
-    id: targetId,
-    archetypeId: arch.id,
-    name: opts.name ? String(opts.name) : ('Raider Blockade Camp #' + seq),
-    icon: arch.icon || '⚔️',
-    accentColor: arch.accentColor || '#ef4444',
-    clearedColor: arch.clearedColor || '#34d399',
-    x: chosenPos.x,
-    y: chosenPos.y,
-    discovered: isAlreadyExplored, // Strictly obeys normal exploration rules (never bypasses fog!)
-    status: MILITARY_TARGET_STATUS.ACTIVE,
-    enemyPower: enemyPower,
-    enemyLabel: arch.enemyLabel || 'Organized Raider Warband',
-    desc: arch.desc || 'Fortified hostile military position spawned for combat testing.',
-    blocksAccess: [],
-    clearedAtSimMs: null,
-    clearedByArmyId: null,
-    devSpawned: true
+  const txId = 'tx_' + String(ledger.nextTxSeq++);
+  const tx = {
+    transactionId: txId,
+    ownerId: String(ownerId),
+    ownerType: String(ownerType),
+    currencyId: String(currencyId),
+    amountScaled: deltaScaled,
+    amount: fromScaledInt(deltaScaled, def.decimalPrecision),
+    transactionType: txType,
+    source: source,
+    referenceId: referenceId,
+    timestamp: nowMs,
+    idempotencyKey: idempotencyKey,
+    relatedTransactionId: params.relatedTransactionId || null
   };
 
-  ow.militaryTargets.push(newTarget);
+  ledger.transactions.push(tx);
+  if (idempotencyKey) {
+    ledger.idempotencyIndex[idempotencyKey] = txId;
+  }
+
   return {
     ok: true,
-    target: newTarget,
-    usedFallbackLocation: usedFallbackLocation
+    duplicate: false,
+    transaction: tx,
+    balanceScaled: acc.availableScaled,
+    balance: fromScaledInt(acc.availableScaled, def.decimalPrecision)
   };
 }
 
-function revealOverworldVision(overworld, cx, cy, radius = 4, options = null) {
-  if (!overworld || !overworld.explored) return [];
-  const inRange = getHexesInRange(cx, cy, radius, overworld);
-  for (let i = 0; i < inRange.length; i++) {
-    const c = inRange[i];
-    if (overworld.explored[c.y]) {
-      overworld.explored[c.y][c.x] = true;
+function reconstructAccountBalance(ledger, ownerId, ownerType, currencyId) {
+  let sumScaled = 0;
+  const oId = String(ownerId);
+  const oType = String(ownerType);
+  const cId = String(currencyId);
+  for (let i = 0; i < ledger.transactions.length; i++) {
+    const t = ledger.transactions[i];
+    if (t.ownerId === oId && t.ownerType === oType && t.currencyId === cId) {
+      sumScaled += t.amountScaled;
     }
   }
-
-  // Centralized Military Target Discovery (Task 05B-2):
-  // Any vision-reveal path (Settler, Hero Party, Army, City founding, Guild reveal, Dungeon return)
-  // consistently discovers military targets whose hex is now explored.
-  const newlyDiscovered = [];
-  if (Array.isArray(overworld.militaryTargets)) {
-    const opts = options || {};
-    const eventStream = opts.eventStream || null;
-    const simTimeMs = typeof opts.simTimeMs === 'number' ? opts.simTimeMs : 0;
-    for (let i = 0; i < overworld.militaryTargets.length; i++) {
-      const t = overworld.militaryTargets[i];
-      if (!t || t.discovered) continue;
-      if (overworld.explored[t.y] && overworld.explored[t.y][t.x]) {
-        t.discovered = true;
-        newlyDiscovered.push(t);
-        if (eventStream) {
-          eventStream.publish(STREAM_TOPICS.MILITARY_TARGET_DISCOVERED, {
-            targetId: t.id,
-            targetName: t.name,
-            enemyPower: t.enemyPower,
-            x: t.x,
-            y: t.y,
-            blocksAccess: t.blocksAccess || []
-          }, simTimeMs);
-        }
-      }
-    }
-  }
-  return newlyDiscovered;
+  const def = getCurrencyDefinition(ledger, currencyId);
+  return {
+    reconstructedScaled: sumScaled,
+    reconstructed: fromScaledInt(sumScaled, def ? def.decimalPrecision : 0)
+  };
 }
 
-function isOverworldTilePassable(overworld, x, y) {
-  if (!overworld || !overworld.tiles) return false;
-  if (x < 0 || x >= overworld.width || y < 0 || y >= overworld.height) return false;
-  const tId = overworld.tiles[y][x];
-  const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-  return Boolean(tDef && tDef.passable);
-}
+// ---------------------------------------------------------------------------
+// UNIFIED ATOMIC PAYMENT INTERFACE (Spec §4.1 & §11.3)
+// Validates and executes ALL costs (fungible currencies + physical stockpiles)
+// atomically. Zero partial payments permitted on failure.
+// ---------------------------------------------------------------------------
+function validateAtomicPayment(ledger, costs, ctx) {
+  const list = Array.isArray(costs) ? costs : [];
+  const context = ctx || {};
+  const shortfalls = [];
 
-function getOverworldTileMarchCostMs(overworld, x, y) {
-  if (!overworld || !overworld.tiles) return 3000;
-  if (x < 0 || x >= overworld.width || y < 0 || y >= overworld.height) return Infinity;
-  const tId = overworld.tiles[y][x];
-  const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-  return tDef ? tDef.marchTimeMs : 3000;
-}
+  for (let i = 0; i < list.length; i++) {
+    const cost = list[i];
+    const kind = cost.kind || 'currency';
+    const amt = Number(cost.amount || 0);
+    if (amt <= 0) continue;
 
-// Terrain-weighted Hex A* Pathfinding on the Overworld Odd-R Hex Grid
-function findOverworldPath(overworld, startX, startY, targetX, targetY, maxNodes = 2500) {
-  if (!overworld || !overworld.tiles) return null;
-  if (!isInOverworldBounds(overworld, startX, startY) || !isInOverworldBounds(overworld, targetX, targetY)) return null;
-  if (startX === targetX && startY === targetY) return [];
-  if (!isOverworldTilePassable(overworld, targetX, targetY)) return null;
-
-  const w = overworld.width;
-  const startKey = startY * w + startX;
-  const targetKey = targetY * w + targetX;
-
-  const gScore = {};
-  const fScore = {};
-  const cameFrom = {};
-  const closed = {};
-
-  gScore[startKey] = 0;
-  fScore[startKey] = getHexDistance(startX, startY, targetX, targetY) * MIN_OVERWORLD_MARCH_COST_MS;
-
-  const openList = [startKey];
-
-  let visited = 0;
-  while (openList.length > 0 && visited < maxNodes) {
-    visited++;
-
-    // Find node with lowest fScore
-    let bestIdx = 0;
-    let bestKey = openList[0];
-    let bestF = fScore[bestKey] !== undefined ? fScore[bestKey] : Infinity;
-    for (let i = 1; i < openList.length; i++) {
-      const k = openList[i];
-      const fk = fScore[k] !== undefined ? fScore[k] : Infinity;
-      if (fk < bestF) {
-        bestF = fk;
-        bestKey = k;
-        bestIdx = i;
-      }
-    }
-
-    openList.splice(bestIdx, 1);
-
-    if (bestKey === targetKey) {
-      // Reconstruct path (excluding start tile)
-      const path = [];
-      let curr = targetKey;
-      while (curr !== startKey) {
-        const px = curr % w;
-        const py = Math.floor(curr / w);
-        path.push({
-          x: px,
-          y: py,
-          stepDurationMs: getOverworldTileMarchCostMs(overworld, px, py)
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile') {
+      const stockpileGold = context.stockpile ? Number(context.stockpile.gold || 0) : 0;
+      if (stockpileGold < amt) {
+        shortfalls.push({
+          kind: 'stockpile',
+          resourceId: 'gold',
+          currencyId: 'gold',
+          required: amt,
+          available: stockpileGold,
+          reason: 'insufficient_gold'
         });
-        curr = cameFrom[curr];
       }
-      path.reverse();
-      return path;
-    }
-
-    closed[bestKey] = true;
-    const cx = bestKey % w;
-    const cy = Math.floor(bestKey / w);
-    const curG = gScore[bestKey];
-
-    const neighbors = getHexNeighbors(cx, cy, overworld);
-    for (let d = 0; d < neighbors.length; d++) {
-      const nx = neighbors[d].x;
-      const ny = neighbors[d].y;
-      if (!isOverworldTilePassable(overworld, nx, ny)) continue;
-
-      const nKey = ny * w + nx;
-      if (closed[nKey]) continue;
-
-      const stepCost = getOverworldTileMarchCostMs(overworld, nx, ny);
-      const tentativeG = curG + stepCost;
-
-      if (gScore[nKey] === undefined || tentativeG < gScore[nKey]) {
-        cameFrom[nKey] = bestKey;
-        gScore[nKey] = tentativeG;
-        fScore[nKey] = tentativeG + getHexDistance(nx, ny, targetX, targetY) * MIN_OVERWORLD_MARCH_COST_MS;
-        if (openList.indexOf(nKey) === -1) {
-          openList.push(nKey);
-        }
+    } else if (kind === 'currency') {
+      const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
+      const oId = cost.ownerId || context.ownerId || 'player_1';
+      const def = getCurrencyDefinition(ledger, cost.currencyId);
+      if (!def) {
+        shortfalls.push({ kind: 'currency', currencyId: cost.currencyId, reason: 'unknown_currency' });
+        continue;
+      }
+      const reqScaled = toScaledInt(amt, def.decimalPrecision);
+      const bal = getCurrencyBalance(ledger, oId, oType, cost.currencyId);
+      if (bal.availableScaled < reqScaled) {
+        shortfalls.push({
+          kind: 'currency',
+          currencyId: cost.currencyId,
+          required: amt,
+          available: bal.available,
+          reason: 'insufficient_currency'
+        });
+      }
+    } else if (kind === 'stockpile') {
+      const stockpile = context.stockpile || null;
+      const have = stockpile ? Number(stockpile[cost.resourceId] || 0) : 0;
+      if (have < amt) {
+        shortfalls.push({
+          kind: 'stockpile',
+          resourceId: cost.resourceId,
+          required: amt,
+          available: have,
+          reason: 'insufficient_resource'
+        });
       }
     }
   }
 
-  return null;
+  return {
+    ok: shortfalls.length === 0,
+    shortfalls: shortfalls
+  };
 }
 
-  // --- Module: src/wargame/data/tasks.js ---
-// Reactive Event-Driven Guided Tasks & Campaign Milestones DAG (Directed Acyclic Graph)
-// Tasks subscribe to STREAM_TOPICS and transition: LOCKED -> AVAILABLE -> COMPLETED -> CLAIMED
+function executeAtomicPayment(ledger, costs, ctx) {
+  const check = validateAtomicPayment(ledger, costs, ctx);
+  if (!check.ok) {
+    return { ok: false, reason: 'payment_validation_failed', shortfalls: check.shortfalls, transactions: [] };
+  }
 
+  const list = Array.isArray(costs) ? costs : [];
+  const context = ctx || {};
+  const nowMs = typeof context.nowMs === 'number' ? context.nowMs : 0;
+  const source = context.source || 'payment';
+  const referenceId = context.referenceId || null;
+  const baseKey = context.idempotencyKey || null;
+  const txs = [];
 
-const CAMPAIGN_TASKS_DAG = [
-  {
-    id: 'task_scout_wilderness',
-    title: '1. Pioneer Reconnaissance',
-    category: 'exploration',
-    prerequisites: [],
-    triggerTopics: [STREAM_TOPICS.UNIT_MARCH_STEP, STREAM_TOPICS.UNIT_MARCH_COMPLETED, STREAM_TOPICS.CITY_FOUNDED],
-    desc: 'March your Pioneer Settler across the Overworld to survey the surrounding frontier (move at least 2 tiles).',
-    rewardLabel: '+40 Wood, +30 Food',
-    reward: { wood: 40, food: 30 },
-    evaluate: function(state) {
-      if (!state || !state.world) return { completed: false, progress: 0, target: 2 };
-      const steps = state.world.stats.totalUnitSteps || 0;
-      const cityCount = Object.keys(state.world.cities || {}).length;
-      const prog = cityCount > 0 ? 2 : Math.min(2, steps);
-      return { completed: prog >= 2, progress: prog, target: 2 };
-    }
-  },
-  {
-    id: 'task_found_first_city',
-    title: '2. Found Your Settlement',
-    category: 'settlement',
-    prerequisites: [],
-    triggerTopics: [STREAM_TOPICS.CITY_FOUNDED],
-    desc: 'Position your Pioneer Settler on a fertile site and establish your initial settlement with its Meeting Hall.',
-    rewardLabel: '+60 Wood, +60 Stone, +50 Gold',
-    reward: { wood: 60, stone: 60, gold: 50 },
-    evaluate: function(state) {
-      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
-      const count = Object.keys(state.world.cities || {}).length;
-      return { completed: count >= 1, progress: Math.min(1, count), target: 1 };
-    }
-  },
-  {
-    id: 'task_build_first_hut',
-    title: '3. Expand the Settlement',
-    category: 'civic',
-    prerequisites: ['task_found_first_city'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Now that you founded your first city, you have to grow it. Build a Hut to attract more people.',
-    rewardLabel: '+40 Wood, +30 Food',
-    reward: { wood: 40, food: 30 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const c = cities[i];
-        const hasHut = (c.plots || []).some(function(p) { return p.buildingId === 'hut' && (p.level || 0) >= 1; }) ||
-                       ((c.buildings && c.buildings.hut) || 0) >= 1;
-        if (hasHut) return { completed: true, progress: 1, target: 1 };
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_build_garden',
-    title: '4. Cultivate Food',
-    category: 'economy',
-    prerequisites: ['task_build_first_hut'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'As population grows, demands on food increase. Construct a Garden to produce food and prevent starvation.',
-    rewardLabel: '+40 Wood, +30 Stone',
-    reward: { wood: 40, stone: 30 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const b = cities[i].buildings || {};
-        if (b.garden && b.garden >= 1) {
-          return { completed: true, progress: 1, target: 1 };
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_build_well',
-    title: '5. Fresh Water Supply',
-    category: 'civic',
-    prerequisites: ['task_build_garden'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Dig a Well to supply clean drinking water for your citizens and support growth.',
-    rewardLabel: '+30 Wood, +40 Stone, +20 Gold',
-    reward: { wood: 30, stone: 40, gold: 20 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const b = cities[i].buildings || {};
-        if (b.well && b.well >= 1) {
-          return { completed: true, progress: 1, target: 1 };
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_grow_population_12',
-    title: '6. Frontier Growth',
-    category: 'civic',
-    prerequisites: ['task_build_well'],
-    triggerTopics: [STREAM_TOPICS.RESOURCE_TICK, STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Build additional Huts and keep food and water stocked to grow your population to 12 citizens.',
-    rewardLabel: '+50 Wood, +50 Stone',
-    reward: { wood: 50, stone: 50 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 12 };
-      const cities = Object.values(state.world.cities);
-      let maxCurrent = 5;
-      for (let i = 0; i < cities.length; i++) {
-        const pop = cities[i].population ? cities[i].population.current : 5;
-        if (pop > maxCurrent) maxCurrent = pop;
-      }
-      const prog = Math.min(12, maxCurrent);
-      return { completed: prog >= 12, progress: prog, target: 12 };
-    }
-  },
-  {
-    id: 'task_build_lumber_camp',
-    title: '7. Timber Industry',
-    category: 'economy',
-    prerequisites: ['task_grow_population_12'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'With 12 citizens in town, construct a Lumber Camp to supply sturdy construction timber.',
-    rewardLabel: '+60 Wood, +40 Stone',
-    reward: { wood: 60, stone: 40 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const b = cities[i].buildings || {};
-        if (b.lumber_camp && b.lumber_camp >= 1) {
-          return { completed: true, progress: 1, target: 1 };
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_build_quarry',
-    title: '8. Stone Quarrying',
-    category: 'economy',
-    prerequisites: ['task_build_lumber_camp'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Grow population to 15 and construct a Quarry to cut heavy granite stone blocks.',
-    rewardLabel: '+50 Wood, +60 Stone, +40 Gold',
-    reward: { wood: 50, stone: 60, gold: 40 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const b = cities[i].buildings || {};
-        if (b.quarry && b.quarry >= 1) {
-          return { completed: true, progress: 1, target: 1 };
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_build_guild_hall',
-    title: '9. Charter the Adventurers Guild',
-    category: 'military',
-    prerequisites: ['task_build_quarry'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Grow population to 20 and construct the Adventurers Guild to unlock Hero recruitment.',
-    rewardLabel: '+100 Gold, +50 Food (Unlocks Heroes)',
-    reward: { gold: 100, food: 50 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const b = cities[i].buildings || {};
-        if (b.guild_hall && b.guild_hall >= 1) {
-          return { completed: true, progress: 1, target: 1 };
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_recruit_first_hero',
-    title: '10. Swear In Your First Hero',
-    category: 'military',
-    prerequisites: ['task_build_guild_hall'],
-    triggerTopics: [STREAM_TOPICS.HERO_RECRUITED, STREAM_TOPICS.PARTY_FORMED],
-    desc: 'Recruit your first Hero at the Adventurers Guild to lead expeditionary parties.',
-    rewardLabel: '+75 Gold, +40 Wood, +40 Stone',
-    reward: { gold: 75, wood: 40, stone: 40 },
-    evaluate: function(state) {
-      if (!state || !state.world || !Array.isArray(state.world.heroes)) {
-        return { completed: false, progress: 0, target: 1 };
-      }
-      const count = state.world.heroes.length;
-      return { completed: count >= 1, progress: Math.min(1, count), target: 1 };
-    }
-  },
-  {
-    id: 'task_march_to_dungeon',
-    title: '11. March to the Starfall Vaults',
-    category: 'delve',
-    prerequisites: ['task_recruit_first_hero'],
-    triggerTopics: [STREAM_TOPICS.UNIT_MARCH_STEP, STREAM_TOPICS.UNIT_MARCH_COMPLETED, STREAM_TOPICS.DUNGEON_ENTERED],
-    desc: 'March your Hero Party across the Overworld to the Starfall Vaults entrance (Ω) and breach the subterranean gates.',
-    rewardLabel: '+150 Gold, Campaign Milestone Complete',
-    reward: { gold: 150 },
-    evaluate: function(state) {
-      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
-      if (state.world.stats && state.world.stats.dungeonsEntered > 0) {
-        return { completed: true, progress: 1, target: 1 };
-      }
-      const pois = (state.world.overworld && state.world.overworld.pois) || [];
-      const dngPoi = pois.find(function(p) { return p.type === 'dungeon_entrance'; });
-      const units = (state.world.overworld && state.world.overworld.units) || [];
-      if (dngPoi) {
-        for (let i = 0; i < units.length; i++) {
-          const u = units[i];
-          if (u.alive && u.unitType === 'hero_party' && u.status !== 'marching' && u.x === dngPoi.x && u.y === dngPoi.y) {
-            return { completed: true, progress: 1, target: 1 };
-          }
-        }
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_return_with_spoils',
-    title: '12. Return With Dungeon Spoils',
-    category: 'delve',
-    prerequisites: ['task_march_to_dungeon'],
-    triggerTopics: [STREAM_TOPICS.EXPEDITION_BANKED, STREAM_TOPICS.DUNGEON_RETURNED],
-    desc: 'Extract from a Dungeon Vault and complete the return march to bank your expedition spoils at Oakhaven Bastion.',
-    rewardLabel: '+200 Gold, +40 Ore',
-    reward: { gold: 200, ore: 40 },
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.stats) return { completed: false, progress: 0, target: 1 };
-      const banked = state.world.stats.expeditionsBanked || 0;
-      return { completed: banked >= 1, progress: Math.min(1, banked), target: 1 };
-    }
-  },
-  // Short Military Forces Onboarding Sequence (Task 05A-C1 — branches naturally after Quarry, zero free troops/resources)
-  {
-    id: 'task_build_barracks',
-    title: 'Military 1. Build the Barracks',
-    category: 'military',
-    prerequisites: ['task_build_quarry'],
-    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
-    desc: 'Construct a Barracks in your city. The Barracks is your central facility for recruiting, upgrading, and managing all military troops.',
-    rewardLabel: 'Unlocks Barracks Management',
-    reward: {},
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities);
-      for (let i = 0; i < cities.length; i++) {
-        const c = cities[i];
-        const hasBarracks = (c.plots || []).some(function(p) {
-          return p && p.buildingId === 'barracks' && (p.level || 0) >= 1 && !p.demolishing;
-        }) || ((c.buildings && c.buildings.barracks) || 0) >= 1;
-        if (hasBarracks) return { completed: true, progress: 1, target: 1 };
-      }
-      return { completed: false, progress: 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_queue_first_troops',
-    title: 'Military 2. Recruit Your First Troops',
-    category: 'military',
-    prerequisites: ['task_build_barracks'],
-    triggerTopics: [STREAM_TOPICS.TROOP_TRAINING_STARTED, STREAM_TOPICS.TROOP_TRAINED],
-    desc: 'Build a Fighter Camp (or Archer Camp) to unlock a troop type, then enter the Barracks and queue your first recruits for training.',
-    rewardLabel: 'Training Queue Active',
-    reward: {},
-    evaluate: function(state) {
-      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
-      const cities = Object.values(state.world.cities || {});
-      let hasQueued = false;
-      for (let i = 0; i < cities.length; i++) {
-        if (Array.isArray(cities[i].troopTrainingQueue) && cities[i].troopTrainingQueue.length > 0) {
-          hasQueued = true;
-          break;
-        }
-      }
-      const trained = (state.world.stats && state.world.stats.troopsTrained) || 0;
-      const hasGroups = Array.isArray(state.world.troopGroups) && state.world.troopGroups.some(function(g) {
-        return g && g.locationType === 'barracks' && (g.count || 0) >= 1;
+  for (let i = 0; i < list.length; i++) {
+    const cost = list[i];
+    if (cost.consumed === false) continue; // Possession-only requirement
+    const kind = cost.kind || 'currency';
+    const amt = Number(cost.amount || 0);
+    if (amt <= 0) continue;
+
+    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile' && context.stockpile) {
+      context.stockpile.gold = Math.max(0, Number(context.stockpile.gold || 0) - amt);
+    } else if (kind === 'currency') {
+      const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
+      const oId = cost.ownerId || context.ownerId || 'player_1';
+      const res = recordCurrencyTransaction(ledger, {
+        ownerId: oId,
+        ownerType: oType,
+        currencyId: cost.currencyId,
+        amount: amt,
+        transactionType: TRANSACTION_TYPES.SPEND,
+        source: source,
+        referenceId: referenceId,
+        nowMs: nowMs,
+        idempotencyKey: baseKey ? (baseKey + ':c' + i) : null
       });
-      const done = hasQueued || trained >= 1 || hasGroups;
-      return { completed: done, progress: done ? 1 : 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_complete_first_garrison',
-    title: 'Military 3. Complete Your First Barracks Troops',
-    category: 'military',
-    prerequisites: ['task_queue_first_troops'],
-    triggerTopics: [STREAM_TOPICS.TROOP_TRAINED],
-    desc: 'Wait for your recruits to finish training. Completed soldiers join your Barracks Troop Inventory.',
-    rewardLabel: 'Barracks Force Ready',
-    reward: {},
-    evaluate: function(state) {
-      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
-      const trained = (state.world.stats && state.world.stats.troopsTrained) || 0;
-      const stationed = Array.isArray(state.world.troopGroups)
-        ? state.world.troopGroups.reduce(function(sum, g) {
-            if (g && g.locationType === 'barracks' && (g.count || 0) > 0) return sum + g.count;
-            return sum;
-          }, 0)
-        : 0;
-      const done = trained >= 1 && stationed >= 1;
-      return { completed: done, progress: done ? 1 : 0, target: 1 };
-    }
-  },
-  {
-    id: 'task_clear_first_military_target',
-    title: 'Military 4. Clear the Nearby Raider Blockade',
-    category: 'military',
-    prerequisites: ['task_complete_first_garrison'],
-    triggerTopics: [STREAM_TOPICS.MILITARY_TARGET_CLEARED, STREAM_TOPICS.ARMY_COMBAT_RESOLVED],
-    desc: 'Inspect the nearby Ironjaw Blockade Camp (⚔️) on the Overworld map near your Bastion, deploy a Field Army against it, and clear the threat to unlock Hero access.',
-    rewardLabel: 'Frontier Access Opened',
-    reward: {},
-    evaluate: function(state) {
-      if (!state || !state.world || !state.world.overworld || !Array.isArray(state.world.overworld.militaryTargets)) {
-        return { completed: false, progress: 0, target: 1 };
-      }
-      const cleared = state.world.overworld.militaryTargets.filter(function(t) {
-        return t && t.status === 'cleared';
-      }).length;
-      return { completed: cleared >= 1, progress: Math.min(1, cleared), target: 1 };
+      if (res.ok && res.transaction) txs.push(res.transaction);
+    } else if (kind === 'stockpile' && context.stockpile) {
+      context.stockpile[cost.resourceId] = Math.max(0, Number(context.stockpile[cost.resourceId] || 0) - amt);
     }
   }
-];
 
-  // --- Module: src/wargame/engine/taskEngine.js ---
-// Reactive Task & Milestone DAG Engine
-// Subscribes to WorldEventStream, evaluates task prerequisites & predicates, and manages reward claims.
-
-
-
-function createInitialTasksState() {
-  const map = {};
-  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
-    const tDef = CAMPAIGN_TASKS_DAG[i];
-    const isRoot = !tDef.prerequisites || tDef.prerequisites.length === 0;
-    map[tDef.id] = {
-      id: tDef.id,
-      status: isRoot ? 'available' : 'locked', // 'locked' | 'available' | 'completed' | 'claimed'
-      progress: 0,
-      target: 1,
-      completedAtSimMs: null,
-      claimedAtSimMs: null
-    };
-  }
-  return map;
+  return { ok: true, shortfalls: [], transactions: txs };
 }
 
-function evaluateTaskDAG(state, eventStream) {
-  if (!state || !state.world) return [];
-  if (!state.world.tasks) {
-    state.world.tasks = createInitialTasksState();
-  }
+  // --- Module: src/constants.js ---
+// Core constants, viewport dimensions, map scale presets, tile IDs, and rarity definitions
 
-  const tasksState = state.world.tasks;
-  const simTimeMs = state.world.clock ? state.world.clock.simTimeMs : 0;
+const SCHEMA_VERSION = 'v0.5.0-inc5';
+const STORAGE_KEY = 'aethelgard_save_v6';
 
-  // Pass 1: Unlock tasks whose prerequisites are completed or claimed
-  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
-    const tDef = CAMPAIGN_TASKS_DAG[i];
-    if (!tasksState[tDef.id]) {
-      tasksState[tDef.id] = {
-        id: tDef.id,
-        status: 'locked',
-        progress: 0,
-        target: 1,
-        completedAtSimMs: null,
-        claimedAtSimMs: null
-      };
-    }
+const TILE_SIZE = 32;
+const VIEWPORT_WIDTH = 21;
+const VIEWPORT_HEIGHT = 15;
 
-    const entry = tasksState[tDef.id];
-    if (entry.status === 'locked') {
-      const prereqs = tDef.prerequisites || [];
-      let allMet = true;
-      for (let p = 0; p < prereqs.length; p++) {
-        const preEntry = tasksState[prereqs[p]];
-        if (!preEntry || (preEntry.status !== 'completed' && preEntry.status !== 'claimed')) {
-          allMet = false;
-          break;
-        }
-      }
-      if (allMet) {
-        entry.status = 'available';
-        if (eventStream) {
-          eventStream.publish(STREAM_TOPICS.TASK_UNLOCKED, {
-            taskId: tDef.id,
-            title: tDef.title
-          }, simTimeMs);
-        }
-      }
-    }
-  }
+// Legacy viewport aliases + new exploration-scale default floor dimensions
+const GRID_W = VIEWPORT_WIDTH;
+const GRID_H = VIEWPORT_HEIGHT;
+const DEFAULT_MAP_W = 80;
+const DEFAULT_MAP_H = 60;
 
-  // Pass 2: Evaluate progress & completion for all unlocked tasks
-  let newlyCompleted = false;
-  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
-    const tDef = CAMPAIGN_TASKS_DAG[i];
-    const entry = tasksState[tDef.id];
-    if (entry.status === 'locked') continue;
+// Soft configurable cap on simultaneously chartered custom expeditions (not a structural limit; can be raised to 500+)
+const DEFAULT_MAX_CHARTERED_DUNGEONS = 12;
 
-    const evalRes = tDef.evaluate(state);
-    const prevProgress = entry.progress;
-    entry.progress = evalRes.progress;
-    entry.target = evalRes.target;
+// Bestiary & Codex Mastery Constants
+const CODEX_MASTERY_KILLS = 5;
+const CODEX_MASTERY_DMG_MULT = 1.08;
 
-    if (entry.status === 'available') {
-      if (evalRes.completed) {
-        entry.status = 'completed';
-        entry.completedAtSimMs = simTimeMs;
-        newlyCompleted = true;
-        if (eventStream) {
-          eventStream.publish(STREAM_TOPICS.TASK_COMPLETED, {
-            taskId: tDef.id,
-            title: tDef.title,
-            rewardLabel: tDef.rewardLabel
-          }, simTimeMs);
-        }
-      } else if (entry.progress !== prevProgress && eventStream) {
-        eventStream.publish(STREAM_TOPICS.TASK_PROGRESS, {
-          taskId: tDef.id,
-          title: tDef.title,
-          progress: entry.progress,
-          target: entry.target
-        }, simTimeMs);
-      }
-    }
-  }
-
-  // If a task completed, run one more unlock check so downstream tasks immediately unlock
-  if (newlyCompleted) {
-    for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
-      const tDef = CAMPAIGN_TASKS_DAG[i];
-      const entry = tasksState[tDef.id];
-      if (entry.status === 'locked') {
-        const prereqs = tDef.prerequisites || [];
-        let allMet = true;
-        for (let p = 0; p < prereqs.length; p++) {
-          const preEntry = tasksState[prereqs[p]];
-          if (!preEntry || (preEntry.status !== 'completed' && preEntry.status !== 'claimed')) {
-            allMet = false;
-            break;
-          }
-        }
-        if (allMet) {
-          entry.status = 'available';
-          const evalRes = tDef.evaluate(state);
-          entry.progress = evalRes.progress;
-          entry.target = evalRes.target;
-          if (evalRes.completed) {
-            entry.status = 'completed';
-            entry.completedAtSimMs = simTimeMs;
-          }
-          if (eventStream) {
-            eventStream.publish(STREAM_TOPICS.TASK_UNLOCKED, {
-              taskId: tDef.id,
-              title: tDef.title
-            }, simTimeMs);
-          }
-        }
-      }
-    }
-  }
-
-  return getFormattedTasksList(state);
-}
-
-function getFormattedTasksList(state) {
-  if (!state || !state.world || !state.world.tasks) return [];
-  const tasksState = state.world.tasks;
-  const list = [];
-
-  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
-    const tDef = CAMPAIGN_TASKS_DAG[i];
-    const entry = tasksState[tDef.id] || { status: 'locked', progress: 0, target: 1 };
-    list.push({
-      id: tDef.id,
-      title: tDef.title,
-      desc: tDef.desc,
-      category: tDef.category,
-      prerequisites: tDef.prerequisites || [],
-      rewardLabel: tDef.rewardLabel,
-      reward: tDef.reward,
-      status: entry.status,
-      progress: entry.progress,
-      target: entry.target,
-      readyToClaim: entry.status === 'completed'
-    });
-  }
-
-  return list;
-}
-
-  // --- Module: src/data/classes.js ---
-// Canonical Playable Classes Registry (5 Entry-Tier + Preserved Legacy Prototype Classes)
-// Five foundational attributes: STR, DEX, INT, VIT, SPI (HR-13)
-
-const HERO_ATTRIBUTE_KEYS = ['str', 'dex', 'int', 'vit', 'spi'];
-const DEFAULT_HERO_SPI = 10;
-// Provisional per-level automatic attribute growth fallback (~1.5 total/level across 5 attributes; HR-14.1)
-const DEFAULT_LEVEL_GROWTH = { str: 0.3, dex: 0.3, int: 0.3, vit: 0.3, spi: 0.3 };
-
-// Narrow legacy class ID normalization map (MG-01C): fighter -> bruiser, cleric -> acolyte
-const LEGACY_CLASS_ID_MAP = Object.freeze({
-  fighter: 'bruiser',
-  cleric: 'acolyte'
-});
-
-function normalizeHeroClassId(classId) {
-  if (!classId || typeof classId !== 'string') return classId;
-  const key = classId.toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(LEGACY_CLASS_ID_MAP, key)) {
-    return LEGACY_CLASS_ID_MAP[key];
-  }
-  return key;
-}
-
-const CLASSES = {
-  bruiser: {
-    id: 'bruiser',
-    name: 'Bruiser',
-    title: 'Iron Vanguard',
-    color: '#f87171',
-    canEnterDungeon: true,
-    baseStats: { str: 15, dex: 10, int: 8, vit: 14, spi: 8 },
-    levelGrowth: { str: 0.6, dex: 0.25, int: 0.1, vit: 0.55, spi: 0.1 },
-    hpBase: 120,
-    mpBase: 35,
-    vision: 5,
-    starterGear: {
-      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'one_handed', weightClass: 'heavy', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', armorClass: 'heavy', weightClass: 'medium', rarity: 'common', def: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 2, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_f', name: 'Vanguard Signet', slot: 'accessory', rarity: 'common', atk: 1, crit: 2, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_f', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 30, maxDur: 30, value: 25, affixes: [] }
-    },
-    passiveName: 'Unstoppable Stride',
-    passiveDesc: '+10 Max HP & reduces incoming physical damage by 15%.',
-    skillName: 'Power Strike',
-    skillCost: 0,
-    skillRange: 1,
-    skillDesc: 'Enhanced single-target physical strike (0 MP, 2t CD).'
-  },
-  thief: {
-    id: 'thief',
-    name: 'Thief',
-    title: 'Shadow Strider',
-    color: '#c084fc',
-    canEnterDungeon: true,
-    baseStats: { str: 9, dex: 16, int: 11, vit: 10, spi: 9 },
-    levelGrowth: { str: 0.2, dex: 0.65, int: 0.25, vit: 0.25, spi: 0.15 },
-    hpBase: 90,
-    mpBase: 45,
-    vision: 6,
-    starterGear: {
-      weapon:    { uid: 'w_start_t', name: 'Obsidian Stiletto', slot: 'weapon', rarity: 'common', atk: 7, crit: 8, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_t', name: 'Shadow Leather', slot: 'armor', rarity: 'common', def: 3, dodge: 6, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_t', name: 'Nightblade Cowl', slot: 'helm', rarity: 'common', def: 1, crit: 3, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_t', name: 'Silent Footwraps', slot: 'boots', rarity: 'common', def: 1, dodge: 5, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_t', name: 'Prospector Die', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_t', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
-    },
-    passiveName: 'Opportunist',
-    passiveDesc: '+15% Critical Strike chance & +25% gold found in chests.',
-    skillName: 'Shadowstep Strike',
-    skillCost: 12,
-    skillRange: 3,
-    skillDesc: 'Teleports to a free floor tile adjacent to a target within 3 tiles and strikes for 220% Crit damage.'
-  },
-  mage: {
-    id: 'mage',
-    name: 'Mage',
-    title: 'Starweaver Adept',
-    color: '#60a5fa',
-    canEnterDungeon: true,
-    baseStats: { str: 7, dex: 10, int: 17, vit: 10, spi: 13 },
-    levelGrowth: { str: 0.1, dex: 0.2, int: 0.7, vit: 0.2, spi: 0.4 },
-    hpBase: 82,
-    mpBase: 80,
-    vision: 6,
-    starterGear: {
-      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', weaponFamily: 'staff', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_m', name: 'Vespera Shard', slot: 'accessory', rarity: 'common', maxMp: 15, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_m', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
-    },
-    passiveName: 'Arcane Surge',
-    passiveDesc: 'Regenerates +2 MP each turn and adds INT scaling to basic attacks.',
-    skillName: 'Arcane Missile',
-    skillCost: 6,
-    skillRange: 5,
-    skillDesc: 'Fires an arcane bolt at a visible enemy within 5 tiles (6 MP).'
-  },
-  ranger: {
-    id: 'ranger',
-    name: 'Ranger',
-    title: 'Deepwood Pathfinder',
-    color: '#34d399',
-    canEnterDungeon: true,
-    baseStats: { str: 12, dex: 15, int: 11, vit: 11, spi: 10 },
-    levelGrowth: { str: 0.3, dex: 0.6, int: 0.2, vit: 0.3, spi: 0.2 },
-    hpBase: 95,
-    mpBase: 45,
-    vision: 7,
-    starterGear: {
-      weapon:    { uid: 'w_start_r', name: 'Recurve Shortbow', slot: 'weapon', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_r', name: 'Scout Gambeson', slot: 'armor', rarity: 'common', def: 4, dodge: 4, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_r', name: 'Falconer Cap', slot: 'helm', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_r', name: 'Trailrunner Boots', slot: 'boots', rarity: 'common', def: 1, dodge: 5, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_r', name: 'Quiver Trinket', slot: 'accessory', rarity: 'common', crit: 5, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_r', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
-    },
-    passiveName: 'Eagle Eye',
-    passiveDesc: '7-tile Torchlight vision & +15% Evasion.',
-    skillName: 'Starfall Volley',
-    skillCost: 14,
-    skillRange: 5,
-    skillDesc: 'Looses a piercing astral salvo striking up to 3 visible foes within 5 tiles for 180% weapon damage.'
-  },
-  paladin: {
-    id: 'paladin',
-    name: 'Paladin',
-    title: 'Dawn Warden',
-    color: '#fbbf24',
-    canEnterDungeon: true,
-    baseStats: { str: 14, dex: 9, int: 12, vit: 15, spi: 14 },
-    levelGrowth: { str: 0.45, dex: 0.15, int: 0.2, vit: 0.45, spi: 0.35 },
-    hpBase: 125,
-    mpBase: 50,
-    vision: 5,
-    starterGear: {
-      weapon:    { uid: 'w_start_p', name: 'Blessed Mace', slot: 'weapon', rarity: 'common', atk: 7, str: 1, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_p', name: 'Crusader Hauberk', slot: 'armor', rarity: 'common', def: 7, vit: 1, value: 22, affixes: [] },
-      helm:      { uid: 'h_start_p', name: 'Steel Sallet', slot: 'helm', rarity: 'common', def: 3, value: 14, affixes: [] },
-      boots:     { uid: 'b_start_p', name: 'Plated Greaves', slot: 'boots', rarity: 'common', def: 2, value: 14, affixes: [] },
-      accessory: { uid: 'acc_start_p', name: 'Solar Medallion', slot: 'accessory', rarity: 'common', maxHp: 12, value: 18, affixes: [] },
-      pickaxe:   { uid: 'pick_start_p', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
-    },
-    passiveName: 'Aura of Radiance',
-    passiveDesc: '+10 Armor & regenerates +1 HP every 3 turns.',
-    skillName: 'Holy Smite',
-    skillCost: 16,
-    skillRange: 1,
-    skillDesc: 'Strikes an adjacent foe for 240% holy damage and restores 15% of your Max HP.'
-  },
-  adventurer: {
-    id: 'adventurer',
-    name: 'Adventurer',
-    title: 'Starfall Delver',
-    color: '#38bdf8',
-    canEnterDungeon: true,
-    baseStats: { str: 12, dex: 12, int: 11, vit: 13, spi: 10 },
-    levelGrowth: { str: 0.35, dex: 0.35, int: 0.25, vit: 0.35, spi: 0.2 },
-    hpBase: 108,
-    mpBase: 50,
-    vision: 6,
-    starterGear: {
-      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'light', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_a', name: 'Guild Compass', slot: 'accessory', rarity: 'common', crit: 3, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_a', name: 'Reinforced Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 34, maxDur: 34, value: 25, affixes: [] }
-    },
-    passiveName: 'Delver Grit',
-    passiveDesc: 'Balanced dungeon explorer with +1 Torchlight vision and durable mining pickaxe.',
-    skillName: 'Second Wind',
-    skillCost: 0,
-    skillRange: 0,
-    skillDesc: 'Recovers 22% Max HP & 15% Max MP on demand (0 MP, 5t CD).'
-  },
-  acolyte: {
-    id: 'acolyte',
-    name: 'Acolyte',
-    title: 'Temple Devotee',
-    color: '#fef08a',
-    canEnterDungeon: true,
-    baseStats: { str: 10, dex: 9, int: 15, vit: 13, spi: 16 },
-    levelGrowth: { str: 0.15, dex: 0.15, int: 0.45, vit: 0.3, spi: 0.55 },
-    hpBase: 100,
-    mpBase: 65,
-    vision: 5,
-    starterGear: {
-      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', weaponFamily: 'mace', handedness: 'one_handed', weightClass: 'medium', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_c', name: 'Blessing Charm', slot: 'accessory', rarity: 'common', maxHp: 10, maxMp: 8, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_c', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
-    },
-    passiveName: 'Sanctuary Ward',
-    passiveDesc: '+5 Armor & restores +1 MP every 2 turns.',
-    skillName: 'Sacred Flame',
-    skillCost: 8,
-    skillRange: 4,
-    skillDesc: 'Calls down radiant divine fire on a visible enemy within 4 tiles (+35% vs Undead/Corrupted).'
-  },
-  scout: {
-    id: 'scout',
-    name: 'Scout',
-    title: 'Frontier Pathfinder',
-    color: '#10b981',
-    canEnterDungeon: true,
-    baseStats: { str: 10, dex: 15, int: 14, vit: 11, spi: 10 },
-    levelGrowth: { str: 0.2, dex: 0.55, int: 0.4, vit: 0.25, spi: 0.2 },
-    hpBase: 94,
-    mpBase: 40,
-    vision: 7,
-    starterGear: {
-      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
-      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
-      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
-      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
-      accessory: { uid: 'acc_start_s', name: 'Trail Compass', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
-      pickaxe:   { uid: 'pick_start_s', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 26, maxDur: 26, value: 25, affixes: [] }
-    },
-    passiveName: 'Wilderness Keenness',
-    passiveDesc: '7-tile vision, ranged marksmanship, wilderness tracking, and frontier survival expertise.',
-    skillName: 'Aimed Shot',
-    skillCost: 0,
-    skillRange: 6,
-    skillDesc: 'Focused ranged shot requiring a ranged weapon (0 MP, 2t CD).'
-  }
+const MAP_SIZE_PRESETS = {
+  small:     { id: 'small',     name: 'Small Outpost',        width: 48,  height: 36,  desc: '48x36 (~5.5x classic) • 14–18 chambers' },
+  standard:  { id: 'standard',  name: 'Standard Delve',       width: 80,  height: 60,  desc: '80x60 (~15x classic) • Multi-wing halls & vaults' },
+  sprawling: { id: 'sprawling', name: 'Sprawling Labyrinth',  width: 128, height: 96,  desc: '128x96 (~39x classic) • Deep avenues & caverns' },
+  colossal:  { id: 'colossal',  name: 'Colossal Megadungeon', width: 192, height: 144, desc: '192x144 (~88x classic) • Massive subterranean expanse' }
 };
 
-// Canonical MG-01C entry-tier class-to-guild bindings
-const CLASS_CATALOG_BINDINGS = Object.freeze({
-  bruiser:    { runtimeClassId: 'bruiser',    displayRole: 'Bruiser',    guild: 'Fighters Guild',      buildingId: 'fighters_guild',      tier: 'entry', bindingType: 'direct' },
-  mage:       { runtimeClassId: 'mage',       displayRole: 'Mage',       guild: 'Mages Guild',         buildingId: 'mages_guild',         tier: 'entry', bindingType: 'direct' },
-  acolyte:    { runtimeClassId: 'acolyte',    displayRole: 'Acolyte',    guild: 'Temple Chapterhouse', buildingId: 'temple_chapterhouse', tier: 'entry', bindingType: 'direct' },
-  scout:      { runtimeClassId: 'scout',      displayRole: 'Scout',      guild: 'Rangers Lodge',       buildingId: 'rangers_lodge',       tier: 'entry', bindingType: 'direct' },
-  adventurer: { runtimeClassId: 'adventurer', displayRole: 'Adventurer', guild: 'Adventurers Guild',   buildingId: 'guild_hall',          tier: 'entry', bindingType: 'direct' }
-});
+// Tile Constants
+const TILE_WALL = 0;
+const TILE_FLOOR = 1;
+const TILE_STAIRS_UP = 2;
+const TILE_STAIRS_DOWN = 3;
+const TILE_CHEST = 4;
+const TILE_CHEST_OPEN = 5;
+const TILE_SHRINE = 6;
+const TILE_SHRINE_USED = 7;
+const TILE_TRAP_HIDDEN = 8;
+const TILE_TRAP_VISIBLE = 9;
+const TILE_ORE_COPPER = 10;
+const TILE_ORE_IRON = 11;
+const TILE_ORE_MITHRIL = 12;
+const TILE_ORE_STAR = 13;
+const TILE_ORE_ASTRAL = 14;
+const TILE_ORE_GEODE = 15;
+const TILE_TRAP_DISARMED = 16;
 
-// Fail-closed canonical dungeon eligibility evaluators (HR-12 / MG-01C).
-// Entities/classes without explicit canEnterDungeon === true are ineligible by default.
-function isClassDungeonEligible(classId) {
-  if (!classId || typeof classId !== 'string') return false;
-  const canonicalId = normalizeHeroClassId(classId);
-  const cls = CLASSES[canonicalId];
-  return Boolean(cls && cls.canEnterDungeon === true);
-}
+// Economy Constants
+const LAPIDARY_UNSOCKET_COST = 15;
+const BOUNTY_REROLL_COST = 25;
 
-function isHeroDungeonEligible(hero) {
-  if (!hero || typeof hero !== 'object') return false;
-  if (hero.canEnterDungeon === false) return false;
-  return isClassDungeonEligible(hero.classId);
-}
+// Rarity Definitions
+const RARITY = {
+  common:   { id: 'common',   name: 'Common',            color: '#94a3b8', mult: 1.0, affixes: 0 },
+  uncommon: { id: 'uncommon', name: 'Uncommon',          color: '#4ade80', mult: 1.4, affixes: 1 },
+  rare:     { id: 'rare',     name: 'Rare',              color: '#60a5fa', mult: 2.0, affixes: 2 },
+  epic:     { id: 'epic',     name: 'Epic',              color: '#c084fc', mult: 3.2, affixes: 3 },
+  relic:    { id: 'relic',    name: 'Star-Forged Relic', color: '#fbbf24', mult: 5.5, affixes: 4 }
+};
 
   // --- Module: src/data/gems.js ---
 // Astral Gem Catalog,Subterranean Shrine Variants, and Runic Trap Specifications
@@ -5456,68 +2093,6 @@ const TRAP_CATALOG = {
     statusDuration: 3,
     desc: 'Searing rune-fire glyph that deals fire damage and inflicts Burn.'
   }
-};
-
-  // --- Module: src/constants.js ---
-// Core constants, viewport dimensions, map scale presets, tile IDs, and rarity definitions
-
-const SCHEMA_VERSION = 'v0.5.0-inc5';
-const STORAGE_KEY = 'aethelgard_save_v6';
-
-const TILE_SIZE = 32;
-const VIEWPORT_WIDTH = 21;
-const VIEWPORT_HEIGHT = 15;
-
-// Legacy viewport aliases + new exploration-scale default floor dimensions
-const GRID_W = VIEWPORT_WIDTH;
-const GRID_H = VIEWPORT_HEIGHT;
-const DEFAULT_MAP_W = 80;
-const DEFAULT_MAP_H = 60;
-
-// Soft configurable cap on simultaneously chartered custom expeditions (not a structural limit; can be raised to 500+)
-const DEFAULT_MAX_CHARTERED_DUNGEONS = 12;
-
-// Bestiary & Codex Mastery Constants
-const CODEX_MASTERY_KILLS = 5;
-const CODEX_MASTERY_DMG_MULT = 1.08;
-
-const MAP_SIZE_PRESETS = {
-  small:     { id: 'small',     name: 'Small Outpost',        width: 48,  height: 36,  desc: '48x36 (~5.5x classic) • 14–18 chambers' },
-  standard:  { id: 'standard',  name: 'Standard Delve',       width: 80,  height: 60,  desc: '80x60 (~15x classic) • Multi-wing halls & vaults' },
-  sprawling: { id: 'sprawling', name: 'Sprawling Labyrinth',  width: 128, height: 96,  desc: '128x96 (~39x classic) • Deep avenues & caverns' },
-  colossal:  { id: 'colossal',  name: 'Colossal Megadungeon', width: 192, height: 144, desc: '192x144 (~88x classic) • Massive subterranean expanse' }
-};
-
-// Tile Constants
-const TILE_WALL = 0;
-const TILE_FLOOR = 1;
-const TILE_STAIRS_UP = 2;
-const TILE_STAIRS_DOWN = 3;
-const TILE_CHEST = 4;
-const TILE_CHEST_OPEN = 5;
-const TILE_SHRINE = 6;
-const TILE_SHRINE_USED = 7;
-const TILE_TRAP_HIDDEN = 8;
-const TILE_TRAP_VISIBLE = 9;
-const TILE_ORE_COPPER = 10;
-const TILE_ORE_IRON = 11;
-const TILE_ORE_MITHRIL = 12;
-const TILE_ORE_STAR = 13;
-const TILE_ORE_ASTRAL = 14;
-const TILE_ORE_GEODE = 15;
-const TILE_TRAP_DISARMED = 16;
-
-// Economy Constants
-const LAPIDARY_UNSOCKET_COST = 15;
-const BOUNTY_REROLL_COST = 25;
-
-// Rarity Definitions
-const RARITY = {
-  common:   { id: 'common',   name: 'Common',            color: '#94a3b8', mult: 1.0, affixes: 0 },
-  uncommon: { id: 'uncommon', name: 'Uncommon',          color: '#4ade80', mult: 1.4, affixes: 1 },
-  rare:     { id: 'rare',     name: 'Rare',              color: '#60a5fa', mult: 2.0, affixes: 2 },
-  epic:     { id: 'epic',     name: 'Epic',              color: '#c084fc', mult: 3.2, affixes: 3 },
-  relic:    { id: 'relic',    name: 'Star-Forged Relic', color: '#fbbf24', mult: 5.5, affixes: 4 }
 };
 
   // --- Module: src/data/items.js ---
@@ -8679,6 +5254,5208 @@ function evaluateEnhancedMonsterLore(hero, monster) {
   };
 }
 
+  // --- Module: src/progression/researchCatalog.js ---
+// =============================================================================
+// VERSIONED RESEARCH & TRAINING CATALOG SERVICE (Inc 10.1 / ADR-0015 / Spec §6, §7, §14, §22)
+// Defines the 15 Research Domains, 5 Representative Prototype Trees (General Knowledge,
+// Adventurer Basics, Weapon Proficiency incl. WAR_WEAPON_HEAVY_001, City Development,
+// Divine Knowledge), Starter Hero Training Definitions, and Catalog Validator.
+// =============================================================================
+
+
+
+const RESEARCH_DOMAINS = {
+  adventuring:       { domainId: 'adventuring',       name: 'Adventuring',       icon: '🧭', sortOrder: 1,  enabled: true, version: '1.0.0' },
+  dungeon:           { domainId: 'dungeon',           name: 'Dungeon',           icon: '🗝️', sortOrder: 2,  enabled: true, version: '1.0.0' },
+  warrior:           { domainId: 'warrior',           name: 'Warrior',           icon: '⚔️', sortOrder: 3,  enabled: true, version: '1.0.0' },
+  military:          { domainId: 'military',          name: 'Military',          icon: '🛡️', sortOrder: 4,  enabled: true, version: '1.0.0' },
+  city:              { domainId: 'city',              name: 'City',              icon: '🏛️', sortOrder: 5,  enabled: true, version: '1.0.0' },
+  economy:           { domainId: 'economy',           name: 'Economy',           icon: '💰', sortOrder: 6,  enabled: true, version: '1.0.0' },
+  influence:         { domainId: 'influence',         name: 'Influence',         icon: '👑', sortOrder: 7,  enabled: true, version: '1.0.0' },
+  constructs:        { domainId: 'constructs',        name: 'Constructs',        icon: '⚙️', sortOrder: 8,  enabled: true, version: '1.0.0' },
+  religion:          { domainId: 'religion',          name: 'Religion',          icon: '☀️', sortOrder: 9,  enabled: true, version: '1.0.0' },
+  priesthood:        { domainId: 'priesthood',        name: 'Priesthood',        icon: '✝️', sortOrder: 10, enabled: true, version: '1.0.0' },
+  exploration:       { domainId: 'exploration',       name: 'Exploration',       icon: '🗺️', sortOrder: 11, enabled: true, version: '1.0.0' },
+  magic:             { domainId: 'magic',             name: 'Magic',             icon: '✨', sortOrder: 12, enabled: true, version: '1.0.0' },
+  crafting:          { domainId: 'crafting',          name: 'Crafting',          icon: '🔨', sortOrder: 13, enabled: true, version: '1.0.0' },
+  logistics:         { domainId: 'logistics',         name: 'Logistics',         icon: '📦', sortOrder: 14, enabled: true, version: '1.0.0' },
+  general_knowledge: { domainId: 'general_knowledge', name: 'General Knowledge', icon: '📘', sortOrder: 15, enabled: true, version: '1.0.0' }
+};
+
+const PROTOTYPE_RESEARCH_TREES = {
+  tree_general_knowledge: {
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    name: 'General Knowledge',
+    shortDescription: 'Foundational literacy, scholarly methods, and passive research acceleration.',
+    icon: '📘',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_scholars', name: 'Scholarly Methods' },
+      { branchId: 'br_efficiency', name: 'Research Efficiency' }
+    ],
+    itemIds: ['GEN_SCHOLAR_001', 'GEN_SPEED_001'],
+    milestones: [
+      { milestoneId: 'ms_gen_1', requiredCompletions: 2, rewardTitle: 'Curious Mind', rewardGold: 100 }
+    ],
+    sortOrder: 1,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_adventurer_basics: {
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    name: 'Adventurer Basics',
+    shortDescription: 'Field survival, torchcraft, and dungeon delving mastery funded by Adventurer RP.',
+    icon: '🧭',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_survival', name: 'Dungeon Survival' },
+      { branchId: 'br_assay', name: 'Treasure Recovery' }
+    ],
+    itemIds: ['ADV_SURVIVAL_001', 'ADV_TREASURE_001'],
+    milestones: [
+      { milestoneId: 'ms_adv_1', requiredCompletions: 2, rewardTitle: 'Vault Pathfinder', rewardGold: 120 }
+    ],
+    sortOrder: 2,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_weapon_proficiency: {
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    name: 'Weapon Proficiency',
+    shortDescription: '10-node martial doctrine spanning Heavy Arms, Polearms & Shields, and Battlefield Tactics.',
+    icon: '⚔️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_heavy_arms', name: 'Heavy Arms' },
+      { branchId: 'br_shields', name: 'Polearms & Shields' },
+      { branchId: 'br_tactics', name: 'Battlefield Tactics' }
+    ],
+    itemIds: [
+      'WAR_WEAPON_HEAVY_001',
+      'WAR_BLADE_BALANCE_001',
+      'WAR_CRUSHING_BLOW_001',
+      'WAR_SHIELD_WALL_001',
+      'WAR_POLEARM_REACH_001',
+      'WAR_ARMOR_FITTING_001',
+      'WAR_FIELD_DRILLS_001',
+      'WAR_FLANKING_001',
+      'WAR_MASTER_001',
+      'WAR_WARLORD_APEX_001'
+    ],
+    milestones: [
+      { milestoneId: 'ms_war_1', requiredCompletions: 4, rewardTitle: 'Master of Arms', rewardGold: 200 },
+      { milestoneId: 'ms_war_2', requiredCompletions: 10, rewardTitle: 'Grand Marshal of Steel', rewardGold: 600 }
+    ],
+    sortOrder: 3,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_city_development: {
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    name: 'City Development',
+    shortDescription: 'Civic engineering, economy, metallurgy, military foundations, and frontier city expansion.',
+    icon: '🏛️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_masonry', name: 'Civic Masonry' },
+      { branchId: 'br_harvest', name: 'Agrarian Yield' },
+      { branchId: 'br_civic_expansion', name: 'Civic & Frontier Expansion' }
+    ],
+    itemIds: [
+      'CITY_ECONOMY_001',
+      'CITY_METALLURGY_001',
+      'CITY_MILITARY_001',
+      'CITY_EXPANSION_001',
+      'CITY_MASONRY_001',
+      'CITY_HARVEST_001'
+    ],
+    milestones: [
+      { milestoneId: 'ms_city_1', requiredCompletions: 2, rewardTitle: 'Bastion Architect', rewardGold: 150 }
+    ],
+    sortOrder: 4,
+    version: '1.0.0',
+    status: 'active'
+  },
+  tree_divine_knowledge: {
+    treeId: 'tree_divine_knowledge',
+    domainId: 'religion',
+    name: 'Divine Knowledge',
+    shortDescription: 'Sacred liturgy and blessings gated by multi-tag Pantheon alignment.',
+    icon: '☀️',
+    ownershipType: OWNER_TYPES.PLAYER,
+    branches: [
+      { branchId: 'br_radiance', name: 'Solar Liturgy' }
+    ],
+    itemIds: ['REL_LITURGY_001'],
+    milestones: [
+      { milestoneId: 'ms_rel_1', requiredCompletions: 1, rewardTitle: 'Initiate of the Dawn', rewardGold: 150 }
+    ],
+    sortOrder: 5,
+    version: '1.0.0',
+    status: 'active'
+  }
+};
+
+const PROTOTYPE_RESEARCH_ITEMS = {
+  GEN_SCHOLAR_001: {
+    researchItemId: 'GEN_SCHOLAR_001',
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    branchId: 'br_scholars',
+    name: 'Foundational Scholarship',
+    description: 'Establishes systematic note-taking, increasing passive General RP accrual by +25% per level.',
+    icon: '📘',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.01 }, { kind: 'currency', currencyId: 'gold', amount: 25 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
+      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 75 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
+      { level: 3, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.15 }, { kind: 'currency', currencyId: 'gold', amount: 200 }], benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  GEN_SPEED_001: {
+    researchItemId: 'GEN_SPEED_001',
+    treeId: 'tree_general_knowledge',
+    domainId: 'general_knowledge',
+    branchId: 'br_efficiency',
+    name: 'Structured Research Methods',
+    description: 'Improves personal research completion speed by +10% per level.',
+    icon: '⏱️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'GEN_SCHOLAR_001', operator: '>=', value: 1, label: 'Foundational Scholarship' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 60 }],  benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.12 }, { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  ADV_SURVIVAL_001: {
+    researchItemId: 'ADV_SURVIVAL_001',
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    branchId: 'br_survival',
+    name: 'Subterranean Survival',
+    description: 'Unlocks Dungeon Survival Drills for individual heroes and improves torchlight preparation.',
+    icon: '🔥',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 0.5 }, { kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 2.0 }, { kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  ADV_TREASURE_001: {
+    researchItemId: 'ADV_TREASURE_001',
+    treeId: 'tree_adventurer_basics',
+    domainId: 'adventuring',
+    branchId: 'br_assay',
+    name: 'Antiquarian Field Appraisal',
+    description: 'Increases gold value of extracted dungeon relics by +12% per level.',
+    icon: '💎',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 1.0 }, { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 3.0 }, { kind: 'currency', currencyId: 'gold', amount: 150 }], benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  // Spec §14 Reference Research Item (Root of Heavy Arms branch)
+  WAR_WEAPON_HEAVY_001: {
+    researchItemId: 'WAR_WEAPON_HEAVY_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    name: 'Wield Heavier Weapons',
+    description: 'Unlocks Heavy Weapon Proficiency training for individual heroes (does not auto-grant skill without hero training).',
+    icon: '⚔️',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,   costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 5 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],   benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 600,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 250 }],  benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 2 }] },
+      { level: 3, durationSec: 6000, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 25 }, { kind: 'currency', currencyId: 'gold', amount: 2000 }], benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 3 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_BLADE_BALANCE_001: {
+    researchItemId: 'WAR_BLADE_BALANCE_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 1, row: 0 },
+    parentIds: ['WAR_WEAPON_HEAVY_001'],
+    name: 'Counterweight Tempering',
+    description: 'Balances greatswords and warhammers for +4% critical strike chance per level.',
+    icon: '🗡️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 6 },  { kind: 'currency', currencyId: 'gold', amount: 90 },  { kind: 'stockpile', resourceId: 'ore', amount: 10 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
+      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 240 }, { kind: 'stockpile', resourceId: 'ingots', amount: 5 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
+      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 600 }, { kind: 'stockpile', resourceId: 'ingots', amount: 12 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.05 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_CRUSHING_BLOW_001: {
+    researchItemId: 'WAR_CRUSHING_BLOW_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_heavy_arms',
+    nodePos: { col: 2, row: 0 },
+    parentIds: ['WAR_BLADE_BALANCE_001'],
+    name: 'Shattering Strikes',
+    description: 'Requires Blacksmith Lv 1 and Counterweight Tempering. Unlocks Crushing Blow hero training.',
+    icon: '🔨',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' },
+        { type: 'building_level', buildingId: 'blacksmith', operator: '>=', value: 1 }
+      ]
+    },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 14 }, { kind: 'currency', currencyId: 'gold', amount: 320 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 720, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 28 }, { kind: 'currency', currencyId: 'gold', amount: 750 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_SHIELD_WALL_001: {
+    researchItemId: 'WAR_SHIELD_WALL_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 0, row: 1 },
+    parentIds: [],
+    name: 'Tower Shield Foundations',
+    description: 'Legacy display-only prototype node (retired from active UI until off-hand shield equipment is implemented).',
+    icon: '🛡️',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    deprecated: true,
+    hiddenInUi: true,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 4 },  { kind: 'currency', currencyId: 'gold', amount: 45 }],  benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 9 },  { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 2 }] },
+      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 520 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 3 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_POLEARM_REACH_001: {
+    researchItemId: 'WAR_POLEARM_REACH_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 1, row: 1 },
+    parentIds: ['WAR_SHIELD_WALL_001'],
+    name: 'Phalanx Polearm Reach',
+    description: 'Legacy display-only prototype node (retired from active UI until polearm weapon reach is implemented).',
+    icon: '🔱',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
+    deprecated: true,
+    hiddenInUi: true,
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 150, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 7 },  { kind: 'currency', currencyId: 'gold', amount: 110 }, { kind: 'stockpile', resourceId: 'wood', amount: 20 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] },
+      { level: 2, durationSec: 420, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 15 }, { kind: 'currency', currencyId: 'gold', amount: 300 }, { kind: 'stockpile', resourceId: 'wood', amount: 45 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_ARMOR_FITTING_001: {
+    researchItemId: 'WAR_ARMOR_FITTING_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_shields',
+    nodePos: { col: 2, row: 1 },
+    parentIds: ['WAR_POLEARM_REACH_001', 'WAR_BLADE_BALANCE_001'],
+    name: 'Articulated Plate Fitting',
+    description: 'Converging mastery: requires either Phalanx Polearm Reach OR Counterweight Tempering. Unlocks Armor Conditioning.',
+    icon: '🥋',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'OR',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_POLEARM_REACH_001', operator: '>=', value: 1, label: 'Phalanx Polearm Reach' },
+        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' }
+      ]
+    },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 210, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 11 }, { kind: 'currency', currencyId: 'gold', amount: 260 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 1 }] },
+      { level: 2, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 640 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 2 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_FIELD_DRILLS_001: {
+    researchItemId: 'WAR_FIELD_DRILLS_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 0, row: 2 },
+    parentIds: [],
+    name: 'Standardized Yard Drills',
+    description: 'Streamlines martial instruction, accelerating Hero Training speed by +10% per level.',
+    icon: '📯',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 3,
+    levelDefinitions: [
+      { level: 1, durationSec: 75,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 3 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
+      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 160 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
+      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 450 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_FLANKING_001: {
+    researchItemId: 'WAR_FLANKING_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 1, row: 2 },
+    parentIds: ['WAR_FIELD_DRILLS_001'],
+    name: 'Squad Flanking Maneuvers',
+    description: 'Coordinated vanguard formations increasing Overworld skirmish victory odds & party ATK by +5%.',
+    icon: '🚩',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_FIELD_DRILLS_001', operator: '>=', value: 1, label: 'Standardized Yard Drills' },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 140 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] },
+      { level: 2, durationSec: 480, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 16 }, { kind: 'currency', currencyId: 'gold', amount: 360 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_MASTER_001: {
+    researchItemId: 'WAR_MASTER_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 2, row: 2 },
+    parentIds: ['WAR_WEAPON_HEAVY_001'],
+    name: 'Vanguard Arms Doctrine',
+    description: 'Advanced combat doctrine requiring a veteran hero and prior martial or survival research.',
+    icon: '🏅',
+    itemType: 'capability_unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'hero_level', operator: 'greater_than_or_equal', value: 5 },
+        {
+          operator: 'OR',
+          conditions: [
+            { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: 'greater_than_or_equal', value: 1, label: 'Wield Heavier Weapons' },
+            { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: 'greater_than_or_equal', value: 2, label: 'Subterranean Survival' }
+          ]
+        }
+      ]
+    },
+    levelLimit: 1,
+    levelDefinitions: [
+      { level: 1, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 400 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.08 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  WAR_WARLORD_APEX_001: {
+    researchItemId: 'WAR_WARLORD_APEX_001',
+    treeId: 'tree_weapon_proficiency',
+    domainId: 'warrior',
+    branchId: 'br_tactics',
+    nodePos: { col: 3, row: 1 },
+    parentIds: ['WAR_CRUSHING_BLOW_001', 'WAR_ARMOR_FITTING_001', 'WAR_MASTER_001'],
+    name: 'Grandmaster of Arms',
+    description: 'Capstone martial synthesis requiring Shattering Strikes, Articulated Plate Fitting, and Vanguard Arms Doctrine.',
+    icon: '👑',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: {
+      operator: 'AND',
+      conditions: [
+        { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
+        { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
+        { type: 'research_level', research_item_id: 'WAR_MASTER_001', operator: '>=', value: 1, label: 'Vanguard Arms Doctrine' }
+      ]
+    },
+    levelLimit: 1,
+    levelDefinitions: [
+      { level: 1, durationSec: 1800, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 45 }, { kind: 'currency', currencyId: 'gold', amount: 2500 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_ECONOMY_001: {
+    researchItemId: 'CITY_ECONOMY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Economy I',
+    description: 'Standardizes civic ledgers and coinage vaults, unlocking the Treasury and Meeting Hall levels 3–5.',
+    icon: '🪙',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 4 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 25 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_METALLURGY_001: {
+    researchItemId: 'CITY_METALLURGY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Metallurgy I',
+    description: 'High-heat furnace drafting and slag separation, unlocking the Dwarven Smeltery (with Meeting Hall Lv 2).',
+    icon: '🔥',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 6 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 50 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_MILITARY_001: {
+    researchItemId: 'CITY_MILITARY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Military I',
+    description: 'Formalizes levy mustering and regimental armories, unlocking the Barracks.',
+    icon: '🛡️',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 6 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 1 },
+          { kind: 'currency', currencyId: 'gold', amount: 50 }
+        ],
+        benefits: []
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_EXPANSION_001: {
+    researchItemId: 'CITY_EXPANSION_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_civic_expansion',
+    name: 'Expansion I',
+    description: 'Establishes frontier charter governance, increasing player expansion allowance from 1 to 2 cities and unlocking Settler recruitment at Meeting Hall Lv 5.',
+    icon: '🏕️',
+    itemType: 'unlock',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: null,
+    levelLimit: 1,
+    levelDefinitions: [
+      {
+        level: 1,
+        durationSec: 48 * 3600,
+        costs: [
+          { kind: 'currency', currencyId: 'rp_general', amount: 12 },
+          { kind: 'currency', currencyId: 'gold', amount: 250 }
+        ],
+        benefits: [
+          { effectType: 'expansion_allowance_bonus', target: 'player', op: 'additive', value: 1 }
+        ]
+      }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_MASONRY_001: {
+    researchItemId: 'CITY_MASONRY_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_masonry',
+    name: 'Ashlar Masonry Standards',
+    description: 'Reduces city construction duration by 8% per level and improves quarry stone output.',
+    icon: '🪨',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'building_level', buildingId: 'quarry', operator: '>=', value: 1 },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'stone', amount: 30 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'stone', amount: 80 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  CITY_HARVEST_001: {
+    researchItemId: 'CITY_HARVEST_001',
+    treeId: 'tree_city_development',
+    domainId: 'city',
+    branchId: 'br_harvest',
+    name: 'Crop Rotation & Irrigation',
+    description: 'Boosts Garden food and Well water output by +15% per level.',
+    icon: '🌾',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'building_level', buildingId: 'garden', operator: '>=', value: 1 },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'wood', amount: 25 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'wood', amount: 70 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  },
+  REL_LITURGY_001: {
+    researchItemId: 'REL_LITURGY_001',
+    treeId: 'tree_divine_knowledge',
+    domainId: 'religion',
+    branchId: 'br_radiance',
+    name: 'Solar Sanctuary Rites',
+    description: 'Sacred rites available to players aligned with a Solar or Order deity.',
+    icon: '☀️',
+    itemType: 'modifier',
+    ownershipType: OWNER_TYPES.PLAYER,
+    subjectType: 'player',
+    prerequisites: { type: 'divine_alignment_tag', operator: 'contains_any', value: ['solar', 'order'] },
+    levelLimit: 2,
+    levelDefinitions: [
+      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 100 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.20 }] },
+      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 30 }, { kind: 'currency', currencyId: 'gold', amount: 300 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.25 }] }
+    ],
+    queueType: 'research',
+    version: '1.0.0',
+    status: 'active'
+  }
+};
+
+const PROTOTYPE_TRAINING_TREES = {
+  tr_tree_martial: {
+    treeId: 'tr_tree_martial',
+    name: 'Martial Arms & Conditioning',
+    shortDescription: 'Combat yard drills building an individual Hero\'s weapon mastery, shields, and armor endurance.',
+    icon: '⚔️',
+    trainingIds: ['train_heavy_weapons', 'train_crushing_blows', 'train_shield_wall', 'train_armor_conditioning']
+  },
+  tr_tree_delving: {
+    treeId: 'tr_tree_delving',
+    name: 'Dungeon Survival & Delving',
+    shortDescription: 'Subterranean endurance and vault survival drills tailored for deep Starfall expeditions.',
+    icon: '🧭',
+    trainingIds: ['train_dungeon_survival']
+  }
+};
+
+const PROTOTYPE_TRAINING_DEFINITIONS = {
+  train_heavy_weapons: {
+    trainingDefinitionId: 'train_heavy_weapons',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    icon: '⚔️',
+    name: 'Heavy Weapon Proficiency',
+    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level and Heavy Blades mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'heavy_weapon_proficiency',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 150 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
+      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'gold', amount: 500 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_crushing_blows: {
+    trainingDefinitionId: 'train_crushing_blows',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 1, row: 0 },
+    parentIds: ['train_heavy_weapons'],
+    icon: '🔨',
+    name: 'Crushing Blow Drills',
+    description: 'Armor-breaking heavy strike drills granting +6 ATK per level and Heavy Blades mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'crushing_blows',
+    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 15 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 350 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 8 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_shield_wall: {
+    trainingDefinitionId: 'train_shield_wall',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 0, row: 1 },
+    parentIds: [],
+    icon: '🛡️',
+    name: 'Shield Wall Conditioning',
+    description: 'Legacy display-only prototype training node (retired from active UI until off-hand shield equipment is implemented).',
+    subjectType: 'hero',
+    skillRef: 'shield_wall',
+    deprecated: true,
+    hiddenInUi: true,
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
+      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 140 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
+      { level: 3, durationSec: 540, costs: [{ kind: 'currency', currencyId: 'gold', amount: 420 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 4 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_armor_conditioning: {
+    trainingDefinitionId: 'train_armor_conditioning',
+    treeId: 'tr_tree_martial',
+    guildId: 'guild_fighters',
+    domain: 'martial',
+    category: 'discipline',
+    nodePos: { col: 1, row: 1 },
+    parentIds: [],
+    icon: '🥋',
+    name: 'Heavy Plate Conditioning',
+    description: 'Endurance drills in full plate granting +20 Max HP, +2 DEF per level, and Armor Conditioning mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'armor_conditioning',
+    subjectGrant: { subjectId: 'disc_armor_conditioning', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 2 }] },
+      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 320 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 25 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] }
+    ],
+    version: '1.0.0'
+  },
+  train_dungeon_survival: {
+    trainingDefinitionId: 'train_dungeon_survival',
+    treeId: 'tr_tree_delving',
+    guildId: 'guild_adventurers',
+    domain: 'adventuring',
+    category: 'discipline',
+    nodePos: { col: 0, row: 0 },
+    parentIds: [],
+    icon: '🔥',
+    name: 'Dungeon Survival Drills',
+    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level and Fieldcraft mastery credit.',
+    subjectType: 'hero',
+    skillRef: 'dungeon_survival',
+    subjectGrant: { subjectId: 'disc_fieldcraft', credit: 10 },
+    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
+    queueType: 'hero_training',
+    levels: [
+      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 15 }] },
+      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }] }
+    ],
+    version: '1.0.0'
+  }
+};
+
+function getAllTrainingTrees() {
+  return Object.assign({}, HERO_TRAINING_TREES, PROTOTYPE_TRAINING_TREES);
+}
+
+function getAllTrainingDefinitions() {
+  return Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, HERO_TRAINING_COURSES);
+}
+
+function validateResearchCatalog(trees, items, currencies) {
+  const errors = [];
+  const tMap = trees || PROTOTYPE_RESEARCH_TREES;
+  const iMap = items || PROTOTYPE_RESEARCH_ITEMS;
+  const cMap = currencies || DEFAULT_CURRENCY_DEFINITIONS;
+
+  const treeIds = Object.keys(tMap);
+  for (let i = 0; i < treeIds.length; i++) {
+    const tr = tMap[treeIds[i]];
+    if (!RESEARCH_DOMAINS[tr.domainId]) {
+      errors.push('Tree ' + tr.treeId + ' references unknown domain ' + tr.domainId);
+    }
+    if (!Array.isArray(tr.itemIds) || tr.itemIds.length === 0) {
+      errors.push('Tree ' + tr.treeId + ' has no itemIds');
+    } else {
+      for (let j = 0; j < tr.itemIds.length; j++) {
+        if (!iMap[tr.itemIds[j]]) {
+          errors.push('Tree ' + tr.treeId + ' references missing item ' + tr.itemIds[j]);
+        }
+      }
+    }
+  }
+
+  const itemIds = Object.keys(iMap);
+  for (let k = 0; k < itemIds.length; k++) {
+    const it = iMap[itemIds[k]];
+    if (!tMap[it.treeId]) errors.push('Item ' + it.researchItemId + ' references missing tree ' + it.treeId);
+    if (!it.version) errors.push('Item ' + it.researchItemId + ' missing version');
+    const lvls = Array.isArray(it.levelDefinitions) ? it.levelDefinitions : [];
+    if (lvls.length !== it.levelLimit) {
+      errors.push('Item ' + it.researchItemId + ' levelDefinitions count mismatch');
+    }
+    for (let li = 0; li < lvls.length; li++) {
+      const ld = lvls[li];
+      if (ld.level !== li + 1) errors.push('Item ' + it.researchItemId + ' non-sequential level ' + ld.level);
+      const costs = Array.isArray(ld.costs) ? ld.costs : [];
+      for (let ci = 0; ci < costs.length; ci++) {
+        if (costs[ci].kind === 'currency' && !cMap[costs[ci].currencyId]) {
+          errors.push('Item ' + it.researchItemId + ' L' + ld.level + ' references unknown currency ' + costs[ci].currencyId);
+        }
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors: errors,
+    domainCount: Object.keys(RESEARCH_DOMAINS).length,
+    treeCount: treeIds.length,
+    itemCount: itemIds.length
+  };
+}
+
+  // --- Module: src/core/canonicalIdentity.js ---
+// Canonical Player Identity & Ownership Normalization (Task 02)
+// Establishes 'player_1' as the single canonical local player ID across Strategy, Progression, and Dungeon contexts.
+// IMPORTANT: Never assigns ownership to neutral entities, NPCs, hostiles, or entities with ownerPlayerId === null.
+
+const CANONICAL_PLAYER_ID = 'player_1';
+const LEGACY_LOCAL_PLAYER_IDS = ['player_local'];
+
+function isLegacyLocalPlayerId(id) {
+  if (typeof id !== 'string') return false;
+  for (let i = 0; i < LEGACY_LOCAL_PLAYER_IDS.length; i++) {
+    if (id === LEGACY_LOCAL_PLAYER_IDS[i]) return true;
+  }
+  return false;
+}
+
+function normalizeLocalPlayerId(id) {
+  if (id === null || id === undefined || id === '' || isLegacyLocalPlayerId(id)) {
+    return CANONICAL_PLAYER_ID;
+  }
+  return String(id);
+}
+
+function getCanonicalPlayerId(state) {
+  if (!state || typeof state !== 'object') return CANONICAL_PLAYER_ID;
+  if (state.world && state.world.player && state.world.player.id) {
+    return normalizeLocalPlayerId(state.world.player.id);
+  }
+  if (state.player && state.player.id) {
+    return normalizeLocalPlayerId(state.player.id);
+  }
+  if (state.playerId) {
+    return normalizeLocalPlayerId(state.playerId);
+  }
+  return CANONICAL_PLAYER_ID;
+}
+
+function normalizeOwnedRecord(record, canonicalId) {
+  if (!record || typeof record !== 'object') return;
+  // Intentionally absent ownership (null) or non-local owner (e.g., future rival) must be preserved.
+  if (record.ownerPlayerId === null) return;
+  if (record.ownerPlayerId === undefined || isLegacyLocalPlayerId(record.ownerPlayerId)) {
+    record.ownerPlayerId = canonicalId;
+  }
+}
+
+function ensureCanonicalPlayerIdentity(world) {
+  if (!world || typeof world !== 'object') return CANONICAL_PLAYER_ID;
+
+  if (!world.player || typeof world.player !== 'object') {
+    world.player = { id: CANONICAL_PLAYER_ID };
+  }
+  const canonicalId = normalizeLocalPlayerId(world.player.id);
+  world.player.id = canonicalId;
+
+  // Player-owned cities
+  if (world.cities && typeof world.cities === 'object') {
+    const cityIds = Object.keys(world.cities);
+    for (let i = 0; i < cityIds.length; i++) {
+      normalizeOwnedRecord(world.cities[cityIds[i]], canonicalId);
+    }
+  }
+
+  // Player-owned heroes
+  if (Array.isArray(world.heroes)) {
+    for (let i = 0; i < world.heroes.length; i++) {
+      normalizeOwnedRecord(world.heroes[i], canonicalId);
+    }
+  }
+
+  // Player-owned parties
+  if (Array.isArray(world.parties)) {
+    for (let i = 0; i < world.parties.length; i++) {
+      normalizeOwnedRecord(world.parties[i], canonicalId);
+    }
+  }
+
+  // Player-owned overworld units ONLY (never hostiles, neutral POIs, or NPCs)
+  if (world.overworld && Array.isArray(world.overworld.units)) {
+    for (let i = 0; i < world.overworld.units.length; i++) {
+      const u = world.overworld.units[i];
+      if (!u || typeof u !== 'object') continue;
+      if (u.unitType === 'settler' || u.unitType === 'hero_party') {
+        normalizeOwnedRecord(u, canonicalId);
+      }
+    }
+  }
+
+  return canonicalId;
+}
+
+  // --- Module: src/wargame/data/buildings.js ---
+// City Building Definitions, MC-D1.3 Family Curves, Storage Scaling & Research Gates
+
+
+
+
+// MC-D1.3 Approved Building Family Growth Curves (Domain 25 — Economy Lab v0.5)
+// Target level L uses original base * multiplier^(L - exponentOffset), never recursive rounding.
+const BUILDING_FAMILY_CURVES = Object.freeze({
+  resource_production: Object.freeze({
+    id: 'resource_production',
+    costGrowth: 1.40,
+    durationGrowth: 1.30,
+    benefitGrowth: 1.32,
+    exponentOffset: 1,
+    maxLevel: 30
+  }),
+  storage: Object.freeze({
+    id: 'storage',
+    costGrowth: 2.65,
+    durationGrowth: 2.50,
+    benefitGrowth: 2.50,
+    exponentOffset: 1,
+    maxLevel: 10,
+    allowMultipleInstances: true
+  }),
+  general_facility: Object.freeze({
+    id: 'general_facility',
+    costGrowth: 1.40,
+    durationGrowth: 1.40,
+    benefitGrowth: null,
+    exponentOffset: 1,
+    maxLevel: 30
+  }),
+  civic: Object.freeze({
+    id: 'civic',
+    costGrowth: 1.70,
+    durationGrowth: 1.80,
+    benefitGrowth: null,
+    exponentOffset: 2
+  }),
+  housing: Object.freeze({
+    id: 'housing',
+    costGrowth: 1.40,
+    durationGrowth: 1.40,
+    benefitGrowth: 2.00,
+    exponentOffset: 1,
+    maxLevel: 10
+  })
+});
+
+const ACADEMY_BASE_RP_GENERAL_PER_HOUR = 0.036;
+const ACADEMY_RP_GROWTH_MULTIPLIER = 1.32;
+const SMELTERY_BASE_UNIT_DURATION_MS = 60000;
+const SMELTERY_BASE_MAX_UNITS_PER_JOB = 60;
+const SMELTERY_SPEED_GROWTH_MULTIPLIER = 1.32;
+const SMELTERY_BATCH_GROWTH_MULTIPLIER = 1.40;
+// Reconciled hourly conversion for legacy non-MC-D1.3 productionPerTick entries (1 legacy unit = 5 units/hour, matching 6 * 5 = 30/hr)
+const LEGACY_TICK_TO_HOURLY_FACTOR = 5;
+
+// Canonical normalization map for legacy & removed building IDs (HR-02)
+const LEGACY_BUILDING_ID_MAP = {
+  town_hall: 'meeting_hall',
+  farmstead: 'garden',
+  lumber_hut: 'lumber_camp',
+  sawmill: 'lumber_camp',
+  shrine: 'temple_chapterhouse',
+  mage_guild: 'mages_guild',
+  star_forge: 'blacksmith',
+  temple_of_war: null
+};
+
+function normalizeBuildingId(buildingId) {
+  if (!buildingId || typeof buildingId !== 'string') return null;
+  if (Object.prototype.hasOwnProperty.call(LEGACY_BUILDING_ID_MAP, buildingId)) {
+    return LEGACY_BUILDING_ID_MAP[buildingId];
+  }
+  return buildingId;
+}
+
+const BUILDING_MENU_CATEGORIES = Object.freeze([
+  { id: 'administration',        label: 'Administration & Housing',  icon: '🏛️' },
+  { id: 'resource_gathering',    label: 'Resource Gathering',        icon: '⛏️' },
+  { id: 'processing_production', label: 'Processing & Production',   icon: '🔥' },
+  { id: 'crafting',              label: 'Crafting',                  icon: '🔨' },
+  { id: 'commerce_logistics',    label: 'Commerce & Logistics',      icon: '📦' },
+  { id: 'hero_guilds',           label: 'Hero Recruitment & Guilds', icon: '⚔️' },
+  { id: 'religion',              label: 'Religion',                  icon: '⛪' },
+  { id: 'military',              label: 'Military & Defense',        icon: '🛡️' },
+  { id: 'research_learning',     label: 'Research & Learning',       icon: '🎓' }
+]);
+
+const BUILDING_MENU_CATEGORY_MAP = Object.freeze({
+  meeting_hall:        'administration',
+  hut:                 'administration',
+  well:                'administration',
+  garden:              'resource_gathering',
+  lumber_camp:         'resource_gathering',
+  quarry:              'resource_gathering',
+  mine:                'resource_gathering',
+  smeltery:            'processing_production',
+  apothecary:          'processing_production',
+  windmill:            'processing_production',
+  blacksmith:          'crafting',
+  lapidary:            'crafting',
+  silo:                'commerce_logistics',
+  water_storage:       'commerce_logistics',
+  warehouse:           'commerce_logistics',
+  treasury:            'commerce_logistics',
+  market_post:         'commerce_logistics',
+  guild_hall:          'hero_guilds',
+  fighters_guild:      'hero_guilds',
+  mages_guild:         'hero_guilds',
+  rangers_lodge:       'hero_guilds',
+  thieves_guild:       'hero_guilds',
+  temple_chapterhouse: 'religion',
+  barracks:            'military',
+  fighter_camp:        'military',
+  archer_camp:         'military',
+  garrison:            'military',
+  arcane_academy:      'research_learning'
+});
+
+const CITY_BUILDINGS_CATALOG = {
+  // ---------------------------------------------------------------------------
+  // 1. CIVIC STRUCTURES
+  // ---------------------------------------------------------------------------
+  meeting_hall: {
+    id: 'meeting_hall',
+    name: 'Meeting Hall',
+    icon: '🏛️',
+    category: 'civic',
+    family: 'civic',
+    color: '#fbbf24',
+    maxLevel: 5,
+    baseBuildTimeMs: 40 * 60000,
+    baseCost: { wood: 100, stone: 100, gold: 0 },
+    productionPerTick: { food: 1, wood: 1, stone: 1, gold: 1, water: 1 },
+    levelResearchGates: {
+      3: 'CITY_ECONOMY_001',
+      4: 'CITY_ECONOMY_001',
+      5: 'CITY_ECONOMY_001'
+    },
+    desc: 'The central administration hall of your settlement. Governs town decisions, Expansion Settler recruitment (Lv 5), and sets the maximum level cap for all structures.'
+  },
+  hut: {
+    id: 'hut',
+    name: 'Hut',
+    icon: '🛖',
+    category: 'civic',
+    family: 'housing',
+    color: '#e2e8f0',
+    maxLevel: 10,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 40, stone: 20, gold: 0 },
+    providesPopulation: 5,
+    requires: { meeting_hall: 1 },
+    desc: 'Provides shelter for citizens. Expands maximum population by 5 × 2^(L−1) per completed Hut.'
+  },
+  well: {
+    id: 'well',
+    name: 'Well',
+    icon: '🪣',
+    category: 'civic',
+    family: 'resource_production',
+    color: '#38bdf8',
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 25, stone: 25, gold: 0 },
+    baseHourlyProduction: { water: 30 },
+    productionPerTick: { water: 5 },
+    requires: { meeting_hall: 1, garden: 1 },
+    desc: 'Draws fresh drinking water (30 × 1.32^(L−1) Water/hr) to sustain your citizens and prevent dehydration.'
+  },
+
+  // ---------------------------------------------------------------------------
+  // 2. RESOURCE & INDUSTRY STRUCTURES
+  // ---------------------------------------------------------------------------
+  garden: {
+    id: 'garden',
+    name: 'Garden',
+    icon: '🌱',
+    category: 'economy',
+    family: 'resource_production',
+    color: '#f97316',
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { food: 30 },
+    productionPerTick: { food: 6 },
+    requires: { meeting_hall: 1, hut: 1 },
+    desc: 'Grows vegetables and staple crops (30 × 1.32^(L−1) Food/hr) to feed your population and support growth.'
+  },
+  lumber_camp: {
+    id: 'lumber_camp',
+    name: 'Lumber Camp',
+    icon: '🪓',
+    category: 'economy',
+    family: 'resource_production',
+    color: '#4ade80',
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { wood: 30 },
+    productionPerTick: { wood: 6 },
+    requires: { meeting_hall: 1, well: 1 },
+    requiredPopulation: 12,
+    desc: 'Fells and cuts seasoned timber (30 × 1.32^(L−1) Wood/hr) to supply construction materials for the town.'
+  },
+  quarry: {
+    id: 'quarry',
+    name: 'Quarry',
+    icon: '⛏️',
+    category: 'economy',
+    family: 'resource_production',
+    color: '#cbd5e1',
+    maxLevel: 30,
+    baseBuildTimeMs: 10 * 60000,
+    baseCost: { wood: 30, stone: 10, gold: 0 },
+    baseHourlyProduction: { stone: 30 },
+    productionPerTick: { stone: 6 },
+    requires: { meeting_hall: 1, lumber_camp: 1 },
+    requiredPopulation: 15,
+    desc: 'Extracts granite and stone blocks (30 × 1.32^(L−1) Stone/hr) for sturdy construction and guild halls.'
+  },
+  mine: {
+    id: 'mine',
+    name: 'Mine',
+    icon: '🪨',
+    category: 'economy',
+    color: '#a78bfa',
+    maxLevel: 5,
+    baseBuildTimeMs: 4500,
+    baseCost: { wood: 25, stone: 20, gold: 5 },
+    productionPerTick: { ore: 4 },
+    requires: { meeting_hall: 1, quarry: 1 },
+    desc: 'Extracts iron and veins of star-metal for tool crafting and forging.'
+  },
+
+  // ---------------------------------------------------------------------------
+  // 3. STORAGE DEPOTS (MC-D1.3: 10 levels, multiple instances, 2.5^(L-1) capacity)
+  // ---------------------------------------------------------------------------
+  silo: {
+    id: 'silo',
+    name: 'Silo',
+    icon: '🏺',
+    category: 'storage',
+    family: 'storage',
+    color: '#fdba74',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 40, stone: 30, gold: 0 },
+    storageBonus: { food: 500 },
+    requires: { meeting_hall: 1, garden: 1 },
+    desc: 'Dedicated food storage tower that expands local Food capacity by round(500 × 2.5^(L−1)) per completed Silo.'
+  },
+  water_storage: {
+    id: 'water_storage',
+    name: 'Water Storage',
+    icon: '💧',
+    category: 'storage',
+    family: 'storage',
+    color: '#38bdf8',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 40, stone: 30, gold: 0 },
+    storageBonus: { water: 500 },
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    requires: { meeting_hall: 1, well: 1 },
+    desc: 'Sealed cistern reservoir that expands local Water capacity by round(500 × 2.5^(L−1)) per completed Water Storage.'
+  },
+  warehouse: {
+    id: 'warehouse',
+    name: 'Warehouse',
+    icon: '📦',
+    category: 'storage',
+    family: 'storage',
+    color: '#94a3b8',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 60, stone: 40, gold: 0 },
+    storageBonus: { wood: 500, stone: 500, ore: 500, ingots: 250 },
+    inventorySlotBonus: 50,
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    facilities: {
+      storage: { slotBonusPerLevel: 50 }
+    },
+    requires: { meeting_hall: 1, lumber_camp: 1, quarry: 1 },
+    desc: 'General dry depot expanding Wood/Stone/Ore caps by round(500 × 2.5^(L−1)), Ingots by round(250 × 2.5^(L−1)), and City Vault Storage by +50 item slots/lv.'
+  },
+  treasury: {
+    id: 'treasury',
+    name: 'Treasury',
+    icon: '🪙',
+    category: 'storage',
+    family: 'storage',
+    color: '#fbbf24',
+    maxLevel: 10,
+    baseBuildTimeMs: 20 * 60000,
+    baseCost: { wood: 80, stone: 100, gold: 0 },
+    storageBonus: { gold: 500 },
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    requires: { meeting_hall: 1 },
+    requiresResearch: 'CITY_ECONOMY_001',
+    desc: 'Vaulted civic coin depository expanding local Gold storage capacity by round(500 × 2.5^(L−1)) per completed Treasury. Requires Economy I.'
+  },
+  smeltery: {
+    id: 'smeltery',
+    name: 'Dwarven Smeltery',
+    icon: '🔥',
+    category: 'resource',
+    family: 'general_facility',
+    color: '#f97316',
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 100, stone: 100, gold: 50 },
+    requires: { meeting_hall: 2, quarry: 1 },
+    requiresResearch: 'CITY_METALLURGY_001',
+    interiorAssetId: 'city_interior_smeltery_default_static',
+    facilities: {
+      smelting: { oreCost: 5, woodCost: 5, ingotYield: 2 }
+    },
+    desc: 'Scheduled high-heat furnace refining 5 Ore + 5 Wood into 2 Forged Ingots (60s × units / 1.32^(L−1), max floor(60 × 1.40^(L−1)) units/job). Requires Meeting Hall Lv 2 & Metallurgy I.'
+  },
+  apothecary: {
+    id: 'apothecary',
+    name: 'Alchemist Apothecary',
+    icon: '🧪',
+    category: 'civic',
+    color: '#34d399',
+    maxLevel: 5,
+    baseBuildTimeMs: 5000,
+    baseCost: { wood: 35, stone: 30, gold: 25 },
+    requires: { meeting_hall: 1, garden: 1, well: 1 },
+    interiorAssetId: 'city_interior_apothecary_default_static',
+    facilities: {
+      brewing: true
+    },
+    desc: 'Alchemical workshop brewing Healing Tonics and scribing Astral Recall Scrolls to provision Hero Parties.'
+  },
+  blacksmith: {
+    id: 'blacksmith',
+    name: 'Blacksmith & Star-Forge',
+    icon: '🔨',
+    category: 'military',
+    color: '#fb923c',
+    maxLevel: 5,
+    baseBuildTimeMs: 6000,
+    baseCost: { wood: 40, stone: 50, gold: 30 },
+    requires: { meeting_hall: 1, smeltery: 1 },
+    interiorAssetId: 'city_interior_blacksmith_default_static',
+    facilities: {
+      blacksmithing: true
+    },
+    desc: 'Master forge crafting weapons, armor, and pickaxes from Forged Ingots and tempering gear affixes. Higher levels forge rarer socketed gear.'
+  },
+  lapidary: {
+    id: 'lapidary',
+    name: 'Lapidary Workshop',
+    icon: '💎',
+    category: 'arcane',
+    color: '#a78bfa',
+    maxLevel: 5,
+    baseBuildTimeMs: 6000,
+    baseCost: { wood: 35, stone: 45, gold: 35 },
+    requires: { meeting_hall: 1, quarry: 1 },
+    interiorAssetId: 'city_interior_lapidary_default_static',
+    facilities: {
+      lapidary: true
+    },
+    desc: 'Jewelcrafter bench for punching Gem Sockets into equipment and socketing or extracting Astral Gems.'
+  },
+  arcane_academy: {
+    id: 'arcane_academy',
+    name: 'Arcane Academy & Library',
+    icon: '🎓',
+    category: 'arcane',
+    family: 'general_facility',
+    color: '#c084fc',
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 120, stone: 100, gold: 0 },
+    requires: { meeting_hall: 2, quarry: 1 },
+    interiorAssetId: 'city_interior_mages_guild_default_static',
+    facilities: {
+      academy: true
+    },
+    desc: 'Scholarly archive generating 0.036 × 1.32^(L−1) General RP/hr into the player research pool and +10%/lv Personal Research speed. Requires Meeting Hall Lv 2.'
+  },
+  market_post: {
+    id: 'market_post',
+    name: 'Market & Trade Post',
+    icon: '⚖️',
+    category: 'civic',
+    color: '#fbbf24',
+    maxLevel: 5,
+    baseBuildTimeMs: 5500,
+    baseCost: { wood: 45, stone: 35, gold: 25 },
+    requires: { meeting_hall: 1, lumber_camp: 1 },
+    interiorAssetId: 'city_interior_warehouse_default_static',
+    facilities: {
+      market: true
+    },
+    desc: 'Equipment merchant post for purchasing canonical gear into local City Vault Storage and appraising/selling vaulted equipment for local City Gold (+5% appraisal yield per level).'
+  },
+
+  // ---------------------------------------------------------------------------
+  // 4. SYNERGY STRUCTURES
+  // ---------------------------------------------------------------------------
+  windmill: {
+    id: 'windmill',
+    name: 'Windmill',
+    icon: '💨',
+    category: 'synergy',
+    color: '#e879f9',
+    maxLevel: 3,
+    baseBuildTimeMs: 5000,
+    baseCost: { wood: 35, stone: 25, gold: 10 },
+    adjacencyBonus: { ratio: 0.20, targets: ['garden', 'mine', 'lumber_camp', 'quarry'] },
+    requires: { meeting_hall: 1, garden: 1, lumber_camp: 1 },
+    desc: 'Harnesses wind energy to boost productivity of adjacent Gardens, Mines, and Lumber Camps by +20%.'
+  },
+
+  // ---------------------------------------------------------------------------
+  // 5. MILITARY & TRAINING
+  // ---------------------------------------------------------------------------
+  barracks: {
+    id: 'barracks',
+    name: 'Barracks',
+    icon: '🛡️',
+    category: 'military',
+    family: 'general_facility',
+    color: '#f87171',
+    maxLevel: 30,
+    baseBuildTimeMs: 60 * 60000,
+    baseCost: { wood: 100, stone: 80, gold: 50 },
+    troopCapacityBonus: 10,
+    requires: { meeting_hall: 1, quarry: 1 },
+    requiresResearch: 'CITY_MILITARY_001',
+    facilities: {
+      troopRecruitment: true
+    },
+    desc: 'Central military recruitment, upgrade, and troop management facility. Expands Barracks troop capacity by +10 per level. Requires Military I.'
+  },
+  fighter_camp: {
+    id: 'fighter_camp',
+    name: 'Fighter Camp',
+    icon: '🎯',
+    category: 'military',
+    color: '#f43f5e',
+    maxLevel: 5,
+    baseBuildTimeMs: 4500,
+    baseCost: { wood: 25, stone: 20, gold: 10 },
+    trainingSpeedBonus: 0.25,
+    requires: { meeting_hall: 1, barracks: 1 },
+    desc: 'Unlocks Basic Infantry (Lv 1–5 matching camp level) at the Barracks and accelerates troop training speed (+25% per level).'
+  },
+  archer_camp: {
+    id: 'archer_camp',
+    name: 'Archer Camp',
+    icon: '🏹',
+    category: 'military',
+    color: '#34d399',
+    maxLevel: 5,
+    baseBuildTimeMs: 4500,
+    baseCost: { wood: 30, stone: 20, gold: 15 },
+    requires: { meeting_hall: 1, barracks: 1 },
+    desc: 'Unlocks Archers (Lv 1–5 matching camp level) for recruitment and upgrading at the Barracks.'
+  },
+
+  // ---------------------------------------------------------------------------
+  // 6. GUILDS & SANCTUARIES
+  // ---------------------------------------------------------------------------
+  guild_hall: {
+    id: 'guild_hall',
+    name: 'Adventurers Guild',
+    icon: '⚔️',
+    category: 'military',
+    family: 'general_facility',
+    maxPerCity: 1,
+    color: '#60a5fa',
+    maxLevel: 30,
+    baseBuildTimeMs: 30 * 60000,
+    baseCost: { wood: 80, stone: 50, gold: 0 },
+    productionPerTick: { gold: 2 },
+    requires: { meeting_hall: 1, quarry: 1 },
+    requiredPopulation: 20,
+    interiorAssetId: 'city_interior_adventurers_guild_default_static',
+    facilities: {
+      recruitment: { classes: [{ classId: 'adventurer', minLevel: 1 }] },
+      questBoard: { domain: 'adventurers' },
+      training: { domain: 'adventurers' },
+      research: { domain: 'adventurers' },
+      shop: { catalogId: 'shop_adventurers' }
+    },
+    desc: 'Guild dedicated to the Adventurer class & dungeon delving: recruits Adventurers, hosts dungeon quests, training, research, and delve-gear shop.'
+  },
+  garrison: {
+    id: 'garrison',
+    name: 'City Garrison',
+    icon: '🏰',
+    category: 'military',
+    color: '#fb923c',
+    maxLevel: 5,
+    baseBuildTimeMs: 5500,
+    baseCost: { wood: 45, stone: 45, gold: 30 },
+    requires: { meeting_hall: 1, guild_hall: 1 },
+    interiorAssetId: 'city_interior_garrison_default_static',
+    facilities: {
+      partyManagement: { baseBonus: 1 }
+    },
+    desc: 'Command headquarters for forming multi-hero Parties. Each Garrison level increases maximum Heroes per Party by +1.'
+  },
+  temple_chapterhouse: {
+    id: 'temple_chapterhouse',
+    name: 'Temple Chapterhouse',
+    icon: '⛪',
+    category: 'arcane',
+    maxPerCity: 1,
+    color: '#fef08a',
+    maxLevel: 5,
+    baseBuildTimeMs: 6500,
+    baseCost: { wood: 40, stone: 55, gold: 35 },
+    requires: { meeting_hall: 1, guild_hall: 1 },
+    interiorAssetId: 'city_interior_temple_chapterhouse_default_static',
+    facilities: {
+      recruitment: {
+        classes: [
+          { classId: 'acolyte', minLevel: 1 },
+          { classId: 'paladin', minLevel: 2 }
+        ]
+      },
+      questBoard: { domain: 'temple' },
+      training:   { domain: 'temple' },
+      research:   { domain: 'temple' },
+      shop:       { catalogId: 'shop_temple_exclusive' }
+    },
+    desc: 'Sacred sanctuary recruiting Acolytes (Lv 1) and Paladins (Lv 2+), with holy quests, training, research, and exclusive temple relics.'
+  },
+  fighters_guild: {
+    id: 'fighters_guild',
+    name: 'Fighters Guild',
+    icon: '🛡️',
+    category: 'military',
+    maxPerCity: 1,
+    color: '#f87171',
+    maxLevel: 5,
+    baseBuildTimeMs: 5500,
+    baseCost: { wood: 40, stone: 45, gold: 30 },
+    requires: { meeting_hall: 1, quarry: 1 },
+    interiorAssetId: 'city_interior_fighters_guild_default_static',
+    facilities: {
+      recruitment: { classes: [{ classId: 'bruiser', minLevel: 1 }] },
+      questBoard: { domain: 'fighters' },
+      training:   { domain: 'fighters' },
+      research:   { domain: 'fighters' },
+      shop:       { catalogId: 'shop_fighters_exclusive' }
+    },
+    desc: 'Martial brotherhood recruiting Bruisers, offering martial quests, training, research, and exclusive arms.'
+  },
+  thieves_guild: {
+    id: 'thieves_guild',
+    name: 'Thieves Guild',
+    icon: '🗡️',
+    category: 'military',
+    color: '#c084fc',
+    maxLevel: 5,
+    baseBuildTimeMs: 5500,
+    baseCost: { wood: 40, stone: 35, gold: 35 },
+    requires: { meeting_hall: 1, lumber_camp: 1 },
+    interiorAssetId: 'city_interior_thieves_guild_default_static',
+    facilities: {
+      recruitment: { classes: [{ classId: 'thief', minLevel: 1 }] },
+      questBoard: { domain: 'thieves' },
+      training:   { domain: 'thieves' },
+      research:   { domain: 'thieves' },
+      shop:       { catalogId: 'shop_thieves_exclusive' }
+    },
+    desc: 'Shadow network recruiting Thieves, offering heist contracts, stealth training, research, and black-market gear.'
+  },
+  mages_guild: {
+    id: 'mages_guild',
+    name: 'Mages Guild',
+    icon: '✨',
+    category: 'arcane',
+    maxPerCity: 1,
+    color: '#60a5fa',
+    maxLevel: 5,
+    baseBuildTimeMs: 6500,
+    baseCost: { wood: 35, stone: 50, gold: 40 },
+    requires: { meeting_hall: 1, quarry: 1 },
+    interiorAssetId: 'city_interior_mages_guild_default_static',
+    facilities: {
+      recruitment: { classes: [{ classId: 'mage', minLevel: 1 }] },
+      questBoard: { domain: 'mages' },
+      training:   { domain: 'mages' },
+      research:   { domain: 'mages' },
+      shop:       { catalogId: 'shop_mages_exclusive' }
+    },
+    desc: 'Arcane spire recruiting Mages, offering spellcraft quests, arcane training, research, and staff/tome relics.'
+  },
+  rangers_lodge: {
+    id: 'rangers_lodge',
+    name: 'Rangers Lodge',
+    icon: '🏹',
+    category: 'military',
+    maxPerCity: 1,
+    color: '#34d399',
+    maxLevel: 5,
+    baseBuildTimeMs: 5500,
+    baseCost: { wood: 50, stone: 30, gold: 25 },
+    requires: { meeting_hall: 1, lumber_camp: 1 },
+    interiorAssetId: 'city_interior_rangers_lodge_default_static',
+    facilities: {
+      recruitment: {
+        classes: [
+          { classId: 'scout',  minLevel: 1 },
+          { classId: 'ranger', minLevel: 1 }
+        ]
+      },
+      questBoard: { domain: 'rangers' },
+      training:   { domain: 'rangers' },
+      research:   { domain: 'rangers' },
+      shop:       { catalogId: 'shop_rangers_exclusive' }
+    },
+    desc: 'Frontier pathfinder lodge recruiting Rangers, offering scouting quests, archery training, research, and bows.'
+  }
+};
+
+// Populate data-driven menuCategory metadata onto every catalog entry
+(function attachBuildingMenuCategories() {
+  const keys = Object.keys(CITY_BUILDINGS_CATALOG);
+  for (let i = 0; i < keys.length; i++) {
+    const id = keys[i];
+    if (!CITY_BUILDINGS_CATALOG[id].menuCategory) {
+      CITY_BUILDINGS_CATALOG[id].menuCategory = BUILDING_MENU_CATEGORY_MAP[id] || 'administration';
+    }
+  }
+})();
+
+function getBuildingMaxPerCity(buildingId) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!def || typeof def.maxPerCity !== 'number' || !isFinite(def.maxPerCity) || def.maxPerCity <= 0) {
+    return null;
+  }
+  return Math.floor(def.maxPerCity);
+}
+
+function evaluateCityBuildingLimit(city, buildingId, state) {
+  let maxPerCity = getBuildingMaxPerCity(buildingId);
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  // Architectural invariant (MC-044): sole primary civic building (meeting_hall) is always capped at 1 per city.
+  if (buildingId === 'meeting_hall') {
+    maxPerCity = 1;
+  } else if (state && city) {
+    const worldId = (state.world && state.world.id) || 'world_1';
+    const ownerId = city.ownerPlayerId || city.ownerId || (state.world && state.world.player && state.world.player.id) || 'player_1';
+    const scopedRes = resolveScopedSetting(state, 'city_building_max_per_type_override', {
+      universe: 'default',
+      world: worldId,
+      player: ownerId,
+      city: city.id,
+      building: buildingId
+    });
+    if (scopedRes && scopedRes.ok && typeof scopedRes.value === 'number' && scopedRes.value >= 1) {
+      maxPerCity = Math.floor(scopedRes.value);
+    }
+  }
+  if (!maxPerCity) {
+    return {
+      limited: false,
+      maxPerCity: null,
+      builtCount: 0,
+      queuedNewCount: 0,
+      totalCount: 0,
+      atLimit: false,
+      duplicateDetected: false,
+      reason: null
+    };
+  }
+  let builtCount = 0;
+  let queuedNewCount = 0;
+  if (city) {
+    if (Array.isArray(city.plots) && city.plots.length > 0) {
+      for (let i = 0; i < city.plots.length; i++) {
+        const p = city.plots[i];
+        if (p && p.buildingId === buildingId && (p.level || 0) > 0) {
+          builtCount++;
+        }
+      }
+    }
+    // Fallback for legacy/synthetic city snapshots where city.buildings was seeded directly without plot entries
+    if (builtCount === 0 && city.buildings && (city.buildings[buildingId] || 0) > 0) {
+      builtCount = 1;
+    }
+    if (Array.isArray(city.buildQueue)) {
+      for (let q = 0; q < city.buildQueue.length; q++) {
+        const item = city.buildQueue[q];
+        if (!item || item.buildingId !== buildingId) continue;
+        const itemType = item.type || 'build';
+        // Count only queued/in-progress NEW builds (previousLevel === 0), not upgrades/moves/demolitions
+        if (itemType === 'build' && (item.previousLevel || 0) === 0) {
+          queuedNewCount++;
+        }
+      }
+    }
+  }
+  const totalCount = builtCount + queuedNewCount;
+  const atLimit = totalCount >= maxPerCity;
+  const duplicateDetected = builtCount > maxPerCity;
+  let reason = null;
+  if (atLimit) {
+    const label = (def && def.name) ? def.name : buildingId;
+    if (builtCount >= maxPerCity) {
+      reason = 'Limit ' + maxPerCity + '/city — ' + label + ' already built' + (duplicateDetected ? ' (duplicate detected)' : '');
+    } else {
+      reason = 'Limit ' + maxPerCity + '/city — ' + label + ' construction already queued';
+    }
+  }
+  return {
+    limited: true,
+    maxPerCity: maxPerCity,
+    builtCount: builtCount,
+    queuedNewCount: queuedNewCount,
+    totalCount: totalCount,
+    atLimit: atLimit,
+    duplicateDetected: duplicateDetected,
+    reason: reason
+  };
+}
+
+function getBuildingsGroupedByMenuCategory(city, opts) {
+  const includeMeetingHall = Boolean(opts && opts.includeMeetingHall);
+  const buckets = {};
+  for (let i = 0; i < BUILDING_MENU_CATEGORIES.length; i++) {
+    buckets[BUILDING_MENU_CATEGORIES[i].id] = [];
+  }
+  const allKeys = Object.keys(CITY_BUILDINGS_CATALOG);
+  for (let i = 0; i < allKeys.length; i++) {
+    const bId = allKeys[i];
+    if (!includeMeetingHall && bId === 'meeting_hall') continue;
+    const bDef = CITY_BUILDINGS_CATALOG[bId];
+    const catId = (bDef && bDef.menuCategory && buckets[bDef.menuCategory]) ? bDef.menuCategory : 'administration';
+    buckets[catId].push(bId);
+  }
+  const groups = [];
+  for (let i = 0; i < BUILDING_MENU_CATEGORIES.length; i++) {
+    const cat = BUILDING_MENU_CATEGORIES[i];
+    const items = buckets[cat.id];
+    if (items && items.length > 0) {
+      groups.push({
+        id: cat.id,
+        label: cat.label,
+        icon: cat.icon,
+        buildingIds: items
+      });
+    }
+  }
+  return groups;
+}
+
+const CITY_PLOT_SLOTS = [
+  { plotIndex: 0, label: 'Meeting Hall Plot', defaultBuilding: 'meeting_hall', lockedTo: 'meeting_hall' },
+  { plotIndex: 1, label: 'Plot 1', recommended: 'hut' },
+  { plotIndex: 2, label: 'Plot 2', recommended: 'garden' },
+  { plotIndex: 3, label: 'Plot 3', recommended: 'well' },
+  { plotIndex: 4, label: 'Plot 4', recommended: 'lumber_camp' },
+  { plotIndex: 5, label: 'Plot 5', recommended: 'quarry' },
+  { plotIndex: 6, label: 'Plot 6', recommended: 'guild_hall' },
+  { plotIndex: 7, label: 'Plot 7', recommended: 'barracks' }
+];
+
+function hasPlayerCompletedResearch(state, playerId, researchItemId, minLevel) {
+  if (!researchItemId) return true;
+  if (!state || !state.world || !state.world.progression || !state.world.progression.researchProgress) {
+    return false;
+  }
+  const pid = playerId || getCanonicalPlayerId(state);
+  const reqLvl = (typeof minLevel === 'number' && minLevel >= 1) ? Math.floor(minLevel) : 1;
+  const progMap = state.world.progression.researchProgress;
+  const rec = progMap['player:' + pid + ':' + researchItemId] || progMap[researchItemId] || null;
+  return Boolean(rec && Number(rec.currentLevel || 0) >= reqLvl);
+}
+
+function getResearchDisplayName(researchItemId) {
+  if (!researchItemId) return '';
+  const def = PROTOTYPE_RESEARCH_ITEMS && PROTOTYPE_RESEARCH_ITEMS[researchItemId];
+  return (def && def.name) ? def.name : researchItemId;
+}
+
+function getRequiredResearchForBuildingLevel(buildingId, targetLevel) {
+  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!bDef) return null;
+  const lvl = (typeof targetLevel === 'number' && isFinite(targetLevel) && targetLevel >= 1) ? Math.floor(targetLevel) : 1;
+  if (bDef.levelResearchGates && bDef.levelResearchGates[lvl]) {
+    return bDef.levelResearchGates[lvl];
+  }
+  if (bDef.requiresResearch) {
+    return bDef.requiresResearch;
+  }
+  return null;
+}
+
+function isBuildingPrerequisiteMet(city, buildingId, options) {
+  if (!city) return false;
+  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!bDef) return false;
+  const opts = (options && typeof options === 'object') ? options : null;
+  const state = opts && opts.state ? opts.state : null;
+  const pid = (opts && opts.playerId) || city.ownerPlayerId || city.ownerId || (state ? getCanonicalPlayerId(state) : null);
+  const targetLevel = (opts && typeof opts.targetLevel === 'number' && opts.targetLevel >= 1)
+    ? Math.floor(opts.targetLevel)
+    : ((buildingId === 'meeting_hall' ? ((city.buildings && city.buildings.meeting_hall) || 1) + 1 : 1));
+
+  // 1. Check required population
+  if (bDef.requiredPopulation) {
+    const curPop = (city.population && typeof city.population.current === 'number')
+      ? city.population.current
+      : 5;
+    if (curPop < bDef.requiredPopulation) {
+      return false;
+    }
+  }
+
+  // 2. Check required building prerequisites (using completed city building levels)
+  if (bDef.requires) {
+    const bldgs = city.buildings || {};
+    const reqKeys = Object.keys(bDef.requires);
+    for (let i = 0; i < reqKeys.length; i++) {
+      const reqB = normalizeBuildingId(reqKeys[i]);
+      const reqLvl = bDef.requires[reqKeys[i]];
+      const curLvl = (reqB && bldgs[reqB]) ? bldgs[reqB] : 0;
+      if (curLvl < reqLvl) {
+        return false;
+      }
+    }
+  }
+
+  // 3. Check player research prerequisites (MC-D1.3 Domain 25)
+  const reqResearchId = getRequiredResearchForBuildingLevel(buildingId, targetLevel);
+  if (reqResearchId) {
+    if (!state || !hasPlayerCompletedResearch(state, pid, reqResearchId, 1)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function getBuildingPrerequisiteMissingReason(city, buildingId, options) {
+  if (!city) return 'No city established';
+  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!bDef) return 'Unknown building';
+  const opts = (options && typeof options === 'object') ? options : null;
+  const state = opts && opts.state ? opts.state : null;
+  const pid = (opts && opts.playerId) || city.ownerPlayerId || city.ownerId || (state ? getCanonicalPlayerId(state) : null);
+  const targetLevel = (opts && typeof opts.targetLevel === 'number' && opts.targetLevel >= 1)
+    ? Math.floor(opts.targetLevel)
+    : ((buildingId === 'meeting_hall' ? ((city.buildings && city.buildings.meeting_hall) || 1) + 1 : 1));
+
+  if (bDef.requiredPopulation) {
+    const curPop = (city.population && typeof city.population.current === 'number')
+      ? city.population.current
+      : 5;
+    if (curPop < bDef.requiredPopulation) {
+      return 'Requires Population ' + bDef.requiredPopulation + ' (Current: ' + curPop + ')';
+    }
+  }
+
+  if (bDef.requires) {
+    const bldgs = city.buildings || {};
+    const reqKeys = Object.keys(bDef.requires);
+    for (let i = 0; i < reqKeys.length; i++) {
+      const reqB = normalizeBuildingId(reqKeys[i]);
+      const reqLvl = bDef.requires[reqKeys[i]];
+      const curLvl = (reqB && bldgs[reqB]) ? bldgs[reqB] : 0;
+      if (curLvl < reqLvl) {
+        const reqDef = CITY_BUILDINGS_CATALOG[reqB];
+        return 'Requires ' + (reqDef ? reqDef.name : reqB) + ' Level ' + reqLvl;
+      }
+    }
+  }
+
+  const reqResearchId = getRequiredResearchForBuildingLevel(buildingId, targetLevel);
+  if (reqResearchId && (!state || !hasPlayerCompletedResearch(state, pid, reqResearchId, 1))) {
+    return 'Requires Research: ' + getResearchDisplayName(reqResearchId);
+  }
+
+  return '';
+}
+
+function computeBuildingUpgradeCost(buildingId, targetLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!def) return { wood: 50, stone: 50, gold: 0, water: 0, ore: 0 };
+  const lvl = Math.max(1, Math.floor(Number(targetLevel) || 1));
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  const base = def.baseCost || {};
+  const cost = {};
+
+  if (familyCurve) {
+    if (def.family === 'civic' && lvl <= 1) {
+      return { wood: 0, stone: 0, gold: 0, water: 0, ore: 0 };
+    }
+    const exp = Math.max(0, lvl - (familyCurve.exponentOffset || 1));
+    const mult = Math.pow(familyCurve.costGrowth, exp);
+    const keys = Object.keys(base);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const baseAmt = Number(base[k] || 0);
+      cost[k] = baseAmt > 0 ? Math.ceil(baseAmt * mult) : 0;
+    }
+  } else {
+    // Preserve untouched non-MC-D1.3 legacy catalog curve
+    const mult = Math.pow(1.45, Math.max(0, lvl - 1));
+    const keys = Object.keys(base);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      cost[k] = Math.round((base[k] || 0) * mult);
+    }
+  }
+
+  if (cost.wood === undefined) cost.wood = 0;
+  if (cost.stone === undefined) cost.stone = 0;
+  if (cost.gold === undefined) cost.gold = 0;
+  if (cost.water === undefined) cost.water = 0;
+  if (cost.ore === undefined) cost.ore = 0;
+  return cost;
+}
+
+function computeBuildingDurationMs(buildingId, targetLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!def) return 5000;
+  const lvl = Math.max(1, Math.floor(Number(targetLevel) || 1));
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  if (familyCurve) {
+    if (def.family === 'civic' && lvl <= 1) {
+      return 0;
+    }
+    const exp = Math.max(0, lvl - (familyCurve.exponentOffset || 1));
+    const mult = Math.pow(familyCurve.durationGrowth, exp);
+    return Math.max(1, Math.round(def.baseBuildTimeMs * mult));
+  }
+  const mult = Math.pow(2.0, Math.max(0, lvl - 1));
+  return Math.round(def.baseBuildTimeMs * mult);
+}
+
+function computeBuildingStorageContribution(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || !def.storageBonus || lvl <= 0) return {};
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  const mult = (familyCurve && typeof familyCurve.benefitGrowth === 'number')
+    ? Math.pow(familyCurve.benefitGrowth, Math.max(0, lvl - 1))
+    : lvl;
+  const out = {};
+  const keys = Object.keys(def.storageBonus);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const baseCap = Number(def.storageBonus[k] || 0);
+    if (baseCap > 0) {
+      out[k] = Math.round(baseCap * mult);
+    }
+  }
+  return out;
+}
+
+function computeBuildingHousingContribution(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || !def.providesPopulation || lvl <= 0) return 0;
+  const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+  if (familyCurve && typeof familyCurve.benefitGrowth === 'number') {
+    return Math.round(def.providesPopulation * Math.pow(familyCurve.benefitGrowth, Math.max(0, lvl - 1)));
+  }
+  return Math.round(def.providesPopulation * lvl);
+}
+
+function computeBuildingHourlyProduction(buildingId, completedLevel) {
+  const def = CITY_BUILDINGS_CATALOG[buildingId];
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (!def || lvl <= 0) return {};
+  const out = {};
+  if (def.baseHourlyProduction) {
+    const familyCurve = def.family && BUILDING_FAMILY_CURVES[def.family] ? BUILDING_FAMILY_CURVES[def.family] : null;
+    const growth = (familyCurve && typeof familyCurve.benefitGrowth === 'number') ? familyCurve.benefitGrowth : 1.32;
+    const mult = Math.pow(growth, Math.max(0, lvl - 1));
+    const keys = Object.keys(def.baseHourlyProduction);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const baseRate = Number(def.baseHourlyProduction[k] || 0);
+      if (baseRate > 0) {
+        out[k] = baseRate * mult;
+      }
+    }
+    return out;
+  }
+  if (def.productionPerTick) {
+    const keys = Object.keys(def.productionPerTick);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const tickVal = Number(def.productionPerTick[k] || 0);
+      if (tickVal > 0) {
+        out[k] = tickVal * LEGACY_TICK_TO_HOURLY_FACTOR * lvl;
+      }
+    }
+  }
+  return out;
+}
+
+function computeSmelteryMaxRecipeUnits(completedLevel) {
+  const lvl = Math.floor(Number(completedLevel) || 0);
+  if (lvl <= 0) return 0;
+  return Math.max(1, Math.floor(SMELTERY_BASE_MAX_UNITS_PER_JOB * Math.pow(SMELTERY_BATCH_GROWTH_MULTIPLIER, Math.max(0, lvl - 1))));
+}
+
+function computeSmelteryJobDurationMs(completedLevel, quantity) {
+  const lvl = Math.max(1, Math.floor(Number(completedLevel) || 1));
+  const qty = Math.max(1, Math.floor(Number(quantity) || 1));
+  const speedDiv = Math.pow(SMELTERY_SPEED_GROWTH_MULTIPLIER, Math.max(0, lvl - 1));
+  return Math.max(1, Math.round((SMELTERY_BASE_UNIT_DURATION_MS * qty) / speedDiv));
+}
+
+function computeCityAcademyHourlyRp(city) {
+  if (!city) return 0;
+  let totalPerHour = 0;
+  let foundPlot = false;
+  if (Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const pl = city.plots[i];
+      if (!pl || pl.buildingId !== 'arcane_academy' || (pl.level || 0) <= 0) continue;
+      foundPlot = true;
+      totalPerHour += ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, Math.max(0, pl.level - 1));
+    }
+  }
+  if (!foundPlot && city.buildings && (city.buildings.arcane_academy || 0) > 0) {
+    const fbLvl = Math.floor(Number(city.buildings.arcane_academy) || 0);
+    if (fbLvl > 0) {
+      totalPerHour += ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, Math.max(0, fbLvl - 1));
+    }
+  }
+  return totalPerHour;
+}
+
+function computePlayerAcademyRpPerSec(state, playerId) {
+  if (!state || !state.world || !state.world.cities) return 0;
+  const pid = playerId || getCanonicalPlayerId(state);
+  const cities = state.world.cities;
+  const cIds = Object.keys(cities);
+  let totalHourly = 0;
+  for (let i = 0; i < cIds.length; i++) {
+    const c = cities[cIds[i]];
+    if (!c) continue;
+    const owner = c.ownerPlayerId !== undefined ? c.ownerPlayerId : (c.ownerId || getCanonicalPlayerId(state));
+    if (owner !== pid) continue;
+    totalHourly += computeCityAcademyHourlyRp(c);
+  }
+  return Math.round((totalHourly / 3600) * 1e12) / 1e12;
+}
+
+// Garrison Party Size Scaling (ADR-0012): 1 hero solo pre-Garrison; +1 per Garrison level
+function computeMaxPartySize(city) {
+  if (!city || !city.buildings) return 1;
+  const garLvl = city.buildings.garrison || 0;
+  return 1 + garLvl;
+}
+
+// Compute all Hero classIds recruitable in this city based on declarative building facilities
+function getCityRecruitableClasses(city) {
+  const unlocked = {};
+  if (!city || !city.buildings) return [];
+  const bKeys = Object.keys(city.buildings);
+  for (let i = 0; i < bKeys.length; i++) {
+    const bId = bKeys[i];
+    const lvl = city.buildings[bId] || 0;
+    if (lvl <= 0) continue;
+    const def = CITY_BUILDINGS_CATALOG[bId];
+    if (def && def.facilities && def.facilities.recruitment && Array.isArray(def.facilities.recruitment.classes)) {
+      const list = def.facilities.recruitment.classes;
+      for (let j = 0; j < list.length; j++) {
+        if (lvl >= (list[j].minLevel || 1)) {
+          unlocked[list[j].classId] = true;
+        }
+      }
+    }
+  }
+  return Object.keys(unlocked);
+}
+
+// Declarative Guild Service Catalogs (Config-driven single Guild Screen per ADR-0012)
+const GUILD_SERVICE_CATALOGS = {
+  adventurers: {
+    quests: [
+      { id: 'q_adv_delve1', name: 'Chart Starfall Floor 1', desc: 'Map the outer masonry vaults and extract safely.', reward: '60g • 25 XP' },
+      { id: 'q_adv_ore',    name: 'Subterranean Ore Assay', desc: 'Mine 10 raw ore seams and return them to the surface.', reward: '80g • 5 Ingots' }
+    ],
+    training: [
+      { id: 'tr_adv_stride', name: 'Delver Conditioning', desc: '+10% Torchlight duration & reduced fatigue on deep floors.', cost: '40g' },
+      { id: 'tr_adv_mine',   name: 'Reinforced Pickcraft', desc: '+4 Pickaxe durability for Adventurer delves.', cost: '35g • 4 Ingots' }
+    ],
+    research: [
+      { id: 'rs_adv_geo',    name: 'Subterranean Geology', desc: 'Unlocks mining of dense Iron, Mithril, and Astral ore seams.', cost: '75g • 15 Ore' },
+      { id: 'rs_adv_pact',   name: 'Vanguard Recovery Pact', desc: 'Increases gold salvaged by Guild Scouts upon expedition defeat.', cost: '90g • 10 Ore' }
+    ],
+    shop: [
+      { id: 'sh_adv_compass', name: 'Brass Delver Compass', desc: 'Accessory • +1 Vision, +3% Crit', cost: '45g' },
+      { id: 'sh_adv_pick',    name: 'Tempered Star-Pick', desc: 'Pickaxe • 45 Durability', cost: '60g' }
+    ]
+  },
+  fighters: {
+    quests: [
+      { id: 'q_fgt_clear', name: 'Break the Vanguard Line', desc: 'Defeat 12 subterranean monsters in melee combat.', reward: '75g • 35 XP' }
+    ],
+    training: [
+      { id: 'tr_fgt_cleave', name: 'Heavy Shield Drills', desc: '+2 Base DEF for sworn Fighters.', cost: '50g' }
+    ],
+    research: [
+      { id: 'rs_fgt_plate', name: 'Riveted Plate Forging', desc: 'Improves heavy armor mitigation across the roster.', cost: '85g • 8 Ingots' }
+    ],
+    shop: [
+      { id: 'sh_fgt_blade', name: 'Guildmaster Greatsword', desc: 'Weapon • +12 ATK, +2 STR', cost: '80g' }
+    ]
+  },
+  thieves: {
+    quests: [
+      { id: 'q_thf_chest', name: 'Silent Vault Recovery', desc: 'Open 3 gilded dungeon chests without triggering traps.', reward: '90g • 30 XP' }
+    ],
+    training: [
+      { id: 'tr_thf_lock', name: 'Master Lockpicking', desc: '+10% Crit & improved chest disarming.', cost: '50g' }
+    ],
+    research: [
+      { id: 'rs_thf_map', name: 'Hidden Passage Cipher', desc: 'Increases chance to detect secret doors and levers.', cost: '80g' }
+    ],
+    shop: [
+      { id: 'sh_thf_dagger', name: 'Nightshade Stiletto', desc: 'Weapon • +10 ATK, +12% Crit', cost: '75g' }
+    ]
+  },
+  mages: {
+    quests: [
+      { id: 'q_mag_rune', name: 'Astral Leyline Resonance', desc: 'Harvest 5 Astral Gems from deep crystalline chambers.', reward: '110g • 40 XP' }
+    ],
+    training: [
+      { id: 'tr_mag_focus', name: 'Mana Conduit Meditation', desc: '+15 Max MP & faster arcane regeneration.', cost: '55g' }
+    ],
+    research: [
+      { id: 'rs_mag_star', name: 'Starlight Amplification', desc: 'Boosts spell damage and elemental hazard mastery.', cost: '100g • 12 Ore' }
+    ],
+    shop: [
+      { id: 'sh_mag_staff', name: 'Vespera Runestaff', desc: 'Weapon • +8 ATK, +5 INT, +20 MP', cost: '90g' }
+    ]
+  },
+  rangers: {
+    quests: [
+      { id: 'q_rng_scout', name: 'Frontier Patrol Sweep', desc: 'Defeat 2 wandering Overworld hostile bands.', reward: '85g • 30 XP' }
+    ],
+    training: [
+      { id: 'tr_rng_eye', name: 'Hawkeye Marksmanship', desc: '+1 Overworld Vision & +8% Dodge.', cost: '50g' }
+    ],
+    research: [
+      { id: 'rs_rng_trail', name: 'Pathfinder Logistics', desc: 'Reduces Overworld march times across forests and hills.', cost: '85g • 20 Wood' }
+    ],
+    shop: [
+      { id: 'sh_rng_bow', name: 'Heartwood Longbow', desc: 'Weapon • +11 ATK, +3 DEX', cost: '80g' }
+    ]
+  },
+  temple: {
+    quests: [
+      { id: 'q_tmp_ward', name: 'Sanctify the Deep Crypts', desc: 'Vanquish undead guardians beneath the Starfall Vaults.', reward: '95g • 40 XP' }
+    ],
+    training: [
+      { id: 'tr_tmp_vow', name: 'Vow of Radiance', desc: '+15 Max HP & stronger healing blessings.', cost: '55g' }
+    ],
+    research: [
+      { id: 'rs_tmp_sanct', name: 'Chapterhouse Reliquary', desc: 'Enhances divine wards and Paladin aura potency.', cost: '95g • 10 Ingots' }
+    ],
+    shop: [
+      { id: 'sh_tmp_mace', name: 'Sunburst Morningstar', desc: 'Weapon • +11 ATK, +3 VIT', cost: '85g' }
+    ]
+  }
+};
+
+// Market Trade Post exchange rates (Inc 9.8 — Unified Atomic Payment Interface)
+const MARKET_EXCHANGE_RATES = {
+  wood:   { label: 'Timber',        icon: '♠',  lotSize: 20, sellGold: 12, buyGold: 22 },
+  stone:  { label: 'Granite',       icon: '■',  lotSize: 20, sellGold: 14, buyGold: 25 },
+  food:   { label: 'Food',          icon: '🌾', lotSize: 20, sellGold: 10, buyGold: 20 },
+  water:  { label: 'Water',         icon: '💧', lotSize: 20, sellGold: 10, buyGold: 20 },
+  ore:    { label: 'Dungeon Ore',   icon: '⛏️', lotSize: 10, sellGold: 25, buyGold: 45 },
+  ingots: { label: 'Forged Ingots', icon: '🔥', lotSize: 5,  sellGold: 40, buyGold: 70 }
+};
+
+const MARKET_RARITY_BASE_VALUES = {
+  common: 25,
+  uncommon: 55,
+  rare: 110,
+  epic: 220,
+  legendary: 450
+};
+
+// Returns BenefitService-compatible modifier descriptors contributed by a City's Arcane Academy.
+// MC-D1.3: Base General RP passive accrual (0.036 * 1.32^(L-1) RP/hr) is computed directly from operational
+// Academy levels without double-crediting a linear accrual_modifier on top of base accrual.
+function getCityAcademyBenefitEffects(city) {
+  const lvl = (city && city.buildings && city.buildings.arcane_academy) ? Number(city.buildings.arcane_academy) : 0;
+  if (lvl <= 0) return [];
+  return [
+    {
+      sourceType: 'city_building',
+      sourceId: 'arcane_academy',
+      sourceLevel: lvl,
+      effectType: 'research_speed_modifier',
+      target: 'personal',
+      op: 'additive',
+      value: 0.10 * lvl
+    }
+  ];
+}
+
+// Check per-button prerequisite (e.g. facilities.shop.minLevel)
+function isFacilityButtonUnlocked(facConfig, buildingLevel) {
+  if (!facConfig) return { unlocked: false, minLevel: 1 };
+  const minLvl = (typeof facConfig === 'object' && typeof facConfig.minLevel === 'number') ? facConfig.minLevel : 1;
+  return { unlocked: Number(buildingLevel || 1) >= minLvl, minLevel: minLvl };
+}
+
+// Generate full level-by-level configuration table (cost, build time, benefits) for any building
+function getBuildingLevelsTable(buildingId) {
+  const bDef = CITY_BUILDINGS_CATALOG[buildingId];
+  if (!bDef) return [];
+  const maxLvl = bDef.maxLevel || 5;
+  const rows = [];
+  for (let lv = 1; lv <= maxLvl; lv++) {
+    const cost = computeBuildingUpgradeCost(buildingId, lv);
+    const durationMs = computeBuildingDurationMs(buildingId, lv);
+    const benefits = [];
+    if (buildingId !== 'meeting_hall') {
+      const hourlyProd = computeBuildingHourlyProduction(buildingId, lv);
+      const hpKeys = Object.keys(hourlyProd);
+      for (let hk = 0; hk < hpKeys.length; hk++) {
+        const rate = Math.round(hourlyProd[hpKeys[hk]] * 100) / 100;
+        if (rate > 0) benefits.push('+' + rate + ' ' + hpKeys[hk] + '/hr');
+      }
+    }
+    if (bDef.providesPopulation) {
+      benefits.push('+' + computeBuildingHousingContribution(buildingId, lv) + ' Max Pop');
+    }
+    if (bDef.storageBonus) {
+      const capContrib = computeBuildingStorageContribution(buildingId, lv);
+      Object.entries(capContrib).forEach(function(e) {
+        benefits.push('+' + e[1] + ' ' + e[0] + ' Cap');
+      });
+    }
+    if (bDef.troopCapacityBonus) benefits.push('+' + (bDef.troopCapacityBonus * lv) + ' Troops');
+    if (buildingId === 'garrison') benefits.push('Party Size: ' + (1 + lv));
+    if (buildingId === 'warehouse') benefits.push('+' + (50 * lv) + ' Vault Slots');
+    if (buildingId === 'arcane_academy') {
+      const rpHr = Math.round(ACADEMY_BASE_RP_GENERAL_PER_HOUR * Math.pow(ACADEMY_RP_GROWTH_MULTIPLIER, lv - 1) * 10000) / 10000;
+      benefits.push('+' + rpHr + ' Gen RP/hr, +' + (10 * lv) + '% Res Speed');
+    }
+    if (buildingId === 'smeltery') {
+      const maxU = computeSmelteryMaxRecipeUnits(lv);
+      const secPerU = Math.round((computeSmelteryJobDurationMs(lv, 1) / 1000) * 10) / 10;
+      benefits.push('Max ' + maxU + ' units/job (' + secPerU + 's/unit)');
+    }
+    if (buildingId === 'market_post' && lv > 1) benefits.push('+' + ((lv - 1) * 5) + '% Sell Yield');
+    if (bDef.facilities && bDef.facilities.recruitment && Array.isArray(bDef.facilities.recruitment.classes)) {
+      const unlockedHere = bDef.facilities.recruitment.classes
+        .filter(function(c) { return (c.minLevel || 1) === lv; })
+        .map(function(c) { return 'Recruit ' + c.classId; });
+      if (unlockedHere.length > 0) benefits.push(unlockedHere.join(', '));
+    }
+    if (bDef.facilities) {
+      Object.keys(bDef.facilities).forEach(function(fk) {
+        const fc = bDef.facilities[fk];
+        if (fc && typeof fc === 'object' && fc.minLevel === lv && lv > 1) {
+          benefits.push('Unlocks ' + fk);
+        }
+      });
+    }
+    rows.push({
+      level: lv,
+      cost: cost,
+      durationMs: durationMs,
+      benefits: benefits.length > 0 ? benefits.join(' • ') : 'Tier ' + lv + ' Operations'
+    });
+  }
+  return rows;
+}
+
+// ============================================================================
+// SHARED BLACKSMITH FORGE RECIPE & TEMPERING PREVIEW RULES (IS-01)
+// Single source of truth consumed by BOTH commandBus.js and wargameUiSync.js.
+// ============================================================================
+const BLACKSMITH_FORGE_SLOTS = ['weapon', 'armor', 'helm', 'boots', 'accessory', 'pickaxe'];
+
+function getBlacksmithForgeRecipePreview(slot, blacksmithLevel) {
+  const sl = BLACKSMITH_FORGE_SLOTS.indexOf(slot) !== -1 ? slot : 'weapon';
+  const bsLvl = Math.max(1, Math.round(Number(blacksmithLevel) || 1));
+  const ingotCost = 3 + bsLvl;
+  const goldCost = 20 + bsLvl * 10;
+  const rarity = bsLvl >= 3 ? 'epic' : (bsLvl >= 2 ? 'rare' : 'uncommon');
+  const maxSockets = sl === 'pickaxe' ? 0 : (bsLvl >= 3 ? 2 : (bsLvl >= 2 ? 1 : 0));
+  const tierName = bsLvl >= 3 ? 'Star-Forged' : (bsLvl >= 2 ? 'Tempered' : 'Forged');
+  const slotNames = {
+    weapon: 'Greatsword',
+    armor: 'Plate Cuirass',
+    helm: 'Greathelm',
+    boots: 'War Greaves',
+    accessory: 'Runic Signet',
+    pickaxe: 'Mithril Pickaxe'
+  };
+
+  const atk = sl === 'weapon' ? (10 + bsLvl * 4) : (sl === 'accessory' ? (3 + bsLvl * 2) : 0);
+  const def = (sl === 'armor' || sl === 'helm' || sl === 'boots') ? (5 + bsLvl * 3) : (sl === 'accessory' ? (2 + bsLvl) : 0);
+  const maxHp = sl === 'armor' ? (10 + bsLvl * 6) : 0;
+  const tier = sl === 'pickaxe' ? Math.min(4, 1 + bsLvl) : undefined;
+  const maxDur = sl === 'pickaxe' ? (30 + bsLvl * 10) : undefined;
+  const value = 45 + bsLvl * 30;
+
+  return {
+    slot: sl,
+    blacksmithLevel: bsLvl,
+    name: tierName + ' ' + slotNames[sl],
+    rarity: rarity,
+    deterministic: true,
+    ingotCost: ingotCost,
+    goldCost: goldCost,
+    destination: 'City Vault Storage',
+    atk: atk,
+    def: def,
+    maxHp: maxHp,
+    tier: tier,
+    maxDur: maxDur,
+    curDur: maxDur,
+    maxSockets: maxSockets,
+    value: value
+  };
+}
+
+function getBlacksmithTemperPreview(item) {
+  if (!item || typeof item !== 'object') {
+    return { eligible: false, reason: 'No item selected.' };
+  }
+  const curRank = item.temperRank || 0;
+  const maxRank = 3;
+  const ingotCost = 2;
+  const goldCost = 20;
+
+  if (item.slot === 'pickaxe') {
+    return {
+      eligible: false,
+      reason: 'Pickaxes are non-combat tools and cannot be tempered.',
+      curRank: curRank,
+      maxRank: maxRank,
+      ingotCost: ingotCost,
+      goldCost: goldCost
+    };
+  }
+  if (curRank >= maxRank) {
+    return {
+      eligible: false,
+      reason: 'Maximum Temper Rank (+3) reached.',
+      curRank: curRank,
+      maxRank: maxRank,
+      ingotCost: ingotCost,
+      goldCost: goldCost
+    };
+  }
+
+  const statKey = (item.slot === 'weapon' || item.slot === 'accessory') ? 'atk' : 'def';
+  const statLabel = statKey === 'atk' ? 'ATK' : 'DEF';
+  const delta = 2;
+  const currentStat = item[statKey] || 0;
+  const nextStat = currentStat + delta;
+  const valueDelta = 25;
+
+  return {
+    eligible: true,
+    reason: null,
+    curRank: curRank,
+    nextRank: curRank + 1,
+    maxRank: maxRank,
+    ingotCost: ingotCost,
+    goldCost: goldCost,
+    statKey: statKey,
+    statLabel: statLabel,
+    delta: delta,
+    currentStat: currentStat,
+    nextStat: nextStat,
+    valueDelta: valueDelta
+  };
+}
+
+// Conservative authoritative city-presence check for hero-owned city/guild/workshop actions (TR-02).
+// Rejects heroes whose party/unit is in_dungeon, marching, or standing away from (city.x, city.y).
+// Also checks world.parties[].memberIds and unassigned hero.stationedCityId.
+function isHeroPresentAtCity(world, city, hero) {
+  if (!world || !city || !hero) return false;
+  const ow = world.overworld;
+  const units = (ow && Array.isArray(ow.units)) ? ow.units : [];
+  const parties = Array.isArray(world.parties) ? world.parties : [];
+
+  // Check if hero belongs to any party referencing an Overworld unit
+  const memberParty = parties.find(function(p) {
+    return p && Array.isArray(p.memberIds) && p.memberIds.indexOf(hero.id) !== -1;
+  }) || null;
+
+  const partyUnit = units.find(function(u) {
+    if (!u || !u.alive) return false;
+    if (memberParty && (u.partyId === memberParty.id || (memberParty.unitId && u.id === memberParty.unitId))) return true;
+    if (u.leaderHeroId === hero.id) return true;
+    return Array.isArray(u.heroIds) && u.heroIds.indexOf(hero.id) !== -1;
+  }) || null;
+
+  if (!partyUnit) {
+    // Garrisoned / unassigned hero: respect explicit stationedCityId if set
+    if (hero.stationedCityId && hero.stationedCityId !== city.id) {
+      return false;
+    }
+    return true;
+  }
+  if (partyUnit.status === 'in_dungeon' || partyUnit.status === 'marching') {
+    return false;
+  }
+  return partyUnit.x === city.x && partyUnit.y === city.y;
+}
+
+  // --- Module: src/wargame/data/troops.js ---
+// Military Troop Archetype Definitions, Level Progression, Upgrade Formulas & Barracks Inventory Helpers (Task 05A / C2 / C3)
+// Strictly separates Barracks military troops (locationType: 'barracks') from City Garrison militia.
+
+
+
+const TROOP_ROLES = {
+  INFANTRY: 'infantry',
+  RANGED: 'ranged'
+};
+
+const TROOP_LOCATION_TYPES = {
+  BARRACKS: 'barracks',
+  ARMY: 'army'
+};
+
+const ARMY_OBJECTIVE_TYPES = {
+  PATROL_HEX: 'patrol_hex',
+  ENGAGE_TARGET: 'engage_target',
+  RETURN_HOME: 'return_home'
+};
+
+const ARMY_OBJECTIVE_STATUS = {
+  ACCEPTED: 'accepted',
+  TRAVELING: 'traveling',
+  ARRIVED: 'arrived',
+  IN_PROGRESS: 'in_progress',
+  COMPLETED: 'completed',
+  FAILED: 'failed',
+  INTERRUPTED: 'interrupted'
+};
+
+const TROOP_AVAILABILITY_STATES = {
+  AVAILABLE: 'available',
+  LOCKED: 'locked',
+  INSUFFICIENT_RESOURCES: 'insufficient_resources',
+  INSUFFICIENT_CAPACITY: 'insufficient_capacity',
+  QUEUE_FULL: 'queue_full'
+};
+
+// Simplified, role-defined MVP1 Troop Catalog (camps unlock troop types & max recruitable levels)
+const TROOP_CATALOG = {
+  infantry: {
+    id: 'infantry',
+    name: 'Basic Infantry',
+    icon: '🛡️',
+    role: TROOP_ROLES.INFANTRY,
+    roleLabel: 'Frontline Infantry',
+    tier: 1,
+    requiredBuildings: { barracks: 1, fighter_camp: 1 },
+    levelCampBuilding: 'fighter_camp',
+    cost: { food: 10, wood: 5, gold: 5 },
+    trainTimeMsPerUnit: 8000,
+    capacityWeight: 1,
+    upkeepPerTick: { food: 0.2, gold: 0 },
+    baseStats: { hp: 35, atk: 6, def: 4, speed: 1.0 },
+    desc: 'Core frontline melee soldiers with balanced durability and defense. Unlocked and leveled by the Fighter Camp.'
+  },
+  archer: {
+    id: 'archer',
+    name: 'Archers',
+    icon: '🏹',
+    role: TROOP_ROLES.RANGED,
+    roleLabel: 'Ranged Support',
+    tier: 1,
+    requiredBuildings: { barracks: 1, archer_camp: 1 },
+    levelCampBuilding: 'archer_camp',
+    cost: { food: 10, wood: 10, gold: 8 },
+    trainTimeMsPerUnit: 10000,
+    capacityWeight: 1,
+    upkeepPerTick: { food: 0.2, gold: 0.1 },
+    baseStats: { hp: 25, atk: 8, def: 2, speed: 1.0 },
+    desc: 'Ranged bowmen with higher attack power and lower durability. Unlocked and leveled by the Archer Camp.'
+  }
+};
+
+function normalizeLegacyTroopDefId(troopDefId) {
+  if (troopDefId === 'militia') return 'infantry';
+  return troopDefId;
+}
+
+function getTroopDefinition(troopDefId) {
+  if (!troopDefId || !TROOP_CATALOG[troopDefId]) return null;
+  return TROOP_CATALOG[troopDefId];
+}
+
+function getAllTroopDefinitions() {
+  return Object.keys(TROOP_CATALOG).map(function(k) { return TROOP_CATALOG[k]; });
+}
+
+function getCityCompletedBuildingLevel(city, buildingId) {
+  if (!city || !buildingId) return 0;
+  let maxLvl = 0;
+  if (Array.isArray(city.plots)) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const p = city.plots[i];
+      if (!p || p.buildingId !== buildingId || (p.level || 0) <= 0) continue;
+      if (p.demolishing) continue;
+      if (p.underConstruction && (p.level || 0) <= 0) continue;
+      if (p.level > maxLvl) maxLvl = p.level;
+    }
+  }
+  if (maxLvl === 0 && city.buildings && typeof city.buildings[buildingId] === 'number' && city.buildings[buildingId] > 0) {
+    maxLvl = city.buildings[buildingId];
+  }
+  return maxLvl;
+}
+
+function getMissingTroopPrerequisites(city, troopDef) {
+  if (!troopDef) return [];
+  const reqs = troopDef.requiredBuildings || {};
+  const keys = Object.keys(reqs);
+  const missing = [];
+  for (let i = 0; i < keys.length; i++) {
+    const bId = keys[i];
+    const reqLvl = reqs[bId] || 1;
+    const curLvl = getCityCompletedBuildingLevel(city, bId);
+    if (curLvl < reqLvl) {
+      const bDef = CITY_BUILDINGS_CATALOG[bId];
+      missing.push({
+        buildingId: bId,
+        buildingName: bDef ? bDef.name : bId,
+        requiredLevel: reqLvl,
+        currentLevel: curLvl
+      });
+    }
+  }
+  return missing;
+}
+
+function getTroopMaxUnlockedLevel(city, troopDef) {
+  if (!city || !troopDef) return 0;
+  if (getMissingTroopPrerequisites(city, troopDef).length > 0) return 0;
+  const campId = troopDef.levelCampBuilding || 'barracks';
+  const campDef = CITY_BUILDINGS_CATALOG[campId];
+  const campCap = (campDef && typeof campDef.maxLevel === 'number') ? campDef.maxLevel : 5;
+  const campLvl = getCityCompletedBuildingLevel(city, campId);
+  return Math.max(0, Math.min(campCap, campLvl));
+}
+
+function computeTroopStatsForLevel(troopDef, level) {
+  const lvl = Math.max(1, Math.floor(Number(level || 1)));
+  const base = (troopDef && troopDef.baseStats) || { hp: 30, atk: 5, def: 3, speed: 1.0 };
+  const mult = 1 + 0.20 * (lvl - 1);
+  return {
+    hp: Math.round((base.hp || 0) * mult),
+    atk: Math.round((base.atk || 0) * mult),
+    def: Math.round((base.def || 0) * mult),
+    speed: base.speed || 1.0
+  };
+}
+
+function computeTroopCostForLevel(troopDef, level) {
+  const lvl = Math.max(1, Math.floor(Number(level || 1)));
+  const base = (troopDef && troopDef.cost) || {};
+  const mult = 1 + 0.25 * (lvl - 1);
+  const scaled = {};
+  const keys = Object.keys(base);
+  for (let i = 0; i < keys.length; i++) {
+    const rk = keys[i];
+    const amt = base[rk] || 0;
+    if (amt > 0) {
+      scaled[rk] = Math.round(amt * mult);
+    }
+  }
+  return scaled;
+}
+
+function computeCityTroopCapacity(city) {
+  if (!city) return 0;
+  let cap = 0;
+  let foundPlotBarracks = false;
+  if (Array.isArray(city.plots)) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const p = city.plots[i];
+      if (!p || p.buildingId !== 'barracks' || (p.level || 0) <= 0 || p.demolishing) continue;
+      foundPlotBarracks = true;
+      cap += (p.level || 0) * 10;
+    }
+  }
+  if (!foundPlotBarracks && city.buildings && (city.buildings.barracks || 0) > 0) {
+    cap = (city.buildings.barracks || 0) * 10;
+  }
+  return cap;
+}
+
+function computeCityTrainingSpeedMultiplier(city) {
+  if (!city) return 1.0;
+  let bonus = 0;
+  let foundPlotCamp = false;
+  if (Array.isArray(city.plots)) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const p = city.plots[i];
+      if (!p || p.buildingId !== 'fighter_camp' || (p.level || 0) <= 0 || p.demolishing) continue;
+      foundPlotCamp = true;
+      bonus += (p.level || 0) * 0.25;
+    }
+  }
+  if (!foundPlotCamp && city.buildings && (city.buildings.fighter_camp || 0) > 0) {
+    bonus = (city.buildings.fighter_camp || 0) * 0.25;
+  }
+  return Math.min(3.0, 1.0 + bonus);
+}
+
+function computeTroopTrainingDurationMs(city, troopDef, level) {
+  if (!troopDef) return 10000;
+  const lvl = Math.max(1, Math.floor(Number(level || 1)));
+  const baseMs = (troopDef.trainTimeMsPerUnit || 10000) * (1 + 0.20 * (lvl - 1));
+  const mult = computeCityTrainingSpeedMultiplier(city);
+  return Math.max(1500, Math.round(baseMs / mult));
+}
+
+function computeTroopUpgradeCost(troopDef, fromLevel, toLevel) {
+  if (!troopDef) return {};
+  const srcCost = computeTroopCostForLevel(troopDef, fromLevel);
+  const dstCost = computeTroopCostForLevel(troopDef, toLevel);
+  const delta = {};
+  const keys = Object.keys(dstCost);
+  for (let i = 0; i < keys.length; i++) {
+    const rk = keys[i];
+    const diff = Math.max(0, (dstCost[rk] || 0) - (srcCost[rk] || 0));
+    delta[rk] = diff;
+  }
+  return delta;
+}
+
+function computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel) {
+  const trainDur = computeTroopTrainingDurationMs(city, troopDef, toLevel);
+  return Math.max(1500, Math.round(trainDur * 0.60));
+}
+
+function getCityBarracksTroopGroups(world, cityId) {
+  if (!world || !Array.isArray(world.troopGroups) || !cityId) return [];
+  return world.troopGroups.filter(function(g) {
+    return g && g.locationType === TROOP_LOCATION_TYPES.BARRACKS && g.locationId === cityId && (g.count || 0) > 0;
+  });
+}
+
+function getArmyTroopGroups(world, armyId) {
+  if (!world || !Array.isArray(world.troopGroups) || !armyId) return [];
+  return world.troopGroups.filter(function(g) {
+    return g && g.locationType === TROOP_LOCATION_TYPES.ARMY && g.locationId === armyId && (g.count || 0) > 0;
+  });
+}
+
+function getArmyTotalTroopCount(world, armyId) {
+  const groups = getArmyTroopGroups(world, armyId);
+  let total = 0;
+  for (let i = 0; i < groups.length; i++) {
+    total += (groups[i].count || 0);
+  }
+  return total;
+}
+
+function getCityDeployedArmyTroopCount(world, cityId) {
+  if (!world || !cityId || !world.overworld || !Array.isArray(world.overworld.units)) return 0;
+  const activeHomeArmyIds = {};
+  for (let u = 0; u < world.overworld.units.length; u++) {
+    const unit = world.overworld.units[u];
+    if (unit && unit.alive && unit.unitType === 'army' && !unit.reintegrated && unit.homeCityId === cityId) {
+      activeHomeArmyIds[unit.id] = true;
+    }
+  }
+  if (!Array.isArray(world.troopGroups)) return 0;
+  let deployed = 0;
+  for (let i = 0; i < world.troopGroups.length; i++) {
+    const g = world.troopGroups[i];
+    if (!g || g.locationType !== TROOP_LOCATION_TYPES.ARMY || !activeHomeArmyIds[g.locationId] || (g.count || 0) <= 0) continue;
+    const def = getTroopDefinition(g.troopDefId);
+    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
+    deployed += (g.count || 0) * weight;
+  }
+  return deployed;
+}
+
+function getCityTroopCountAtLevel(world, cityId, troopDefId, level) {
+  const lvl = Math.max(1, Math.floor(Number(level || 1)));
+  const groups = getCityBarracksTroopGroups(world, cityId);
+  let total = 0;
+  for (let i = 0; i < groups.length; i++) {
+    if (groups[i].troopDefId === troopDefId && (groups[i].level || 1) === lvl) {
+      total += (groups[i].count || 0);
+    }
+  }
+  return total;
+}
+
+function getCityTroopCapacityUsage(world, city) {
+  const maxCapacity = computeCityTroopCapacity(city);
+  if (!world || !city) {
+    return { stationed: 0, deployed: 0, queuedRecruit: 0, upgrading: 0, queued: 0, totalUsed: 0, maxCapacity: maxCapacity, available: maxCapacity };
+  }
+  const groups = getCityBarracksTroopGroups(world, city.id);
+  let stationed = 0;
+  for (let i = 0; i < groups.length; i++) {
+    const def = getTroopDefinition(groups[i].troopDefId);
+    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
+    stationed += (groups[i].count || 0) * weight;
+  }
+  const deployed = getCityDeployedArmyTroopCount(world, city.id);
+  let queuedRecruit = 0;
+  let upgrading = 0;
+  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
+  for (let q = 0; q < tq.length; q++) {
+    const item = tq[q];
+    if (!item) continue;
+    const rem = Math.max(0, (item.quantity || 0) - (item.completedCount || 0));
+    const def = getTroopDefinition(item.troopDefId);
+    const weight = (def && def.capacityWeight) ? def.capacityWeight : 1;
+    if (item.jobKind === 'upgrade') {
+      upgrading += rem * weight;
+    } else {
+      queuedRecruit += rem * weight;
+    }
+  }
+  // Each troop is counted exactly once: Barracks stationed + Deployed armies + Queued recruits + Upgrading troops
+  const totalUsed = stationed + deployed + queuedRecruit + upgrading;
+  const available = Math.max(0, maxCapacity - totalUsed);
+  return {
+    stationed: stationed,
+    deployed: deployed,
+    queuedRecruit: queuedRecruit,
+    upgrading: upgrading,
+    queued: queuedRecruit,
+    totalUsed: totalUsed,
+    maxCapacity: maxCapacity,
+    available: available
+  };
+}
+
+function computeMaxRecruitableQuantity(world, city, troopDef, level) {
+  if (!world || !city || !troopDef) return 0;
+  const maxLvl = getTroopMaxUnlockedLevel(city, troopDef);
+  const reqLvl = level !== undefined && level !== null ? Math.floor(Number(level)) : maxLvl;
+  if (maxLvl <= 0 || isNaN(reqLvl) || reqLvl < 1 || reqLvl > maxLvl) return 0;
+
+  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
+  const maxSlots = city.maxTroopQueueSlots || BASE_TROOP_QUEUE_LIMIT || 3;
+  if (tq.length >= maxSlots) return 0;
+
+  const usage = getCityTroopCapacityUsage(world, city);
+  const weight = troopDef.capacityWeight || 1;
+  const maxByCap = Math.floor(usage.available / weight);
+  if (maxByCap <= 0) return 0;
+
+  let maxByRes = Infinity;
+  const cost = computeTroopCostForLevel(troopDef, reqLvl);
+  const keys = Object.keys(cost);
+  for (let i = 0; i < keys.length; i++) {
+    const rk = keys[i];
+    const unitCost = cost[rk] || 0;
+    if (unitCost > 0) {
+      const have = (city.stockpile && city.stockpile[rk]) || 0;
+      const afford = Math.floor(have / unitCost);
+      if (afford < maxByRes) maxByRes = afford;
+    }
+  }
+  if (!isFinite(maxByRes)) maxByRes = maxByCap;
+  return Math.max(0, Math.min(maxByCap, maxByRes));
+}
+
+function computeMaxUpgradeableQuantity(world, city, troopDef, fromLevel, toLevel) {
+  if (!world || !city || !troopDef) return 0;
+  const maxLvl = getTroopMaxUnlockedLevel(city, troopDef);
+  const srcLvl = Math.floor(Number(fromLevel || 0));
+  const dstLvl = toLevel !== undefined && toLevel !== null ? Math.floor(Number(toLevel)) : maxLvl;
+  if (maxLvl <= 0 || isNaN(srcLvl) || isNaN(dstLvl) || srcLvl < 1 || dstLvl <= srcLvl || dstLvl > maxLvl) return 0;
+
+  const tq = Array.isArray(city.troopTrainingQueue) ? city.troopTrainingQueue : [];
+  const maxSlots = city.maxTroopQueueSlots || BASE_TROOP_QUEUE_LIMIT || 3;
+  if (tq.length >= maxSlots) return 0;
+
+  const ownedAtLevel = getCityTroopCountAtLevel(world, city.id, troopDef.id, srcLvl);
+  if (ownedAtLevel <= 0) return 0;
+
+  let maxByRes = ownedAtLevel;
+  const upgCost = computeTroopUpgradeCost(troopDef, srcLvl, dstLvl);
+  const keys = Object.keys(upgCost);
+  for (let i = 0; i < keys.length; i++) {
+    const rk = keys[i];
+    const unitCost = upgCost[rk] || 0;
+    if (unitCost > 0) {
+      const have = (city.stockpile && city.stockpile[rk]) || 0;
+      const afford = Math.floor(have / unitCost);
+      if (afford < maxByRes) maxByRes = afford;
+    }
+  }
+  return Math.max(0, Math.min(ownedAtLevel, maxByRes));
+}
+
+function evaluateTroopAvailability(world, city, troopDef, selectedQty, selectedLevel) {
+  const qty = Math.max(1, Math.floor(Number(selectedQty || 1)));
+  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+  const maxUnlockedLevel = getTroopMaxUnlockedLevel(city, troopDef);
+  const lvl = (selectedLevel !== undefined && selectedLevel !== null)
+    ? Math.floor(Number(selectedLevel))
+    : Math.max(1, maxUnlockedLevel);
+  const levelLocked = maxUnlockedLevel <= 0 || isNaN(lvl) || lvl < 1 || lvl > maxUnlockedLevel;
+
+  const usage = getCityTroopCapacityUsage(world, city);
+  const weight = (troopDef && troopDef.capacityWeight) ? troopDef.capacityWeight : 1;
+  const tq = (city && Array.isArray(city.troopTrainingQueue)) ? city.troopTrainingQueue : [];
+  const maxSlots = (city && city.maxTroopQueueSlots) || BASE_TROOP_QUEUE_LIMIT || 3;
+  const queueFull = tq.length >= maxSlots;
+  const maxByCapacity = Math.floor(usage.available / weight);
+
+  let maxByResources = Infinity;
+  const missingResources = [];
+  const cost = computeTroopCostForLevel(troopDef, Math.max(1, lvl));
+  const keys = Object.keys(cost);
+  for (let i = 0; i < keys.length; i++) {
+    const rk = keys[i];
+    const unitCost = cost[rk] || 0;
+    if (unitCost > 0) {
+      const have = (city && city.stockpile && city.stockpile[rk]) || 0;
+      const afford = Math.floor(have / unitCost);
+      if (afford < maxByResources) maxByResources = afford;
+      if (have < unitCost * qty) {
+        missingResources.push({ resource: rk, need: unitCost * qty, have: have });
+      }
+    }
+  }
+  if (!isFinite(maxByResources)) maxByResources = maxByCapacity;
+
+  const maxRecruitable = (missingPrereqs.length > 0 || levelLocked || queueFull)
+    ? 0
+    : Math.max(0, Math.min(maxByCapacity, maxByResources));
+
+  let state = TROOP_AVAILABILITY_STATES.AVAILABLE;
+  if (missingPrereqs.length > 0 || levelLocked) {
+    state = TROOP_AVAILABILITY_STATES.LOCKED;
+  } else if (queueFull) {
+    state = TROOP_AVAILABILITY_STATES.QUEUE_FULL;
+  } else if (usage.available < qty * weight) {
+    state = TROOP_AVAILABILITY_STATES.INSUFFICIENT_CAPACITY;
+  } else if (missingResources.length > 0) {
+    state = TROOP_AVAILABILITY_STATES.INSUFFICIENT_RESOURCES;
+  }
+
+  return {
+    state: state,
+    level: lvl,
+    maxUnlockedLevel: maxUnlockedLevel,
+    missingPrerequisites: missingPrereqs,
+    missingResources: missingResources,
+    queueFull: queueFull,
+    maxByCapacity: maxByCapacity,
+    maxByResources: maxByResources,
+    maxRecruitable: maxRecruitable,
+    capacityNeeded: qty * weight,
+    capacityAvailable: usage.available
+  };
+}
+
+function getCityTroopInventorySummary(world, city) {
+  const defs = getAllTroopDefinitions();
+  const capacity = getCityTroopCapacityUsage(world, city);
+  const groups = (world && city) ? getCityBarracksTroopGroups(world, city.id) : [];
+  const tq = (city && Array.isArray(city.troopTrainingQueue)) ? city.troopTrainingQueue : [];
+
+  const rowMap = {};
+  function ensureRow(td, level) {
+    const key = td.id + ':' + level;
+    if (!rowMap[key]) {
+      rowMap[key] = {
+        key: key,
+        troopDefId: td.id,
+        name: td.name,
+        icon: td.icon,
+        role: td.role,
+        roleLabel: td.roleLabel || td.role,
+        level: level,
+        trained: 0,
+        training: 0,
+        upgradingIn: 0,
+        projectedTotal: 0,
+        maxUnlockedLevel: getTroopMaxUnlockedLevel(city, td)
+      };
+    }
+    return rowMap[key];
+  }
+
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    const td = getTroopDefinition(g.troopDefId);
+    if (!td) continue;
+    const row = ensureRow(td, g.level || 1);
+    row.trained += (g.count || 0);
+  }
+
+  for (let qi = 0; qi < tq.length; qi++) {
+    const item = tq[qi];
+    if (!item) continue;
+    const td = getTroopDefinition(item.troopDefId);
+    if (!td) continue;
+    const rem = Math.max(0, (item.quantity || 0) - (item.completedCount || 0));
+    if (rem <= 0) continue;
+    if (item.jobKind === 'upgrade') {
+      const dstRow = ensureRow(td, item.toLevel || 2);
+      dstRow.upgradingIn += rem;
+    } else {
+      const rRow = ensureRow(td, item.level || 1);
+      rRow.training += rem;
+    }
+  }
+
+  const byTypeAndLevel = [];
+  let totalTrained = 0;
+  let totalTraining = 0;
+  let totalUpgrading = 0;
+
+  const byTypeTotals = defs.map(function(td) {
+    let typeTrained = 0;
+    let typeTraining = 0;
+    let typeUpgrading = 0;
+    const typeRows = Object.keys(rowMap)
+      .filter(function(k) { return rowMap[k].troopDefId === td.id; })
+      .map(function(k) { return rowMap[k]; })
+      .sort(function(a, b) { return a.level - b.level; });
+
+    for (let i = 0; i < typeRows.length; i++) {
+      const r = typeRows[i];
+      r.projectedTotal = r.trained + r.training + r.upgradingIn;
+      typeTrained += r.trained;
+      typeTraining += r.training;
+      typeUpgrading += r.upgradingIn;
+      byTypeAndLevel.push(r);
+    }
+
+    totalTrained += typeTrained;
+    totalTraining += typeTraining;
+    totalUpgrading += typeUpgrading;
+
+    return {
+      troopDefId: td.id,
+      name: td.name,
+      icon: td.icon,
+      role: td.role,
+      roleLabel: td.roleLabel || td.role,
+      maxUnlockedLevel: getTroopMaxUnlockedLevel(city, td),
+      unlocked: getTroopMaxUnlockedLevel(city, td) >= 1,
+      trained: typeTrained,
+      training: typeTraining,
+      upgrading: typeUpgrading,
+      projectedTotal: typeTrained + typeTraining + typeUpgrading
+    };
+  });
+
+  return {
+    byTypeAndLevel: byTypeAndLevel,
+    byType: byTypeTotals,
+    totals: {
+      trained: totalTrained,
+      training: totalTraining,
+      upgrading: totalUpgrading,
+      projectedTotal: totalTrained + totalTraining + totalUpgrading
+    },
+    capacity: capacity
+  };
+}
+
+// Reusable Deployed Army Display Number helpers (Task 05B-1-C1)
+// Display numbers are strictly user-facing labels derived from currently active deployed armies
+// and are completely separate from the persistent, never-reused internal army.id.
+function isActiveDeployedArmy(unit) {
+  return Boolean(
+    unit &&
+    unit.unitType === 'army' &&
+    unit.alive &&
+    !unit.reintegrated &&
+    unit.status !== 'retired'
+  );
+}
+
+function parseArmyDisplayNumber(unit) {
+  if (!unit) return null;
+  if (typeof unit.displayNumber === 'number' && isFinite(unit.displayNumber) && unit.displayNumber >= 1 && Math.floor(unit.displayNumber) === unit.displayNumber) {
+    return unit.displayNumber;
+  }
+  const label = String(unit.shortName || unit.name || '');
+  const m = label.match(/#(\d+)/);
+  if (m && m[1]) {
+    const parsed = parseInt(m[1], 10);
+    if (isFinite(parsed) && parsed >= 1) return parsed;
+  }
+  return null;
+}
+
+function allocateLowestArmyDisplayNumber(units, excludeArmyId) {
+  const used = {};
+  const list = Array.isArray(units) ? units : [];
+  for (let i = 0; i < list.length; i++) {
+    const u = list[i];
+    if (!isActiveDeployedArmy(u)) continue;
+    if (excludeArmyId && u.id === excludeArmyId) continue;
+    const n = parseArmyDisplayNumber(u);
+    if (n !== null) {
+      used[n] = true;
+    }
+  }
+  let candidate = 1;
+  while (used[candidate]) {
+    candidate++;
+  }
+  return candidate;
+}
+
+// =============================================================================
+// Military Targets, Typed Access-Gating & Deterministic Combat (Task 05B-2)
+// =============================================================================
+const MILITARY_TARGET_STATUS = {
+  ACTIVE: 'active',
+  CLEARED: 'cleared'
+};
+
+const MILITARY_TARGET_ARCHETYPES = {
+  raider_blockade: {
+    id: 'raider_blockade',
+    name: 'Hostile Military Blockade',
+    icon: '⚔️',
+    accentColor: '#ef4444',
+    clearedColor: '#34d399',
+    enemyLabel: 'Organized Raider Warband',
+    desc: 'A fortified hostile military position denying safe Hero access to surrounding frontier locations.'
+  }
+};
+
+// Deterministic initial military targets (never blocks poi_dungeon_starfall so early onboarding stays intact)
+// PF-01: Ironjaw Blockade Camp sits at hex distance 5 from spawn so it is immediately discovered & visible
+// as soon as the player founds their starting Bastion City (city vision radius 5).
+const DEFAULT_MILITARY_TARGET_SPECS = [
+  {
+    id: 'mtarget_quarry_blockade',
+    archetypeId: 'raider_blockade',
+    name: 'Ironjaw Blockade Camp',
+    desiredDx: -4,
+    desiredDy: 2,
+    enemyPower: 100,
+    enemyLabel: 'Ironjaw Raider Warband',
+    desc: 'Nearby fortified raider blockade barring Hero access to the Sunken Copper Quarry.',
+    blocksAccess: [
+      {
+        accessType: 'overworld_poi',
+        targetRef: 'poi_dungeon_quarry',
+        label: 'Sunken Copper Quarry'
+      }
+    ]
+  },
+  {
+    id: 'mtarget_mycelium_war_camp',
+    archetypeId: 'raider_blockade',
+    name: 'Ashveil War-Camp',
+    desiredDx: 10,
+    desiredDy: 6,
+    enemyPower: 180,
+    enemyLabel: 'Ashveil Vanguard Cohort',
+    desc: 'Entrenched frontier war-camp blocking safe Hero approaches to the Whispering Mycelium Labyrinth.',
+    blocksAccess: [
+      {
+        accessType: 'overworld_poi',
+        targetRef: 'poi_dungeon_mycelium',
+        label: 'Whispering Mycelium Labyrinth'
+      }
+    ]
+  }
+];
+
+function getMilitaryTargetById(overworld, targetId) {
+  if (!overworld || !Array.isArray(overworld.militaryTargets) || !targetId) return null;
+  for (let i = 0; i < overworld.militaryTargets.length; i++) {
+    const t = overworld.militaryTargets[i];
+    if (t && t.id === targetId) return t;
+  }
+  return null;
+}
+
+function getMilitaryTargetAtHex(overworld, x, y) {
+  if (!overworld || !Array.isArray(overworld.militaryTargets)) return null;
+  for (let i = 0; i < overworld.militaryTargets.length; i++) {
+    const t = overworld.militaryTargets[i];
+    if (t && t.x === x && t.y === y) return t;
+  }
+  return null;
+}
+
+// Authoritative access-gate query derived strictly from militaryTargets[].status
+function getBlockingMilitaryTargetForAccess(overworld, accessType, targetRef) {
+  if (!overworld || !Array.isArray(overworld.militaryTargets) || !accessType || !targetRef) return null;
+  for (let i = 0; i < overworld.militaryTargets.length; i++) {
+    const t = overworld.militaryTargets[i];
+    if (!t || t.status === MILITARY_TARGET_STATUS.CLEARED) continue;
+    const blocks = Array.isArray(t.blocksAccess) ? t.blocksAccess : [];
+    for (let b = 0; b < blocks.length; b++) {
+      const desc = blocks[b];
+      if (desc && desc.accessType === accessType && desc.targetRef === targetRef) {
+        return t;
+      }
+    }
+  }
+  return null;
+}
+
+function computeSingleTroopCombatPower(troopDef, level) {
+  if (!troopDef) return 0;
+  const stats = computeTroopStatsForLevel(troopDef, level || 1);
+  return Math.max(1, Math.round((stats.atk || 0) * 2 + (stats.def || 0) * 1.5 + (stats.hp || 0) * 0.2));
+}
+
+function computeTroopListCombatPower(troopEntries) {
+  if (!Array.isArray(troopEntries) || troopEntries.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < troopEntries.length; i++) {
+    const e = troopEntries[i];
+    if (!e) continue;
+    const cnt = Math.max(0, Math.floor(Number(e.count !== undefined ? e.count : (e.quantity || 0))));
+    if (cnt <= 0) continue;
+    const td = getTroopDefinition(e.troopDefId);
+    if (!td) continue;
+    total += cnt * computeSingleTroopCombatPower(td, e.level || 1);
+  }
+  return total;
+}
+
+function computeArmyCombatPower(world, armyId) {
+  const groups = getArmyTroopGroups(world, armyId);
+  return computeTroopListCombatPower(groups);
+}
+
+// Deterministic Proportional Largest-Remainder Casualty Allocation (zero role bias)
+// Returns an array of { groupId, troopDefId, level, initialCount, lost, surviving }
+function allocateProportionalCasualties(armyGroups, totalLosses) {
+  const validGroups = (Array.isArray(armyGroups) ? armyGroups : [])
+    .filter(function(g) { return g && (g.count || 0) > 0; })
+    .slice()
+    .sort(function(a, b) {
+      if (a.troopDefId !== b.troopDefId) return a.troopDefId < b.troopDefId ? -1 : 1;
+      const la = a.level || 1;
+      const lb = b.level || 1;
+      if (la !== lb) return la - lb;
+      const ia = String(a.id || '');
+      const ib = String(b.id || '');
+      return ia < ib ? -1 : (ia > ib ? 1 : 0);
+    });
+
+  let totalTroops = 0;
+  for (let i = 0; i < validGroups.length; i++) {
+    totalTroops += Math.floor(validGroups[i].count || 0);
+  }
+
+  const clampedLosses = Math.max(0, Math.min(Math.max(0, totalTroops - 1), Math.floor(Number(totalLosses || 0))));
+  const rows = validGroups.map(function(g) {
+    const cnt = Math.floor(g.count || 0);
+    const exact = totalTroops > 0 ? (clampedLosses * (cnt / totalTroops)) : 0;
+    const base = Math.min(cnt, Math.floor(exact));
+    return {
+      groupId: g.id,
+      troopDefId: g.troopDefId,
+      level: g.level || 1,
+      initialCount: cnt,
+      lost: base,
+      remainder: exact - base
+    };
+  });
+
+  let assigned = 0;
+  for (let i = 0; i < rows.length; i++) assigned += rows[i].lost;
+  let leftover = clampedLosses - assigned;
+
+  if (leftover > 0 && rows.length > 0) {
+    const order = rows.slice().sort(function(a, b) {
+      if (Math.abs(b.remainder - a.remainder) > 1e-9) return b.remainder - a.remainder;
+      if (b.initialCount !== a.initialCount) return b.initialCount - a.initialCount;
+      if (a.troopDefId !== b.troopDefId) return a.troopDefId < b.troopDefId ? -1 : 1;
+      if (a.level !== b.level) return a.level - b.level;
+      return String(a.groupId || '') < String(b.groupId || '') ? -1 : 1;
+    });
+
+    let guard = 0;
+    while (leftover > 0 && guard < rows.length * 4) {
+      let progressed = false;
+      for (let i = 0; i < order.length && leftover > 0; i++) {
+        const row = order[i];
+        if (row.lost < row.initialCount) {
+          row.lost++;
+          leftover--;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+      guard++;
+    }
+  }
+
+  return rows.map(function(r) {
+    return {
+      groupId: r.groupId,
+      troopDefId: r.troopDefId,
+      level: r.level,
+      initialCount: r.initialCount,
+      lost: r.lost,
+      surviving: Math.max(0, r.initialCount - r.lost)
+    };
+  });
+}
+
+// Isolated, tunable deterministic combat resolver for Task 05B-2:
+// - Victory: armyPower >= enemyPower; lossRate = clamp(0.05, 0.25, (enemyPower / armyPower) * 0.25)
+// - Defeat:  armyPower < enemyPower;  lossRate = clamp(0.20, 0.45, 0.45 - (armyPower / enemyPower) * 0.20)
+// - Always leaves >= 1 surviving troop so army lifecycle & return/reintegration remain intact.
+function resolveMilitaryTargetCombat(world, armyId, target) {
+  const groups = getArmyTroopGroups(world, armyId);
+  let totalTroops = 0;
+  for (let i = 0; i < groups.length; i++) {
+    totalTroops += Math.floor(groups[i].count || 0);
+  }
+  const armyPower = computeTroopListCombatPower(groups);
+  const enemyPower = Math.max(1, Math.floor(Number((target && target.enemyPower) || 100)));
+  const victory = totalTroops > 0 && armyPower >= enemyPower;
+
+  let lossRate = 0;
+  let totalLosses = 0;
+  if (totalTroops > 0) {
+    if (victory) {
+      const rawRate = (enemyPower / Math.max(1, armyPower)) * 0.25;
+      lossRate = Math.max(0.05, Math.min(0.25, rawRate));
+      totalLosses = Math.min(totalTroops - 1, Math.round(totalTroops * lossRate));
+    } else {
+      const rawRate = 0.45 - (armyPower / enemyPower) * 0.20;
+      lossRate = Math.max(0.20, Math.min(0.45, rawRate));
+      const minLoss = totalTroops > 1 ? 1 : 0;
+      totalLosses = Math.min(totalTroops - 1, Math.max(minLoss, Math.round(totalTroops * lossRate)));
+    }
+  }
+
+  const allocations = allocateProportionalCasualties(groups, totalLosses);
+  let actualLosses = 0;
+  for (let i = 0; i < allocations.length; i++) {
+    actualLosses += allocations[i].lost;
+  }
+
+  return {
+    victory: victory,
+    armyPower: armyPower,
+    enemyPower: enemyPower,
+    lossRate: lossRate,
+    initialTroops: totalTroops,
+    totalLosses: actualLosses,
+    survivingTroops: Math.max(0, totalTroops - actualLosses),
+    allocations: allocations
+  };
+}
+
+// =============================================================================
+// Timed Round-Based Battle State & Step Calculator (CB-01 & CB-05)
+// Preserves exact 05B-2 combat outcome and total casualty formulas while
+// executing discrete, authoritative rounds separated from UI animations.
+// =============================================================================
+function computePlannedCombatRounds(armyPower, enemyPower, maxRounds) {
+  const cap = typeof maxRounds === 'number' && maxRounds >= 1 ? Math.floor(maxRounds) : (MAX_MILITARY_COMBAT_ROUNDS || 10);
+  const ratio = (armyPower || 0) / Math.max(1, enemyPower || 1);
+  let planned = 3;
+  if (ratio >= 2.0) {
+    planned = 1; // Overwhelming force vs very weak enemy finishes in 1 round
+  } else if (ratio >= 1.35 || ratio < 0.60) {
+    planned = 2; // Clear advantage or heavy mismatch finishes in 2 rounds
+  } else {
+    planned = 3; // Close / equal-strength engagement plays across 3 rounds
+  }
+  return Math.max(1, Math.min(cap, planned));
+}
+
+function createMilitaryBattleState(world, army, target, simTimeMs, roundDurationMs) {
+  const baseRes = resolveMilitaryTargetCombat(world, army ? army.id : null, target);
+  const maxRounds = MAX_MILITARY_COMBAT_ROUNDS || 10;
+  const plannedRounds = computePlannedCombatRounds(baseRes.armyPower, baseRes.enemyPower, maxRounds);
+  const rDur = Math.max(250, typeof roundDurationMs === 'number' && isFinite(roundDurationMs) ? roundDurationMs : (ARMY_COMBAT_ROUND_DURATION_MS || 3000));
+
+  const plannedEnemyTotalLoss = baseRes.victory
+    ? baseRes.enemyPower
+    : Math.max(1, Math.min(baseRes.enemyPower - 1, Math.round(baseRes.enemyPower * Math.min(0.65, (baseRes.armyPower / Math.max(1, baseRes.enemyPower)) * 0.60))));
+
+  const unlockedLabels = baseRes.victory && target && Array.isArray(target.blocksAccess)
+    ? target.blocksAccess.map(function(b) { return b.label || b.targetRef; })
+    : [];
+
+  return {
+    battleId: 'battle_' + (army ? army.id : 'army') + '_' + (target ? target.id : 'target') + '_' + (simTimeMs || 0),
+    participants: {
+      friendly: {
+        armyId: army ? army.id : null,
+        armyName: army ? (army.shortName || army.name) : 'Field Army',
+        homeCityId: army ? (army.homeCityId || null) : null
+      },
+      enemy: {
+        targetId: target ? target.id : null,
+        targetName: target ? target.name : 'Military Target',
+        enemyLabel: target ? (target.enemyLabel || 'Hostile Force') : 'Hostile Force'
+      }
+    },
+    location: {
+      x: target ? target.x : (army ? army.x : 0),
+      y: target ? target.y : (army ? army.y : 0)
+    },
+    targetId: target ? target.id : null,
+    targetName: target ? target.name : 'Military Target',
+    startedAtSimMs: simTimeMs || 0,
+    endedAtSimMs: null,
+    roundDurationMs: rDur,
+    currentRound: 0,
+    maxRounds: maxRounds,
+    plannedRounds: plannedRounds,
+    expectedVictory: baseRes.victory,
+    initialStrengths: {
+      friendlyTroops: baseRes.initialTroops,
+      friendlyPower: baseRes.armyPower,
+      enemyPower: baseRes.enemyPower
+    },
+    finalStrengths: {
+      friendlyTroops: baseRes.initialTroops,
+      friendlyPower: baseRes.armyPower,
+      enemyPower: baseRes.enemyPower
+    },
+    friendlyTotalLosses: 0,
+    enemyTotalLosses: 0,
+    plannedFriendlyLossesRemaining: baseRes.totalLosses,
+    plannedEnemyLossesRemaining: plannedEnemyTotalLoss,
+    outcome: null,
+    rounds: [],
+    casualtyEvents: [],
+    rewards: {
+      unlockedLabels: unlockedLabels
+    }
+  };
+}
+
+// Pure per-round combat step calculator (returns round delta & terminal status without mutating troopGroups directly)
+function computeNextBattleRoundStep(world, armyId, battle, simTimeMs) {
+  if (!battle || battle.outcome) {
+    return { skipped: true, terminal: true };
+  }
+  const nextRound = (battle.currentRound || 0) + 1;
+  const remainingRounds = Math.max(1, (battle.plannedRounds || 1) - (battle.currentRound || 0));
+  const isFinalPlanned = nextRound >= (battle.plannedRounds || 1);
+  const isStalemateCap = nextRound >= (battle.maxRounds || MAX_MILITARY_COMBAT_ROUNDS || 10);
+
+  const liveGroups = getArmyTroopGroups(world, armyId);
+  let liveTroops = 0;
+  for (let i = 0; i < liveGroups.length; i++) {
+    liveTroops += Math.floor(liveGroups[i].count || 0);
+  }
+
+  // Distribute remaining planned friendly losses evenly across remaining rounds
+  const remFriendly = Math.max(0, Math.floor(battle.plannedFriendlyLossesRemaining || 0));
+  const rawFriendlyThisRound = isFinalPlanned || isStalemateCap
+    ? remFriendly
+    : Math.floor(remFriendly / remainingRounds);
+  const friendlyLossesTarget = Math.min(Math.max(0, liveTroops - 1), rawFriendlyThisRound);
+  const allocations = allocateProportionalCasualties(liveGroups, friendlyLossesTarget);
+  let friendlyLosses = 0;
+  for (let i = 0; i < allocations.length; i++) {
+    friendlyLosses += allocations[i].lost;
+  }
+
+  // Distribute remaining planned enemy power loss evenly across remaining rounds
+  const remEnemy = Math.max(0, Math.floor(battle.plannedEnemyLossesRemaining || 0));
+  const enemyPowerLost = isFinalPlanned || isStalemateCap
+    ? remEnemy
+    : Math.max(remEnemy > 0 ? 1 : 0, Math.floor(remEnemy / remainingRounds));
+
+  const friendlyTroopsAfter = Math.max(0, liveTroops - friendlyLosses);
+  const enemyPowerAfter = Math.max(0, (battle.finalStrengths ? battle.finalStrengths.enemyPower : 0) - enemyPowerLost);
+
+  // Terminal condition check (including stalemate safety cap)
+  const terminal = Boolean(
+    isFinalPlanned ||
+    isStalemateCap ||
+    enemyPowerAfter <= 0 ||
+    liveTroops <= 0
+  );
+  const outcome = terminal
+    ? (battle.expectedVictory && liveTroops > 0 ? 'victory' : 'defeat')
+    : null;
+
+  const casualtyEvents = [];
+  if (friendlyLosses > 0) {
+    casualtyEvents.push({
+      round: nextRound,
+      simTimeMs: simTimeMs || 0,
+      side: 'friendly',
+      amount: friendlyLosses,
+      unitLabel: 'Troops'
+    });
+  }
+  if (enemyPowerLost > 0) {
+    casualtyEvents.push({
+      round: nextRound,
+      simTimeMs: simTimeMs || 0,
+      side: 'enemy',
+      amount: enemyPowerLost,
+      unitLabel: 'Threat'
+    });
+  }
+
+  return {
+    skipped: false,
+    round: nextRound,
+    simTimeMs: simTimeMs || 0,
+    friendlyLosses: friendlyLosses,
+    enemyPowerLost: enemyPowerLost,
+    allocations: allocations,
+    friendlyTroopsAfter: friendlyTroopsAfter,
+    enemyPowerAfter: enemyPowerAfter,
+    casualtyEvents: casualtyEvents,
+    terminal: terminal,
+    stalemateCapped: Boolean(isStalemateCap && !isFinalPlanned),
+    outcome: outcome
+  };
+}
+
+  // --- Module: src/engine/rng.js ---
+// Deterministic Seeded PRNG (Mulberry32) & Seed String Hashing
+
+function hashSeedString(seedStr, salt = 0) {
+  const str = String(seedStr || 'STAR-1000') + ':' + String(salt);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) || 1;
+}
+
+function createSeededRng(numericSeed) {
+  let state = (numericSeed >>> 0) || 1;
+  return function nextRand() {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomSeedCode(prefix = 'STAR') {
+  const num = 1000 + Math.floor(Math.random() * 8999);
+  return `${prefix}-${num}`;
+}
+
+  // --- Module: src/ui/shared/gridAdapters.js ---
+// =============================================================================
+// UNIFIED GRID ADAPTERS (ADR-0014 — Path A: Best-in-Class Domain Projections)
+// Pure, deterministic, zero-DOM ES2017 coordinate & topology math shared across:
+//   1. OrthoGridAdapter (Dungeon 2.5D Oblique Square Grid)
+//   2. IsoGridAdapter   (Bastion City 2:1 Rotated Square Isometric Diamond Grid)
+//   3. HexGridAdapter   (Overworld Pointy-Top Hexagonal Axial/Cube Grid)
+// =============================================================================
+
+const SQRT3 = Math.sqrt(3);
+
+const GRID_TYPES = {
+  ORTHO: 'ortho',
+  ISO: 'iso',
+  HEX_POINTY: 'hex_pointy'
+};
+
+// ---------------------------------------------------------------------------
+// 1. ORTHOGONAL SQUARE GRID ADAPTER (Starfall Vaults — 2.5D Oblique Dungeon)
+// ---------------------------------------------------------------------------
+function createOrthoGridAdapter(options) {
+  const opts = options || {};
+  const tw = opts.tileWidth || 32;
+  const th = opts.tileHeight || 32;
+
+  return {
+    type: GRID_TYPES.ORTHO,
+    tileWidth: tw,
+    tileHeight: th,
+
+    tileToWorld: function(coord) {
+      return {
+        wx: (coord.x + 0.5) * tw,
+        wy: (coord.y + 0.5) * th
+      };
+    },
+
+    worldToTile: function(wx, wy) {
+      return {
+        x: Math.floor(wx / tw),
+        y: Math.floor(wy / th)
+      };
+    },
+
+    getNeighbors: function(coord, includeDiagonals) {
+      const x = coord.x;
+      const y = coord.y;
+      const list = [
+        { x: x, y: y - 1 },
+        { x: x + 1, y: y },
+        { x: x, y: y + 1 },
+        { x: x - 1, y: y }
+      ];
+      if (includeDiagonals) {
+        list.push(
+          { x: x + 1, y: y - 1 },
+          { x: x + 1, y: y + 1 },
+          { x: x - 1, y: y + 1 },
+          { x: x - 1, y: y - 1 }
+        );
+      }
+      return list;
+    },
+
+    getDistance: function(a, b) {
+      return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    },
+
+    getTilePolygon: function(coord) {
+      const x0 = coord.x * tw;
+      const y0 = coord.y * th;
+      return [
+        { wx: x0, wy: y0 },
+        { wx: x0 + tw, wy: y0 },
+        { wx: x0 + tw, wy: y0 + th },
+        { wx: x0, wy: y0 + th }
+      ];
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. ROTATED SQUARE (2:1 ISOMETRIC DIAMOND) ADAPTER (Bastion City 8x8 Plots)
+// ---------------------------------------------------------------------------
+function createIsoGridAdapter(options) {
+  const opts = options || {};
+  const tw = opts.tileWidth || 96;
+  const th = opts.tileHeight || 48;
+  const halfW = tw / 2;
+  const halfH = th / 2;
+
+  return {
+    type: GRID_TYPES.ISO,
+    tileWidth: tw,
+    tileHeight: th,
+
+    tileToWorld: function(coord) {
+      return {
+        wx: (coord.x - coord.y) * halfW,
+        wy: (coord.x + coord.y) * halfH
+      };
+    },
+
+    worldToTile: function(wx, wy) {
+      const fx = (wx / halfW + wy / halfH) * 0.5;
+      const fy = (wy / halfH - wx / halfW) * 0.5;
+      return {
+        x: Math.round(fx),
+        y: Math.round(fy)
+      };
+    },
+
+    getNeighbors: function(coord) {
+      const x = coord.x;
+      const y = coord.y;
+      return [
+        { x: x, y: y - 1 },
+        { x: x + 1, y: y },
+        { x: x, y: y + 1 },
+        { x: x - 1, y: y }
+      ];
+    },
+
+    getDistance: function(a, b) {
+      return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    },
+
+    getTilePolygon: function(coord) {
+      const c = this.tileToWorld(coord);
+      return [
+        { wx: c.wx, wy: c.wy - halfH },
+        { wx: c.wx + halfW, wy: c.wy },
+        { wx: c.wx, wy: c.wy + halfH },
+        { wx: c.wx - halfW, wy: c.wy }
+      ];
+    },
+
+    // Back-to-front painter's sort order for isometric 3D building overlap
+    getDrawOrder: function(cols, rows) {
+      const order = [];
+      for (let sum = 0; sum <= (cols - 1) + (rows - 1); sum++) {
+        for (let x = 0; x < cols; x++) {
+          const y = sum - x;
+          if (y >= 0 && y < rows) {
+            order.push({ x: x, y: y, plotIndex: y * cols + x });
+          }
+        }
+      }
+      return order;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. POINTY-TOP HEXAGONAL GRID ADAPTER (Overworld Macro Strategy — Axial/Cube)
+// Implements Red Blob Games canonical axial (q, r) & cube (q, r, s) math.
+// ---------------------------------------------------------------------------
+const HEX_DIRECTIONS = [
+  { q: 1, r: 0 },
+  { q: 1, r: -1 },
+  { q: 0, r: -1 },
+  { q: -1, r: 0 },
+  { q: -1, r: 1 },
+  { q: 0, r: 1 }
+];
+
+function cubeRound(fq, fr) {
+  const fs = -fq - fr;
+  let rq = Math.round(fq);
+  let rr = Math.round(fr);
+  const rs = Math.round(fs);
+
+  const qDiff = Math.abs(rq - fq);
+  const rDiff = Math.abs(rr - fr);
+  const sDiff = Math.abs(rs - fs);
+
+  if (qDiff > rDiff && qDiff > sDiff) {
+    rq = -rr - rs;
+  } else if (rDiff > sDiff) {
+    rr = -rq - rs;
+  }
+  return { q: rq === 0 ? 0 : rq, r: rr === 0 ? 0 : rr };
+}
+
+function createHexGridAdapter(options) {
+  const opts = options || {};
+  const size = opts.hexSize || 28;
+
+  return {
+    type: GRID_TYPES.HEX_POINTY,
+    hexSize: size,
+    tileWidth: SQRT3 * size,
+    tileHeight: 2 * size,
+
+    tileToWorld: function(coord) {
+      const q = coord.q;
+      const r = coord.r;
+      return {
+        wx: size * (SQRT3 * q + (SQRT3 * 0.5) * r),
+        wy: size * (1.5 * r)
+      };
+    },
+
+    worldToTile: function(wx, wy) {
+      const fq = ((SQRT3 / 3) * wx - (1 / 3) * wy) / size;
+      const fr = ((2 / 3) * wy) / size;
+      return cubeRound(fq, fr);
+    },
+
+    getNeighbors: function(coord) {
+      const out = [];
+      for (let i = 0; i < HEX_DIRECTIONS.length; i++) {
+        out.push({
+          q: coord.q + HEX_DIRECTIONS[i].q,
+          r: coord.r + HEX_DIRECTIONS[i].r
+        });
+      }
+      return out;
+    },
+
+    getDistance: function(a, b) {
+      const dq = a.q - b.q;
+      const dr = a.r - b.r;
+      return (Math.abs(dq) + Math.abs(dq + dr) + Math.abs(dr)) * 0.5;
+    },
+
+    getRing: function(center, radius) {
+      if (radius <= 0) return [{ q: center.q, r: center.r }];
+      const results = [];
+      let curQ = center.q + HEX_DIRECTIONS[4].q * radius;
+      let curR = center.r + HEX_DIRECTIONS[4].r * radius;
+      for (let side = 0; side < 6; side++) {
+        for (let step = 0; step < radius; step++) {
+          results.push({ q: curQ, r: curR });
+          curQ += HEX_DIRECTIONS[side].q;
+          curR += HEX_DIRECTIONS[side].r;
+        }
+      }
+      return results;
+    },
+
+    getSpiral: function(center, maxRadius) {
+      const results = [{ q: center.q, r: center.r }];
+      for (let rad = 1; rad <= maxRadius; rad++) {
+        const ring = this.getRing(center, rad);
+        for (let i = 0; i < ring.length; i++) {
+          results.push(ring[i]);
+        }
+      }
+      return results;
+    },
+
+    // Odd-r offset (col, row) <-> Axial (q, r) for lossless legacy Overworld coordinate migration
+    offsetToAxial: function(col, row) {
+      const q = col - Math.floor((row - (row & 1)) / 2);
+      return { q: q, r: row };
+    },
+
+    axialToOffset: function(q, r) {
+      const col = q + Math.floor((r - (r & 1)) / 2);
+      return { col: col, row: r };
+    },
+
+    getTilePolygon: function(coord) {
+      const c = this.tileToWorld(coord);
+      const pts = [];
+      for (let i = 0; i < 6; i++) {
+        const angleRad = (Math.PI / 180) * (60 * i - 30);
+        pts.push({
+          wx: c.wx + size * Math.cos(angleRad),
+          wy: c.wy + size * Math.sin(angleRad)
+        });
+      }
+      return pts;
+    }
+  };
+}
+
+  // --- Module: src/wargame/engine/hexSpatial.js ---
+// Overworld Hex Spatial Primitives — Single Source of Truth (Task 03)
+// Delegates all axial/cube/odd-r hex math to the canonical createHexGridAdapter() in src/ui/shared/gridAdapters.js.
+// Preserves odd-r offset (x = col, y = row) storage for 100% compatibility with existing Overworld maps & saves.
+
+
+// Matches HEX_DIRECTIONS order in src/ui/shared/gridAdapters.js:
+// 0: E (+1, 0), 1: NE (+1, -1), 2: NW (0, -1), 3: W (-1, 0), 4: SW (-1, +1), 5: SE (0, +1)
+const HEX_DIR_NAMES = ['E', 'NE', 'NW', 'W', 'SW', 'SE'];
+
+const overworldHexAdapter = createHexGridAdapter({ hexSize: 22 });
+
+function getOverworldHexAdapter() {
+  return overworldHexAdapter;
+}
+
+function isInOverworldBounds(overworld, x, y) {
+  if (!overworld || typeof overworld.width !== 'number' || typeof overworld.height !== 'number') return false;
+  return x >= 0 && x < overworld.width && y >= 0 && y < overworld.height;
+}
+
+function resolveHexDirectionIndex(dirIndexOrName) {
+  if (typeof dirIndexOrName === 'number' && Number.isInteger(dirIndexOrName)) {
+    return (dirIndexOrName >= 0 && dirIndexOrName < 6) ? dirIndexOrName : -1;
+  }
+  if (typeof dirIndexOrName === 'string') {
+    const upper = dirIndexOrName.trim().toUpperCase();
+    for (let i = 0; i < HEX_DIR_NAMES.length; i++) {
+      if (HEX_DIR_NAMES[i] === upper) return i;
+    }
+  }
+  return -1;
+}
+
+function getHexNeighbors(x, y, overworld) {
+  const axial = overworldHexAdapter.offsetToAxial(x, y);
+  const rawNeighbors = overworldHexAdapter.getNeighbors(axial);
+  const results = [];
+  for (let i = 0; i < rawNeighbors.length; i++) {
+    const off = overworldHexAdapter.axialToOffset(rawNeighbors[i].q, rawNeighbors[i].r);
+    if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
+      continue;
+    }
+    results.push({
+      x: off.col,
+      y: off.row,
+      dirIndex: i,
+      dirName: HEX_DIR_NAMES[i]
+    });
+  }
+  return results;
+}
+
+function getHexNeighborInDirection(x, y, dirIndexOrName, overworld) {
+  const dirIdx = resolveHexDirectionIndex(dirIndexOrName);
+  if (dirIdx === -1) return null;
+  const axial = overworldHexAdapter.offsetToAxial(x, y);
+  const rawNeighbors = overworldHexAdapter.getNeighbors(axial);
+  const n = rawNeighbors[dirIdx];
+  if (!n) return null;
+  const off = overworldHexAdapter.axialToOffset(n.q, n.r);
+  if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
+    return null;
+  }
+  return {
+    x: off.col,
+    y: off.row,
+    dirIndex: dirIdx,
+    dirName: HEX_DIR_NAMES[dirIdx]
+  };
+}
+
+function getHexDistance(x1, y1, x2, y2) {
+  if (x1 === x2 && y1 === y2) return 0;
+  const a = overworldHexAdapter.offsetToAxial(x1, y1);
+  const b = overworldHexAdapter.offsetToAxial(x2, y2);
+  return overworldHexAdapter.getDistance(a, b);
+}
+
+function areHexesAdjacent(x1, y1, x2, y2) {
+  return getHexDistance(x1, y1, x2, y2) === 1;
+}
+
+function getHexesInRange(cx, cy, radius, overworld) {
+  const r = Math.max(0, Math.floor(typeof radius === 'number' ? radius : 0));
+  const centerAxial = overworldHexAdapter.offsetToAxial(cx, cy);
+  const spiral = overworldHexAdapter.getSpiral(centerAxial, r);
+  const results = [];
+  for (let i = 0; i < spiral.length; i++) {
+    const off = overworldHexAdapter.axialToOffset(spiral[i].q, spiral[i].r);
+    if (overworld && !isInOverworldBounds(overworld, off.col, off.row)) {
+      continue;
+    }
+    results.push({ x: off.col, y: off.row });
+  }
+  return results;
+}
+
+  // --- Module: src/wargame/engine/pathfinding.js ---
+// A* Terrain-Weighted Pathfinding & Overworld Procedural Generation Engine
+
+
+
+
+
+
+function computeMinOverworldMarchCostMs() {
+  let minCost = Infinity;
+  const keys = Object.keys(OVERWORLD_TERRAIN_DEFS || {});
+  for (let i = 0; i < keys.length; i++) {
+    const def = OVERWORLD_TERRAIN_DEFS[keys[i]];
+    if (def && def.passable && typeof def.marchTimeMs === 'number' && isFinite(def.marchTimeMs) && def.marchTimeMs > 0) {
+      if (def.marchTimeMs < minCost) minCost = def.marchTimeMs;
+    }
+  }
+  return isFinite(minCost) ? minCost : 3000;
+}
+
+const MIN_OVERWORLD_MARCH_COST_MS = computeMinOverworldMarchCostMs();
+
+function generateOverworldMap(width = OVERWORLD_MAP_W, height = OVERWORLD_MAP_H, seedCode = 'STAR-7777') {
+  const numSeed = typeof seedCode === 'number' ? seedCode : hashSeedString(String(seedCode), 404);
+  const rng = createSeededRng(numSeed);
+
+  const tiles = [];
+  const explored = [];
+
+  for (let y = 0; y < height; y++) {
+    const row = [];
+    const expRow = [];
+    for (let x = 0; x < width; x++) {
+      expRow.push(false);
+
+      // Outer border is impassable Star-Spire Mountains
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+        row.push(OW_TERRAIN_MOUNTAINS);
+        continue;
+      }
+
+      const nx = x / width;
+      const ny = y / height;
+      const distCenter = Math.hypot(nx - 0.5, ny - 0.5);
+      const r = rng();
+
+      if (distCenter > 0.43 && r < 0.65) {
+        row.push(r < 0.35 ? OW_TERRAIN_MOUNTAINS : OW_TERRAIN_HILLS);
+      } else if (distCenter > 0.30 && r < 0.32) {
+        row.push(OW_TERRAIN_HILLS);
+      } else if (r < 0.22) {
+        row.push(OW_TERRAIN_FOREST);
+      } else if (r < 0.28) {
+        row.push(OW_TERRAIN_HILLS);
+      } else if (r < 0.33 && ny > 0.58) {
+        row.push(OW_TERRAIN_WATER);
+      } else if (r > 0.90) {
+        row.push(OW_TERRAIN_FERTILE_VALE);
+      } else {
+        row.push(OW_TERRAIN_PLAINS);
+      }
+    }
+    tiles.push(row);
+    explored.push(expRow);
+  }
+
+  // Carve fertile pioneer starting valley near center
+  const spawnX = Math.floor(width / 2);
+  const spawnY = Math.floor(height / 2);
+
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const ty = spawnY + dy;
+      const tx = spawnX + dx;
+      if (ty > 0 && ty < height - 1 && tx > 0 && tx < width - 1) {
+        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
+          tiles[ty][tx] = OW_TERRAIN_FERTILE_VALE;
+        } else {
+          tiles[ty][tx] = OW_TERRAIN_PLAINS;
+        }
+      }
+    }
+  }
+
+  // Guarantee accessible forest & hills near starting basin
+  tiles[spawnY - 2][spawnX - 2] = OW_TERRAIN_FOREST;
+  tiles[spawnY - 2][spawnX - 1] = OW_TERRAIN_FOREST;
+  tiles[spawnY + 2][spawnX + 2] = OW_TERRAIN_HILLS;
+  tiles[spawnY + 2][spawnX + 1] = OW_TERRAIN_HILLS;
+
+  // Points of Interest (Resource Caches, Timber Camps, Quarries, and Dungeon Entrances)
+  const pois = [
+    {
+      id: 'poi_cache_1',
+      type: 'resource_cache',
+      name: 'Pioneer Supply Cache',
+      x: spawnX - 2,
+      y: spawnY,
+      depleted: false,
+      yield: { wood: 35, stone: 25, food: 20 }
+    },
+    {
+      id: 'poi_timber_1',
+      type: 'timber_camp',
+      name: 'Elderwood Timber Grove',
+      x: spawnX - 3,
+      y: spawnY - 2,
+      depleted: false,
+      yield: { wood: 45 }
+    },
+    {
+      id: 'poi_quarry_1',
+      type: 'stone_outcrop',
+      name: 'Dwarven Mason Quarry',
+      x: spawnX + 3,
+      y: spawnY + 2,
+      depleted: false,
+      yield: { stone: 45 }
+    }
+  ];
+
+  // Register curated Dungeon Entrance POIs across the Overworld frontier
+  const dngCatalog = OVERWORLD_DUNGEON_CATALOG || [];
+  for (let d = 0; d < dngCatalog.length; d++) {
+    const def = dngCatalog[d];
+    const px = Math.max(2, Math.min(width - 3, spawnX + def.offsetDx));
+    const py = Math.max(2, Math.min(height - 3, spawnY + def.offsetDy));
+    pois.push({
+      id: def.poiId,
+      type: 'dungeon_entrance',
+      name: def.name,
+      dungeonId: def.dungeonId,
+      profileId: def.profileId,
+      recommendedLevel: def.recommendedLevel || 1,
+      accentColor: def.accentColor || '#f87171',
+      x: px,
+      y: py,
+      discovered: false,
+      depleted: false
+    });
+  }
+
+  // Ensure all POIs sit on passable terrain and have a clear path from spawn
+  for (let i = 0; i < pois.length; i++) {
+    const p = pois[i];
+    if (tiles[p.y] && (tiles[p.y][p.x] === OW_TERRAIN_MOUNTAINS || tiles[p.y][p.x] === OW_TERRAIN_WATER)) {
+      tiles[p.y][p.x] = OW_TERRAIN_PLAINS;
+    }
+  }
+
+  // Spawn deterministic Overworld Wandering Hostiles outside the safe starting basin (radius >= 5)
+  const hostiles = [];
+  const hostileKeys = Object.keys(OVERWORLD_HOSTILE_ARCHETYPES || {});
+  const hostilePlacements = [
+    { dx: 3,   dy: -2,  archId: 'raider_pack' },
+    { dx: -6,  dy: 3,   archId: 'brood_swarm' },
+    { dx: 8,   dy: 4,   archId: 'raider_pack' },
+    { dx: -8,  dy: -5,  archId: 'cultist_patrol' },
+    { dx: 10,  dy: -6,  archId: 'brood_swarm' },
+    { dx: -11, dy: 7,   archId: 'cultist_patrol' }
+  ];
+  for (let h = 0; h < hostilePlacements.length; h++) {
+    const hp = hostilePlacements[h];
+    const hx = Math.max(2, Math.min(width - 3, spawnX + hp.dx));
+    const hy = Math.max(2, Math.min(height - 3, spawnY + hp.dy));
+    // Never overlap spawn or any POI
+    const overlapsPoi = pois.some(function(p) { return p.x === hx && p.y === hy; });
+    if (overlapsPoi) continue;
+    if (tiles[hy] && (tiles[hy][hx] === OW_TERRAIN_MOUNTAINS || tiles[hy][hx] === OW_TERRAIN_WATER)) {
+      tiles[hy][hx] = OW_TERRAIN_PLAINS;
+    }
+    const arch = OVERWORLD_HOSTILE_ARCHETYPES[hp.archId] || OVERWORLD_HOSTILE_ARCHETYPES[hostileKeys[0]];
+    if (!arch) continue;
+    hostiles.push({
+      id: 'ow_hostile_' + (h + 1),
+      archetypeId: arch.id,
+      name: arch.name,
+      icon: arch.icon,
+      color: arch.color || '#f87171',
+      level: arch.level || 1,
+      power: arch.power || 18,
+      hp: arch.maxHp || 60,
+      maxHp: arch.maxHp || 60,
+      rewardGold: arch.rewardGold || 20,
+      rewardOre: arch.rewardOre || 4,
+      rewardXp: arch.rewardXp || 25,
+      x: hx,
+      y: hy,
+      homeX: hx,
+      homeY: hy,
+      alive: true
+    });
+  }
+
+  // Spawn ONLY the Pioneer Settler unit initially (NO Dungeon Hero exists yet!)
+  const settlerArch = UNIT_ARCHETYPES.settler;
+  const settlerUnit = {
+    id: 'unit_settler_1',
+    name: settlerArch.name,
+    shortName: settlerArch.shortName,
+    unitType: 'settler',
+    x: spawnX,
+    y: spawnY,
+    hp: settlerArch.maxHp,
+    maxHp: settlerArch.maxHp,
+    visionRadius: settlerArch.visionRadius,
+    canFoundCity: true,
+    canEnterDungeon: false,
+    alive: true,
+    status: 'idle', // 'idle' | 'marching' | 'settled'
+    cargo: null,
+    marchPlan: null
+  };
+
+  const ow = {
+    width: width,
+    height: height,
+    seedCode: String(seedCode),
+    spawnX: spawnX,
+    spawnY: spawnY,
+    tiles: tiles,
+    explored: explored,
+    pois: pois,
+    hostiles: hostiles,
+    militaryTargets: [],
+    units: [settlerUnit],
+    selectedUnitId: settlerUnit.id
+  };
+
+  ow.militaryTargets = createDefaultMilitaryTargets(ow, null, spawnX, spawnY);
+
+  revealOverworldVision(ow, spawnX, spawnY, settlerUnit.visionRadius);
+
+  return ow;
+}
+
+// Non-destructive deterministic military target placement (Task 05B-2):
+// Never modifies terrain tiles; validates passability, non-overlap & A* reachability.
+function findValidMilitaryTargetHex(overworld, desiredX, desiredY, occupiedSet, reachOriginX, reachOriginY, maxSearchRadius) {
+  if (!overworld || !overworld.tiles) return null;
+  const searchR = typeof maxSearchRadius === 'number' && maxSearchRadius >= 0 ? maxSearchRadius : 8;
+  const clampedX = Math.max(1, Math.min(overworld.width - 2, Math.floor(desiredX)));
+  const clampedY = Math.max(1, Math.min(overworld.height - 2, Math.floor(desiredY)));
+  const candidates = getHexesInRange(clampedX, clampedY, searchR, overworld).slice().sort(function(a, b) {
+    const da = getHexDistance(a.x, a.y, clampedX, clampedY);
+    const db = getHexDistance(b.x, b.y, clampedX, clampedY);
+    if (da !== db) return da - db;
+    if (a.y !== b.y) return a.y - b.y;
+    return a.x - b.x;
+  });
+
+  const occ = occupiedSet || {};
+  const hasOrigin = typeof reachOriginX === 'number' && typeof reachOriginY === 'number' &&
+    isInOverworldBounds(overworld, reachOriginX, reachOriginY);
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (c.x <= 0 || c.y <= 0 || c.x >= overworld.width - 1 || c.y >= overworld.height - 1) continue;
+    const key = c.x + ',' + c.y;
+    if (occ[key]) continue;
+    if (!isOverworldTilePassable(overworld, c.x, c.y)) continue;
+    if (hasOrigin) {
+      if (c.x === reachOriginX && c.y === reachOriginY) continue;
+      const path = findOverworldPath(overworld, reachOriginX, reachOriginY, c.x, c.y);
+      if (!path || path.length === 0) continue;
+    }
+    return { x: c.x, y: c.y };
+  }
+  return null;
+}
+
+function createDefaultMilitaryTargets(overworld, citiesMap, reachOriginX, reachOriginY) {
+  if (!overworld || !overworld.tiles) return [];
+  const occupied = {};
+  const markOccupied = function(x, y) {
+    if (typeof x === 'number' && typeof y === 'number') {
+      occupied[x + ',' + y] = true;
+    }
+  };
+
+  markOccupied(overworld.spawnX, overworld.spawnY);
+  const pois = Array.isArray(overworld.pois) ? overworld.pois : [];
+  for (let i = 0; i < pois.length; i++) {
+    if (pois[i]) markOccupied(pois[i].x, pois[i].y);
+  }
+  const hostiles = Array.isArray(overworld.hostiles) ? overworld.hostiles : [];
+  for (let i = 0; i < hostiles.length; i++) {
+    if (hostiles[i] && hostiles[i].alive !== false) markOccupied(hostiles[i].x, hostiles[i].y);
+  }
+  const units = Array.isArray(overworld.units) ? overworld.units : [];
+  for (let i = 0; i < units.length; i++) {
+    if (units[i] && units[i].alive !== false) markOccupied(units[i].x, units[i].y);
+  }
+  if (citiesMap && typeof citiesMap === 'object') {
+    const cKeys = Object.keys(citiesMap);
+    for (let i = 0; i < cKeys.length; i++) {
+      const c = citiesMap[cKeys[i]];
+      if (c) markOccupied(c.x, c.y);
+    }
+  }
+
+  const originX = typeof reachOriginX === 'number' ? reachOriginX : overworld.spawnX;
+  const originY = typeof reachOriginY === 'number' ? reachOriginY : overworld.spawnY;
+  const specs = Array.isArray(DEFAULT_MILITARY_TARGET_SPECS) ? DEFAULT_MILITARY_TARGET_SPECS : [];
+  const targets = [];
+
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    if (!spec) continue;
+    const arch = (MILITARY_TARGET_ARCHETYPES && MILITARY_TARGET_ARCHETYPES[spec.archetypeId]) || {
+      id: 'raider_blockade',
+      icon: '⚔️',
+      accentColor: '#ef4444',
+      clearedColor: '#34d399',
+      enemyLabel: 'Organized Hostile Force'
+    };
+    const desiredX = overworld.spawnX + (spec.desiredDx || 0);
+    const desiredY = overworld.spawnY + (spec.desiredDy || 0);
+    const pos = findValidMilitaryTargetHex(overworld, desiredX, desiredY, occupied, originX, originY, 8);
+    if (!pos) continue; // Safe omission without altering world geography
+    markOccupied(pos.x, pos.y);
+
+    const blocksCopy = Array.isArray(spec.blocksAccess)
+      ? spec.blocksAccess.map(function(b) {
+          return {
+            accessType: b.accessType,
+            targetRef: b.targetRef,
+            label: b.label || b.targetRef
+          };
+        })
+      : [];
+
+    targets.push({
+      id: spec.id,
+      archetypeId: spec.archetypeId || arch.id,
+      name: spec.name,
+      icon: spec.icon || arch.icon || '⚔️',
+      accentColor: spec.accentColor || arch.accentColor || '#ef4444',
+      clearedColor: spec.clearedColor || arch.clearedColor || '#34d399',
+      x: pos.x,
+      y: pos.y,
+      discovered: false,
+      status: MILITARY_TARGET_STATUS.ACTIVE,
+      enemyPower: spec.enemyPower || 100,
+      enemyLabel: spec.enemyLabel || arch.enemyLabel || 'Organized Hostile Force',
+      desc: spec.desc || arch.desc || '',
+      blocksAccess: blocksCopy,
+      clearedAtSimMs: null,
+      clearedByArmyId: null
+    });
+  }
+
+  return targets;
+}
+
+// DC-01: Developer-only military combat site spawner reusing the exact same target model,
+// non-destructive placement rules, and discovery/visibility contract as standard targets.
+function spawnMilitaryCombatSite(world, options) {
+  if (!world || !world.overworld || !world.overworld.tiles) {
+    return { ok: false, reason: 'No active Overworld map' };
+  }
+  const ow = world.overworld;
+  const opts = options || {};
+  const archId = opts.archetypeId && MILITARY_TARGET_ARCHETYPES[opts.archetypeId]
+    ? opts.archetypeId
+    : 'raider_blockade';
+  const arch = MILITARY_TARGET_ARCHETYPES[archId];
+  if (!arch) {
+    return { ok: false, reason: 'Unknown military target archetype: ' + String(opts.archetypeId || '') };
+  }
+
+  const citiesMap = world.cities || {};
+  const primaryCity = (world.activeCityId && citiesMap[world.activeCityId])
+    ? citiesMap[world.activeCityId]
+    : (Object.keys(citiesMap).length > 0 ? citiesMap[Object.keys(citiesMap)[0]] : null);
+  const reachOriginX = primaryCity ? primaryCity.x : ow.spawnX;
+  const reachOriginY = primaryCity ? primaryCity.y : ow.spawnY;
+
+  if (!Array.isArray(ow.militaryTargets)) {
+    ow.militaryTargets = [];
+  }
+
+  const occupied = {};
+  const markOcc = function(x, y) {
+    if (typeof x === 'number' && typeof y === 'number') {
+      occupied[x + ',' + y] = true;
+    }
+  };
+  markOcc(ow.spawnX, ow.spawnY);
+  const pois = Array.isArray(ow.pois) ? ow.pois : [];
+  for (let i = 0; i < pois.length; i++) {
+    if (pois[i]) markOcc(pois[i].x, pois[i].y);
+  }
+  const hostiles = Array.isArray(ow.hostiles) ? ow.hostiles : [];
+  for (let i = 0; i < hostiles.length; i++) {
+    if (hostiles[i] && hostiles[i].alive !== false) markOcc(hostiles[i].x, hostiles[i].y);
+  }
+  const units = Array.isArray(ow.units) ? ow.units : [];
+  for (let i = 0; i < units.length; i++) {
+    if (units[i] && units[i].alive !== false) markOcc(units[i].x, units[i].y);
+  }
+  const cKeys = Object.keys(citiesMap);
+  for (let i = 0; i < cKeys.length; i++) {
+    const c = citiesMap[cKeys[i]];
+    if (c) markOcc(c.x, c.y);
+  }
+  for (let i = 0; i < ow.militaryTargets.length; i++) {
+    const mt = ow.militaryTargets[i];
+    if (mt) markOcc(mt.x, mt.y);
+  }
+
+  const hasExplicitCoords = typeof opts.x === 'number' && typeof opts.y === 'number' && isFinite(opts.x) && isFinite(opts.y);
+  const desiredX = hasExplicitCoords ? Math.floor(opts.x) : (reachOriginX - 2);
+  const desiredY = hasExplicitCoords ? Math.floor(opts.y) : (reachOriginY + 1);
+  const strictLocation = Boolean(opts.strictLocation);
+
+  let chosenPos = null;
+  let usedFallbackLocation = false;
+
+  if (hasExplicitCoords) {
+    const inInnerBounds = desiredX > 0 && desiredY > 0 && desiredX < ow.width - 1 && desiredY < ow.height - 1;
+    const exactKey = desiredX + ',' + desiredY;
+    const exactPassable = inInnerBounds && !occupied[exactKey] && isOverworldTilePassable(ow, desiredX, desiredY);
+    const exactReachable = exactPassable && !(desiredX === reachOriginX && desiredY === reachOriginY) &&
+      Boolean(findOverworldPath(ow, reachOriginX, reachOriginY, desiredX, desiredY));
+    if (exactReachable) {
+      chosenPos = { x: desiredX, y: desiredY };
+    } else if (strictLocation) {
+      return { ok: false, reason: 'Requested hex (' + desiredX + ', ' + desiredY + ') is invalid, occupied, impassable, or unreachable' };
+    } else {
+      chosenPos = findValidMilitaryTargetHex(ow, desiredX, desiredY, occupied, reachOriginX, reachOriginY, 8);
+      usedFallbackLocation = Boolean(chosenPos);
+    }
+  } else {
+    chosenPos = findValidMilitaryTargetHex(ow, desiredX, desiredY, occupied, reachOriginX, reachOriginY, 8);
+  }
+
+  if (!chosenPos) {
+    return { ok: false, reason: 'No valid reachable hex available near (' + desiredX + ', ' + desiredY + ')' };
+  }
+
+  const simTimeMs = (world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+  const existingDevCount = ow.militaryTargets.filter(function(t) { return t && t.devSpawned; }).length;
+  const seq = existingDevCount + 1;
+  const targetId = 'mtarget_dev_' + seq + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000);
+  const enemyPower = (typeof opts.enemyPower === 'number' && isFinite(opts.enemyPower) && opts.enemyPower >= 1)
+    ? Math.floor(opts.enemyPower)
+    : 100;
+  const isAlreadyExplored = Boolean(ow.explored && ow.explored[chosenPos.y] && ow.explored[chosenPos.y][chosenPos.x]);
+
+  const newTarget = {
+    id: targetId,
+    archetypeId: arch.id,
+    name: opts.name ? String(opts.name) : ('Raider Blockade Camp #' + seq),
+    icon: arch.icon || '⚔️',
+    accentColor: arch.accentColor || '#ef4444',
+    clearedColor: arch.clearedColor || '#34d399',
+    x: chosenPos.x,
+    y: chosenPos.y,
+    discovered: isAlreadyExplored, // Strictly obeys normal exploration rules (never bypasses fog!)
+    status: MILITARY_TARGET_STATUS.ACTIVE,
+    enemyPower: enemyPower,
+    enemyLabel: arch.enemyLabel || 'Organized Raider Warband',
+    desc: arch.desc || 'Fortified hostile military position spawned for combat testing.',
+    blocksAccess: [],
+    clearedAtSimMs: null,
+    clearedByArmyId: null,
+    devSpawned: true
+  };
+
+  ow.militaryTargets.push(newTarget);
+  return {
+    ok: true,
+    target: newTarget,
+    usedFallbackLocation: usedFallbackLocation
+  };
+}
+
+function revealOverworldVision(overworld, cx, cy, radius = 4, options = null) {
+  if (!overworld || !overworld.explored) return [];
+  const inRange = getHexesInRange(cx, cy, radius, overworld);
+  for (let i = 0; i < inRange.length; i++) {
+    const c = inRange[i];
+    if (overworld.explored[c.y]) {
+      overworld.explored[c.y][c.x] = true;
+    }
+  }
+
+  // Centralized Military Target Discovery (Task 05B-2):
+  // Any vision-reveal path (Settler, Hero Party, Army, City founding, Guild reveal, Dungeon return)
+  // consistently discovers military targets whose hex is now explored.
+  const newlyDiscovered = [];
+  if (Array.isArray(overworld.militaryTargets)) {
+    const opts = options || {};
+    const eventStream = opts.eventStream || null;
+    const simTimeMs = typeof opts.simTimeMs === 'number' ? opts.simTimeMs : 0;
+    for (let i = 0; i < overworld.militaryTargets.length; i++) {
+      const t = overworld.militaryTargets[i];
+      if (!t || t.discovered) continue;
+      if (overworld.explored[t.y] && overworld.explored[t.y][t.x]) {
+        t.discovered = true;
+        newlyDiscovered.push(t);
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.MILITARY_TARGET_DISCOVERED, {
+            targetId: t.id,
+            targetName: t.name,
+            enemyPower: t.enemyPower,
+            x: t.x,
+            y: t.y,
+            blocksAccess: t.blocksAccess || []
+          }, simTimeMs);
+        }
+      }
+    }
+  }
+  return newlyDiscovered;
+}
+
+function isOverworldTilePassable(overworld, x, y) {
+  if (!overworld || !overworld.tiles) return false;
+  if (x < 0 || x >= overworld.width || y < 0 || y >= overworld.height) return false;
+  const tId = overworld.tiles[y][x];
+  const tDef = OVERWORLD_TERRAIN_DEFS[tId];
+  return Boolean(tDef && tDef.passable);
+}
+
+function getOverworldTileMarchCostMs(overworld, x, y) {
+  if (!overworld || !overworld.tiles) return 3000;
+  if (x < 0 || x >= overworld.width || y < 0 || y >= overworld.height) return Infinity;
+  const tId = overworld.tiles[y][x];
+  const tDef = OVERWORLD_TERRAIN_DEFS[tId];
+  return tDef ? tDef.marchTimeMs : 3000;
+}
+
+// Terrain-weighted Hex A* Pathfinding on the Overworld Odd-R Hex Grid
+function findOverworldPath(overworld, startX, startY, targetX, targetY, maxNodes = 2500) {
+  if (!overworld || !overworld.tiles) return null;
+  if (!isInOverworldBounds(overworld, startX, startY) || !isInOverworldBounds(overworld, targetX, targetY)) return null;
+  if (startX === targetX && startY === targetY) return [];
+  if (!isOverworldTilePassable(overworld, targetX, targetY)) return null;
+
+  const w = overworld.width;
+  const startKey = startY * w + startX;
+  const targetKey = targetY * w + targetX;
+
+  const gScore = {};
+  const fScore = {};
+  const cameFrom = {};
+  const closed = {};
+
+  gScore[startKey] = 0;
+  fScore[startKey] = getHexDistance(startX, startY, targetX, targetY) * MIN_OVERWORLD_MARCH_COST_MS;
+
+  const openList = [startKey];
+
+  let visited = 0;
+  while (openList.length > 0 && visited < maxNodes) {
+    visited++;
+
+    // Find node with lowest fScore
+    let bestIdx = 0;
+    let bestKey = openList[0];
+    let bestF = fScore[bestKey] !== undefined ? fScore[bestKey] : Infinity;
+    for (let i = 1; i < openList.length; i++) {
+      const k = openList[i];
+      const fk = fScore[k] !== undefined ? fScore[k] : Infinity;
+      if (fk < bestF) {
+        bestF = fk;
+        bestKey = k;
+        bestIdx = i;
+      }
+    }
+
+    openList.splice(bestIdx, 1);
+
+    if (bestKey === targetKey) {
+      // Reconstruct path (excluding start tile)
+      const path = [];
+      let curr = targetKey;
+      while (curr !== startKey) {
+        const px = curr % w;
+        const py = Math.floor(curr / w);
+        path.push({
+          x: px,
+          y: py,
+          stepDurationMs: getOverworldTileMarchCostMs(overworld, px, py)
+        });
+        curr = cameFrom[curr];
+      }
+      path.reverse();
+      return path;
+    }
+
+    closed[bestKey] = true;
+    const cx = bestKey % w;
+    const cy = Math.floor(bestKey / w);
+    const curG = gScore[bestKey];
+
+    const neighbors = getHexNeighbors(cx, cy, overworld);
+    for (let d = 0; d < neighbors.length; d++) {
+      const nx = neighbors[d].x;
+      const ny = neighbors[d].y;
+      if (!isOverworldTilePassable(overworld, nx, ny)) continue;
+
+      const nKey = ny * w + nx;
+      if (closed[nKey]) continue;
+
+      const stepCost = getOverworldTileMarchCostMs(overworld, nx, ny);
+      const tentativeG = curG + stepCost;
+
+      if (gScore[nKey] === undefined || tentativeG < gScore[nKey]) {
+        cameFrom[nKey] = bestKey;
+        gScore[nKey] = tentativeG;
+        fScore[nKey] = tentativeG + getHexDistance(nx, ny, targetX, targetY) * MIN_OVERWORLD_MARCH_COST_MS;
+        if (openList.indexOf(nKey) === -1) {
+          openList.push(nKey);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+  // --- Module: src/wargame/data/tasks.js ---
+// Reactive Event-Driven Guided Tasks & Campaign Milestones DAG (Directed Acyclic Graph)
+// Tasks subscribe to STREAM_TOPICS and transition: LOCKED -> AVAILABLE -> COMPLETED -> CLAIMED
+
+
+const CAMPAIGN_TASKS_DAG = [
+  {
+    id: 'task_scout_wilderness',
+    title: '1. Pioneer Reconnaissance',
+    category: 'exploration',
+    prerequisites: [],
+    triggerTopics: [STREAM_TOPICS.UNIT_MARCH_STEP, STREAM_TOPICS.UNIT_MARCH_COMPLETED, STREAM_TOPICS.CITY_FOUNDED],
+    desc: 'March your Pioneer Settler across the Overworld to survey the surrounding frontier (move at least 2 tiles).',
+    rewardLabel: '+40 Wood, +30 Food',
+    reward: { wood: 40, food: 30 },
+    evaluate: function(state) {
+      if (!state || !state.world) return { completed: false, progress: 0, target: 2 };
+      const steps = state.world.stats.totalUnitSteps || 0;
+      const cityCount = Object.keys(state.world.cities || {}).length;
+      const prog = cityCount > 0 ? 2 : Math.min(2, steps);
+      return { completed: prog >= 2, progress: prog, target: 2 };
+    }
+  },
+  {
+    id: 'task_found_first_city',
+    title: '2. Found Your Settlement',
+    category: 'settlement',
+    prerequisites: [],
+    triggerTopics: [STREAM_TOPICS.CITY_FOUNDED],
+    desc: 'Position your Pioneer Settler on a fertile site and establish your initial settlement with its Meeting Hall.',
+    rewardLabel: '+60 Wood, +60 Stone, +50 Gold',
+    reward: { wood: 60, stone: 60, gold: 50 },
+    evaluate: function(state) {
+      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
+      const count = Object.keys(state.world.cities || {}).length;
+      return { completed: count >= 1, progress: Math.min(1, count), target: 1 };
+    }
+  },
+  {
+    id: 'task_build_first_hut',
+    title: '3. Expand the Settlement',
+    category: 'civic',
+    prerequisites: ['task_found_first_city'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Now that you founded your first city, you have to grow it. Build a Hut to attract more people.',
+    rewardLabel: '+40 Wood, +30 Food',
+    reward: { wood: 40, food: 30 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const c = cities[i];
+        const hasHut = (c.plots || []).some(function(p) { return p.buildingId === 'hut' && (p.level || 0) >= 1; }) ||
+                       ((c.buildings && c.buildings.hut) || 0) >= 1;
+        if (hasHut) return { completed: true, progress: 1, target: 1 };
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_build_garden',
+    title: '4. Cultivate Food',
+    category: 'economy',
+    prerequisites: ['task_build_first_hut'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'As population grows, demands on food increase. Construct a Garden to produce food and prevent starvation.',
+    rewardLabel: '+40 Wood, +30 Stone',
+    reward: { wood: 40, stone: 30 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const b = cities[i].buildings || {};
+        if (b.garden && b.garden >= 1) {
+          return { completed: true, progress: 1, target: 1 };
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_build_well',
+    title: '5. Fresh Water Supply',
+    category: 'civic',
+    prerequisites: ['task_build_garden'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Dig a Well to supply clean drinking water for your citizens and support growth.',
+    rewardLabel: '+30 Wood, +40 Stone, +20 Gold',
+    reward: { wood: 30, stone: 40, gold: 20 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const b = cities[i].buildings || {};
+        if (b.well && b.well >= 1) {
+          return { completed: true, progress: 1, target: 1 };
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_grow_population_12',
+    title: '6. Frontier Growth',
+    category: 'civic',
+    prerequisites: ['task_build_well'],
+    triggerTopics: [STREAM_TOPICS.RESOURCE_TICK, STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Build additional Huts and keep food and water stocked to grow your population to 12 citizens.',
+    rewardLabel: '+50 Wood, +50 Stone',
+    reward: { wood: 50, stone: 50 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 12 };
+      const cities = Object.values(state.world.cities);
+      let maxCurrent = 5;
+      for (let i = 0; i < cities.length; i++) {
+        const pop = cities[i].population ? cities[i].population.current : 5;
+        if (pop > maxCurrent) maxCurrent = pop;
+      }
+      const prog = Math.min(12, maxCurrent);
+      return { completed: prog >= 12, progress: prog, target: 12 };
+    }
+  },
+  {
+    id: 'task_build_lumber_camp',
+    title: '7. Timber Industry',
+    category: 'economy',
+    prerequisites: ['task_grow_population_12'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'With 12 citizens in town, construct a Lumber Camp to supply sturdy construction timber.',
+    rewardLabel: '+60 Wood, +40 Stone',
+    reward: { wood: 60, stone: 40 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const b = cities[i].buildings || {};
+        if (b.lumber_camp && b.lumber_camp >= 1) {
+          return { completed: true, progress: 1, target: 1 };
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_build_quarry',
+    title: '8. Stone Quarrying',
+    category: 'economy',
+    prerequisites: ['task_build_lumber_camp'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Grow population to 15 and construct a Quarry to cut heavy granite stone blocks.',
+    rewardLabel: '+50 Wood, +60 Stone, +40 Gold',
+    reward: { wood: 50, stone: 60, gold: 40 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const b = cities[i].buildings || {};
+        if (b.quarry && b.quarry >= 1) {
+          return { completed: true, progress: 1, target: 1 };
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_build_guild_hall',
+    title: '9. Charter the Adventurers Guild',
+    category: 'military',
+    prerequisites: ['task_build_quarry'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Grow population to 20 and construct the Adventurers Guild to unlock Hero recruitment.',
+    rewardLabel: '+100 Gold, +50 Food (Unlocks Heroes)',
+    reward: { gold: 100, food: 50 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const b = cities[i].buildings || {};
+        if (b.guild_hall && b.guild_hall >= 1) {
+          return { completed: true, progress: 1, target: 1 };
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_recruit_first_hero',
+    title: '10. Swear In Your First Hero',
+    category: 'military',
+    prerequisites: ['task_build_guild_hall'],
+    triggerTopics: [STREAM_TOPICS.HERO_RECRUITED, STREAM_TOPICS.PARTY_FORMED],
+    desc: 'Recruit your first Hero at the Adventurers Guild to lead expeditionary parties.',
+    rewardLabel: '+75 Gold, +40 Wood, +40 Stone',
+    reward: { gold: 75, wood: 40, stone: 40 },
+    evaluate: function(state) {
+      if (!state || !state.world || !Array.isArray(state.world.heroes)) {
+        return { completed: false, progress: 0, target: 1 };
+      }
+      const count = state.world.heroes.length;
+      return { completed: count >= 1, progress: Math.min(1, count), target: 1 };
+    }
+  },
+  {
+    id: 'task_march_to_dungeon',
+    title: '11. March to the Starfall Vaults',
+    category: 'delve',
+    prerequisites: ['task_recruit_first_hero'],
+    triggerTopics: [STREAM_TOPICS.UNIT_MARCH_STEP, STREAM_TOPICS.UNIT_MARCH_COMPLETED, STREAM_TOPICS.DUNGEON_ENTERED],
+    desc: 'March your Hero Party across the Overworld to the Starfall Vaults entrance (Ω) and breach the subterranean gates.',
+    rewardLabel: '+150 Gold, Campaign Milestone Complete',
+    reward: { gold: 150 },
+    evaluate: function(state) {
+      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
+      if (state.world.stats && state.world.stats.dungeonsEntered > 0) {
+        return { completed: true, progress: 1, target: 1 };
+      }
+      const pois = (state.world.overworld && state.world.overworld.pois) || [];
+      const dngPoi = pois.find(function(p) { return p.type === 'dungeon_entrance'; });
+      const units = (state.world.overworld && state.world.overworld.units) || [];
+      if (dngPoi) {
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          if (u.alive && u.unitType === 'hero_party' && u.status !== 'marching' && u.x === dngPoi.x && u.y === dngPoi.y) {
+            return { completed: true, progress: 1, target: 1 };
+          }
+        }
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_return_with_spoils',
+    title: '12. Return With Dungeon Spoils',
+    category: 'delve',
+    prerequisites: ['task_march_to_dungeon'],
+    triggerTopics: [STREAM_TOPICS.EXPEDITION_BANKED, STREAM_TOPICS.DUNGEON_RETURNED],
+    desc: 'Extract from a Dungeon Vault and complete the return march to bank your expedition spoils at Oakhaven Bastion.',
+    rewardLabel: '+200 Gold, +40 Ore',
+    reward: { gold: 200, ore: 40 },
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.stats) return { completed: false, progress: 0, target: 1 };
+      const banked = state.world.stats.expeditionsBanked || 0;
+      return { completed: banked >= 1, progress: Math.min(1, banked), target: 1 };
+    }
+  },
+  // Short Military Forces Onboarding Sequence (Task 05A-C1 — branches naturally after Quarry, zero free troops/resources)
+  {
+    id: 'task_build_barracks',
+    title: 'Military 1. Build the Barracks',
+    category: 'military',
+    prerequisites: ['task_build_quarry'],
+    triggerTopics: [STREAM_TOPICS.BUILDING_COMPLETED],
+    desc: 'Construct a Barracks in your city. The Barracks is your central facility for recruiting, upgrading, and managing all military troops.',
+    rewardLabel: 'Unlocks Barracks Management',
+    reward: {},
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.cities) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities);
+      for (let i = 0; i < cities.length; i++) {
+        const c = cities[i];
+        const hasBarracks = (c.plots || []).some(function(p) {
+          return p && p.buildingId === 'barracks' && (p.level || 0) >= 1 && !p.demolishing;
+        }) || ((c.buildings && c.buildings.barracks) || 0) >= 1;
+        if (hasBarracks) return { completed: true, progress: 1, target: 1 };
+      }
+      return { completed: false, progress: 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_queue_first_troops',
+    title: 'Military 2. Recruit Your First Troops',
+    category: 'military',
+    prerequisites: ['task_build_barracks'],
+    triggerTopics: [STREAM_TOPICS.TROOP_TRAINING_STARTED, STREAM_TOPICS.TROOP_TRAINED],
+    desc: 'Build a Fighter Camp (or Archer Camp) to unlock a troop type, then enter the Barracks and queue your first recruits for training.',
+    rewardLabel: 'Training Queue Active',
+    reward: {},
+    evaluate: function(state) {
+      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
+      const cities = Object.values(state.world.cities || {});
+      let hasQueued = false;
+      for (let i = 0; i < cities.length; i++) {
+        if (Array.isArray(cities[i].troopTrainingQueue) && cities[i].troopTrainingQueue.length > 0) {
+          hasQueued = true;
+          break;
+        }
+      }
+      const trained = (state.world.stats && state.world.stats.troopsTrained) || 0;
+      const hasGroups = Array.isArray(state.world.troopGroups) && state.world.troopGroups.some(function(g) {
+        return g && g.locationType === 'barracks' && (g.count || 0) >= 1;
+      });
+      const done = hasQueued || trained >= 1 || hasGroups;
+      return { completed: done, progress: done ? 1 : 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_complete_first_garrison',
+    title: 'Military 3. Complete Your First Barracks Troops',
+    category: 'military',
+    prerequisites: ['task_queue_first_troops'],
+    triggerTopics: [STREAM_TOPICS.TROOP_TRAINED],
+    desc: 'Wait for your recruits to finish training. Completed soldiers join your Barracks Troop Inventory.',
+    rewardLabel: 'Barracks Force Ready',
+    reward: {},
+    evaluate: function(state) {
+      if (!state || !state.world) return { completed: false, progress: 0, target: 1 };
+      const trained = (state.world.stats && state.world.stats.troopsTrained) || 0;
+      const stationed = Array.isArray(state.world.troopGroups)
+        ? state.world.troopGroups.reduce(function(sum, g) {
+            if (g && g.locationType === 'barracks' && (g.count || 0) > 0) return sum + g.count;
+            return sum;
+          }, 0)
+        : 0;
+      const done = trained >= 1 && stationed >= 1;
+      return { completed: done, progress: done ? 1 : 0, target: 1 };
+    }
+  },
+  {
+    id: 'task_clear_first_military_target',
+    title: 'Military 4. Clear the Nearby Raider Blockade',
+    category: 'military',
+    prerequisites: ['task_complete_first_garrison'],
+    triggerTopics: [STREAM_TOPICS.MILITARY_TARGET_CLEARED, STREAM_TOPICS.ARMY_COMBAT_RESOLVED],
+    desc: 'Inspect the nearby Ironjaw Blockade Camp (⚔️) on the Overworld map near your Bastion, deploy a Field Army against it, and clear the threat to unlock Hero access.',
+    rewardLabel: 'Frontier Access Opened',
+    reward: {},
+    evaluate: function(state) {
+      if (!state || !state.world || !state.world.overworld || !Array.isArray(state.world.overworld.militaryTargets)) {
+        return { completed: false, progress: 0, target: 1 };
+      }
+      const cleared = state.world.overworld.militaryTargets.filter(function(t) {
+        return t && t.status === 'cleared';
+      }).length;
+      return { completed: cleared >= 1, progress: Math.min(1, cleared), target: 1 };
+    }
+  }
+];
+
+  // --- Module: src/wargame/engine/taskEngine.js ---
+// Reactive Task & Milestone DAG Engine
+// Subscribes to WorldEventStream, evaluates task prerequisites & predicates, and manages reward claims.
+
+
+
+function createInitialTasksState() {
+  const map = {};
+  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
+    const tDef = CAMPAIGN_TASKS_DAG[i];
+    const isRoot = !tDef.prerequisites || tDef.prerequisites.length === 0;
+    map[tDef.id] = {
+      id: tDef.id,
+      status: isRoot ? 'available' : 'locked', // 'locked' | 'available' | 'completed' | 'claimed'
+      progress: 0,
+      target: 1,
+      completedAtSimMs: null,
+      claimedAtSimMs: null
+    };
+  }
+  return map;
+}
+
+function evaluateTaskDAG(state, eventStream) {
+  if (!state || !state.world) return [];
+  if (!state.world.tasks) {
+    state.world.tasks = createInitialTasksState();
+  }
+
+  const tasksState = state.world.tasks;
+  const simTimeMs = state.world.clock ? state.world.clock.simTimeMs : 0;
+
+  // Pass 1: Unlock tasks whose prerequisites are completed or claimed
+  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
+    const tDef = CAMPAIGN_TASKS_DAG[i];
+    if (!tasksState[tDef.id]) {
+      tasksState[tDef.id] = {
+        id: tDef.id,
+        status: 'locked',
+        progress: 0,
+        target: 1,
+        completedAtSimMs: null,
+        claimedAtSimMs: null
+      };
+    }
+
+    const entry = tasksState[tDef.id];
+    if (entry.status === 'locked') {
+      const prereqs = tDef.prerequisites || [];
+      let allMet = true;
+      for (let p = 0; p < prereqs.length; p++) {
+        const preEntry = tasksState[prereqs[p]];
+        if (!preEntry || (preEntry.status !== 'completed' && preEntry.status !== 'claimed')) {
+          allMet = false;
+          break;
+        }
+      }
+      if (allMet) {
+        entry.status = 'available';
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.TASK_UNLOCKED, {
+            taskId: tDef.id,
+            title: tDef.title
+          }, simTimeMs);
+        }
+      }
+    }
+  }
+
+  // Pass 2: Evaluate progress & completion for all unlocked tasks
+  let newlyCompleted = false;
+  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
+    const tDef = CAMPAIGN_TASKS_DAG[i];
+    const entry = tasksState[tDef.id];
+    if (entry.status === 'locked') continue;
+
+    const evalRes = tDef.evaluate(state);
+    const prevProgress = entry.progress;
+    entry.progress = evalRes.progress;
+    entry.target = evalRes.target;
+
+    if (entry.status === 'available') {
+      if (evalRes.completed) {
+        entry.status = 'completed';
+        entry.completedAtSimMs = simTimeMs;
+        newlyCompleted = true;
+        if (eventStream) {
+          eventStream.publish(STREAM_TOPICS.TASK_COMPLETED, {
+            taskId: tDef.id,
+            title: tDef.title,
+            rewardLabel: tDef.rewardLabel
+          }, simTimeMs);
+        }
+      } else if (entry.progress !== prevProgress && eventStream) {
+        eventStream.publish(STREAM_TOPICS.TASK_PROGRESS, {
+          taskId: tDef.id,
+          title: tDef.title,
+          progress: entry.progress,
+          target: entry.target
+        }, simTimeMs);
+      }
+    }
+  }
+
+  // If a task completed, run one more unlock check so downstream tasks immediately unlock
+  if (newlyCompleted) {
+    for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
+      const tDef = CAMPAIGN_TASKS_DAG[i];
+      const entry = tasksState[tDef.id];
+      if (entry.status === 'locked') {
+        const prereqs = tDef.prerequisites || [];
+        let allMet = true;
+        for (let p = 0; p < prereqs.length; p++) {
+          const preEntry = tasksState[prereqs[p]];
+          if (!preEntry || (preEntry.status !== 'completed' && preEntry.status !== 'claimed')) {
+            allMet = false;
+            break;
+          }
+        }
+        if (allMet) {
+          entry.status = 'available';
+          const evalRes = tDef.evaluate(state);
+          entry.progress = evalRes.progress;
+          entry.target = evalRes.target;
+          if (evalRes.completed) {
+            entry.status = 'completed';
+            entry.completedAtSimMs = simTimeMs;
+          }
+          if (eventStream) {
+            eventStream.publish(STREAM_TOPICS.TASK_UNLOCKED, {
+              taskId: tDef.id,
+              title: tDef.title
+            }, simTimeMs);
+          }
+        }
+      }
+    }
+  }
+
+  return getFormattedTasksList(state);
+}
+
+function getFormattedTasksList(state) {
+  if (!state || !state.world || !state.world.tasks) return [];
+  const tasksState = state.world.tasks;
+  const list = [];
+
+  for (let i = 0; i < CAMPAIGN_TASKS_DAG.length; i++) {
+    const tDef = CAMPAIGN_TASKS_DAG[i];
+    const entry = tasksState[tDef.id] || { status: 'locked', progress: 0, target: 1 };
+    list.push({
+      id: tDef.id,
+      title: tDef.title,
+      desc: tDef.desc,
+      category: tDef.category,
+      prerequisites: tDef.prerequisites || [],
+      rewardLabel: tDef.rewardLabel,
+      reward: tDef.reward,
+      status: entry.status,
+      progress: entry.progress,
+      target: entry.target,
+      readyToClaim: entry.status === 'completed'
+    });
+  }
+
+  return list;
+}
+
+  // --- Module: src/data/classes.js ---
+// Canonical Playable Classes Registry (5 Entry-Tier + Preserved Legacy Prototype Classes)
+// Five foundational attributes: STR, DEX, INT, VIT, SPI (HR-13)
+
+const HERO_ATTRIBUTE_KEYS = ['str', 'dex', 'int', 'vit', 'spi'];
+const DEFAULT_HERO_SPI = 10;
+// Provisional per-level automatic attribute growth fallback (~1.5 total/level across 5 attributes; HR-14.1)
+const DEFAULT_LEVEL_GROWTH = { str: 0.3, dex: 0.3, int: 0.3, vit: 0.3, spi: 0.3 };
+
+// Narrow legacy class ID normalization map (MG-01C): fighter -> bruiser, cleric -> acolyte
+const LEGACY_CLASS_ID_MAP = Object.freeze({
+  fighter: 'bruiser',
+  cleric: 'acolyte'
+});
+
+function normalizeHeroClassId(classId) {
+  if (!classId || typeof classId !== 'string') return classId;
+  const key = classId.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(LEGACY_CLASS_ID_MAP, key)) {
+    return LEGACY_CLASS_ID_MAP[key];
+  }
+  return key;
+}
+
+const CLASSES = {
+  bruiser: {
+    id: 'bruiser',
+    name: 'Bruiser',
+    title: 'Iron Vanguard',
+    color: '#f87171',
+    canEnterDungeon: true,
+    baseStats: { str: 15, dex: 10, int: 8, vit: 14, spi: 8 },
+    levelGrowth: { str: 0.6, dex: 0.25, int: 0.1, vit: 0.55, spi: 0.1 },
+    hpBase: 120,
+    mpBase: 35,
+    vision: 5,
+    starterGear: {
+      weapon:    { uid: 'w_start_f', name: 'Iron Broadsword', slot: 'weapon', weaponFamily: 'heavy_blade', handedness: 'one_handed', weightClass: 'heavy', rarity: 'common', atk: 8, str: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_f', name: 'Riveted Mail', slot: 'armor', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 6, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_f', name: 'Iron Coif', slot: 'helm', armorClass: 'heavy', weightClass: 'medium', rarity: 'common', def: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_f', name: 'Heavy Sabatons', slot: 'boots', armorClass: 'heavy', weightClass: 'heavy', rarity: 'common', def: 2, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_f', name: 'Vanguard Signet', slot: 'accessory', rarity: 'common', atk: 1, crit: 2, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_f', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 30, maxDur: 30, value: 25, affixes: [] }
+    },
+    passiveName: 'Unstoppable Stride',
+    passiveDesc: '+10 Max HP & reduces incoming physical damage by 15%.',
+    skillName: 'Power Strike',
+    skillCost: 0,
+    skillRange: 1,
+    skillDesc: 'Enhanced single-target physical strike (0 MP, 2t CD).'
+  },
+  thief: {
+    id: 'thief',
+    name: 'Thief',
+    title: 'Shadow Strider',
+    color: '#c084fc',
+    canEnterDungeon: true,
+    baseStats: { str: 9, dex: 16, int: 11, vit: 10, spi: 9 },
+    levelGrowth: { str: 0.2, dex: 0.65, int: 0.25, vit: 0.25, spi: 0.15 },
+    hpBase: 90,
+    mpBase: 45,
+    vision: 6,
+    starterGear: {
+      weapon:    { uid: 'w_start_t', name: 'Obsidian Stiletto', slot: 'weapon', rarity: 'common', atk: 7, crit: 8, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_t', name: 'Shadow Leather', slot: 'armor', rarity: 'common', def: 3, dodge: 6, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_t', name: 'Nightblade Cowl', slot: 'helm', rarity: 'common', def: 1, crit: 3, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_t', name: 'Silent Footwraps', slot: 'boots', rarity: 'common', def: 1, dodge: 5, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_t', name: 'Prospector Die', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_t', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
+    },
+    passiveName: 'Opportunist',
+    passiveDesc: '+15% Critical Strike chance & +25% gold found in chests.',
+    skillName: 'Shadowstep Strike',
+    skillCost: 12,
+    skillRange: 3,
+    skillDesc: 'Teleports to a free floor tile adjacent to a target within 3 tiles and strikes for 220% Crit damage.'
+  },
+  mage: {
+    id: 'mage',
+    name: 'Mage',
+    title: 'Starweaver Adept',
+    color: '#60a5fa',
+    canEnterDungeon: true,
+    baseStats: { str: 7, dex: 10, int: 17, vit: 10, spi: 13 },
+    levelGrowth: { str: 0.1, dex: 0.2, int: 0.7, vit: 0.2, spi: 0.4 },
+    hpBase: 82,
+    mpBase: 80,
+    vision: 6,
+    starterGear: {
+      weapon:    { uid: 'w_start_m', name: 'Astral Runestaff', slot: 'weapon', weaponFamily: 'staff', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 5, int: 3, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_m', name: 'Starweaver Robes', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, maxMp: 15, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_m', name: 'Circlet of Will', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, int: 2, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_m', name: 'Leyline Slippers', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 1, maxMp: 10, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_m', name: 'Vespera Shard', slot: 'accessory', rarity: 'common', maxMp: 15, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_m', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
+    },
+    passiveName: 'Arcane Surge',
+    passiveDesc: 'Regenerates +2 MP each turn and adds INT scaling to basic attacks.',
+    skillName: 'Arcane Missile',
+    skillCost: 6,
+    skillRange: 5,
+    skillDesc: 'Fires an arcane bolt at a visible enemy within 5 tiles (6 MP).'
+  },
+  ranger: {
+    id: 'ranger',
+    name: 'Ranger',
+    title: 'Deepwood Pathfinder',
+    color: '#34d399',
+    canEnterDungeon: true,
+    baseStats: { str: 12, dex: 15, int: 11, vit: 11, spi: 10 },
+    levelGrowth: { str: 0.3, dex: 0.6, int: 0.2, vit: 0.3, spi: 0.2 },
+    hpBase: 95,
+    mpBase: 45,
+    vision: 7,
+    starterGear: {
+      weapon:    { uid: 'w_start_r', name: 'Recurve Shortbow', slot: 'weapon', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_r', name: 'Scout Gambeson', slot: 'armor', rarity: 'common', def: 4, dodge: 4, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_r', name: 'Falconer Cap', slot: 'helm', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_r', name: 'Trailrunner Boots', slot: 'boots', rarity: 'common', def: 1, dodge: 5, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_r', name: 'Quiver Trinket', slot: 'accessory', rarity: 'common', crit: 5, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_r', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 25, maxDur: 25, value: 25, affixes: [] }
+    },
+    passiveName: 'Eagle Eye',
+    passiveDesc: '7-tile Torchlight vision & +15% Evasion.',
+    skillName: 'Starfall Volley',
+    skillCost: 14,
+    skillRange: 5,
+    skillDesc: 'Looses a piercing astral salvo striking up to 3 visible foes within 5 tiles for 180% weapon damage.'
+  },
+  paladin: {
+    id: 'paladin',
+    name: 'Paladin',
+    title: 'Dawn Warden',
+    color: '#fbbf24',
+    canEnterDungeon: true,
+    baseStats: { str: 14, dex: 9, int: 12, vit: 15, spi: 14 },
+    levelGrowth: { str: 0.45, dex: 0.15, int: 0.2, vit: 0.45, spi: 0.35 },
+    hpBase: 125,
+    mpBase: 50,
+    vision: 5,
+    starterGear: {
+      weapon:    { uid: 'w_start_p', name: 'Blessed Mace', slot: 'weapon', rarity: 'common', atk: 7, str: 1, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_p', name: 'Crusader Hauberk', slot: 'armor', rarity: 'common', def: 7, vit: 1, value: 22, affixes: [] },
+      helm:      { uid: 'h_start_p', name: 'Steel Sallet', slot: 'helm', rarity: 'common', def: 3, value: 14, affixes: [] },
+      boots:     { uid: 'b_start_p', name: 'Plated Greaves', slot: 'boots', rarity: 'common', def: 2, value: 14, affixes: [] },
+      accessory: { uid: 'acc_start_p', name: 'Solar Medallion', slot: 'accessory', rarity: 'common', maxHp: 12, value: 18, affixes: [] },
+      pickaxe:   { uid: 'pick_start_p', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
+    },
+    passiveName: 'Aura of Radiance',
+    passiveDesc: '+10 Armor & regenerates +1 HP every 3 turns.',
+    skillName: 'Holy Smite',
+    skillCost: 16,
+    skillRange: 1,
+    skillDesc: 'Strikes an adjacent foe for 240% holy damage and restores 15% of your Max HP.'
+  },
+  adventurer: {
+    id: 'adventurer',
+    name: 'Adventurer',
+    title: 'Starfall Delver',
+    color: '#38bdf8',
+    canEnterDungeon: true,
+    baseStats: { str: 12, dex: 12, int: 11, vit: 13, spi: 10 },
+    levelGrowth: { str: 0.35, dex: 0.35, int: 0.25, vit: 0.35, spi: 0.2 },
+    hpBase: 108,
+    mpBase: 50,
+    vision: 6,
+    starterGear: {
+      weapon:    { uid: 'w_start_a', name: 'Delver Shortsword', slot: 'weapon', weaponFamily: 'sword', handedness: 'one_handed', weightClass: 'light', rarity: 'common', atk: 7, dex: 1, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_a', name: 'Expedition Brigandine', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 5, vit: 1, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_a', name: 'Lantern Cap', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_a', name: 'Wayfarer Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_a', name: 'Guild Compass', slot: 'accessory', rarity: 'common', crit: 3, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_a', name: 'Reinforced Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 34, maxDur: 34, value: 25, affixes: [] }
+    },
+    passiveName: 'Delver Grit',
+    passiveDesc: 'Balanced dungeon explorer with +1 Torchlight vision and durable mining pickaxe.',
+    skillName: 'Second Wind',
+    skillCost: 0,
+    skillRange: 0,
+    skillDesc: 'Recovers 22% Max HP & 15% Max MP on demand (0 MP, 5t CD).'
+  },
+  acolyte: {
+    id: 'acolyte',
+    name: 'Acolyte',
+    title: 'Temple Devotee',
+    color: '#fef08a',
+    canEnterDungeon: true,
+    baseStats: { str: 10, dex: 9, int: 15, vit: 13, spi: 16 },
+    levelGrowth: { str: 0.15, dex: 0.15, int: 0.45, vit: 0.3, spi: 0.55 },
+    hpBase: 100,
+    mpBase: 65,
+    vision: 5,
+    starterGear: {
+      weapon:    { uid: 'w_start_c', name: 'Sanctified Rod', slot: 'weapon', weaponFamily: 'mace', handedness: 'one_handed', weightClass: 'medium', rarity: 'common', atk: 5, int: 2, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_c', name: 'Acolyte Vestments', slot: 'armor', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 5, maxMp: 10, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_c', name: 'Temple Hood', slot: 'helm', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, int: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_c', name: 'Sanctuary Sandals', slot: 'boots', armorClass: 'cloth', weightClass: 'light', rarity: 'common', def: 2, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_c', name: 'Blessing Charm', slot: 'accessory', rarity: 'common', maxHp: 10, maxMp: 8, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_c', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 28, maxDur: 28, value: 25, affixes: [] }
+    },
+    passiveName: 'Sanctuary Ward',
+    passiveDesc: '+5 Armor & restores +1 MP every 2 turns.',
+    skillName: 'Sacred Flame',
+    skillCost: 8,
+    skillRange: 4,
+    skillDesc: 'Calls down radiant divine fire on a visible enemy within 4 tiles (+35% vs Undead/Corrupted).'
+  },
+  scout: {
+    id: 'scout',
+    name: 'Scout',
+    title: 'Frontier Pathfinder',
+    color: '#10b981',
+    canEnterDungeon: true,
+    baseStats: { str: 10, dex: 15, int: 14, vit: 11, spi: 10 },
+    levelGrowth: { str: 0.2, dex: 0.55, int: 0.4, vit: 0.25, spi: 0.2 },
+    hpBase: 94,
+    mpBase: 40,
+    vision: 7,
+    starterGear: {
+      weapon:    { uid: 'w_start_s', name: 'Hunting Shortbow', slot: 'weapon', weaponFamily: 'bow', handedness: 'two_handed', weightClass: 'light', rarity: 'common', atk: 6, dex: 2, weaponClass: 'ranged', isRanged: true, range: 5, value: 20, affixes: [] },
+      armor:     { uid: 'a_start_s', name: 'Outrider Jerkin', slot: 'armor', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 4, dodge: 5, value: 20, affixes: [] },
+      helm:      { uid: 'h_start_s', name: 'Pathfinder Hood', slot: 'helm', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, visionBonus: 1, value: 12, affixes: [] },
+      boots:     { uid: 'b_start_s', name: 'Strider Boots', slot: 'boots', armorClass: 'light', weightClass: 'light', rarity: 'common', def: 1, dodge: 4, value: 12, affixes: [] },
+      accessory: { uid: 'acc_start_s', name: 'Trail Compass', slot: 'accessory', rarity: 'common', crit: 4, value: 15, affixes: [] },
+      pickaxe:   { uid: 'pick_start_s', name: 'Iron Pickaxe', slot: 'pickaxe', rarity: 'common', curDur: 26, maxDur: 26, value: 25, affixes: [] }
+    },
+    passiveName: 'Wilderness Keenness',
+    passiveDesc: '7-tile vision, ranged marksmanship, wilderness tracking, and frontier survival expertise.',
+    skillName: 'Aimed Shot',
+    skillCost: 0,
+    skillRange: 6,
+    skillDesc: 'Focused ranged shot requiring a ranged weapon (0 MP, 2t CD).'
+  }
+};
+
+// Canonical MG-01C entry-tier class-to-guild bindings
+const CLASS_CATALOG_BINDINGS = Object.freeze({
+  bruiser:    { runtimeClassId: 'bruiser',    displayRole: 'Bruiser',    guild: 'Fighters Guild',      buildingId: 'fighters_guild',      tier: 'entry', bindingType: 'direct' },
+  mage:       { runtimeClassId: 'mage',       displayRole: 'Mage',       guild: 'Mages Guild',         buildingId: 'mages_guild',         tier: 'entry', bindingType: 'direct' },
+  acolyte:    { runtimeClassId: 'acolyte',    displayRole: 'Acolyte',    guild: 'Temple Chapterhouse', buildingId: 'temple_chapterhouse', tier: 'entry', bindingType: 'direct' },
+  scout:      { runtimeClassId: 'scout',      displayRole: 'Scout',      guild: 'Rangers Lodge',       buildingId: 'rangers_lodge',       tier: 'entry', bindingType: 'direct' },
+  adventurer: { runtimeClassId: 'adventurer', displayRole: 'Adventurer', guild: 'Adventurers Guild',   buildingId: 'guild_hall',          tier: 'entry', bindingType: 'direct' }
+});
+
+// Fail-closed canonical dungeon eligibility evaluators (HR-12 / MG-01C).
+// Entities/classes without explicit canEnterDungeon === true are ineligible by default.
+function isClassDungeonEligible(classId) {
+  if (!classId || typeof classId !== 'string') return false;
+  const canonicalId = normalizeHeroClassId(classId);
+  const cls = CLASSES[canonicalId];
+  return Boolean(cls && cls.canEnterDungeon === true);
+}
+
+function isHeroDungeonEligible(hero) {
+  if (!hero || typeof hero !== 'object') return false;
+  if (hero.canEnterDungeon === false) return false;
+  return isClassDungeonEligible(hero.classId);
+}
+
   // --- Module: src/core/heroStats.js ---
 // Shared Authoritative Hero Derived-Stat Calculator (HR-13)
 // Used by BOTH the Turn-Based Dungeon Engine and Macro Wargame Engine.
@@ -11621,478 +13398,6 @@ function evaluateAbilityReadiness(actor, abilityIdOrDef, ctx) {
   return { ready: false, reason: val.reason || 'unavailable', badgeText: 'UNAVAILABLE', detailText: String(val.reason || 'Unavailable').replace(/_/g, ' '), cdTurns: cdTurns, cdMs: 0, costText: costText };
 }
 
-  // --- Module: src/progression/currencyService.js ---
-// =============================================================================
-// GENERIC FIXED-PRECISION CURRENCY & TRANSACTION LEDGER SERVICE (Inc 10.1 / ADR-0015)
-// Supports scaled-integer fractional balances (0.00001 precision, zero float drift),
-// multi-owner accounts (player, guild, alliance, hero), idempotent auditable ledger,
-// balance reconstruction, and unified atomic payments across currencies + stockpiles.
-// =============================================================================
-
-const OWNER_TYPES = {
-  PLAYER: 'player',
-  GUILD: 'guild',
-  ALLIANCE: 'alliance',
-  HERO: 'hero',
-  CITY: 'city'
-};
-
-const TRANSACTION_TYPES = {
-  AWARD: 'award',
-  SPEND: 'spend',
-  TRANSFER_IN: 'transfer_in',
-  TRANSFER_OUT: 'transfer_out',
-  REFUND: 'refund',
-  CONTRIBUTION: 'contribution',
-  ADJUSTMENT: 'adjustment'
-};
-
-const DEFAULT_CURRENCY_DEFINITIONS = {
-  rp_general: {
-    currencyId: 'rp_general',
-    name: 'General Research Points',
-    description: 'Foundational scholarly insight accrued passively over time and via general milestones.',
-    icon: '📘',
-    category: 'personal_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_adventurer: {
-    currencyId: 'rp_adventurer',
-    name: 'Adventurer Research Points',
-    description: 'Field knowledge earned through dungeon delving, exploration, and chest recovery.',
-    icon: '🧭',
-    category: 'personal_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_warrior: {
-    currencyId: 'rp_warrior',
-    name: 'Warrior Research Points',
-    description: 'Martial combat points earned by killing monsters with any class or performing actions with a Warrior class.',
-    icon: '⚔️',
-    category: 'personal_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_guild_adventurer: {
-    currencyId: 'rp_guild_adventurer',
-    name: 'Adventurers Guild RP',
-    description: 'Guild-owned research points generated by member dungeon expeditions and discoveries.',
-    icon: '⚔️',
-    category: 'guild_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_guild_war: {
-    currencyId: 'rp_guild_war',
-    name: 'War Guild RP',
-    description: 'Guild-owned research points generated through military skirmishes and tactical victories.',
-    icon: '🛡️',
-    category: 'guild_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_guild_artisan: {
-    currencyId: 'rp_guild_artisan',
-    name: 'Artisan Guild RP',
-    description: 'Guild-owned research points generated through construction, smelting, forging, and crafting.',
-    icon: '🔨',
-    category: 'guild_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  rp_alliance: {
-    currencyId: 'rp_alliance',
-    name: 'Alliance Research Points',
-    description: 'Shared alliance research currency funded by member contributions and alliance objectives.',
-    icon: '🏛️',
-    category: 'alliance_research',
-    decimalPrecision: 5,
-    tradable: false,
-    transferable: true,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  gold: {
-    currencyId: 'gold',
-    name: 'Imperial Gold',
-    description: 'Universal realm coinage used for trade, recruitment, crafting, and research funding.',
-    icon: '💰',
-    category: 'general',
-    decimalPrecision: 0,
-    tradable: true,
-    transferable: true,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  },
-  divine_favor: {
-    currencyId: 'divine_favor',
-    name: 'Divine Favor',
-    description: 'Sacred devotion earned through Pantheon worship, temple rites, and honorable warfare.',
-    icon: '☀️',
-    category: 'religion',
-    decimalPrecision: 2,
-    tradable: false,
-    transferable: false,
-    maximumBalance: null,
-    expirationPolicy: 'none',
-    enabled: true,
-    version: '1.0.0'
-  }
-};
-
-function getPrecisionScale(decimalPrecision) {
-  const p = typeof decimalPrecision === 'number' && decimalPrecision >= 0 ? Math.floor(decimalPrecision) : 0;
-  return Math.pow(10, p);
-}
-
-function toScaledInt(amount, decimalPrecision) {
-  const scale = getPrecisionScale(decimalPrecision);
-  return Math.round(Number(amount || 0) * scale);
-}
-
-function fromScaledInt(scaledInt, decimalPrecision) {
-  const scale = getPrecisionScale(decimalPrecision);
-  return Number(scaledInt || 0) / scale;
-}
-
-function formatCurrencyAmount(scaledInt, currencyDef) {
-  const p = (currencyDef && typeof currencyDef.decimalPrecision === 'number') ? currencyDef.decimalPrecision : 0;
-  const val = fromScaledInt(scaledInt, p);
-  if (p === 0) return String(Math.round(val));
-  return val.toFixed(Math.min(p, 5));
-}
-
-// Human-readable fractional RP formatter: never misleadingly displays "0.0" for non-zero fractional balances
-function formatRpDisplay(val) {
-  const num = Number(val || 0);
-  if (!isFinite(num) || Math.abs(num) < 1e-9) return '0';
-  const abs = Math.abs(num);
-  let str;
-  if (abs >= 100) {
-    str = num.toFixed(1);
-  } else if (abs >= 1) {
-    str = num.toFixed(2);
-  } else if (abs >= 0.01) {
-    str = num.toFixed(3);
-  } else {
-    str = num.toFixed(5);
-  }
-  return str.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
-}
-
-function makeAccountKey(ownerType, ownerId, currencyId) {
-  return String(ownerType) + ':' + String(ownerId) + ':' + String(currencyId);
-}
-
-function createCurrencyLedgerState(customDefinitions) {
-  const defs = Object.assign({}, DEFAULT_CURRENCY_DEFINITIONS, customDefinitions || {});
-  return {
-    schemaVersion: '1.0.0',
-    definitions: defs,
-    accounts: {},
-    transactions: [],
-    idempotencyIndex: {},
-    nextTxSeq: 1
-  };
-}
-
-function getCurrencyDefinition(ledger, currencyId) {
-  if (!ledger || !ledger.definitions) return DEFAULT_CURRENCY_DEFINITIONS[currencyId] || null;
-  return ledger.definitions[currencyId] || DEFAULT_CURRENCY_DEFINITIONS[currencyId] || null;
-}
-
-function ensureCurrencyAccount(ledger, ownerId, ownerType, currencyId, nowMs) {
-  const key = makeAccountKey(ownerType, ownerId, currencyId);
-  if (!ledger.accounts[key]) {
-    ledger.accounts[key] = {
-      accountId: 'acc_' + key,
-      ownerId: String(ownerId),
-      ownerType: String(ownerType),
-      currencyId: String(currencyId),
-      availableScaled: 0,
-      reservedScaled: 0,
-      lastUpdated: typeof nowMs === 'number' ? nowMs : 0,
-      status: 'active'
-    };
-  }
-  return ledger.accounts[key];
-}
-
-function getCurrencyBalance(ledger, ownerId, ownerType, currencyId) {
-  const def = getCurrencyDefinition(ledger, currencyId);
-  const precision = def ? def.decimalPrecision : 0;
-  const key = makeAccountKey(ownerType, ownerId, currencyId);
-  const acc = ledger && ledger.accounts ? ledger.accounts[key] : null;
-  const availableScaled = acc ? acc.availableScaled : 0;
-  const reservedScaled = acc ? acc.reservedScaled : 0;
-  return {
-    currencyId: currencyId,
-    decimalPrecision: precision,
-    availableScaled: availableScaled,
-    reservedScaled: reservedScaled,
-    available: fromScaledInt(availableScaled, precision),
-    reserved: fromScaledInt(reservedScaled, precision),
-    formatted: formatCurrencyAmount(availableScaled, def)
-  };
-}
-
-function recordCurrencyTransaction(ledger, params) {
-  if (!ledger || !params) return { ok: false, reason: 'invalid_params' };
-  const ownerId = params.ownerId;
-  const ownerType = params.ownerType || OWNER_TYPES.PLAYER;
-  const currencyId = params.currencyId;
-  const txType = params.transactionType || TRANSACTION_TYPES.AWARD;
-  const source = params.source || 'system';
-  const referenceId = params.referenceId || null;
-  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : 0;
-  const idempotencyKey = params.idempotencyKey || null;
-
-  const def = getCurrencyDefinition(ledger, currencyId);
-  if (!def || def.enabled === false) {
-    return { ok: false, reason: 'invalid_or_disabled_currency' };
-  }
-
-  // Idempotency guard: prevent duplicate awards or double-spends
-  if (idempotencyKey && ledger.idempotencyIndex[idempotencyKey]) {
-    const existingId = ledger.idempotencyIndex[idempotencyKey];
-    const existingTx = ledger.transactions.find(function(t) { return t.transactionId === existingId; }) || null;
-    return { ok: true, duplicate: true, transaction: existingTx };
-  }
-
-  const acc = ensureCurrencyAccount(ledger, ownerId, ownerType, currencyId, nowMs);
-  if (acc.status !== 'active') {
-    return { ok: false, reason: 'account_inactive' };
-  }
-
-  const rawScaled = typeof params.amountScaled === 'number'
-    ? Math.round(params.amountScaled)
-    : toScaledInt(params.amount, def.decimalPrecision);
-
-  if (rawScaled === 0) {
-    return { ok: false, reason: 'zero_amount' };
-  }
-
-  let deltaScaled = rawScaled;
-  if (txType === TRANSACTION_TYPES.SPEND || txType === TRANSACTION_TYPES.TRANSFER_OUT) {
-    deltaScaled = -Math.abs(rawScaled);
-  } else if (txType === TRANSACTION_TYPES.AWARD || txType === TRANSACTION_TYPES.REFUND || txType === TRANSACTION_TYPES.TRANSFER_IN) {
-    deltaScaled = Math.abs(rawScaled);
-  }
-
-  let nextAvailable = acc.availableScaled + deltaScaled;
-  if (nextAvailable < 0) {
-    return { ok: false, reason: 'insufficient_funds', availableScaled: acc.availableScaled, requiredScaled: Math.abs(deltaScaled) };
-  }
-
-  if (typeof def.maximumBalance === 'number' && def.maximumBalance !== null) {
-    const maxScaled = toScaledInt(def.maximumBalance, def.decimalPrecision);
-    if (nextAvailable > maxScaled) {
-      deltaScaled = maxScaled - acc.availableScaled;
-      nextAvailable = maxScaled;
-    }
-  }
-
-  acc.availableScaled = nextAvailable;
-  acc.lastUpdated = nowMs;
-
-  const txId = 'tx_' + String(ledger.nextTxSeq++);
-  const tx = {
-    transactionId: txId,
-    ownerId: String(ownerId),
-    ownerType: String(ownerType),
-    currencyId: String(currencyId),
-    amountScaled: deltaScaled,
-    amount: fromScaledInt(deltaScaled, def.decimalPrecision),
-    transactionType: txType,
-    source: source,
-    referenceId: referenceId,
-    timestamp: nowMs,
-    idempotencyKey: idempotencyKey,
-    relatedTransactionId: params.relatedTransactionId || null
-  };
-
-  ledger.transactions.push(tx);
-  if (idempotencyKey) {
-    ledger.idempotencyIndex[idempotencyKey] = txId;
-  }
-
-  return {
-    ok: true,
-    duplicate: false,
-    transaction: tx,
-    balanceScaled: acc.availableScaled,
-    balance: fromScaledInt(acc.availableScaled, def.decimalPrecision)
-  };
-}
-
-function reconstructAccountBalance(ledger, ownerId, ownerType, currencyId) {
-  let sumScaled = 0;
-  const oId = String(ownerId);
-  const oType = String(ownerType);
-  const cId = String(currencyId);
-  for (let i = 0; i < ledger.transactions.length; i++) {
-    const t = ledger.transactions[i];
-    if (t.ownerId === oId && t.ownerType === oType && t.currencyId === cId) {
-      sumScaled += t.amountScaled;
-    }
-  }
-  const def = getCurrencyDefinition(ledger, currencyId);
-  return {
-    reconstructedScaled: sumScaled,
-    reconstructed: fromScaledInt(sumScaled, def ? def.decimalPrecision : 0)
-  };
-}
-
-// ---------------------------------------------------------------------------
-// UNIFIED ATOMIC PAYMENT INTERFACE (Spec §4.1 & §11.3)
-// Validates and executes ALL costs (fungible currencies + physical stockpiles)
-// atomically. Zero partial payments permitted on failure.
-// ---------------------------------------------------------------------------
-function validateAtomicPayment(ledger, costs, ctx) {
-  const list = Array.isArray(costs) ? costs : [];
-  const context = ctx || {};
-  const shortfalls = [];
-
-  for (let i = 0; i < list.length; i++) {
-    const cost = list[i];
-    const kind = cost.kind || 'currency';
-    const amt = Number(cost.amount || 0);
-    if (amt <= 0) continue;
-
-    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile') {
-      const stockpileGold = context.stockpile ? Number(context.stockpile.gold || 0) : 0;
-      if (stockpileGold < amt) {
-        shortfalls.push({
-          kind: 'stockpile',
-          resourceId: 'gold',
-          currencyId: 'gold',
-          required: amt,
-          available: stockpileGold,
-          reason: 'insufficient_gold'
-        });
-      }
-    } else if (kind === 'currency') {
-      const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
-      const oId = cost.ownerId || context.ownerId || 'player_1';
-      const def = getCurrencyDefinition(ledger, cost.currencyId);
-      if (!def) {
-        shortfalls.push({ kind: 'currency', currencyId: cost.currencyId, reason: 'unknown_currency' });
-        continue;
-      }
-      const reqScaled = toScaledInt(amt, def.decimalPrecision);
-      const bal = getCurrencyBalance(ledger, oId, oType, cost.currencyId);
-      if (bal.availableScaled < reqScaled) {
-        shortfalls.push({
-          kind: 'currency',
-          currencyId: cost.currencyId,
-          required: amt,
-          available: bal.available,
-          reason: 'insufficient_currency'
-        });
-      }
-    } else if (kind === 'stockpile') {
-      const stockpile = context.stockpile || null;
-      const have = stockpile ? Number(stockpile[cost.resourceId] || 0) : 0;
-      if (have < amt) {
-        shortfalls.push({
-          kind: 'stockpile',
-          resourceId: cost.resourceId,
-          required: amt,
-          available: have,
-          reason: 'insufficient_resource'
-        });
-      }
-    }
-  }
-
-  return {
-    ok: shortfalls.length === 0,
-    shortfalls: shortfalls
-  };
-}
-
-function executeAtomicPayment(ledger, costs, ctx) {
-  const check = validateAtomicPayment(ledger, costs, ctx);
-  if (!check.ok) {
-    return { ok: false, reason: 'payment_validation_failed', shortfalls: check.shortfalls, transactions: [] };
-  }
-
-  const list = Array.isArray(costs) ? costs : [];
-  const context = ctx || {};
-  const nowMs = typeof context.nowMs === 'number' ? context.nowMs : 0;
-  const source = context.source || 'payment';
-  const referenceId = context.referenceId || null;
-  const baseKey = context.idempotencyKey || null;
-  const txs = [];
-
-  for (let i = 0; i < list.length; i++) {
-    const cost = list[i];
-    if (cost.consumed === false) continue; // Possession-only requirement
-    const kind = cost.kind || 'currency';
-    const amt = Number(cost.amount || 0);
-    if (amt <= 0) continue;
-
-    if (kind === 'currency' && cost.currencyId === 'gold' && context.goldTreasury === 'stockpile' && context.stockpile) {
-      context.stockpile.gold = Math.max(0, Number(context.stockpile.gold || 0) - amt);
-    } else if (kind === 'currency') {
-      const oType = cost.ownerType || context.ownerType || OWNER_TYPES.PLAYER;
-      const oId = cost.ownerId || context.ownerId || 'player_1';
-      const res = recordCurrencyTransaction(ledger, {
-        ownerId: oId,
-        ownerType: oType,
-        currencyId: cost.currencyId,
-        amount: amt,
-        transactionType: TRANSACTION_TYPES.SPEND,
-        source: source,
-        referenceId: referenceId,
-        nowMs: nowMs,
-        idempotencyKey: baseKey ? (baseKey + ':c' + i) : null
-      });
-      if (res.ok && res.transaction) txs.push(res.transaction);
-    } else if (kind === 'stockpile' && context.stockpile) {
-      context.stockpile[cost.resourceId] = Math.max(0, Number(context.stockpile[cost.resourceId] || 0) - amt);
-    }
-  }
-
-  return { ok: true, shortfalls: [], transactions: txs };
-}
-
   // --- Module: src/progression/progressionState.js ---
 // =============================================================================
 // UNIFIED PROGRESSION STATE CONTAINER & SAVE BACKFILL (Inc 10.1 / ADR-0015)
@@ -12447,848 +13752,6 @@ function ensureProgressionState(world) {
   if (typeof p.lastWallClockAtMs !== 'number') p.lastWallClockAtMs = Date.now();
   if (!p.antiAbuseCounters) p.antiAbuseCounters = {};
   return p;
-}
-
-  // --- Module: src/progression/researchCatalog.js ---
-// =============================================================================
-// VERSIONED RESEARCH & TRAINING CATALOG SERVICE (Inc 10.1 / ADR-0015 / Spec §6, §7, §14, §22)
-// Defines the 15 Research Domains, 5 Representative Prototype Trees (General Knowledge,
-// Adventurer Basics, Weapon Proficiency incl. WAR_WEAPON_HEAVY_001, City Development,
-// Divine Knowledge), Starter Hero Training Definitions, and Catalog Validator.
-// =============================================================================
-
-
-
-const RESEARCH_DOMAINS = {
-  adventuring:       { domainId: 'adventuring',       name: 'Adventuring',       icon: '🧭', sortOrder: 1,  enabled: true, version: '1.0.0' },
-  dungeon:           { domainId: 'dungeon',           name: 'Dungeon',           icon: '🗝️', sortOrder: 2,  enabled: true, version: '1.0.0' },
-  warrior:           { domainId: 'warrior',           name: 'Warrior',           icon: '⚔️', sortOrder: 3,  enabled: true, version: '1.0.0' },
-  military:          { domainId: 'military',          name: 'Military',          icon: '🛡️', sortOrder: 4,  enabled: true, version: '1.0.0' },
-  city:              { domainId: 'city',              name: 'City',              icon: '🏛️', sortOrder: 5,  enabled: true, version: '1.0.0' },
-  economy:           { domainId: 'economy',           name: 'Economy',           icon: '💰', sortOrder: 6,  enabled: true, version: '1.0.0' },
-  influence:         { domainId: 'influence',         name: 'Influence',         icon: '👑', sortOrder: 7,  enabled: true, version: '1.0.0' },
-  constructs:        { domainId: 'constructs',        name: 'Constructs',        icon: '⚙️', sortOrder: 8,  enabled: true, version: '1.0.0' },
-  religion:          { domainId: 'religion',          name: 'Religion',          icon: '☀️', sortOrder: 9,  enabled: true, version: '1.0.0' },
-  priesthood:        { domainId: 'priesthood',        name: 'Priesthood',        icon: '✝️', sortOrder: 10, enabled: true, version: '1.0.0' },
-  exploration:       { domainId: 'exploration',       name: 'Exploration',       icon: '🗺️', sortOrder: 11, enabled: true, version: '1.0.0' },
-  magic:             { domainId: 'magic',             name: 'Magic',             icon: '✨', sortOrder: 12, enabled: true, version: '1.0.0' },
-  crafting:          { domainId: 'crafting',          name: 'Crafting',          icon: '🔨', sortOrder: 13, enabled: true, version: '1.0.0' },
-  logistics:         { domainId: 'logistics',         name: 'Logistics',         icon: '📦', sortOrder: 14, enabled: true, version: '1.0.0' },
-  general_knowledge: { domainId: 'general_knowledge', name: 'General Knowledge', icon: '📘', sortOrder: 15, enabled: true, version: '1.0.0' }
-};
-
-const PROTOTYPE_RESEARCH_TREES = {
-  tree_general_knowledge: {
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    name: 'General Knowledge',
-    shortDescription: 'Foundational literacy, scholarly methods, and passive research acceleration.',
-    icon: '📘',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_scholars', name: 'Scholarly Methods' },
-      { branchId: 'br_efficiency', name: 'Research Efficiency' }
-    ],
-    itemIds: ['GEN_SCHOLAR_001', 'GEN_SPEED_001'],
-    milestones: [
-      { milestoneId: 'ms_gen_1', requiredCompletions: 2, rewardTitle: 'Curious Mind', rewardGold: 100 }
-    ],
-    sortOrder: 1,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_adventurer_basics: {
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    name: 'Adventurer Basics',
-    shortDescription: 'Field survival, torchcraft, and dungeon delving mastery funded by Adventurer RP.',
-    icon: '🧭',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_survival', name: 'Dungeon Survival' },
-      { branchId: 'br_assay', name: 'Treasure Recovery' }
-    ],
-    itemIds: ['ADV_SURVIVAL_001', 'ADV_TREASURE_001'],
-    milestones: [
-      { milestoneId: 'ms_adv_1', requiredCompletions: 2, rewardTitle: 'Vault Pathfinder', rewardGold: 120 }
-    ],
-    sortOrder: 2,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_weapon_proficiency: {
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    name: 'Weapon Proficiency',
-    shortDescription: '10-node martial doctrine spanning Heavy Arms, Polearms & Shields, and Battlefield Tactics.',
-    icon: '⚔️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_heavy_arms', name: 'Heavy Arms' },
-      { branchId: 'br_shields', name: 'Polearms & Shields' },
-      { branchId: 'br_tactics', name: 'Battlefield Tactics' }
-    ],
-    itemIds: [
-      'WAR_WEAPON_HEAVY_001',
-      'WAR_BLADE_BALANCE_001',
-      'WAR_CRUSHING_BLOW_001',
-      'WAR_SHIELD_WALL_001',
-      'WAR_POLEARM_REACH_001',
-      'WAR_ARMOR_FITTING_001',
-      'WAR_FIELD_DRILLS_001',
-      'WAR_FLANKING_001',
-      'WAR_MASTER_001',
-      'WAR_WARLORD_APEX_001'
-    ],
-    milestones: [
-      { milestoneId: 'ms_war_1', requiredCompletions: 4, rewardTitle: 'Master of Arms', rewardGold: 200 },
-      { milestoneId: 'ms_war_2', requiredCompletions: 10, rewardTitle: 'Grand Marshal of Steel', rewardGold: 600 }
-    ],
-    sortOrder: 3,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_city_development: {
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    name: 'City Development',
-    shortDescription: 'Civic engineering, masonry standards, and resource production multipliers.',
-    icon: '🏛️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_masonry', name: 'Civic Masonry' },
-      { branchId: 'br_harvest', name: 'Agrarian Yield' }
-    ],
-    itemIds: ['CITY_MASONRY_001', 'CITY_HARVEST_001'],
-    milestones: [
-      { milestoneId: 'ms_city_1', requiredCompletions: 2, rewardTitle: 'Bastion Architect', rewardGold: 150 }
-    ],
-    sortOrder: 4,
-    version: '1.0.0',
-    status: 'active'
-  },
-  tree_divine_knowledge: {
-    treeId: 'tree_divine_knowledge',
-    domainId: 'religion',
-    name: 'Divine Knowledge',
-    shortDescription: 'Sacred liturgy and blessings gated by multi-tag Pantheon alignment.',
-    icon: '☀️',
-    ownershipType: OWNER_TYPES.PLAYER,
-    branches: [
-      { branchId: 'br_radiance', name: 'Solar Liturgy' }
-    ],
-    itemIds: ['REL_LITURGY_001'],
-    milestones: [
-      { milestoneId: 'ms_rel_1', requiredCompletions: 1, rewardTitle: 'Initiate of the Dawn', rewardGold: 150 }
-    ],
-    sortOrder: 5,
-    version: '1.0.0',
-    status: 'active'
-  }
-};
-
-const PROTOTYPE_RESEARCH_ITEMS = {
-  GEN_SCHOLAR_001: {
-    researchItemId: 'GEN_SCHOLAR_001',
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    branchId: 'br_scholars',
-    name: 'Foundational Scholarship',
-    description: 'Establishes systematic note-taking, increasing passive General RP accrual by +25% per level.',
-    icon: '📘',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.01 }, { kind: 'currency', currencyId: 'gold', amount: 25 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
-      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 75 }],  benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] },
-      { level: 3, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.15 }, { kind: 'currency', currencyId: 'gold', amount: 200 }], benefits: [{ effectType: 'accrual_modifier', target: 'rp_general', op: 'additive', value: 0.25 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  GEN_SPEED_001: {
-    researchItemId: 'GEN_SPEED_001',
-    treeId: 'tree_general_knowledge',
-    domainId: 'general_knowledge',
-    branchId: 'br_efficiency',
-    name: 'Structured Research Methods',
-    description: 'Improves personal research completion speed by +10% per level.',
-    icon: '⏱️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'GEN_SCHOLAR_001', operator: '>=', value: 1, label: 'Foundational Scholarship' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.05 }, { kind: 'currency', currencyId: 'gold', amount: 60 }],  benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.12 }, { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'research_speed_modifier', target: 'personal', op: 'additive', value: 0.10 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  ADV_SURVIVAL_001: {
-    researchItemId: 'ADV_SURVIVAL_001',
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    branchId: 'br_survival',
-    name: 'Subterranean Survival',
-    description: 'Unlocks Dungeon Survival Drills for individual heroes and improves torchlight preparation.',
-    icon: '🔥',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 0.5 }, { kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 2.0 }, { kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'unlock_training', target: 'train_dungeon_survival', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  ADV_TREASURE_001: {
-    researchItemId: 'ADV_TREASURE_001',
-    treeId: 'tree_adventurer_basics',
-    domainId: 'adventuring',
-    branchId: 'br_assay',
-    name: 'Antiquarian Field Appraisal',
-    description: 'Increases gold value of extracted dungeon relics by +12% per level.',
-    icon: '💎',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 1.0 }, { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_adventurer', amount: 3.0 }, { kind: 'currency', currencyId: 'gold', amount: 150 }], benefits: [{ effectType: 'probability_modifier', target: 'relic_gold_mult', op: 'additive', value: 0.12 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  // Spec §14 Reference Research Item (Root of Heavy Arms branch)
-  WAR_WEAPON_HEAVY_001: {
-    researchItemId: 'WAR_WEAPON_HEAVY_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    name: 'Wield Heavier Weapons',
-    description: 'Unlocks Heavy Weapon Proficiency training for individual heroes (does not auto-grant skill without hero training).',
-    icon: '⚔️',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,   costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 5 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],   benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 600,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 250 }],  benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 2 }] },
-      { level: 3, durationSec: 6000, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 25 }, { kind: 'currency', currencyId: 'gold', amount: 2000 }], benefits: [{ effectType: 'unlock_training', target: 'train_heavy_weapons', op: 'unlock', value: 3 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_BLADE_BALANCE_001: {
-    researchItemId: 'WAR_BLADE_BALANCE_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 1, row: 0 },
-    parentIds: ['WAR_WEAPON_HEAVY_001'],
-    name: 'Counterweight Tempering',
-    description: 'Balances greatswords and warhammers for +4% critical strike chance per level.',
-    icon: '🗡️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 6 },  { kind: 'currency', currencyId: 'gold', amount: 90 },  { kind: 'stockpile', resourceId: 'ore', amount: 10 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
-      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 240 }, { kind: 'stockpile', resourceId: 'ingots', amount: 5 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.04 }] },
-      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 600 }, { kind: 'stockpile', resourceId: 'ingots', amount: 12 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_crit_pct', op: 'additive', value: 0.05 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_CRUSHING_BLOW_001: {
-    researchItemId: 'WAR_CRUSHING_BLOW_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_heavy_arms',
-    nodePos: { col: 2, row: 0 },
-    parentIds: ['WAR_BLADE_BALANCE_001'],
-    name: 'Shattering Strikes',
-    description: 'Requires Blacksmith Lv 1 and Counterweight Tempering. Unlocks Crushing Blow hero training.',
-    icon: '🔨',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' },
-        { type: 'building_level', buildingId: 'blacksmith', operator: '>=', value: 1 }
-      ]
-    },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 14 }, { kind: 'currency', currencyId: 'gold', amount: 320 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 720, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 28 }, { kind: 'currency', currencyId: 'gold', amount: 750 }], benefits: [{ effectType: 'unlock_training', target: 'train_crushing_blows', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_SHIELD_WALL_001: {
-    researchItemId: 'WAR_SHIELD_WALL_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 0, row: 1 },
-    parentIds: [],
-    name: 'Tower Shield Foundations',
-    description: 'Legacy display-only prototype node (retired from active UI until off-hand shield equipment is implemented).',
-    icon: '🛡️',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    deprecated: true,
-    hiddenInUi: true,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 60,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 4 },  { kind: 'currency', currencyId: 'gold', amount: 45 }],  benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 9 },  { kind: 'currency', currencyId: 'gold', amount: 180 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 2 }] },
-      { level: 3, durationSec: 900, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 520 }], benefits: [{ effectType: 'unlock_training', target: 'train_shield_wall', op: 'unlock', value: 3 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_POLEARM_REACH_001: {
-    researchItemId: 'WAR_POLEARM_REACH_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 1, row: 1 },
-    parentIds: ['WAR_SHIELD_WALL_001'],
-    name: 'Phalanx Polearm Reach',
-    description: 'Legacy display-only prototype node (retired from active UI until polearm weapon reach is implemented).',
-    icon: '🔱',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
-    deprecated: true,
-    hiddenInUi: true,
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 150, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 7 },  { kind: 'currency', currencyId: 'gold', amount: 110 }, { kind: 'stockpile', resourceId: 'wood', amount: 20 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] },
-      { level: 2, durationSec: 420, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 15 }, { kind: 'currency', currencyId: 'gold', amount: 300 }, { kind: 'stockpile', resourceId: 'wood', amount: 45 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_def_pct', op: 'additive', value: 0.06 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_ARMOR_FITTING_001: {
-    researchItemId: 'WAR_ARMOR_FITTING_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_shields',
-    nodePos: { col: 2, row: 1 },
-    parentIds: ['WAR_POLEARM_REACH_001', 'WAR_BLADE_BALANCE_001'],
-    name: 'Articulated Plate Fitting',
-    description: 'Converging mastery: requires either Phalanx Polearm Reach OR Counterweight Tempering. Unlocks Armor Conditioning.',
-    icon: '🥋',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'OR',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_POLEARM_REACH_001', operator: '>=', value: 1, label: 'Phalanx Polearm Reach' },
-        { type: 'research_level', research_item_id: 'WAR_BLADE_BALANCE_001', operator: '>=', value: 1, label: 'Counterweight Tempering' }
-      ]
-    },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 210, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 11 }, { kind: 'currency', currencyId: 'gold', amount: 260 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 1 }] },
-      { level: 2, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 22 }, { kind: 'currency', currencyId: 'gold', amount: 640 }], benefits: [{ effectType: 'unlock_training', target: 'train_armor_conditioning', op: 'unlock', value: 2 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_FIELD_DRILLS_001: {
-    researchItemId: 'WAR_FIELD_DRILLS_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 0, row: 2 },
-    parentIds: [],
-    name: 'Standardized Yard Drills',
-    description: 'Streamlines martial instruction, accelerating Hero Training speed by +10% per level.',
-    icon: '📯',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: null,
-    levelLimit: 3,
-    levelDefinitions: [
-      { level: 1, durationSec: 75,  costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 3 },  { kind: 'currency', currencyId: 'gold', amount: 50 }],  benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
-      { level: 2, durationSec: 240, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 160 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.10 }] },
-      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 18 }, { kind: 'currency', currencyId: 'gold', amount: 450 }], benefits: [{ effectType: 'training_speed_modifier', target: 'hero', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_FLANKING_001: {
-    researchItemId: 'WAR_FLANKING_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 1, row: 2 },
-    parentIds: ['WAR_FIELD_DRILLS_001'],
-    name: 'Squad Flanking Maneuvers',
-    description: 'Coordinated vanguard formations increasing Overworld skirmish victory odds & party ATK by +5%.',
-    icon: '🚩',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_FIELD_DRILLS_001', operator: '>=', value: 1, label: 'Standardized Yard Drills' },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 8 },  { kind: 'currency', currencyId: 'gold', amount: 140 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] },
-      { level: 2, durationSec: 480, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 16 }, { kind: 'currency', currencyId: 'gold', amount: 360 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.05 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_MASTER_001: {
-    researchItemId: 'WAR_MASTER_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 2, row: 2 },
-    parentIds: ['WAR_WEAPON_HEAVY_001'],
-    name: 'Vanguard Arms Doctrine',
-    description: 'Advanced combat doctrine requiring a veteran hero and prior martial or survival research.',
-    icon: '🏅',
-    itemType: 'capability_unlock',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'hero_level', operator: 'greater_than_or_equal', value: 5 },
-        {
-          operator: 'OR',
-          conditions: [
-            { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: 'greater_than_or_equal', value: 1, label: 'Wield Heavier Weapons' },
-            { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: 'greater_than_or_equal', value: 2, label: 'Subterranean Survival' }
-          ]
-        }
-      ]
-    },
-    levelLimit: 1,
-    levelDefinitions: [
-      { level: 1, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 12 }, { kind: 'currency', currencyId: 'gold', amount: 400 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.08 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  WAR_WARLORD_APEX_001: {
-    researchItemId: 'WAR_WARLORD_APEX_001',
-    treeId: 'tree_weapon_proficiency',
-    domainId: 'warrior',
-    branchId: 'br_tactics',
-    nodePos: { col: 3, row: 1 },
-    parentIds: ['WAR_CRUSHING_BLOW_001', 'WAR_ARMOR_FITTING_001', 'WAR_MASTER_001'],
-    name: 'Grandmaster of Arms',
-    description: 'Capstone martial synthesis requiring Shattering Strikes, Articulated Plate Fitting, and Vanguard Arms Doctrine.',
-    icon: '👑',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: {
-      operator: 'AND',
-      conditions: [
-        { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
-        { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
-        { type: 'research_level', research_item_id: 'WAR_MASTER_001', operator: '>=', value: 1, label: 'Vanguard Arms Doctrine' }
-      ]
-    },
-    levelLimit: 1,
-    levelDefinitions: [
-      { level: 1, durationSec: 1800, costs: [{ kind: 'currency', currencyId: 'rp_warrior', amount: 45 }, { kind: 'currency', currencyId: 'gold', amount: 2500 }], benefits: [{ effectType: 'attribute_modifier', target: 'hero_atk_pct', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  CITY_MASONRY_001: {
-    researchItemId: 'CITY_MASONRY_001',
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    branchId: 'br_masonry',
-    name: 'Ashlar Masonry Standards',
-    description: 'Reduces city construction duration by 8% per level and improves quarry stone output.',
-    icon: '🪨',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'building_level', buildingId: 'quarry', operator: '>=', value: 1 },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'stone', amount: 30 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'stone', amount: 80 }], benefits: [{ effectType: 'production_modifier', target: 'stone', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  CITY_HARVEST_001: {
-    researchItemId: 'CITY_HARVEST_001',
-    treeId: 'tree_city_development',
-    domainId: 'city',
-    branchId: 'br_harvest',
-    name: 'Crop Rotation & Irrigation',
-    description: 'Boosts Garden food and Well water output by +15% per level.',
-    icon: '🌾',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'building_level', buildingId: 'garden', operator: '>=', value: 1 },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.02 }, { kind: 'stockpile', resourceId: 'wood', amount: 25 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'rp_general', amount: 0.08 }, { kind: 'stockpile', resourceId: 'wood', amount: 70 }], benefits: [{ effectType: 'production_modifier', target: 'food', op: 'additive', value: 0.15 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  },
-  REL_LITURGY_001: {
-    researchItemId: 'REL_LITURGY_001',
-    treeId: 'tree_divine_knowledge',
-    domainId: 'religion',
-    branchId: 'br_radiance',
-    name: 'Solar Sanctuary Rites',
-    description: 'Sacred rites available to players aligned with a Solar or Order deity.',
-    icon: '☀️',
-    itemType: 'modifier',
-    ownershipType: OWNER_TYPES.PLAYER,
-    subjectType: 'player',
-    prerequisites: { type: 'divine_alignment_tag', operator: 'contains_any', value: ['solar', 'order'] },
-    levelLimit: 2,
-    levelDefinitions: [
-      { level: 1, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 10 }, { kind: 'currency', currencyId: 'gold', amount: 100 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.20 }] },
-      { level: 2, durationSec: 360, costs: [{ kind: 'currency', currencyId: 'divine_favor', amount: 30 }, { kind: 'currency', currencyId: 'gold', amount: 300 }], benefits: [{ effectType: 'accrual_modifier', target: 'divine_favor', op: 'additive', value: 0.25 }] }
-    ],
-    queueType: 'research',
-    version: '1.0.0',
-    status: 'active'
-  }
-};
-
-const PROTOTYPE_TRAINING_TREES = {
-  tr_tree_martial: {
-    treeId: 'tr_tree_martial',
-    name: 'Martial Arms & Conditioning',
-    shortDescription: 'Combat yard drills building an individual Hero\'s weapon mastery, shields, and armor endurance.',
-    icon: '⚔️',
-    trainingIds: ['train_heavy_weapons', 'train_crushing_blows', 'train_shield_wall', 'train_armor_conditioning']
-  },
-  tr_tree_delving: {
-    treeId: 'tr_tree_delving',
-    name: 'Dungeon Survival & Delving',
-    shortDescription: 'Subterranean endurance and vault survival drills tailored for deep Starfall expeditions.',
-    icon: '🧭',
-    trainingIds: ['train_dungeon_survival']
-  }
-};
-
-const PROTOTYPE_TRAINING_DEFINITIONS = {
-  train_heavy_weapons: {
-    trainingDefinitionId: 'train_heavy_weapons',
-    treeId: 'tr_tree_martial',
-    guildId: 'guild_fighters',
-    domain: 'martial',
-    category: 'discipline',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    icon: '⚔️',
-    name: 'Heavy Weapon Proficiency',
-    description: 'Trains an individual Hero to wield heavy two-handed arms, granting +4 ATK per level and Heavy Blades mastery credit.',
-    subjectType: 'hero',
-    skillRef: 'heavy_weapon_proficiency',
-    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 10 },
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 1, label: 'Wield Heavier Weapons' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 150 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 4 }] },
-      { level: 3, durationSec: 600, costs: [{ kind: 'currency', currencyId: 'gold', amount: 500 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_WEAPON_HEAVY_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_crushing_blows: {
-    trainingDefinitionId: 'train_crushing_blows',
-    treeId: 'tr_tree_martial',
-    guildId: 'guild_fighters',
-    domain: 'martial',
-    category: 'discipline',
-    nodePos: { col: 1, row: 0 },
-    parentIds: ['train_heavy_weapons'],
-    icon: '🔨',
-    name: 'Crushing Blow Drills',
-    description: 'Armor-breaking heavy strike drills granting +6 ATK per level and Heavy Blades mastery credit.',
-    subjectType: 'hero',
-    skillRef: 'crushing_blows',
-    subjectGrant: { subjectId: 'disc_heavy_blades', credit: 15 },
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 1, label: 'Shattering Strikes' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 120 }], benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 6 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 350 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_CRUSHING_BLOW_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'atk', op: 'additive', value: 8 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_shield_wall: {
-    trainingDefinitionId: 'train_shield_wall',
-    treeId: 'tr_tree_martial',
-    guildId: 'guild_fighters',
-    domain: 'martial',
-    category: 'discipline',
-    nodePos: { col: 0, row: 1 },
-    parentIds: [],
-    icon: '🛡️',
-    name: 'Shield Wall Conditioning',
-    description: 'Legacy display-only prototype training node (retired from active UI until off-hand shield equipment is implemented).',
-    subjectType: 'hero',
-    skillRef: 'shield_wall',
-    deprecated: true,
-    hiddenInUi: true,
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 1, label: 'Tower Shield Foundations' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 45,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 40 }],  benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
-      { level: 2, durationSec: 180, costs: [{ kind: 'currency', currencyId: 'gold', amount: 140 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] },
-      { level: 3, durationSec: 540, costs: [{ kind: 'currency', currencyId: 'gold', amount: 420 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_SHIELD_WALL_001', operator: '>=', value: 3 }, benefits: [{ effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 4 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_armor_conditioning: {
-    trainingDefinitionId: 'train_armor_conditioning',
-    treeId: 'tr_tree_martial',
-    guildId: 'guild_fighters',
-    domain: 'martial',
-    category: 'discipline',
-    nodePos: { col: 1, row: 1 },
-    parentIds: [],
-    icon: '🥋',
-    name: 'Heavy Plate Conditioning',
-    description: 'Endurance drills in full plate granting +20 Max HP, +2 DEF per level, and Armor Conditioning mastery credit.',
-    subjectType: 'hero',
-    skillRef: 'armor_conditioning',
-    subjectGrant: { subjectId: 'disc_armor_conditioning', credit: 10 },
-    prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 1, label: 'Articulated Plate Fitting' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 90,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 2 }] },
-      { level: 2, durationSec: 300, costs: [{ kind: 'currency', currencyId: 'gold', amount: 320 }], prerequisites: { type: 'research_level', research_item_id: 'WAR_ARMOR_FITTING_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 25 }, { effectType: 'attribute_modifier', target: 'def', op: 'additive', value: 3 }] }
-    ],
-    version: '1.0.0'
-  },
-  train_dungeon_survival: {
-    trainingDefinitionId: 'train_dungeon_survival',
-    treeId: 'tr_tree_delving',
-    guildId: 'guild_adventurers',
-    domain: 'adventuring',
-    category: 'discipline',
-    nodePos: { col: 0, row: 0 },
-    parentIds: [],
-    icon: '🔥',
-    name: 'Dungeon Survival Drills',
-    description: 'Hardens an individual Hero for deep vault delves, granting +15 Max HP per level and Fieldcraft mastery credit.',
-    subjectType: 'hero',
-    skillRef: 'dungeon_survival',
-    subjectGrant: { subjectId: 'disc_fieldcraft', credit: 10 },
-    prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 1, label: 'Subterranean Survival' },
-    queueType: 'hero_training',
-    levels: [
-      { level: 1, durationSec: 30,  costs: [{ kind: 'currency', currencyId: 'gold', amount: 30 }],  benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 15 }] },
-      { level: 2, durationSec: 120, costs: [{ kind: 'currency', currencyId: 'gold', amount: 110 }], prerequisites: { type: 'research_level', research_item_id: 'ADV_SURVIVAL_001', operator: '>=', value: 2 }, benefits: [{ effectType: 'attribute_modifier', target: 'maxHp', op: 'additive', value: 20 }] }
-    ],
-    version: '1.0.0'
-  }
-};
-
-function getAllTrainingTrees() {
-  return Object.assign({}, HERO_TRAINING_TREES, PROTOTYPE_TRAINING_TREES);
-}
-
-function getAllTrainingDefinitions() {
-  return Object.assign({}, PROTOTYPE_TRAINING_DEFINITIONS, HERO_TRAINING_COURSES);
-}
-
-function validateResearchCatalog(trees, items, currencies) {
-  const errors = [];
-  const tMap = trees || PROTOTYPE_RESEARCH_TREES;
-  const iMap = items || PROTOTYPE_RESEARCH_ITEMS;
-  const cMap = currencies || DEFAULT_CURRENCY_DEFINITIONS;
-
-  const treeIds = Object.keys(tMap);
-  for (let i = 0; i < treeIds.length; i++) {
-    const tr = tMap[treeIds[i]];
-    if (!RESEARCH_DOMAINS[tr.domainId]) {
-      errors.push('Tree ' + tr.treeId + ' references unknown domain ' + tr.domainId);
-    }
-    if (!Array.isArray(tr.itemIds) || tr.itemIds.length === 0) {
-      errors.push('Tree ' + tr.treeId + ' has no itemIds');
-    } else {
-      for (let j = 0; j < tr.itemIds.length; j++) {
-        if (!iMap[tr.itemIds[j]]) {
-          errors.push('Tree ' + tr.treeId + ' references missing item ' + tr.itemIds[j]);
-        }
-      }
-    }
-  }
-
-  const itemIds = Object.keys(iMap);
-  for (let k = 0; k < itemIds.length; k++) {
-    const it = iMap[itemIds[k]];
-    if (!tMap[it.treeId]) errors.push('Item ' + it.researchItemId + ' references missing tree ' + it.treeId);
-    if (!it.version) errors.push('Item ' + it.researchItemId + ' missing version');
-    const lvls = Array.isArray(it.levelDefinitions) ? it.levelDefinitions : [];
-    if (lvls.length !== it.levelLimit) {
-      errors.push('Item ' + it.researchItemId + ' levelDefinitions count mismatch');
-    }
-    for (let li = 0; li < lvls.length; li++) {
-      const ld = lvls[li];
-      if (ld.level !== li + 1) errors.push('Item ' + it.researchItemId + ' non-sequential level ' + ld.level);
-      const costs = Array.isArray(ld.costs) ? ld.costs : [];
-      for (let ci = 0; ci < costs.length; ci++) {
-        if (costs[ci].kind === 'currency' && !cMap[costs[ci].currencyId]) {
-          errors.push('Item ' + it.researchItemId + ' L' + ld.level + ' references unknown currency ' + costs[ci].currencyId);
-        }
-      }
-    }
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors: errors,
-    domainCount: Object.keys(RESEARCH_DOMAINS).length,
-    treeCount: treeIds.length,
-    itemCount: itemIds.length
-  };
-}
-
-  // --- Module: src/core/canonicalIdentity.js ---
-// Canonical Player Identity & Ownership Normalization (Task 02)
-// Establishes 'player_1' as the single canonical local player ID across Strategy, Progression, and Dungeon contexts.
-// IMPORTANT: Never assigns ownership to neutral entities, NPCs, hostiles, or entities with ownerPlayerId === null.
-
-const CANONICAL_PLAYER_ID = 'player_1';
-const LEGACY_LOCAL_PLAYER_IDS = ['player_local'];
-
-function isLegacyLocalPlayerId(id) {
-  if (typeof id !== 'string') return false;
-  for (let i = 0; i < LEGACY_LOCAL_PLAYER_IDS.length; i++) {
-    if (id === LEGACY_LOCAL_PLAYER_IDS[i]) return true;
-  }
-  return false;
-}
-
-function normalizeLocalPlayerId(id) {
-  if (id === null || id === undefined || id === '' || isLegacyLocalPlayerId(id)) {
-    return CANONICAL_PLAYER_ID;
-  }
-  return String(id);
-}
-
-function getCanonicalPlayerId(state) {
-  if (!state || typeof state !== 'object') return CANONICAL_PLAYER_ID;
-  if (state.world && state.world.player && state.world.player.id) {
-    return normalizeLocalPlayerId(state.world.player.id);
-  }
-  if (state.player && state.player.id) {
-    return normalizeLocalPlayerId(state.player.id);
-  }
-  if (state.playerId) {
-    return normalizeLocalPlayerId(state.playerId);
-  }
-  return CANONICAL_PLAYER_ID;
-}
-
-function normalizeOwnedRecord(record, canonicalId) {
-  if (!record || typeof record !== 'object') return;
-  // Intentionally absent ownership (null) or non-local owner (e.g., future rival) must be preserved.
-  if (record.ownerPlayerId === null) return;
-  if (record.ownerPlayerId === undefined || isLegacyLocalPlayerId(record.ownerPlayerId)) {
-    record.ownerPlayerId = canonicalId;
-  }
-}
-
-function ensureCanonicalPlayerIdentity(world) {
-  if (!world || typeof world !== 'object') return CANONICAL_PLAYER_ID;
-
-  if (!world.player || typeof world.player !== 'object') {
-    world.player = { id: CANONICAL_PLAYER_ID };
-  }
-  const canonicalId = normalizeLocalPlayerId(world.player.id);
-  world.player.id = canonicalId;
-
-  // Player-owned cities
-  if (world.cities && typeof world.cities === 'object') {
-    const cityIds = Object.keys(world.cities);
-    for (let i = 0; i < cityIds.length; i++) {
-      normalizeOwnedRecord(world.cities[cityIds[i]], canonicalId);
-    }
-  }
-
-  // Player-owned heroes
-  if (Array.isArray(world.heroes)) {
-    for (let i = 0; i < world.heroes.length; i++) {
-      normalizeOwnedRecord(world.heroes[i], canonicalId);
-    }
-  }
-
-  // Player-owned parties
-  if (Array.isArray(world.parties)) {
-    for (let i = 0; i < world.parties.length; i++) {
-      normalizeOwnedRecord(world.parties[i], canonicalId);
-    }
-  }
-
-  // Player-owned overworld units ONLY (never hostiles, neutral POIs, or NPCs)
-  if (world.overworld && Array.isArray(world.overworld.units)) {
-    for (let i = 0; i < world.overworld.units.length; i++) {
-      const u = world.overworld.units[i];
-      if (!u || typeof u !== 'object') continue;
-      if (u.unitType === 'settler' || u.unitType === 'hero_party') {
-        normalizeOwnedRecord(u, canonicalId);
-      }
-    }
-  }
-
-  return canonicalId;
 }
 
   // --- Module: src/data/bounties.js ---
@@ -17521,7 +17984,7 @@ function getCityCraftingQueueConfig(state, city, buildingId) {
     maxActive: maxActive,
     maxPending: maxPending,
     maxQueueSlots: maxActive + maxPending,
-    smelteryBatchDurationMs: (durRes && durRes.ok && typeof durRes.value === 'number') ? durRes.value : 0,
+    smelteryBatchDurationMs: (durRes && durRes.ok && !durRes.isDefault && typeof durRes.value === 'number' && durRes.value > 0) ? durRes.value : null,
     activeCancelRefundRatio: (refundRes && refundRes.ok) ? refundRes.value : 0.5,
     allowedRecipes: (recipesRes && recipesRes.ok && Array.isArray(recipesRes.value)) ? recipesRes.value : ['smelt_ingots'],
     schedulingMode: (modeRes && modeRes.ok) ? modeRes.value : 'sequential'
@@ -17778,19 +18241,41 @@ function computeCityStorageCaps(city, options) {
   const caps = Object.assign({}, DEFAULT_STORAGE_CAPS || {
     food: 200, wood: 200, stone: 200, ore: 100, ingots: 100, water: 200, gold: 300
   });
-  if (!city || !Array.isArray(city.plots)) return caps;
+  if (!city) return caps;
   const excludeIdx = (options && typeof options.excludePlotIndex === 'number') ? options.excludePlotIndex : -1;
-  for (let i = 0; i < city.plots.length; i++) {
-    const p = city.plots[i];
-    if (!p || p.plotIndex === excludeIdx) continue;
-    // Completed building level remains operational during upgrades & pending/scheduled demolition (MC-038 / MC-044)
-    if (!p.buildingId || (p.level || 0) <= 0) continue;
-    const bDef = CITY_BUILDINGS_CATALOG[p.buildingId];
-    if (bDef && bDef.storageBonus) {
-      const keys = Object.keys(bDef.storageBonus);
+  const seenStorageBuildingPlots = {};
+  if (Array.isArray(city.plots)) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const p = city.plots[i];
+      if (!p) continue;
+      if (p.buildingId && (p.level || 0) > 0) {
+        seenStorageBuildingPlots[p.buildingId] = true;
+      }
+      if (p.plotIndex === excludeIdx) continue;
+      // Completed building level remains operational during upgrades & pending/scheduled demolition (MC-038 / MC-044).
+      // No premature upgrade benefit before completion.
+      if (!p.buildingId || (p.level || 0) <= 0) continue;
+      const contrib = computeBuildingStorageContribution(p.buildingId, p.level || 1);
+      const keys = Object.keys(contrib);
       for (let k = 0; k < keys.length; k++) {
         const resKey = keys[k];
-        caps[resKey] = (caps[resKey] || 0) + ((bDef.storageBonus[resKey] || 0) * (p.level || 1));
+        caps[resKey] = (caps[resKey] || 0) + (contrib[resKey] || 0);
+      }
+    }
+  }
+  // Safe fallback for legacy/synthetic city snapshots where city.buildings was seeded directly without plot entries
+  if (excludeIdx === -1 && city.buildings && typeof city.buildings === 'object') {
+    const bIds = Object.keys(city.buildings);
+    for (let bi = 0; bi < bIds.length; bi++) {
+      const bId = bIds[bi];
+      if (seenStorageBuildingPlots[bId]) continue;
+      const lvl = Math.floor(Number(city.buildings[bId] || 0));
+      if (lvl <= 0) continue;
+      const contrib = computeBuildingStorageContribution(bId, lvl);
+      const keys = Object.keys(contrib);
+      for (let k = 0; k < keys.length; k++) {
+        const resKey = keys[k];
+        caps[resKey] = (caps[resKey] || 0) + (contrib[resKey] || 0);
       }
     }
   }
@@ -17799,13 +18284,18 @@ function computeCityStorageCaps(city, options) {
 
 function computeCityPopulation(city, world = null) {
   let maxPop = BASE_POPULATION_CAP || 10;
+  let foundHutPlot = false;
   if (city && Array.isArray(city.plots)) {
     for (let i = 0; i < city.plots.length; i++) {
       const p = city.plots[i];
-      if (p.buildingId === 'hut' && (p.level || 0) > 0 && !p.demolishing) {
-        maxPop += (p.level || 1) * (HUT_POPULATION_PER_LEVEL || 5);
+      if (p && p.buildingId === 'hut' && (p.level || 0) > 0 && !p.demolishing) {
+        foundHutPlot = true;
+        maxPop += computeBuildingHousingContribution('hut', p.level || 1);
       }
     }
+  }
+  if (!foundHutPlot && city && city.buildings && (city.buildings.hut || 0) > 0) {
+    maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
   }
 
   if (city && city.population && typeof city.population.current === 'number') {
@@ -18235,7 +18725,10 @@ function reconcileLoadedWorldIntegrity(parsed) {
         u.marchPlan = null;
       } else if (!mp.activeJobId || !jobMap[mp.activeJobId]) {
         const nextStep = mp.remainingPath[0];
-        const stepDur = Math.max(250, nextStep.stepDurationMs || 3000);
+        const speedMult = (typeof u.speedMultiplier === 'number' && isFinite(u.speedMultiplier) && u.speedMultiplier > 0)
+          ? u.speedMultiplier
+          : ((u.isExpansionUnit === true && u.unitType === 'settler') ? (SETTLER_STRATEGIC_SPEED_MULT || 0.5) : 1.0);
+        const stepDur = Math.max(250, Math.round((nextStep.stepDurationMs || 3000) / speedMult));
         const recoveryJobId = 'job_recover_march_' + u.id + '_' + simTimeMs;
         const dueMs = Math.max(simTimeMs + 250, mp.stepDueSimTimeMs || (simTimeMs + stepDur));
         const recJob = {
@@ -18298,6 +18791,76 @@ function reconcileLoadedWorldIntegrity(parsed) {
         u.marchPlan = null;
         u.activeDungeonPoiId = null;
         u.activeDungeonId = null;
+      }
+    } else if (u.status === 'establishing') {
+      const ep = u.establishmentPlan;
+      if (!ep || typeof ep.x !== 'number' || typeof ep.y !== 'number') {
+        u.status = 'idle';
+        u.establishmentPlan = null;
+      } else {
+        if (!w.footprintClaims || typeof w.footprintClaims !== 'object' || Array.isArray(w.footprintClaims)) {
+          w.footprintClaims = {};
+        }
+        const claimKey = ep.claimKey || (Math.floor(ep.x) + ',' + Math.floor(ep.y));
+        ep.claimKey = claimKey;
+        const estJobId = ep.jobId || ('job_recover_establish_' + u.id + '_' + simTimeMs);
+        const dueMs = Math.max(simTimeMs + 250, ep.dueSimTimeMs || (simTimeMs + (CITY_ESTABLISHMENT_DURATION_MS || 3600000)));
+        if (!ep.jobId || !jobMap[ep.jobId]) {
+          const recEstJob = {
+            jobId: estJobId,
+            jobType: 'CITY_ESTABLISHMENT_COMPLETE',
+            ownerId: u.id,
+            startSimTimeMs: ep.startSimTimeMs || simTimeMs,
+            dueSimTimeMs: dueMs,
+            durationMs: Math.max(1, dueMs - (ep.startSimTimeMs || simTimeMs)),
+            payload: {
+              unitId: u.id,
+              ownerPlayerId: u.ownerPlayerId || getCanonicalPlayerId(parsed),
+              x: Math.floor(ep.x),
+              y: Math.floor(ep.y),
+              claimKey: claimKey,
+              cityName: ep.cityName || null
+            }
+          };
+          ep.jobId = estJobId;
+          ep.dueSimTimeMs = dueMs;
+          jobMap[estJobId] = recEstJob;
+          cleanJobs.push(recEstJob);
+        }
+        if (!w.footprintClaims[claimKey] || w.footprintClaims[claimKey].unitId === u.id) {
+          w.footprintClaims[claimKey] = {
+            claimKey: claimKey,
+            x: Math.floor(ep.x),
+            y: Math.floor(ep.y),
+            unitId: u.id,
+            ownerPlayerId: u.ownerPlayerId || getCanonicalPlayerId(parsed),
+            cityName: ep.cityName || null,
+            jobId: ep.jobId,
+            startSimTimeMs: ep.startSimTimeMs || simTimeMs,
+            dueSimTimeMs: ep.dueSimTimeMs || dueMs
+          };
+        }
+      }
+    }
+  }
+
+  // Reconcile footprintClaims: remove stale claims whose claiming unit is missing, dead, or no longer establishing
+  if (!w.footprintClaims || typeof w.footprintClaims !== 'object' || Array.isArray(w.footprintClaims)) {
+    w.footprintClaims = {};
+  } else {
+    const aliveEstablishingById = {};
+    for (let ui = 0; ui < units.length; ui++) {
+      const eu = units[ui];
+      if (eu && eu.alive && eu.status === 'establishing' && eu.id) {
+        aliveEstablishingById[eu.id] = eu;
+      }
+    }
+    const claimKeys = Object.keys(w.footprintClaims);
+    for (let ck = 0; ck < claimKeys.length; ck++) {
+      const k = claimKeys[ck];
+      const cl = w.footprintClaims[k];
+      if (!cl || !cl.unitId || !aliveEstablishingById[cl.unitId]) {
+        delete w.footprintClaims[k];
       }
     }
   }
@@ -18569,16 +19132,25 @@ function reconcileLoadedWorldIntegrity(parsed) {
       for (let ri = 0; ri < c.recruitmentQueue.length; ri++) {
         const rq = c.recruitmentQueue[ri];
         if (rq && rq.status === 'training' && (!rq.jobId || !jobMap[rq.jobId])) {
-          const recJobId = rq.jobId || ('job_recover_recruit_' + c.id + '_' + ri);
-          const dueMs = Math.max(simTimeMs + 250, rq.dueSimTimeMs || (simTimeMs + 10000));
+          const isExpUnit = Boolean(rq.itemKind === 'expansion_unit' || rq.unitType === 'settler' || rq.expansionRole === 'settler');
+          const recJobId = rq.jobId || ((isExpUnit ? 'job_recover_settler_' : 'job_recover_recruit_') + c.id + '_' + ri);
+          const defaultDur = isExpUnit ? (rq.lockedDurationMs || SETTLER_RECRUIT_DURATION_MS || 14400000) : 10000;
+          const dueMs = Math.max(simTimeMs + 250, rq.dueSimTimeMs || (simTimeMs + defaultDur));
           const recJob = {
             jobId: recJobId,
-            jobType: 'HERO_RECRUIT_COMPLETE',
+            jobType: isExpUnit ? 'SETTLER_RECRUIT_COMPLETE' : 'HERO_RECRUIT_COMPLETE',
             ownerId: c.id,
             startSimTimeMs: rq.startSimTimeMs || simTimeMs,
             dueSimTimeMs: dueMs,
             durationMs: Math.max(1, dueMs - (rq.startSimTimeMs || simTimeMs)),
-            payload: {
+            payload: isExpUnit ? {
+              cityId: c.id,
+              ownerPlayerId: rq.ownerPlayerId || getCityOwnerPlayerId(c, parsed),
+              queueItemId: rq.queueItemId,
+              unitType: rq.unitType || 'settler',
+              expansionRole: rq.expansionRole || 'settler',
+              unitName: rq.unitName || 'Pioneer Settler'
+            } : {
               cityId: c.id,
               classId: rq.classId,
               heroName: rq.heroName,
@@ -18587,6 +19159,7 @@ function reconcileLoadedWorldIntegrity(parsed) {
           };
           rq.jobId = recJobId;
           rq.dueSimTimeMs = dueMs;
+          if (isExpUnit) rq.paid = true;
           jobMap[recJobId] = recJob;
           cleanJobs.push(recJob);
         }
@@ -22456,7 +23029,7 @@ function computeProgressionAnalytics(progression, ownerId, options) {
 const CRAFTING_JOB_TYPE = 'CRAFTING_COMPLETE';
 const MAX_ACCOUNTING_LOG_ENTRIES = 50;
 
-// Existing approved bulk processing recipe(s) only — zero invented recipes or production durations.
+// Existing approved bulk processing recipe(s) only — MC-D1.3 scheduled Smeltery throughput & bounds.
 const BULK_CRAFTING_RECIPES = {
   smelt_ingots: {
     id: 'smelt_ingots',
@@ -22465,10 +23038,62 @@ const BULK_CRAFTING_RECIPES = {
     inputPerBatch: { ore: 5, wood: 5 },
     outputPerBatch: { ingots: 2 },
     minBatches: 1,
-    maxBatches: 10,
+    maxBatches: 60,
     durationSettingKey: 'smeltery_batch_duration_ms'
   }
 };
+
+function getCompletedOperationalFacilityLevel(city, facilityId) {
+  if (!city || !facilityId) return 0;
+  let bestPlotLvl = 0;
+  let foundAnyPlot = false;
+  if (Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let i = 0; i < city.plots.length; i++) {
+      const pl = city.plots[i];
+      if (!pl || pl.buildingId !== facilityId) continue;
+      if ((pl.level || 0) > 0) {
+        foundAnyPlot = true;
+        bestPlotLvl = Math.max(bestPlotLvl, Math.floor(pl.level));
+      }
+    }
+  }
+  if (foundAnyPlot) return bestPlotLvl;
+  if (city.buildings && typeof city.buildings[facilityId] === 'number' && city.buildings[facilityId] > 0) {
+    return Math.floor(city.buildings[facilityId]);
+  }
+  return 0;
+}
+
+function resolveCraftingRecipeBoundsAndDuration(state, city, recipeId, requestedQuantity) {
+  const recipe = getBulkCraftingRecipe(recipeId);
+  if (!recipe) return { ok: false, reason: 'Unknown bulk crafting recipe: ' + String(recipeId || '') };
+  const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
+  const maxUnits = recipe.id === 'smelt_ingots'
+    ? computeSmelteryMaxRecipeUnits(facLvl)
+    : recipe.maxBatches;
+  const qty = Math.floor(Number(requestedQuantity));
+  const cfg = getCityCraftingQueueConfig(state, city, recipe.facilityId);
+  let durationMs = 0;
+  let usingScopedOverride = false;
+  if (cfg && typeof cfg.smelteryBatchDurationMs === 'number' && isFinite(cfg.smelteryBatchDurationMs) && cfg.smelteryBatchDurationMs > 0) {
+    usingScopedOverride = true;
+    durationMs = Math.max(1, Math.round(cfg.smelteryBatchDurationMs * Math.max(1, isFinite(qty) ? qty : 1)));
+  } else if (recipe.id === 'smelt_ingots') {
+    durationMs = computeSmelteryJobDurationMs(Math.max(1, facLvl), Math.max(1, isFinite(qty) ? qty : 1));
+  } else {
+    durationMs = Math.max(1, 60000 * Math.max(1, isFinite(qty) ? qty : 1));
+  }
+  return {
+    ok: true,
+    recipe: recipe,
+    facilityLevel: facLvl,
+    minBatches: recipe.minBatches,
+    maxBatches: maxUnits,
+    durationMs: durationMs,
+    perUnitDurationMs: Math.max(1, Math.round(durationMs / Math.max(1, isFinite(qty) && qty >= 1 ? qty : 1))),
+    usingScopedOverride: usingScopedOverride
+  };
+}
 
 function getBulkCraftingRecipe(recipeId) {
   if (typeof recipeId !== 'string') return null;
@@ -22679,6 +23304,7 @@ function findContinuouslyDependentActiveJobs(state, city, plotIndex) {
     for (let i = 0; i < city.recruitmentQueue.length; i++) {
       const rq = city.recruitmentQueue[i];
       if (!rq || rq.status !== 'training') continue;
+      if (rq.itemKind === 'expansion_unit' || rq.unitType === 'settler') continue;
       if (remainingClasses.indexOf(rq.classId) === -1) {
         dependent.push({
           jobId: rq.queueItemId,
@@ -23196,7 +23822,7 @@ function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     headPending.blockedReason = 'Recipe "' + recipe.name + '" is disabled in ' + city.name + '.';
     return null;
   }
-  const facLvl = (city.buildings && city.buildings[recipe.facilityId]) || 0;
+  const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
   if (facLvl < 1) {
     const fDef = CITY_BUILDINGS_CATALOG[recipe.facilityId] || { name: recipe.facilityId };
     headPending.status = 'blocked';
@@ -23205,16 +23831,18 @@ function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     return null;
   }
 
-  const batchDurMs = cfg.smelteryBatchDurationMs;
-  if (typeof batchDurMs !== 'number' || !isFinite(batchDurMs) || batchDurMs <= 0) {
+  const rawBatches = Number(headPending.batches);
+  const spec = resolveCraftingRecipeBoundsAndDuration(state, city, recipe.id, rawBatches);
+  if (!spec.ok || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < spec.minBatches || rawBatches > spec.maxBatches) {
     headPending.status = 'blocked';
-    headPending.blockedCode = 'UNCONFIGURED_DURATION';
-    headPending.blockedReason = 'Scheduled batch duration is not configured for ' + recipe.name + '.';
+    headPending.blockedCode = 'QUANTITY_OUT_OF_BOUNDS';
+    headPending.blockedReason = 'Quantity (' + String(headPending.batches) + ') exceeds ' + recipe.name + ' bounds (1..' + spec.maxBatches + ') in ' + city.name + '.';
     return null;
   }
+  const batches = Math.floor(rawBatches);
+  const lockedDurationMs = Math.max(1, spec.durationMs);
 
   // Compute & validate exact inputs atomically at start (NO pending debit/reservation!)
-  const batches = Math.max(recipe.minBatches, Math.min(recipe.maxBatches, Math.floor(headPending.batches || 1)));
   const startCost = {};
   const inKeys = Object.keys(recipe.inputPerBatch);
   for (let k = 0; k < inKeys.length; k++) {
@@ -23235,7 +23863,6 @@ function activateCityCraftingQueue(city, state, scheduler, eventStream) {
     headPending.lockedCost = Object.assign({}, startCost);
   }
 
-  const lockedDurationMs = Math.max(100, Math.round(batchDurMs * batches));
   const simTimeMs = (state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
   const outputMap = {};
   const outKeys = Object.keys(recipe.outputPerBatch);
@@ -23312,7 +23939,7 @@ function resolveCraftingCompleteJob(job, state, scheduler, eventStream) {
     : ((state.world.clock && state.world.clock.simTimeMs) || 0);
 
   // Live continuous facility verification at completion (MC-037)
-  const facLvl = (city.buildings && city.buildings[entry.facilityId]) || 0;
+  const facLvl = getCompletedOperationalFacilityLevel(city, entry.facilityId);
   if (facLvl < 1) {
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.CRAFTING_CANCELLED, {
@@ -23438,8 +24065,564 @@ function reorderCityCraftingQueue(city, queueItemId, direction, state, scheduler
   return { ok: true, queue: city.craftingQueue };
 }
 
+  // --- Module: src/wargame/engine/expansionRules.js ---
+// Expansion Unit Lifecycle, Entitlement Accounting, Escalating Settler Costs,
+// Footprint Claim Contention & Atomic Additional-City Initialization (MCF-02C WP-D & WP-E)
+// Implements MC-040, MC-041, MC-042, MC-047 (MC-D1.3).
+
+
+
+
+
+
+
+
+
+const SETTLER_RECRUIT_JOB_TYPE = 'SETTLER_RECRUIT_COMPLETE';
+const CITY_ESTABLISHMENT_JOB_TYPE = 'CITY_ESTABLISHMENT_COMPLETE';
+
+const SETTLER_REQUIRED_CIVIC_LEVEL = 5;
+const SETTLER_REQUIRED_RESEARCH_ID = 'CITY_EXPANSION_001';
+const SETTLER_POPULATION_COST = 2;
+const SETTLER_COST_ESCALATION_EXPONENT = 1.35;
+
+const SETTLER_BASE_RESOURCE_COST = Object.freeze({
+  food:  3000,
+  water: 2000,
+  wood:  5000,
+  stone: 5000,
+  gold:  3000
+});
+
+const NEW_CITY_FOUNDING_GRANT = Object.freeze({
+  food:   100,
+  water:  100,
+  wood:   180,
+  stone:  150,
+  gold:   100,
+  ore:    0,
+  ingots: 0
+});
+
+const NEW_CITY_FOUNDING_POPULATION = 2;
+
+function ensureFootprintClaimsMap(world) {
+  if (!world || typeof world !== 'object') return {};
+  if (!world.footprintClaims || typeof world.footprintClaims !== 'object' || Array.isArray(world.footprintClaims)) {
+    world.footprintClaims = {};
+  }
+  return world.footprintClaims;
+}
+
+function buildFootprintClaimKey(x, y) {
+  return Math.floor(Number(x)) + ',' + Math.floor(Number(y));
+}
+
+function _expGetUnitOwnerId(unit, state) {
+  if (!unit) return null;
+  if (unit.ownerPlayerId !== undefined && unit.ownerPlayerId !== null) return unit.ownerPlayerId;
+  if (unit.ownerId !== undefined && unit.ownerId !== null) return unit.ownerId;
+  return getCanonicalPlayerId(state);
+}
+
+function isExpansionUnitRecord(unit) {
+  if (!unit || typeof unit !== 'object') return false;
+  return Boolean(
+    unit.isExpansionUnit === true ||
+    unit.unitType === 'settler' ||
+    unit.unitType === 'provincial_leader' ||
+    unit.expansionRole === 'settler' ||
+    unit.expansionRole === 'provincial_leader'
+  );
+}
+
+function isExpansionRecruitmentJob(item) {
+  if (!item || typeof item !== 'object') return false;
+  return Boolean(
+    item.itemKind === 'expansion_unit' ||
+    item.unitType === 'settler' ||
+    item.unitType === 'provincial_leader' ||
+    item.expansionRole === 'settler' ||
+    item.expansionRole === 'provincial_leader'
+  );
+}
+
+// Baseline expansion allowance is 1, raised to 2 by completed Expansion I (CITY_EXPANSION_001).
+// Supports an optional test-only scoped override `player_expansion_allowance_override` (null in production).
+function getPlayerExpansionAllowance(state, playerId) {
+  const pid = playerId || getCanonicalPlayerId(state);
+  const worldId = (state && state.world && state.world.id) || 'world_1';
+  const overrideRes = state ? resolveScopedSetting(state, 'player_expansion_allowance_override', {
+    universe: 'default',
+    world: worldId,
+    player: pid
+  }) : null;
+  if (overrideRes && overrideRes.ok && !overrideRes.isDefault && typeof overrideRes.value === 'number' && overrideRes.value >= 1) {
+    return Math.floor(overrideRes.value);
+  }
+  let allowance = 1;
+  if (hasPlayerCompletedResearch(state, pid, SETTLER_REQUIRED_RESEARCH_ID, 1)) {
+    allowance += 1;
+  }
+  return allowance;
+}
+
+// Counts owned cities + pending/active expansion creation jobs + completed alive unused expansion units,
+// each counted at most once (MC-040). Supports excluding a specific jobId/unitId when computing `other` commitments.
+function getPlayerExpansionCommitments(state, playerId, options) {
+  const opts = options || {};
+  const pid = playerId || getCanonicalPlayerId(state);
+  const excludeJobId = opts.excludeJobId ? String(opts.excludeJobId) : null;
+  const excludeUnitId = opts.excludeUnitId ? String(opts.excludeUnitId) : null;
+
+  const ownedCities = [];
+  const seenCityIds = {};
+  const citiesList = getOwnedCities(state, pid);
+  for (let i = 0; i < citiesList.length; i++) {
+    const c = citiesList[i];
+    if (!c || !c.id || seenCityIds[c.id]) continue;
+    seenCityIds[c.id] = true;
+    ownedCities.push(c.id);
+  }
+
+  const jobs = [];
+  const seenJobIds = {};
+  for (let ci = 0; ci < citiesList.length; ci++) {
+    const city = citiesList[ci];
+    const rq = (city && Array.isArray(city.recruitmentQueue)) ? city.recruitmentQueue : [];
+    for (let qi = 0; qi < rq.length; qi++) {
+      const item = rq[qi];
+      if (!isExpansionRecruitmentJob(item)) continue;
+      const qId = String(item.queueItemId || ('exp_job_' + city.id + '_' + qi));
+      if (excludeJobId && qId === excludeJobId) continue;
+      if (seenJobIds[qId]) continue;
+      seenJobIds[qId] = true;
+      jobs.push({
+        queueItemId: qId,
+        cityId: city.id,
+        status: item.status || 'queued',
+        expansionRole: item.expansionRole || item.unitType || 'settler'
+      });
+    }
+  }
+
+  const units = [];
+  const seenUnitIds = {};
+  const owUnits = (state && state.world && state.world.overworld && Array.isArray(state.world.overworld.units))
+    ? state.world.overworld.units
+    : [];
+  for (let ui = 0; ui < owUnits.length; ui++) {
+    const u = owUnits[ui];
+    if (!u || !u.alive || u.status === 'settled' || u.status === 'killed') continue;
+    if (!isExpansionUnitRecord(u)) continue;
+    if (_expGetUnitOwnerId(u, state) !== pid) continue;
+    const uId = String(u.id || ('exp_unit_' + ui));
+    if (excludeUnitId && uId === excludeUnitId) continue;
+    if (seenUnitIds[uId]) continue;
+    seenUnitIds[uId] = true;
+    units.push({
+      unitId: uId,
+      status: u.status || 'idle',
+      expansionRole: u.expansionRole || u.unitType || 'settler',
+      x: u.x,
+      y: u.y
+    });
+  }
+
+  const total = ownedCities.length + jobs.length + units.length;
+  const allowance = getPlayerExpansionAllowance(state, pid);
+  return {
+    playerId: pid,
+    allowance: allowance,
+    total: total,
+    ownedCitiesCount: ownedCities.length,
+    pendingOrActiveJobsCount: jobs.length,
+    unusedUnitsCount: units.length,
+    ownedCityIds: ownedCities,
+    jobs: jobs,
+    units: units,
+    isOverLimit: total > allowance,
+    canAdmitNew: total < allowance
+  };
+}
+
+// Price each bulk resource as ceil(base * n^1.35), where n = max(1, otherCurrentCommitments) excluding self.
+// Fixed 2 population cost is NOT escalated; no historical loss surcharge (MC-041, MC-047).
+function computeSettlerRecruitmentCost(otherCurrentCommitments) {
+  const rawOther = Math.floor(Number(otherCurrentCommitments) || 0);
+  const n = Math.max(1, rawOther);
+  const mult = Math.pow(n, SETTLER_COST_ESCALATION_EXPONENT);
+  const resources = {};
+  const keys = Object.keys(SETTLER_BASE_RESOURCE_COST);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    resources[k] = Math.ceil(SETTLER_BASE_RESOURCE_COST[k] * mult);
+  }
+  return {
+    otherCommitments: n,
+    multiplier: mult,
+    resources: resources,
+    populationCost: SETTLER_POPULATION_COST,
+    durationMs: SETTLER_RECRUIT_DURATION_MS
+  };
+}
+
+function evaluateSettlerRecruitmentAdmission(state, city, playerId) {
+  if (!state || !state.world || !city) {
+    return { eligible: false, code: 'INVALID_CITY', reason: 'Target city is unavailable.' };
+  }
+  const pid = playerId || getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  if (getCityOwnerPlayerId(city, state) !== pid) {
+    return { eligible: false, code: 'OWNERSHIP_MISMATCH', reason: 'Actor does not own city "' + city.name + '".' };
+  }
+  const civicLvl = getCityCompletedCivicLevel(city);
+  if (civicLvl < SETTLER_REQUIRED_CIVIC_LEVEL) {
+    return {
+      eligible: false,
+      code: 'CIVIC_LEVEL_TOO_LOW',
+      reason: 'Requires completed Meeting Hall Level ' + SETTLER_REQUIRED_CIVIC_LEVEL + ' in ' + city.name + ' (Current: Lv ' + civicLvl + ').'
+    };
+  }
+  if (!hasPlayerCompletedResearch(state, pid, SETTLER_REQUIRED_RESEARCH_ID, 1)) {
+    return {
+      eligible: false,
+      code: 'MISSING_EXPANSION_RESEARCH',
+      reason: 'Requires completed Research: Expansion I.'
+    };
+  }
+  const commitments = getPlayerExpansionCommitments(state, pid);
+  if (!commitments.canAdmitNew) {
+    return {
+      eligible: false,
+      code: 'EXPANSION_ALLOWANCE_REACHED',
+      reason: 'Player expansion allowance reached (' + commitments.total + '/' + commitments.allowance + ' cities, settler jobs, and active expansion units committed).',
+      commitments: commitments
+    };
+  }
+  const rq = Array.isArray(city.recruitmentQueue) ? city.recruitmentQueue : [];
+  const maxSlots = city.maxRecruitQueueSlots || BASE_RECRUIT_QUEUE_LIMIT || 3;
+  if (rq.length >= maxSlots) {
+    return {
+      eligible: false,
+      code: 'RECRUITMENT_QUEUE_FULL',
+      reason: city.name + ' recruitment queue is full (' + rq.length + '/' + maxSlots + ').',
+      commitments: commitments
+    };
+  }
+  const previewCost = computeSettlerRecruitmentCost(commitments.total);
+  return {
+    eligible: true,
+    code: 'OK',
+    reason: null,
+    commitments: commitments,
+    previewCost: previewCost
+  };
+}
+
+function evaluateSettlerJobStartRequirements(state, city, queueItem) {
+  if (!state || !state.world || !city || !queueItem) {
+    return { ok: false, reason: 'Invalid settler recruitment context.' };
+  }
+  const pid = queueItem.ownerPlayerId || getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  if (getCityOwnerPlayerId(city, state) !== pid) {
+    return { ok: false, reason: 'City "' + city.name + '" is no longer owned by player.' };
+  }
+  const civicLvl = getCityCompletedCivicLevel(city);
+  if (civicLvl < SETTLER_REQUIRED_CIVIC_LEVEL) {
+    return {
+      ok: false,
+      reason: 'Requires completed Meeting Hall Level ' + SETTLER_REQUIRED_CIVIC_LEVEL + ' in ' + city.name + ' (Current: Lv ' + civicLvl + ').'
+    };
+  }
+  if (!hasPlayerCompletedResearch(state, pid, SETTLER_REQUIRED_RESEARCH_ID, 1)) {
+    return { ok: false, reason: 'Requires completed Research: Expansion I.' };
+  }
+  const curPop = (city.population && typeof city.population.current === 'number') ? city.population.current : 0;
+  if (curPop < SETTLER_POPULATION_COST) {
+    return {
+      ok: false,
+      reason: 'Insufficient local population in ' + city.name + ' (Need ' + SETTLER_POPULATION_COST + ', Available: ' + curPop + ').'
+    };
+  }
+  const otherCommitments = getPlayerExpansionCommitments(state, pid, {
+    excludeJobId: queueItem.queueItemId
+  }).total;
+  const allowance = getPlayerExpansionAllowance(state, pid);
+  if (otherCommitments >= allowance) {
+    return {
+      ok: false,
+      reason: 'Player expansion allowance reached (' + otherCommitments + '/' + allowance + ').'
+    };
+  }
+  const costSpec = computeSettlerRecruitmentCost(otherCommitments);
+  const stock = city.stockpile || {};
+  const resKeys = Object.keys(costSpec.resources);
+  const missing = [];
+  for (let i = 0; i < resKeys.length; i++) {
+    const rk = resKeys[i];
+    const req = costSpec.resources[rk];
+    const have = Number(stock[rk] || 0);
+    if (have < req) {
+      missing.push(rk + ' ' + have + '/' + req);
+    }
+  }
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: 'Insufficient local stockpiles in ' + city.name + ' (' + missing.join(', ') + ').',
+      costSpec: costSpec
+    };
+  }
+  return {
+    ok: true,
+    playerId: pid,
+    costSpec: costSpec
+  };
+}
+
+function computeUnitStrategicSpeedMultiplier(unit) {
+  if (!unit || typeof unit !== 'object') return 1.0;
+  if (typeof unit.speedMultiplier === 'number' && isFinite(unit.speedMultiplier) && unit.speedMultiplier > 0) {
+    return unit.speedMultiplier;
+  }
+  if (unit.isExpansionUnit === true && unit.unitType === 'settler') {
+    return SETTLER_STRATEGIC_SPEED_MULT;
+  }
+  return 1.0;
+}
+
+// Validates world tile footprint for scheduled city establishment (MC-042):
+// - Actual buildable terrain rules, in-bounds, no existing city on footprint, no blocking POI/threat,
+//   no overlapping competing footprint claim, and NO arbitrary extra minimum-distance rule.
+function validateCityEstablishmentFootprint(state, x, y, claimingUnitId) {
+  if (!state || !state.world || !state.world.overworld) {
+    return { ok: false, code: 'NO_OVERWORLD', reason: 'Overworld map is unavailable.' };
+  }
+  const world = state.world;
+  const ow = world.overworld;
+  const tx = Math.floor(Number(x));
+  const ty = Math.floor(Number(y));
+  if (!isFinite(tx) || !isFinite(ty) || tx < 0 || ty < 0 || tx >= ow.width || ty >= ow.height) {
+    return { ok: false, code: 'OUT_OF_BOUNDS', reason: 'Target tile is outside Overworld bounds.' };
+  }
+  const tId = (ow.tiles && ow.tiles[ty]) ? ow.tiles[ty][tx] : -1;
+  const tDef = OVERWORLD_TERRAIN_DEFS[tId];
+  if (!tDef || !tDef.buildable) {
+    return {
+      ok: false,
+      code: 'UNBUILDABLE_TERRAIN',
+      reason: 'Cities can only be established on Sunlit Grasslands or Verdant River Vales.'
+    };
+  }
+
+  const cities = world.cities || {};
+  const cIds = Object.keys(cities);
+  for (let i = 0; i < cIds.length; i++) {
+    const c = cities[cIds[i]];
+    if (c && c.x === tx && c.y === ty) {
+      return {
+        ok: false,
+        code: 'FOOTPRINT_OCCUPIED_BY_CITY',
+        reason: 'Footprint (' + tx + ', ' + ty + ') is already occupied by ' + (c.name || c.id) + '.'
+      };
+    }
+  }
+
+  const pois = Array.isArray(ow.pois) ? ow.pois : [];
+  for (let pi = 0; pi < pois.length; pi++) {
+    const poi = pois[pi];
+    if (!poi || poi.x !== tx || poi.y !== ty) continue;
+    if (poi.type === 'dungeon_entrance' || !poi.depleted) {
+      return {
+        ok: false,
+        code: 'FOOTPRINT_OCCUPIED_BY_POI',
+        reason: 'Footprint (' + tx + ', ' + ty + ') is occupied by ' + (poi.name || 'an Overworld site') + '.'
+      };
+    }
+  }
+
+  const mTargets = Array.isArray(ow.militaryTargets) ? ow.militaryTargets : [];
+  for (let mi = 0; mi < mTargets.length; mi++) {
+    const mt = mTargets[mi];
+    if (!mt || mt.x !== tx || mt.y !== ty) continue;
+    if (mt.status !== (MILITARY_TARGET_STATUS && MILITARY_TARGET_STATUS.CLEARED ? MILITARY_TARGET_STATUS.CLEARED : 'cleared')) {
+      return {
+        ok: false,
+        code: 'FOOTPRINT_BLOCKED_BY_THREAT',
+        reason: 'Footprint (' + tx + ', ' + ty + ') is blocked by active threat ' + (mt.name || mt.id) + '.'
+      };
+    }
+  }
+
+  const hostiles = Array.isArray(ow.hostiles) ? ow.hostiles : [];
+  for (let hi = 0; hi < hostiles.length; hi++) {
+    const h = hostiles[hi];
+    if (h && h.alive && h.x === tx && h.y === ty) {
+      return {
+        ok: false,
+        code: 'FOOTPRINT_BLOCKED_BY_HOSTILE',
+        reason: 'Footprint (' + tx + ', ' + ty + ') is contested by ' + (h.name || 'hostile forces') + '.'
+      };
+    }
+  }
+
+  const claims = ensureFootprintClaimsMap(world);
+  const key = buildFootprintClaimKey(tx, ty);
+  const existingClaim = claims[key] || null;
+  if (existingClaim && existingClaim.unitId && existingClaim.unitId !== claimingUnitId) {
+    return {
+      ok: false,
+      code: 'FOOTPRINT_CLAIMED',
+      reason: 'Footprint (' + tx + ', ' + ty + ') is already claimed by another active city establishment.'
+    };
+  }
+
+  return { ok: true, code: 'OK', x: tx, y: ty, claimKey: key };
+}
+
+function claimCityEstablishmentFootprint(world, claimSpec) {
+  const claims = ensureFootprintClaimsMap(world);
+  const key = buildFootprintClaimKey(claimSpec.x, claimSpec.y);
+  claims[key] = {
+    claimKey: key,
+    x: Math.floor(Number(claimSpec.x)),
+    y: Math.floor(Number(claimSpec.y)),
+    unitId: claimSpec.unitId,
+    ownerPlayerId: claimSpec.ownerPlayerId,
+    cityName: claimSpec.cityName || null,
+    jobId: claimSpec.jobId || null,
+    startSimTimeMs: claimSpec.startSimTimeMs || 0,
+    dueSimTimeMs: claimSpec.dueSimTimeMs || CITY_ESTABLISHMENT_DURATION_MS
+  };
+  return claims[key];
+}
+
+function releaseCityEstablishmentFootprint(world, unitId, claimKey) {
+  if (!world || !world.footprintClaims || typeof world.footprintClaims !== 'object') return false;
+  let released = false;
+  if (claimKey && world.footprintClaims[claimKey]) {
+    if (!unitId || world.footprintClaims[claimKey].unitId === unitId) {
+      delete world.footprintClaims[claimKey];
+      released = true;
+    }
+  }
+  if (unitId) {
+    const keys = Object.keys(world.footprintClaims);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (world.footprintClaims[k] && world.footprintClaims[k].unitId === unitId) {
+        delete world.footprintClaims[k];
+        released = true;
+      }
+    }
+  }
+  return released;
+}
+
+function generateNextStableCityId(world, runtime) {
+  const cities = (world && world.cities) ? world.cities : {};
+  if (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function') {
+    return runtime.idGen.nextId('city', cities);
+  }
+  let maxSeq = Object.keys(cities).length;
+  const cIds = Object.keys(cities);
+  for (let i = 0; i < cIds.length; i++) {
+    const m = String(cIds[i]).match(/^city_(\d+)$/);
+    if (m) {
+      maxSeq = Math.max(maxSeq, Number(m[1]) || 0);
+    }
+  }
+  const prevSeq = (world && typeof world.nextCitySeq === 'number' && isFinite(world.nextCitySeq)) ? world.nextCitySeq : 0;
+  let seq = Math.max(prevSeq, maxSeq) + 1;
+  while (cities['city_' + seq]) {
+    seq++;
+  }
+  if (world) world.nextCitySeq = seq;
+  return 'city_' + seq;
+}
+
+// Creates a newly founded additional city with Meeting Hall Lv 1 only and exact MC-D1.3 starter grant,
+// recording the one-time intentional resource source (`city_founding_grant`) exactly once.
+function createFoundedExpansionCity(state, spec, runtime, eventStream) {
+  const world = state.world;
+  const cityId = generateNextStableCityId(world, runtime);
+  const existingCount = Object.keys(world.cities || {}).length;
+  const cityName = String(spec.cityName || ('Bastion ' + (existingCount + 1))).trim() || ('Bastion ' + (existingCount + 1));
+  const simTimeMs = typeof spec.simTimeMs === 'number' ? spec.simTimeMs : ((world.clock && world.clock.simTimeMs) || 0);
+  const ownerId = spec.ownerPlayerId || getCanonicalPlayerId(state);
+
+  const newCity = {
+    id: cityId,
+    ownerPlayerId: ownerId,
+    name: cityName,
+    x: spec.x,
+    y: spec.y,
+    level: 1,
+    foundedAtSimMs: simTimeMs,
+    foundedByUnitId: spec.unitId || null,
+    stockpile: {
+      food:   NEW_CITY_FOUNDING_GRANT.food,
+      water:  NEW_CITY_FOUNDING_GRANT.water,
+      wood:   NEW_CITY_FOUNDING_GRANT.wood,
+      stone:  NEW_CITY_FOUNDING_GRANT.stone,
+      gold:   NEW_CITY_FOUNDING_GRANT.gold,
+      ore:    NEW_CITY_FOUNDING_GRANT.ore,
+      ingots: NEW_CITY_FOUNDING_GRANT.ingots
+    },
+    provisions: {
+      potions: 0,
+      recalls: 0
+    },
+    gems: {
+      ruby: 0,
+      emerald: 0,
+      sapphire: 0,
+      topaz: 0,
+      void_diamond: 0
+    },
+    buildings: {
+      meeting_hall: 1
+    },
+    population: {
+      current: NEW_CITY_FOUNDING_POPULATION,
+      max: 10,
+      growthProgress: 0,
+      starving: false,
+      starveTicks: 0
+    },
+    plots: createDefaultCityPlots(cityId),
+    selectedPlotIndex: CITY_CENTER_PLOT_INDEX !== undefined ? CITY_CENTER_PLOT_INDEX : 27,
+    buildQueue: [],
+    maxBuildQueueSlots: BASE_BUILD_QUEUE_LIMIT || 3,
+    craftingQueue: [],
+    accountingLog: [],
+    recruitmentQueue: [],
+    maxRecruitQueueSlots: BASE_RECRUIT_QUEUE_LIMIT || 3,
+    troopTrainingQueue: [],
+    maxTroopQueueSlots: BASE_TROOP_QUEUE_LIMIT || 3,
+    storage: createInventoryContainer('city_storage_' + cityId, cityName + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200)
+  };
+
+  recordResourceAccounting(newCity, {
+    reason: 'city_founding_grant',
+    credited: {
+      food:  NEW_CITY_FOUNDING_GRANT.food,
+      water: NEW_CITY_FOUNDING_GRANT.water,
+      wood:  NEW_CITY_FOUNDING_GRANT.wood,
+      stone: NEW_CITY_FOUNDING_GRANT.stone,
+      gold:  NEW_CITY_FOUNDING_GRANT.gold
+    },
+    discarded: {},
+    jobId: spec.jobId || null,
+    facilityId: 'meeting_hall'
+  }, eventStream || null, simTimeMs);
+
+  return newCity;
+}
+
   // --- Module: src/wargame/engine/queues.js ---
 // TimedQueueManager — Real-Time Unit Marching, City Construction Queues & Resource Production Tickers
+
 
 
 
@@ -23463,7 +24646,8 @@ function scheduleNextMarchStep(unit, state, scheduler) {
 
   const simTimeMs = state.world.clock.simTimeMs;
   const nextStep = unit.marchPlan.remainingPath[0];
-  let stepDur = Math.max(250, nextStep.stepDurationMs || 3000);
+  const speedMult = computeUnitStrategicSpeedMultiplier(unit);
+  let stepDur = Math.max(250, Math.round((nextStep.stepDurationMs || 3000) / speedMult));
   // Scout Forced Pace individual unit travel efficiency bonus (no group/army-wide boost)
   if (unit.unitType !== 'army' && typeof unit.forcedPaceUntilSimTimeMs === 'number' && unit.forcedPaceUntilSimTimeMs > simTimeMs) {
     const bonus = typeof unit.forcedPaceSpeedBonus === 'number' ? unit.forcedPaceSpeedBonus : 0.25;
@@ -23767,6 +24951,41 @@ function resolveOverworldSkirmish(unit, hostile, state, scheduler, simTimeMs, ev
   return { victory: false };
 }
 
+function killExpansionUnit(unit, state, scheduler, simTimeMs, eventStream, reason) {
+  if (!unit || !unit.alive) return false;
+  if (unit.marchPlan && unit.marchPlan.activeJobId && scheduler) {
+    scheduler.cancelJob(unit.marchPlan.activeJobId);
+  }
+  if (unit.establishmentPlan && unit.establishmentPlan.jobId && scheduler) {
+    scheduler.cancelJob(unit.establishmentPlan.jobId);
+  }
+  if (state && state.world) {
+    const claimKey = (unit.establishmentPlan && unit.establishmentPlan.claimKey) ? unit.establishmentPlan.claimKey : null;
+    releaseCityEstablishmentFootprint(state.world, unit.id, claimKey);
+    const ow = state.world.overworld;
+    if (ow && ow.selectedUnitId === unit.id) {
+      const nextAlive = (ow.units || []).find(function(u) { return u && u.id !== unit.id && u.alive; });
+      ow.selectedUnitId = nextAlive ? nextAlive.id : null;
+    }
+  }
+  unit.alive = false;
+  unit.status = 'killed';
+  unit.marchPlan = null;
+  unit.establishmentPlan = null;
+  unit.cargo = null;
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.SETTLER_KILLED, {
+      unitId: unit.id,
+      unitName: unit.name || unit.shortName || 'Settler',
+      ownerPlayerId: unit.ownerPlayerId || null,
+      x: unit.x,
+      y: unit.y,
+      reason: reason || 'killed_in_field'
+    }, typeof simTimeMs === 'number' ? simTimeMs : 0);
+  }
+  return true;
+}
+
 function resolveMarchStepJob(job, state, scheduler, eventStream) {
   if (!state || !state.world || !state.world.overworld) return;
   const ow = state.world.overworld;
@@ -23783,6 +25002,21 @@ function resolveMarchStepJob(job, state, scheduler, eventStream) {
 
   revealOverworldVision(ow, unit.x, unit.y, unit.visionRadius || 4, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
   checkAndDiscoverDungeonsInVision(ow, job.dueSimTimeMs, eventStream);
+
+  // Expansion Settler ambush by wandering hostile: permanent loss, zero refund, releases expansion commitment (MC-041)
+  if (unit.isExpansionUnit === true && unit.unitType === 'settler' && Array.isArray(ow.hostiles)) {
+    const ambusher = ow.hostiles.find(function(h) {
+      return h && h.alive && h.x === unit.x && h.y === unit.y;
+    });
+    if (ambusher) {
+      killExpansionUnit(unit, state, scheduler, job.dueSimTimeMs, eventStream, 'ambushed_by:' + (ambusher.name || ambusher.id));
+      state._lastStrategicFeedback = (unit.name || 'Pioneer Settler') + ' was lost to ' + (ambusher.name || 'hostile forces') + ' (investment lost, expansion slot released).';
+      state._dirty = true;
+      saveWargameState(state, scheduler);
+      evaluateTaskDAG(state, eventStream);
+      return;
+    }
+  }
 
   // Check for Wandering Hostile interception for Hero Parties (respects Overworld Camouflage!)
   if (unit.unitType === 'hero_party' && Array.isArray(ow.hostiles)) {
@@ -23857,7 +25091,7 @@ function resolveMarchStepJob(job, state, scheduler, eventStream) {
 
     if (unit.unitType === 'army') {
       handleArmyArrival(unit, state, scheduler, job.dueSimTimeMs, eventStream);
-    } else {
+    } else if (unit.isExpansionUnit !== true && unit.unitType !== 'settler') {
       // If arriving at a friendly City, restore HP, bank cargo into City Stockpile, and secure unbanked hero loot
       const cityKeys = Object.keys(state.world.cities || {});
       for (let cIdx = 0; cIdx < cityKeys.length; cIdx++) {
@@ -23972,15 +25206,16 @@ function activatePlayerConstructionQueue(playerId, state, scheduler, eventStream
       syncAllCityBuildQueueMirrors(state);
       return null;
     }
-    if (!isBuildingPrerequisiteMet(targetCity, headPending.buildingId)) {
+    const targetLvl = headPending.targetLevel || 1;
+    if (!isBuildingPrerequisiteMet(targetCity, headPending.buildingId, { state: state, playerId: pid, targetLevel: targetLvl })) {
       headPending.status = 'blocked';
-      headPending.blockedReason = getBuildingPrerequisiteMissingReason(targetCity, headPending.buildingId) || 'Prerequisites not met in ' + targetCity.name;
+      headPending.blockedReason = getBuildingPrerequisiteMissingReason(targetCity, headPending.buildingId, { state: state, playerId: pid, targetLevel: targetLvl }) || ('Prerequisites not met in ' + targetCity.name);
       syncAllCityBuildQueueMirrors(state);
       return null;
     }
     if (headPending.buildingId !== 'meeting_hall') {
-      const mhLevel = Math.max((targetCity.buildings && targetCity.buildings.meeting_hall) || 0, 1);
-      if ((headPending.targetLevel || 1) > mhLevel) {
+      const mhLevel = Math.max(getCityCompletedCivicLevel(targetCity), 1);
+      if (targetLvl > mhLevel) {
         headPending.status = 'blocked';
         headPending.blockedReason = 'Cannot exceed Meeting Hall level (' + mhLevel + ') in ' + targetCity.name;
         syncAllCityBuildQueueMirrors(state);
@@ -24403,14 +25638,76 @@ function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
   evaluateTaskDAG(state, eventStream);
 }
 
-function activateNextCityRecruitQueueItem(city, state, scheduler) {
-  if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0) return null;
+function activateNextCityRecruitQueueItem(city, state, scheduler, eventStream) {
+  if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0 || !scheduler) return null;
 
   // Check if an item is already active
   const front = city.recruitmentQueue[0];
   if (front.status === 'training') return front;
 
-  // Live facility eligibility check before promoting pending head (MC-037 / MC-038)
+  const simTimeMs = state.world.clock.simTimeMs;
+
+  // Expansion unit recruitment (Settler at civic facility Lv 5 + Expansion I — MC-040 / MC-041 / MC-047)
+  if (isExpansionRecruitmentJob(front)) {
+    if (front.paid !== true) {
+      const startCheck = evaluateSettlerJobStartRequirements(state, city, front);
+      if (!startCheck.ok) {
+        front.status = 'blocked';
+        front.blockedReason = startCheck.reason || ('Settler requirements not met in ' + city.name);
+        return null;
+      }
+      const costSpec = startCheck.costSpec;
+      const debitRes = debitCityResourcesAtomic(city, costSpec.resources);
+      if (!debitRes.ok) {
+        front.status = 'blocked';
+        front.blockedReason = debitRes.reason || ('Insufficient local stockpiles in ' + city.name);
+        return null;
+      }
+      city.population.current = Math.max(0, (city.population.current || 0) - costSpec.populationCost);
+      front.paid = true;
+      front.populationConsumed = costSpec.populationCost;
+      front.lockedCost = Object.assign({}, costSpec.resources);
+      front.lockedDurationMs = costSpec.durationMs;
+      front.otherCommitmentsAtStart = costSpec.otherCommitments;
+    }
+    front.blockedReason = null;
+    const dur = Math.max(1000, front.lockedDurationMs || front.durationMs || SETTLER_RECRUIT_DURATION_MS);
+    const job = scheduler.scheduleJob({
+      jobId: 'settler_rec_' + city.id + '_' + front.queueItemId + '_' + simTimeMs,
+      jobType: SETTLER_RECRUIT_JOB_TYPE,
+      ownerId: city.id,
+      startSimTimeMs: simTimeMs,
+      dueSimTimeMs: simTimeMs + dur,
+      payload: {
+        cityId: city.id,
+        ownerPlayerId: front.ownerPlayerId || getCityOwnerPlayerId(city, state),
+        queueItemId: front.queueItemId,
+        unitType: front.unitType || 'settler',
+        expansionRole: front.expansionRole || 'settler',
+        unitName: front.unitName || 'Pioneer Settler'
+      }
+    });
+    front.status = 'training';
+    front.jobId = job.jobId;
+    front.startSimTimeMs = simTimeMs;
+    front.dueSimTimeMs = simTimeMs + dur;
+
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.SETTLER_RECRUIT_STARTED, {
+        cityId: city.id,
+        queueItemId: front.queueItemId,
+        ownerPlayerId: front.ownerPlayerId || getCityOwnerPlayerId(city, state),
+        lockedCost: front.lockedCost,
+        populationConsumed: front.populationConsumed || 2,
+        otherCommitmentsAtStart: front.otherCommitmentsAtStart || 1,
+        durationMs: dur,
+        dueSimTimeMs: front.dueSimTimeMs
+      }, simTimeMs);
+    }
+    return front;
+  }
+
+  // Live facility eligibility check before promoting pending hero recruitment head (MC-037 / MC-038)
   const availClasses = getCityRecruitableClasses(city);
   if (front.classId && Array.isArray(availClasses) && availClasses.indexOf(front.classId) === -1) {
     front.status = 'blocked';
@@ -24419,7 +25716,6 @@ function activateNextCityRecruitQueueItem(city, state, scheduler) {
   }
   front.blockedReason = null;
 
-  const simTimeMs = state.world.clock.simTimeMs;
   const dur = Math.max(1000, front.durationMs || BASE_HERO_RECRUIT_DURATION_MS);
 
   const job = scheduler.scheduleJob({
@@ -24442,6 +25738,214 @@ function activateNextCityRecruitQueueItem(city, state, scheduler) {
   front.dueSimTimeMs = simTimeMs + dur;
 
   return front;
+}
+
+function activateAllCityRecruitQueues(state, scheduler, eventStream) {
+  if (!state || !state.world || !state.world.cities || !scheduler) return;
+  const cIds = Object.keys(state.world.cities);
+  for (let i = 0; i < cIds.length; i++) {
+    const c = state.world.cities[cIds[i]];
+    if (c && Array.isArray(c.recruitmentQueue) && c.recruitmentQueue.length > 0) {
+      activateNextCityRecruitQueueItem(c, state, scheduler, eventStream);
+    }
+  }
+}
+
+function resolveSettlerRecruitJob(job, state, scheduler, eventStream) {
+  if (!state || !state.world || !job) return;
+  const p = job.payload || {};
+  const world = state.world;
+  const city = (world.cities && world.cities[p.cityId]) || null;
+  if (!city || !Array.isArray(city.recruitmentQueue)) return;
+
+  // Idempotency guard: complete ONLY if matching active recruitment entry still exists
+  const idx = city.recruitmentQueue.findIndex(function(q) {
+    return q && q.status === 'training' && isExpansionRecruitmentJob(q) &&
+      (q.queueItemId === p.queueItemId || (job.jobId && q.jobId === job.jobId));
+  });
+  if (idx === -1) return;
+
+  const entry = city.recruitmentQueue.splice(idx, 1)[0];
+  const ow = world.overworld;
+  const settlerArch = UNIT_ARCHETYPES.settler || { name: 'Pioneer Settler Caravan', shortName: 'Settler', maxHp: 100, visionRadius: 4 };
+  const ownerId = entry.ownerPlayerId || p.ownerPlayerId || getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+
+  let maxSeq = 0;
+  if (ow && Array.isArray(ow.units)) {
+    for (let i = 0; i < ow.units.length; i++) {
+      const u = ow.units[i];
+      if (!u || typeof u.id !== 'string') continue;
+      const m = u.id.match(/^unit_settler_(?:exp_)?(\d+)$/);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]) || 0);
+    }
+  }
+  const prevSeq = (typeof world.nextSettlerSeq === 'number' && isFinite(world.nextSettlerSeq)) ? world.nextSettlerSeq : 0;
+  const seq = Math.max(prevSeq, maxSeq) + 1;
+  world.nextSettlerSeq = seq;
+
+  const settlerUnit = {
+    id: 'unit_settler_exp_' + seq,
+    ownerPlayerId: ownerId,
+    originCityId: city.id,
+    name: String(entry.unitName || ('Pioneer Settler #' + seq)).trim(),
+    shortName: 'Settler #' + seq,
+    unitType: entry.unitType || 'settler',
+    isExpansionUnit: true,
+    expansionRole: entry.expansionRole || 'settler',
+    speedMultiplier: SETTLER_STRATEGIC_SPEED_MULT,
+    x: city.x,
+    y: city.y,
+    hp: settlerArch.maxHp || 100,
+    maxHp: settlerArch.maxHp || 100,
+    visionRadius: settlerArch.visionRadius || 4,
+    canFoundCity: true,
+    canEnterDungeon: false,
+    alive: true,
+    status: 'idle',
+    cargo: null,
+    marchPlan: null,
+    establishmentPlan: null,
+    recruitedAtSimMs: job.dueSimTimeMs
+  };
+
+  if (ow) {
+    if (!Array.isArray(ow.units)) ow.units = [];
+    ow.units.push(settlerUnit);
+    const hasSelected = Boolean(ow.selectedUnitId && ow.units.some(function(u) {
+      return u && u.id === ow.selectedUnitId && u.alive;
+    }));
+    if (!hasSelected) {
+      ow.selectedUnitId = settlerUnit.id;
+    }
+    revealOverworldVision(ow, settlerUnit.x, settlerUnit.y, settlerUnit.visionRadius, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
+  }
+
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.SETTLER_RECRUITED, {
+      cityId: city.id,
+      ownerPlayerId: ownerId,
+      queueItemId: entry.queueItemId,
+      unitId: settlerUnit.id,
+      unitName: settlerUnit.name,
+      x: settlerUnit.x,
+      y: settlerUnit.y
+    }, job.dueSimTimeMs);
+  }
+
+  activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+  state._dirty = true;
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+  evaluateTaskDAG(state, eventStream);
+}
+
+function resolveCityEstablishmentJob(job, state, scheduler, eventStream, runtime) {
+  if (!state || !state.world || !state.world.overworld || !job) return;
+  const p = job.payload || {};
+  const world = state.world;
+  const ow = world.overworld;
+
+  const unit = (ow.units || []).find(function(u) {
+    return u && u.id === p.unitId && u.alive && u.status === 'establishing';
+  });
+  if (!unit || !unit.establishmentPlan) {
+    releaseCityEstablishmentFootprint(world, p.unitId || null, p.claimKey || null);
+    return;
+  }
+  if (unit.establishmentPlan.jobId && job.jobId && unit.establishmentPlan.jobId !== job.jobId) {
+    return;
+  }
+
+  const targetX = typeof p.x === 'number' ? Math.floor(p.x) : unit.x;
+  const targetY = typeof p.y === 'number' ? Math.floor(p.y) : unit.y;
+  const claimKey = p.claimKey || unit.establishmentPlan.claimKey || null;
+
+  // Revalidate unit position & destination footprint before atomic conversion (MC-042)
+  if (unit.x !== targetX || unit.y !== targetY) {
+    releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+    state._lastStrategicFeedback = 'City establishment failed: settler is no longer positioned on the claimed footprint.';
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_FAILED, {
+        unitId: unit.id,
+        x: targetX,
+        y: targetY,
+        reason: 'settler_displaced'
+      }, job.dueSimTimeMs);
+    }
+    state._dirty = true;
+    if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+    return;
+  }
+
+  const fpCheck = validateCityEstablishmentFootprint(state, targetX, targetY, unit.id);
+  if (!fpCheck.ok) {
+    releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+    state._lastStrategicFeedback = 'City establishment failed: ' + fpCheck.reason;
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_FAILED, {
+        unitId: unit.id,
+        x: targetX,
+        y: targetY,
+        reason: fpCheck.reason,
+        code: fpCheck.code
+      }, job.dueSimTimeMs);
+    }
+    state._dirty = true;
+    if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+    return;
+  }
+
+  // Atomic conversion: consume settler unit, release claim, and create city with Meeting Hall Lv 1 & starter grant
+  const ownerId = unit.ownerPlayerId || p.ownerPlayerId || getCanonicalPlayerId(state);
+  const requestedName = unit.establishmentPlan.cityName || p.cityName || null;
+  releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+  unit.alive = false;
+  unit.status = 'settled';
+  unit.marchPlan = null;
+  unit.establishmentPlan = null;
+
+  if (ow.selectedUnitId === unit.id) {
+    const nextAlive = (ow.units || []).find(function(u) { return u && u.alive; });
+    ow.selectedUnitId = nextAlive ? nextAlive.id : null;
+  }
+
+  const newCity = createFoundedExpansionCity(state, {
+    ownerPlayerId: ownerId,
+    unitId: unit.id,
+    x: targetX,
+    y: targetY,
+    cityName: requestedName,
+    simTimeMs: job.dueSimTimeMs,
+    jobId: job.jobId
+  }, runtime || null, eventStream);
+
+  if (!world.cities) world.cities = {};
+  world.cities[newCity.id] = newCity;
+  if (!world.activeCityId || !world.cities[world.activeCityId]) {
+    world.activeCityId = newCity.id;
+  }
+  if (!world.stats) world.stats = {};
+  world.stats.citiesFounded = (world.stats.citiesFounded || 0) + 1;
+
+  revealOverworldVision(ow, newCity.x, newCity.y, 5, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
+
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.CITY_FOUNDED, {
+      cityId: newCity.id,
+      cityName: newCity.name,
+      ownerPlayerId: ownerId,
+      foundedByUnitId: unit.id,
+      x: newCity.x,
+      y: newCity.y
+    }, job.dueSimTimeMs);
+  }
+
+  state._dirty = true;
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+  evaluateTaskDAG(state, eventStream);
 }
 
 function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
@@ -25510,51 +27014,62 @@ function processResourceProductionTick(state, eventStream, scheduler = null) {
   const cityIds = Object.keys(state.world.cities);
   if (cityIds.length === 0) return;
   let popChanged = false;
+  const tickHours = (RESOURCE_PRODUCTION_INTERVAL_MS || 5000) / 3600000;
 
   for (let i = 0; i < cityIds.length; i++) {
     const city = state.world.cities[cityIds[i]];
     if (!city || !city.stockpile) continue;
 
-    // 1. Recompute population capacity from Meeting Hall and active Huts
+    // 1. Recompute population capacity from Meeting Hall (base 10) and operational Huts (round(5 * 2^(L-1)))
     if (!city.population) {
       city.population = { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 };
     }
     let maxPop = 10;
+    let foundHutPlot = false;
     if (Array.isArray(city.plots)) {
       for (let p = 0; p < city.plots.length; p++) {
         const pl = city.plots[p];
-        if (pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
-          maxPop += (pl.level || 1) * 5;
+        if (pl && pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
+          foundHutPlot = true;
+          maxPop += computeBuildingHousingContribution('hut', pl.level || 1);
         }
       }
+    }
+    if (!foundHutPlot && city.buildings && (city.buildings.hut || 0) > 0) {
+      maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
     }
     city.population.max = maxPop;
     if (typeof city.population.current !== 'number') {
       city.population.current = 5;
     }
 
-    // 2. Subsistence token production: check scoped city_passive_production_enabled (WP-A)
+    // 2. Hourly production reconciled to simulation clock (MC-D1.3 WP-A):
+    //    Basic producers yield 30 * 1.32^(L-1) units/hr; civic subsistence yields 5 units/hr baseline.
     const passiveEnabledRes = resolveScopedSetting(state, 'city_passive_production_enabled', buildCityScopePath(state, city));
     const passiveEnabled = passiveEnabledRes && passiveEnabledRes.ok ? (passiveEnabledRes.value !== false) : true;
-    const gains = passiveEnabled
-      ? { wood: 1, stone: 1, food: 1, gold: 1, water: 1, ore: 0 }
+    const baseSubHr = LEGACY_TICK_TO_HOURLY_FACTOR || 5;
+    const hourlyRates = passiveEnabled
+      ? { wood: baseSubHr, stone: baseSubHr, food: baseSubHr, gold: baseSubHr, water: baseSubHr, ore: 0 }
       : { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
 
+    const seenPlotProdTypes = {};
     if (passiveEnabled && Array.isArray(city.plots) && city.plots.length > 0) {
-      // Spatial plot-based production with adjacency bonuses
+      // Spatial plot-based production using completed operational levels & Windmill adjacency bonuses
       for (let p = 0; p < city.plots.length; p++) {
         const plot = city.plots[p];
+        if (!plot) continue;
         const bId = plot.buildingId;
         const lvl = plot.level || 0;
-        if (!bId || lvl <= 0 || plot.underConstruction || plot.demolishing || plot.relocating) continue;
-
-        // Skip meeting_hall here because token baseline is already accounted for
+        // Completed level remains operational during upgrades; uncompleted (lvl 0), demolishing, or relocating plots do not produce
+        if (!bId || lvl <= 0 || plot.demolishing || plot.relocating) continue;
+        seenPlotProdTypes[bId] = true;
         if (bId === 'meeting_hall') continue;
 
-        const bDef = CITY_BUILDINGS_CATALOG[bId];
-        if (!bDef || !bDef.productionPerTick) continue;
+        const prodHr = computeBuildingHourlyProduction(bId, lvl);
+        const prodKeys = Object.keys(prodHr);
+        if (prodKeys.length === 0) continue;
 
-        // Check for adjacent active Windmills on the 8x8 grid
+        // Check for adjacent operational Windmills on the 8x8 grid
         let windmillCount = 0;
         const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
         const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
@@ -25568,53 +27083,83 @@ function processResourceProductionTick(state, eventStream, scheduler = null) {
           const nb = neighbors[n];
           if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
             const nPlot = city.plots[nb.y * 8 + nb.x];
-            if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.underConstruction && !nPlot.demolishing) {
+            if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.demolishing && !nPlot.relocating) {
               windmillCount++;
             }
           }
         }
 
         const mult = 1.0 + (windmillCount * (WINDMILL_ADJACENCY_BONUS || 0.20));
-        const prod = bDef.productionPerTick;
-        if (prod.wood)  gains.wood  += Math.round(prod.wood  * lvl * mult);
-        if (prod.stone) gains.stone += Math.round(prod.stone * lvl * mult);
-        if (prod.food)  gains.food  += Math.round(prod.food  * lvl * mult);
-        if (prod.gold)  gains.gold  += Math.round(prod.gold  * lvl * mult);
-        if (prod.water) gains.water += Math.round(prod.water * lvl * mult);
-        if (prod.ore)   gains.ore   += Math.round(prod.ore   * lvl * mult);
+        for (let pk = 0; pk < prodKeys.length; pk++) {
+          const rk = prodKeys[pk];
+          hourlyRates[rk] = (hourlyRates[rk] || 0) + ((prodHr[rk] || 0) * mult);
+        }
       }
-    } else if (passiveEnabled && city.buildings) {
-      // Fallback for legacy state
+    }
+    if (passiveEnabled && city.buildings) {
+      // Fallback for synthetic/legacy city snapshots seeded via city.buildings without plot entries
       const bKeys = Object.keys(city.buildings);
       for (let k = 0; k < bKeys.length; k++) {
         const bId = bKeys[k];
-        if (bId === 'meeting_hall') continue;
+        if (bId === 'meeting_hall' || seenPlotProdTypes[bId]) continue;
         const lvl = city.buildings[bId] || 0;
         if (lvl <= 0) continue;
-        const bDef = CITY_BUILDINGS_CATALOG[bId];
-        if (bDef && bDef.productionPerTick) {
-          if (bDef.productionPerTick.wood)  gains.wood  += bDef.productionPerTick.wood * lvl;
-          if (bDef.productionPerTick.stone) gains.stone += bDef.productionPerTick.stone * lvl;
-          if (bDef.productionPerTick.food)  gains.food  += bDef.productionPerTick.food * lvl;
-          if (bDef.productionPerTick.gold)  gains.gold  += bDef.productionPerTick.gold * lvl;
-          if (bDef.productionPerTick.water) gains.water += bDef.productionPerTick.water * lvl;
-          if (bDef.productionPerTick.ore)   gains.ore   += bDef.productionPerTick.ore * lvl;
+        const prodHr = computeBuildingHourlyProduction(bId, lvl);
+        const prodKeys = Object.keys(prodHr);
+        for (let pk = 0; pk < prodKeys.length; pk++) {
+          const rk = prodKeys[pk];
+          hourlyRates[rk] = (hourlyRates[rk] || 0) + (prodHr[rk] || 0);
         }
       }
     }
 
-    // Add passive production gains up to per-resource storage caps (never deleting preexisting overflow!)
+    if (!city.productionCarry || typeof city.productionCarry !== 'object') {
+      city.productionCarry = { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+    }
     const caps = computeCityStorageCaps(city);
+    const gains = { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+    const resList = ['wood', 'stone', 'food', 'gold', 'water', 'ore'];
+    for (let ri = 0; ri < resList.length; ri++) {
+      const rk = resList[ri];
+      const curAmt = Number(city.stockpile[rk] || 0);
+      const capAmt = caps[rk];
+      if (typeof capAmt === 'number' && curAmt >= capAmt) {
+        // Full storage stops additional accumulation without banking hidden overflow carry
+        city.productionCarry[rk] = 0;
+        continue;
+      }
+      const nextCarry = (Number(city.productionCarry[rk]) || 0) + ((hourlyRates[rk] || 0) * tickHours);
+      const whole = Math.floor(nextCarry + 1e-9);
+      if (whole >= 1) {
+        gains[rk] = whole;
+        city.productionCarry[rk] = Math.max(0, nextCarry - whole);
+      } else {
+        city.productionCarry[rk] = nextCarry;
+      }
+    }
+
+    // Add whole passive production gains up to per-resource storage caps (never deleting preexisting overflow!)
     creditCityResources(city, gains, { respectCaps: true, caps: caps });
 
-    // 3. Population Sustenance Consumption & Starvation Dynamics
-    // Demand scales with population: 1 food and 1 water per 5 citizens
-    const foodDemand = Math.max(1, Math.ceil(city.population.current / 5));
-    const waterDemand = Math.max(1, Math.ceil(city.population.current / 5));
+    // 3. Population Sustenance Consumption & Starvation Dynamics (reconciled to hourly clock)
+    if (!city.sustenanceCarry || typeof city.sustenanceCarry !== 'object') {
+      city.sustenanceCarry = { food: 0, water: 0 };
+    }
+    const popUnits = Math.max(1, Math.ceil(city.population.current / 5));
+    const hourlySustenance = popUnits * (LEGACY_TICK_TO_HOURLY_FACTOR || 5);
+    const nextFoodSust = (Number(city.sustenanceCarry.food) || 0) + (hourlySustenance * tickHours);
+    const nextWaterSust = (Number(city.sustenanceCarry.water) || 0) + (hourlySustenance * tickHours);
+    const dueFood = Math.floor(nextFoodSust + 1e-9);
+    const dueWater = Math.floor(nextWaterSust + 1e-9);
+    city.sustenanceCarry.food = Math.max(0, nextFoodSust - dueFood);
+    city.sustenanceCarry.water = Math.max(0, nextWaterSust - dueWater);
 
-    if ((city.stockpile.food || 0) >= foodDemand && (city.stockpile.water || 0) >= waterDemand) {
-      city.stockpile.food  -= foodDemand;
-      city.stockpile.water -= waterDemand;
+    const hasFood = (city.stockpile.food || 0) >= Math.max(1, dueFood);
+    const hasWater = (city.stockpile.water || 0) >= Math.max(1, dueWater);
+
+    if (hasFood && hasWater) {
+      if (dueFood > 0) city.stockpile.food -= dueFood;
+      if (dueWater > 0) city.stockpile.water -= dueWater;
       city.population.starving = false;
       city.population.starveTicks = 0;
 
@@ -25627,16 +27172,15 @@ function processResourceProductionTick(state, eventStream, scheduler = null) {
           popChanged = true;
         }
       }
-    } else {
+    } else if (dueFood > 0 || dueWater > 0 || (city.stockpile.food || 0) <= 0 || (city.stockpile.water || 0) <= 0) {
       // Starvation: insufficient food or water!
-      city.stockpile.food  = Math.max(0, (city.stockpile.food || 0) - foodDemand);
-      city.stockpile.water = Math.max(0, (city.stockpile.water || 0) - waterDemand);
+      if (dueFood > 0) city.stockpile.food = Math.max(0, (city.stockpile.food || 0) - dueFood);
+      if (dueWater > 0) city.stockpile.water = Math.max(0, (city.stockpile.water || 0) - dueWater);
       city.population.starving = true;
       city.population.growthProgress = 0;
       city.population.starveTicks = (city.population.starveTicks || 0) + 1;
 
-      // After 2 consecutive starved ticks, a citizen is lost to famine
-      if (city.population.starveTicks >= 2 && city.population.current > 3) {
+      if (city.population.starveTicks >= 12 && city.population.current > 2) {
         city.population.current -= 1;
         city.population.starveTicks = 0;
         popChanged = true;
@@ -25660,10 +27204,11 @@ function processResourceProductionTick(state, eventStream, scheduler = null) {
     }
   }
 
-  // Retry blocked/eligible player construction queue heads & city crafting queues after local production
+  // Retry blocked/eligible player construction queue heads, city crafting queues, and settler/hero recruitment queues
   if (scheduler) {
     activateAllPlayerConstructionQueues(state, scheduler, eventStream);
     retryAllCityCraftingQueues(state, scheduler, eventStream);
+    activateAllCityRecruitQueues(state, scheduler, eventStream);
   }
 
   // Immediately re-evaluate Task DAG when population changes (e.g., Frontier Growth to 12)
@@ -25858,6 +27403,7 @@ function consumeBridgeHandoff(expectedDirection) {
 
 
 
+
 function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, runtime = null) {
   if (!commandEnvelope || !commandEnvelope.type) {
     return { ok: false, reason: 'Malformed command envelope' };
@@ -25953,7 +27499,13 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     const unitId = payload.unitId || ow.selectedUnitId;
     const unit = (ow.units || []).find(function(u) { return u.id === unitId && u.alive; });
     if (!unit) return reject('No active unit selected for march');
+    if (unit.ownerPlayerId && unit.ownerPlayerId !== execPlayerId) {
+      return reject('Actor does not own selected unit');
+    }
     if (unit.status === 'in_dungeon') return reject('Unit is currently delving inside a dungeon');
+    if (unit.status === 'establishing') {
+      return reject('Settler is actively establishing a city; cancel establishment before marching');
+    }
     const marchLockedHero = _cbGetUnitLockedHero(world, unit);
     if (marchLockedHero) {
       return reject(marchLockedHero.name + ' is committed to active formal training and cannot march');
@@ -25983,7 +27535,10 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       scheduler.cancelJob(unit.marchPlan.activeJobId);
     }
 
-    const totalMs = path.reduce(function(sum, st) { return sum + (st.stepDurationMs || 3000); }, 0);
+    const speedMult = computeUnitStrategicSpeedMultiplier(unit);
+    const totalMs = path.reduce(function(sum, st) {
+      return sum + Math.max(250, Math.round((st.stepDurationMs || 3000) / speedMult));
+    }, 0);
     unit.marchPlan = {
       intent: payload.intent || 'move',
       targetPoiId: payload.targetPoiId || null,
@@ -26090,7 +27645,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
   }
 
   // ---------------------------------------------------------------------------
-  // 5. FOUND CITY (Consumes Pioneer Settler & Establishes Primary Bastion)
+  // 5. FOUND CITY & SCHEDULED 1H EXPANSION ESTABLISHMENT (WP-A & WP-E / MC-042)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.FOUND_CITY) {
     const unitId = payload.unitId || ow.selectedUnitId;
@@ -26098,11 +27653,106 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     if (!unit || !unit.canFoundCity) {
       return reject('Selected unit cannot found a city');
     }
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (runtime && runtime.remoteHost && !explicitUnitOwner) || (explicitUnitOwner && explicitUnitOwner !== execPlayerId)) {
+      return reject('Actor does not own selected settler');
+    }
 
-    const tId = ow.tiles[unit.y][unit.x];
-    const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-    if (!tDef || !tDef.buildable) {
-      return reject('Cities can only be founded on Sunlit Grasslands or Verdant River Vales');
+    const ownedByActor = getOwnedCities(state, execPlayerId);
+    const isExpansionFounding = Boolean(unit.isExpansionUnit === true || ownedByActor.length >= 1);
+
+    // Additional-city founding ALWAYS executes the scheduled 1h establishment lifecycle (zero instant bypass!)
+    if (isExpansionFounding) {
+      if (unit.status === 'marching' || unit.status === 'returning') {
+        return reject('Settler must arrive at destination before initiating city establishment');
+      }
+      if (unit.status === 'establishing') {
+        return reject('Settler is already establishing a city on this footprint');
+      }
+      if (!scheduler) {
+        return reject('Simulation scheduler is required for scheduled city establishment');
+      }
+
+      const fpCheck = validateCityEstablishmentFootprint(state, unit.x, unit.y, unit.id);
+      if (!fpCheck.ok) {
+        return reject(fpCheck.reason);
+      }
+
+      const existingCitiesCount = Object.keys(world.cities || {}).length;
+      const requestedCityName = String(payload.cityName || '').trim() || ('Bastion ' + (existingCitiesCount + 1));
+      const dur = CITY_ESTABLISHMENT_DURATION_MS || 3600000;
+      const dueMs = simTimeMs + dur;
+      const estJobId = 'establish_' + unit.id + '_' + fpCheck.claimKey + '_' + simTimeMs;
+
+      const estJob = scheduler.scheduleJob({
+        jobId: estJobId,
+        jobType: CITY_ESTABLISHMENT_JOB_TYPE,
+        ownerId: unit.id,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs,
+        payload: {
+          unitId: unit.id,
+          ownerPlayerId: execPlayerId,
+          x: fpCheck.x,
+          y: fpCheck.y,
+          claimKey: fpCheck.claimKey,
+          cityName: requestedCityName
+        }
+      });
+
+      const claim = claimCityEstablishmentFootprint(world, {
+        x: fpCheck.x,
+        y: fpCheck.y,
+        unitId: unit.id,
+        ownerPlayerId: execPlayerId,
+        cityName: requestedCityName,
+        jobId: estJob.jobId,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs
+      });
+
+      unit.status = 'establishing';
+      unit.marchPlan = null;
+      unit.establishmentPlan = {
+        x: fpCheck.x,
+        y: fpCheck.y,
+        claimKey: fpCheck.claimKey,
+        cityName: requestedCityName,
+        jobId: estJob.jobId,
+        startSimTimeMs: simTimeMs,
+        dueSimTimeMs: dueMs,
+        durationMs: dur
+      };
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_STARTED, {
+          unitId: unit.id,
+          ownerPlayerId: execPlayerId,
+          cityName: requestedCityName,
+          x: fpCheck.x,
+          y: fpCheck.y,
+          claimKey: fpCheck.claimKey,
+          durationMs: dur,
+          dueSimTimeMs: dueMs
+        }, simTimeMs);
+      }
+
+      return accept({
+        establishing: true,
+        unitId: unit.id,
+        x: fpCheck.x,
+        y: fpCheck.y,
+        claimKey: claim.claimKey,
+        cityName: requestedCityName,
+        durationMs: dur,
+        dueSimTimeMs: dueMs
+      });
+    }
+
+    // Starter First-City Pioneer Onboarding (preserves existing first-city entitlement)
+    const fpFirstCheck = validateCityEstablishmentFootprint(state, unit.x, unit.y, unit.id);
+    if (!fpFirstCheck.ok) {
+      return reject(fpFirstCheck.reason);
     }
 
     // Cancel any active march
@@ -26199,6 +27849,47 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     return accept({
       city: newCity,
       campaignPhase: state.campaignPhase
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5B. CANCEL CITY ESTABLISHMENT (Releases Footprint Claim & Keeps Settler Alive)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT) {
+    const unitId = payload.unitId || ow.selectedUnitId;
+    const unit = (ow.units || []).find(function(u) { return u && u.id === unitId && u.alive; });
+    if (!unit) return reject('Settler unit not found');
+    const explicitUnitOwner = unit.ownerPlayerId !== undefined ? unit.ownerPlayerId : unit.ownerId;
+    if (explicitUnitOwner === null || (runtime && runtime.remoteHost && !explicitUnitOwner) || (explicitUnitOwner && explicitUnitOwner !== execPlayerId)) {
+      return reject('Actor does not own selected settler');
+    }
+    if (unit.status !== 'establishing' || !unit.establishmentPlan) {
+      return reject('Settler is not currently establishing a city');
+    }
+
+    const plan = unit.establishmentPlan;
+    if (plan.jobId && scheduler) {
+      scheduler.cancelJob(plan.jobId);
+    }
+    releaseCityEstablishmentFootprint(world, unit.id, plan.claimKey || null);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_CANCELLED, {
+        unitId: unit.id,
+        ownerPlayerId: execPlayerId,
+        x: unit.x,
+        y: unit.y,
+        claimKey: plan.claimKey || null
+      }, simTimeMs);
+    }
+
+    return accept({
+      cancelled: true,
+      unitId: unit.id,
+      x: unit.x,
+      y: unit.y
     });
   }
 
@@ -26318,16 +28009,16 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       }
     }
 
-    // Check building prerequisites & population requirements
-    if (!isBuildingPrerequisiteMet(city, buildingId)) {
-      const reason = getBuildingPrerequisiteMissingReason(city, buildingId);
-      return reject(reason || 'Prerequisites not met');
-    }
-
     const currentLevel = isSameBuilding ? (plot.level || 0) : 0;
     const targetLevel = currentLevel + 1;
     if (targetLevel > (bDef.maxLevel || 5)) {
       return reject(bDef.name + ' has reached maximum level');
+    }
+
+    // Check building prerequisites, population requirements & MC-D1.3 player research gates
+    if (!isBuildingPrerequisiteMet(city, buildingId, { state: state, playerId: execPlayerId, targetLevel: targetLevel })) {
+      const reason = getBuildingPrerequisiteMissingReason(city, buildingId, { state: state, playerId: execPlayerId, targetLevel: targetLevel });
+      return reject(reason || 'Prerequisites not met');
     }
 
     // Meeting Hall Rule: No building in the city can exceed the COMPLETED level of the Meeting Hall (MC-044)
@@ -26902,23 +28593,133 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
   }
 
   // ---------------------------------------------------------------------------
-  // 9B. CANCEL HERO RECRUITMENT (Prorated Refund of Gold & Food)
+  // 9A2. RECRUIT EXPANSION SETTLER (Civic Lv 5 + Expansion I — WP-D / MC-040 / MC-041 / MC-047)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.RECRUIT_SETTLER) {
+    const cRes = resolveExecCityResult();
+    if (!cRes.ok) return reject(cRes.reason);
+    const city = cRes.city;
+
+    const adm = evaluateSettlerRecruitmentAdmission(state, city, execPlayerId);
+    if (!adm.eligible) {
+      return reject(adm.reason || 'Settler recruitment requirements are not met');
+    }
+
+    if (!Array.isArray(city.recruitmentQueue)) {
+      city.recruitmentQueue = [];
+    }
+
+    const qId = (runtime && runtime.idGen && typeof runtime.idGen.nextId === 'function')
+      ? runtime.idGen.nextId('settler_rec_' + city.id, {})
+      : ('settler_rec_' + city.id + '_' + simTimeMs + '_' + city.recruitmentQueue.length + '_' + Math.floor(Math.random() * 10000));
+    const unitName = String(payload.unitName || 'Pioneer Settler').trim() || 'Pioneer Settler';
+
+    // Reserves expansion entitlement slot immediately; debits ZERO resources and ZERO population until job start!
+    const queueItem = {
+      queueItemId: qId,
+      itemKind: 'expansion_unit',
+      unitType: 'settler',
+      expansionRole: 'settler',
+      ownerPlayerId: execPlayerId,
+      cityId: city.id,
+      unitName: unitName,
+      durationMs: SETTLER_RECRUIT_DURATION_MS || 14400000,
+      status: 'queued',
+      blockedReason: null,
+      paid: false,
+      populationConsumed: 0,
+      lockedCost: null,
+      lockedDurationMs: null,
+      otherCommitmentsAtStart: null,
+      jobId: null,
+      startSimTimeMs: null,
+      dueSimTimeMs: null
+    };
+
+    city.recruitmentQueue.push(queueItem);
+    activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+
+    return accept({
+      cityId: city.id,
+      queueItem: queueItem,
+      stockpile: city.stockpile,
+      population: city.population
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9B. CANCEL RECRUITMENT (Hero or Expansion Settler — Prorated Resource Refund)
   // ---------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.CANCEL_RECRUITMENT) {
     const cRes = resolveExecCityResult();
     if (!cRes.ok) return reject(cRes.reason);
     const city = cRes.city;
     if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0) {
-      return reject('No queued hero training to cancel');
+      return reject('No queued recruitment item to cancel');
     }
 
     const qId = payload.queueItemId;
     const idx = qId
-      ? city.recruitmentQueue.findIndex(function(q) { return q.queueItemId === qId; })
+      ? city.recruitmentQueue.findIndex(function(q) { return q && q.queueItemId === qId; })
       : city.recruitmentQueue.length - 1;
 
     if (idx === -1) return reject('Recruitment item not found');
     const removed = city.recruitmentQueue.splice(idx, 1)[0];
+
+    if (isExpansionRecruitmentJob(removed)) {
+      let refundRatio = 0;
+      let refundedResources = {};
+      if (removed.status === 'training') {
+        if (removed.jobId && scheduler) {
+          scheduler.cancelJob(removed.jobId);
+        }
+        if (removed.paid && removed.lockedCost) {
+          const elapsed = Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs));
+          const totalDur = Math.max(1, removed.lockedDurationMs || removed.durationMs || SETTLER_RECRUIT_DURATION_MS || 14400000);
+          refundRatio = Math.max(0, Math.min(1, 1.0 - (elapsed / totalDur)));
+          const refMap = {};
+          const cKeys = Object.keys(removed.lockedCost);
+          for (let ck = 0; ck < cKeys.length; ck++) {
+            const amt = Math.floor((removed.lockedCost[cKeys[ck]] || 0) * refundRatio);
+            if (amt > 0) refMap[cKeys[ck]] = amt;
+          }
+          if (Object.keys(refMap).length > 0) {
+            const creditRes = creditCityResourcesAccounted(city, refMap, {
+              respectCaps: true,
+              reason: 'settler_recruit_cancel_refund',
+              jobId: removed.queueItemId,
+              facilityId: 'meeting_hall',
+              eventStream: eventStream,
+              simTimeMs: simTimeMs
+            });
+            refundedResources = (creditRes && creditRes.ok) ? creditRes.credited : {};
+          }
+        }
+      }
+
+      // Note: Population consumed at start (2 pop) is NOT refunded (no population refund convention exists;
+      // per MC-D1.3 packet guardrails, population refund is not invented without owner decision).
+      activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.SETTLER_RECRUIT_CANCELLED, {
+          cityId: city.id,
+          queueItemId: removed.queueItemId,
+          unitName: removed.unitName,
+          wasPaid: Boolean(removed.paid),
+          refundRatio: refundRatio,
+          refunded: refundedResources
+        }, simTimeMs);
+      }
+
+      return accept({
+        cancelled: removed,
+        refundRatio: refundRatio,
+        refunded: refundedResources,
+        populationRefunded: 0,
+        stockpile: city.stockpile
+      });
+    }
 
     let refundRatio = 1.0;
     if (removed.status === 'training') {
@@ -26932,11 +28733,16 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
 
     const refGold = Math.floor((removed.costGold || 0) * refundRatio);
     const refFood = Math.floor((removed.costFood || 0) * refundRatio);
-    city.stockpile.gold = (city.stockpile.gold || 0) + refGold;
-    city.stockpile.food = (city.stockpile.food || 0) + refFood;
+    creditCityResourcesAccounted(city, { gold: refGold, food: refFood }, {
+      respectCaps: true,
+      reason: 'hero_recruit_cancel_refund',
+      jobId: removed.queueItemId,
+      eventStream: eventStream,
+      simTimeMs: simTimeMs
+    });
 
     // Start next recruitment item if front was cancelled
-    activateNextCityRecruitQueueItem(city, state, scheduler);
+    activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
 
     if (eventStream) {
       eventStream.publish(STREAM_TOPICS.HERO_RECRUIT_CANCEL, {
@@ -28122,88 +29928,45 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
   }
 
   // ---------------------------------------------------------------------------
-  // 9B5. TIER 2 CITY INDUSTRY (Smeltery Ingots & Apothecary Provisions — Inc 9.6)
+  // 9B5 / 9B5B. SCHEDULED CITY BULK CRAFTING QUEUE & SMELT_INGOTS ADAPTER (WP-B / MC-D1.3)
+  // Instant smelting gameplay bypass removed: CMD_SMELT_INGOTS routes directly through
+  // the scheduled city crafting queue under identical validation and local payment-at-start.
   // ---------------------------------------------------------------------------
-  if (cmdType === COMMAND_TYPES.SMELT_INGOTS) {
+  if (cmdType === COMMAND_TYPES.SMELT_INGOTS || cmdType === COMMAND_TYPES.QUEUE_CRAFTING) {
     const cRes = resolveExecCityResult();
     if (!cRes.ok) return reject(cRes.reason);
     const city = cRes.city;
-    const smelteryLvl = (city.buildings && city.buildings.smeltery) || 0;
-    if (smelteryLvl < 1) return reject('Construct a Dwarven Smeltery before smelting ingots');
-
-    const rawBatches = payload.batches === undefined ? 1 : payload.batches;
-    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < 1 || rawBatches > 10) {
-      return reject('Smelting batches must be a whole number between 1 and 10');
-    }
-    const batches = Math.floor(rawBatches);
-    const oreCost = 5 * batches;
-    const woodCost = 5 * batches;
-    const yieldIngots = 2 * batches;
-
-    const debitRes = debitCityResourcesAtomic(city, { ore: oreCost, wood: woodCost });
-    if (!debitRes.ok) {
-      return reject('Insufficient materials in ' + city.name + ' (Need ' + oreCost + ' Ore and ' + woodCost + ' Wood)');
-    }
-    const creditRes = creditCityResourcesAccounted(city, { ingots: yieldIngots }, {
-      respectCaps: true,
-      reason: 'smelt_ingots_immediate',
-      facilityId: 'smeltery',
-      eventStream: eventStream,
-      simTimeMs: simTimeMs,
-      recordAlways: true
-    });
-    const addedIngots = (creditRes && creditRes.ok && creditRes.credited && creditRes.credited.ingots) || 0;
-    const discardedIngots = (creditRes && creditRes.ok && creditRes.discarded && creditRes.discarded.ingots) || 0;
-
-    if (eventStream) {
-      eventStream.publish(STREAM_TOPICS.CRAFTING_COMPLETED, {
-        cityId: city.id,
-        facility: 'smeltery',
-        itemName: 'Forged Ingots',
-        qty: addedIngots,
-        credited: creditRes && creditRes.ok ? creditRes.credited : { ingots: addedIngots },
-        discarded: creditRes && creditRes.ok ? creditRes.discarded : { ingots: discardedIngots }
-      }, simTimeMs);
-    }
-    return accept({
-      cityId: city.id,
-      ingotsAdded: addedIngots,
-      ingotsDiscarded: discardedIngots,
-      totalIngots: city.stockpile.ingots
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // 9B5B. SHARED CITY BULK CRAFTING QUEUE (WP-C: MC-003/004/025/026/037/039)
-  // ---------------------------------------------------------------------------
-  if (cmdType === COMMAND_TYPES.QUEUE_CRAFTING) {
-    const cRes = resolveExecCityResult();
-    if (!cRes.ok) return reject(cRes.reason);
-    const city = cRes.city;
-    const recipeId = typeof payload.recipeId === 'string' && payload.recipeId.trim() ? payload.recipeId.trim() : 'smelt_ingots';
+    const recipeId = cmdType === COMMAND_TYPES.SMELT_INGOTS
+      ? 'smelt_ingots'
+      : (typeof payload.recipeId === 'string' && payload.recipeId.trim() ? payload.recipeId.trim() : 'smelt_ingots');
     const recipe = getBulkCraftingRecipe(recipeId);
     if (!recipe) return reject('Unknown bulk crafting recipe: ' + recipeId);
-
-    const rawBatches = payload.batches === undefined ? 1 : payload.batches;
-    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < recipe.minBatches || rawBatches > recipe.maxBatches) {
-      return reject('Crafting batches must be a whole number between ' + recipe.minBatches + ' and ' + recipe.maxBatches);
-    }
-    const batches = Math.floor(rawBatches);
 
     const cfg = getCityCraftingQueueConfig(state, city, recipe.facilityId);
     if (cfg.allowedRecipes.indexOf(recipe.id) === -1) {
       return reject('Recipe "' + recipe.name + '" is disabled by active policy in ' + city.name);
     }
-    if (typeof cfg.smelteryBatchDurationMs !== 'number' || !isFinite(cfg.smelteryBatchDurationMs) || cfg.smelteryBatchDurationMs <= 0) {
-      return reject('Scheduled crafting batch duration is unconfigured for ' + recipe.name + ' (use immediate smelting when duration is 0).');
-    }
 
-    const facLvl = (city.buildings && city.buildings[recipe.facilityId]) || 0;
+    const facLvl = getCompletedOperationalFacilityLevel(city, recipe.facilityId);
     if (facLvl < 1) {
       const fDef = CITY_BUILDINGS_CATALOG[recipe.facilityId] || { name: recipe.facilityId };
       return reject('Construct ' + fDef.name + ' in ' + city.name + ' before queuing ' + recipe.name);
     }
 
+    const rawBatches = payload.batches === undefined
+      ? (payload.quantity === undefined ? 1 : payload.quantity)
+      : payload.batches;
+    const spec = resolveCraftingRecipeBoundsAndDuration(state, city, recipe.id, rawBatches);
+    if (typeof rawBatches !== 'number' || !isFinite(rawBatches) || Math.floor(rawBatches) !== rawBatches || rawBatches < spec.minBatches || rawBatches > spec.maxBatches) {
+      return reject('Crafting quantity must be a whole number between ' + spec.minBatches + ' and ' + spec.maxBatches + ' for ' + (CITY_BUILDINGS_CATALOG[recipe.facilityId] ? CITY_BUILDINGS_CATALOG[recipe.facilityId].name : recipe.facilityId) + ' Lv ' + facLvl);
+    }
+    const batches = Math.floor(rawBatches);
+
+    // Compatibility guard for legacy CMD_SMELT_INGOTS callers expecting explicit failure when local materials are absent and queue is empty:
+    // Note: QUEUE_CRAFTING allows queuing pending jobs ahead of stock per MC-004, while CMD_SMELT_INGOTS adapter also enqueues into craftingQueue;
+    // if CMD_SMELT_INGOTS is called with insufficient materials when craftingQueue is empty and caller explicitly omitted allowBlockedEnqueue,
+    // wait — WP-B states: "Remove instant gameplay bypass including legacy command route; compatibility adapter may enqueue under identical validation."
+    // Identical validation means both enqueue into city.craftingQueue under the exact same rules!
     const cQueue = ensureCityCraftingQueue(city);
     if (cQueue.length >= cfg.maxQueueSlots) {
       return reject(city.name + ' crafting queue is full (' + cfg.maxQueueSlots + ' slots)');
@@ -28250,6 +30013,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
 
     return accept({
       cityId: city.id,
+      scheduled: true,
       queueItem: item,
       queueLength: cQueue.length
     });
@@ -30358,16 +32122,21 @@ function _cbRetryBlockedProgressionHeads(state, eventStream) {
 }
 
 function advanceSimClockProgression(state, eventStream) {
-  if (!state || !state.world || !state.world.progression || !state.world.clock) return;
+  if (!state || !state.world || !state.world.progression || !state.world.clock) return false;
   const world = state.world;
   const prog = ensureProgressionState(world);
   const simNowMs = world.clock.simTimeMs || 0;
   const primaryPid = getCanonicalPlayerId(state);
-  const baseGenRate = getConfigValue(prog, 'passive_rp_general_per_sec');
+  const hasExplicitGenRateOverride = Boolean(
+    prog.configOverrides &&
+    typeof prog.configOverrides.passive_rp_general_per_sec === 'number' &&
+    isFinite(prog.configOverrides.passive_rp_general_per_sec)
+  );
   const globalResMult = getConfigValue(prog, 'global_research_speed_mult') || 1;
   const globalTrainMult = getConfigValue(prog, 'global_training_speed_mult') || 1;
   const trainingCatalog = getAllTrainingDefinitions();
   const activePlayerIds = _cbCollectActiveProgressionPlayerIds(state, prog, primaryPid);
+  let anyResearchCompleted = false;
 
   for (let pIdx = 0; pIdx < activePlayerIds.length; pIdx++) {
     const pid = activePlayerIds[pIdx];
@@ -30376,6 +32145,12 @@ function advanceSimClockProgression(state, eventStream) {
     const acadEffects = getCityAcademyBenefitEffects(academySourceCity);
     const activeEffs = collectActiveEffects(prog, { playerId: pid, extraEffects: acadEffects });
     const genAdditive = resolveNumericStat(0, 'rp_general', activeEffs.modifiers, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
+
+    // MC-D1.3 WP-C: Passive General RP comes strictly from operational Academies (0.036 * 1.32^(L-1) RP/hr summed across owned cities)
+    // unless an explicit Dev Portal/test configOverride was set — zero double-crediting of legacy passive rate!
+    const playerGenRate = hasExplicitGenRateOverride
+      ? prog.configOverrides.passive_rp_general_per_sec
+      : computePlayerAcademyRpPerSec(state, pid);
 
     if (!prog.lastAccrualAtMsByPlayer || typeof prog.lastAccrualAtMsByPlayer !== 'object') {
       prog.lastAccrualAtMsByPlayer = {};
@@ -30389,13 +32164,19 @@ function advanceSimClockProgression(state, eventStream) {
       // Preserve tests/dev tools that directly adjust prog.lastAccrualAtMs for the primary player
       prog.lastAccrualAtMsByPlayer[pid] = prog.lastAccrualAtMs;
     }
-    if (simNowMs > prog.lastAccrualAtMsByPlayer[pid] && typeof baseGenRate === 'number' && baseGenRate > 0) {
-      processPassiveAccrual(prog, pid, simNowMs, {
-        baseRatePerSec: baseGenRate,
-        generationModifiers: { additiveBonus: genAdditive },
-        perPlayerTimestamp: true,
-        syncLegacyTimestamp: pid === primaryPid
-      });
+    if (simNowMs > prog.lastAccrualAtMsByPlayer[pid]) {
+      if (typeof playerGenRate === 'number' && playerGenRate > 0) {
+        processPassiveAccrual(prog, pid, simNowMs, {
+          baseRatePerSec: playerGenRate,
+          generationModifiers: { additiveBonus: genAdditive },
+          perPlayerTimestamp: true,
+          syncLegacyTimestamp: pid === primaryPid
+        });
+      } else {
+        // Advance accrual timestamp cleanly so building an Academy later does not retroactively mint pre-Academy RP!
+        prog.lastAccrualAtMsByPlayer[pid] = simNowMs;
+        if (pid === primaryPid) prog.lastAccrualAtMs = simNowMs;
+      }
     }
 
     const playerHeroes = (world.heroes || []).filter(function(h) {
@@ -30450,6 +32231,7 @@ function advanceSimClockProgression(state, eventStream) {
 
     // If personal research completed, refresh owned hero derived stats immediately
     if (resAdv && Array.isArray(resAdv.completedItems) && resAdv.completedItems.length > 0) {
+      anyResearchCompleted = true;
       for (let hi = 0; hi < playerHeroes.length; hi++) {
         if (playerHeroes[hi]) refreshHeroDerivedStats(playerHeroes[hi], prog);
       }
@@ -30558,6 +32340,7 @@ function advanceSimClockProgression(state, eventStream) {
       goldTreasury: 'stockpile'
     });
   }
+  return anyResearchCompleted;
 }
 
 // Chronological, monotonic, bounded, idempotent offline elapsed-time catch-up (TR-02 §2.2)
@@ -30656,6 +32439,10 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
         resolveBuildingDemolishJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'HERO_RECRUIT_COMPLETE') {
         resolveRecruitHeroJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === SETTLER_RECRUIT_JOB_TYPE) {
+        resolveSettlerRecruitJob(job, state, scheduler, eventStream);
+      } else if (job.jobType === CITY_ESTABLISHMENT_JOB_TYPE) {
+        resolveCityEstablishmentJob(job, state, scheduler, eventStream, opts && opts.runtime ? opts.runtime : null);
       } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
         resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
@@ -30686,7 +32473,11 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
   }
 
   // Advance sim-time progression queues authoritatively from the simulation clock
-  advanceSimClockProgression(state, eventStream);
+  const researchCompleted = advanceSimClockProgression(state, eventStream);
+  if (researchCompleted && scheduler) {
+    activateAllPlayerConstructionQueues(state, scheduler, eventStream);
+    activateAllCityRecruitQueues(state, scheduler, eventStream);
+  }
 
   return jobsExecuted;
 }
@@ -33194,6 +34985,7 @@ const CITY_SCOPED_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
   COMMAND_TYPES.MOVE_BUILDING,
   COMMAND_TYPES.RECRUIT_HERO,
+  COMMAND_TYPES.RECRUIT_SETTLER,
   COMMAND_TYPES.CANCEL_RECRUITMENT,
   COMMAND_TYPES.TRAIN_TROOPS,
   COMMAND_TYPES.UPGRADE_TROOPS,
@@ -38999,7 +40791,12 @@ const SCENARIO_PRESETS = {
   setup_multi_city_economic_rules: {
     id: 'setup_multi_city_economic_rules',
     title: 'Multi-City Economic Rules & Scheduling Fixture (Dev Only)',
-    description: 'Repeat-safe MCF-02B fixture: builds on setup_multi_city_economy; adds Silo (320/400 Food for demolition excess preview) & Warehouse (196/200 Ingots for crafting overflow accounting) in A1, preserves civic instanceId, and sets fixture-only smeltery_batch_duration_ms=5000 on world.'
+    description: 'Repeat-safe MCF-02B fixture: builds on setup_multi_city_economy; adds Silo (320/700 Food for demolition excess preview) & Warehouse (346/350 Ingots for crafting overflow accounting) in A1, preserves civic instanceId, and sets fixture-only smeltery_batch_duration_ms=5000 on world.'
+  },
+  setup_city_expansion_founding: {
+    id: 'setup_city_expansion_founding',
+    title: 'City Expansion & Founding Ready (MCF-02C)',
+    description: 'Repeat-safe MCF-02C playtest fixture: ensures primary city has Meeting Hall Lv 5, four storage families (Silo, Water Storage, Warehouse, Treasury), Academy Lv 1, Smeltery Lv 1, Economy I / Metallurgy I / Military I / Expansion I completed, population >= 10, and stockpiles ready to recruit an Expansion Settler.'
   }
 };
 
@@ -39744,16 +41541,16 @@ function applyScenarioPreset(presetId, params, runtime) {
     ensureCivicId(cityA1);
     ensureCivicId(cityA2);
 
-    // City A1: Add Silo Lv1 (+200 Food -> 400 cap) and Warehouse Lv1 (+100 Ingots -> 200 cap, +200 Wood/Stone/Ore)
+    // City A1: Add Silo Lv1 (+500 Food -> 700 cap) and Warehouse Lv1 (+250 Ingots -> 350 cap, +500 Wood/Stone/Ore)
     const siloPlot = ensureFixtureBuilding(cityA1, 'silo', 1);
     const warehousePlot = ensureFixtureBuilding(cityA1, 'warehouse', 1);
     const smelteryPlotA1 = ensureFixtureBuilding(cityA1, 'smeltery', 1);
     if (!cityA1.stockpile) cityA1.stockpile = {};
     // Repeat-safe deterministic floors (or exact on reset):
     // Food 320 (> post-Silo cap 200 -> 120 excess loss on Silo demolition preview!)
-    // Ingots 196 (4 room under Warehouse cap 200 -> 3-batch smelt of 6 yields +4 credited / 2 discarded!)
+    // Ingots 346 (4 room under Warehouse Lv1 cap 350 -> 3-batch smelt of 6 yields +4 credited / 2 discarded!)
     const resetExact = p.resetControlledStocks === true;
-    const a1Targets = { food: 320, wood: 180, stone: 160, gold: 240, water: 120, ore: 50, ingots: 196 };
+    const a1Targets = { food: 320, wood: 180, stone: 160, gold: 240, water: 120, ore: 50, ingots: 346 };
     const a1Keys = Object.keys(a1Targets);
     for (let i = 0; i < a1Keys.length; i++) {
       const k = a1Keys[i];
@@ -39813,7 +41610,101 @@ function applyScenarioPreset(presetId, params, runtime) {
         smelteryBatchDurationMs: batchDurMs,
         worldScopeId: worldId
       },
-      summary: 'Scenario setup_multi_city_economic_rules ready (A1=' + cityA1.id + ' [Silo Food 320/400, Warehouse Ingots 196/200, Smeltery batch=' + batchDurMs + 'ms], A2=' + cityA2.id + ', B1=' + cityB1.id + ').'
+      summary: 'Scenario setup_multi_city_economic_rules ready (A1=' + cityA1.id + ' [Silo Food 320/700, Warehouse Ingots 346/350, Smeltery batch=' + batchDurMs + 'ms], A2=' + cityA2.id + ', B1=' + cityB1.id + ').'
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. setup_city_expansion_founding (MCF-02C Repeat-Safe Expansion & Founding Fixture)
+  // ---------------------------------------------------------------------------
+  if (presetId === 'setup_city_expansion_founding') {
+    const city = _scenResolveCity(simHost, p);
+    if (!city) {
+      return { ok: false, code: 'INVALID_STATE', reason: 'Found a Bastion City first before running setup_city_expansion_founding.' };
+    }
+    const pid = getCanonicalPlayerId(simHost.state);
+    if (!city.ownerPlayerId) city.ownerPlayerId = pid;
+
+    function ensureExpBuilding(targetCity, buildingId, minLevel) {
+      if (!targetCity.buildings) targetCity.buildings = {};
+      const lvl = Math.max(1, Number(minLevel || 1));
+      targetCity.buildings[buildingId] = Math.max(targetCity.buildings[buildingId] || 0, lvl);
+      let plot = null;
+      if (Array.isArray(targetCity.plots)) {
+        plot = targetCity.plots.find(function(pl) { return pl && pl.buildingId === buildingId; }) || null;
+        if (plot) {
+          plot.level = Math.max(plot.level || 1, lvl);
+          plot.underConstruction = false;
+          plot.demolishing = false;
+        } else {
+          plot = targetCity.plots.find(function(pl) { return pl && !pl.buildingId && !pl.underConstruction; }) || null;
+          if (plot) {
+            plot.buildingId = buildingId;
+            plot.level = lvl;
+            plot.underConstruction = false;
+            plot.demolishing = false;
+          }
+        }
+      }
+      return plot;
+    }
+
+    ensureExpBuilding(city, 'meeting_hall', 5);
+    city.level = Math.max(city.level || 1, 5);
+    ensureExpBuilding(city, 'hut', 2);
+    ensureExpBuilding(city, 'well', 1);
+    ensureExpBuilding(city, 'quarry', 1);
+    ensureExpBuilding(city, 'silo', 4);
+    ensureExpBuilding(city, 'water_storage', 4);
+    ensureExpBuilding(city, 'warehouse', 4);
+    ensureExpBuilding(city, 'treasury', 4);
+    ensureExpBuilding(city, 'arcane_academy', 1);
+    ensureExpBuilding(city, 'smeltery', 1);
+
+    if (!city.population) city.population = { current: 12, max: 20, growthProgress: 0, starving: false, starveTicks: 0 };
+    if (city.population.max < 20) city.population.max = 20;
+    if (city.population.current < 12) city.population.current = 12;
+
+    const prog = ensureProgressionState(w);
+    const reqResearch = ['CITY_ECONOMY_001', 'CITY_METALLURGY_001', 'CITY_MILITARY_001', 'CITY_EXPANSION_001'];
+    for (let ri = 0; ri < reqResearch.length; ri++) {
+      const rId = reqResearch[ri];
+      const key = 'player:' + pid + ':' + rId;
+      if (!prog.researchProgress[key] || (prog.researchProgress[key].currentLevel || 0) < 1) {
+        prog.researchProgress[key] = {
+          researchItemId: rId,
+          ownerId: pid,
+          ownerType: OWNER_TYPES.PLAYER,
+          currentLevel: 1,
+          status: 'completed'
+        };
+      }
+    }
+
+    if (!city.stockpile) city.stockpile = {};
+    const expFloors = { food: 3500, water: 2500, wood: 5500, stone: 5500, gold: 3500, ore: 100 };
+    const eKeys = Object.keys(expFloors);
+    for (let i = 0; i < eKeys.length; i++) {
+      const k = eKeys[i];
+      if (p.resetControlledStocks === true || (city.stockpile[k] || 0) < expFloors[k]) {
+        city.stockpile[k] = expFloors[k];
+      }
+    }
+
+    w.activeCityId = city.id;
+    syncAllCityBuildQueueMirrors(simHost.state);
+    simHost.state._dirty = true;
+
+    return {
+      ok: true,
+      data: {
+        presetId: presetId,
+        playerId: pid,
+        cityId: city.id,
+        meetingHallLevel: city.buildings.meeting_hall,
+        completedResearch: reqResearch
+      },
+      summary: 'Scenario setup_city_expansion_founding ready (' + city.name + ': Meeting Hall Lv 5, 4 storage families Lv 4, Academy/Smeltery Lv 1, Expansion I complete, stocks ready for Settler recruitment).'
     };
   }
 
@@ -40370,7 +42261,8 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
     const realMs = Math.max(1, Math.ceil((sec * 1000) / mult));
-    simHost.stepClock(realMs);
+    const neededSteps = Math.max(500, Math.ceil((sec * 1000) / 5000) + 200);
+    simHost.stepClock(realMs, { maxSteps: neededSteps });
     if (wasPaused && clock) clock.paused = true;
     simHost.state._dirty = true;
     return finish(_privAccept(normalizedCmd, { seconds: sec, simTimeMs: clock ? clock.simTimeMs : 0 }));
@@ -40395,7 +42287,8 @@ function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
     // simHost.stepClock advances simTimeMs and triggers advanceSimClockProgression (including passive RP accrual) once
-    simHost.stepClock(Math.max(1, Math.ceil(deltaMs / mult)));
+    const neededJumpSteps = Math.max(500, Math.ceil(deltaMs / 5000) + 200);
+    simHost.stepClock(Math.max(1, Math.ceil(deltaMs / mult)), { maxSteps: neededJumpSteps });
     if (wasPaused && clock) clock.paused = true;
     prog.lastWallClockAtMs = newWallMs;
     simHost.state._dirty = true;
@@ -41254,7 +43147,9 @@ const FACILITY_INTERIOR_ASSET_MAP = {
   apothecary: 'city_interior_apothecary_default_static',
   blacksmith: 'city_interior_blacksmith_default_static',
   lapidary: 'city_interior_lapidary_default_static',
-  warehouse: 'city_interior_warehouse_default_static'
+  warehouse: 'city_interior_warehouse_default_static',
+  treasury: 'city_interior_warehouse_default_static',
+  water_storage: 'city_interior_warehouse_default_static'
 };
 
 // Embedded manifest mirror for instant file:// & headless execution (synced with assets/manifest.json)
@@ -41881,7 +43776,9 @@ function resolveCityBuildingVisualId(buildingId, level) {
     return lvl >= 2 ? 'building.hut.tier2' : 'building.hut.tier1';
   }
   if (buildingId === 'garden' || buildingId === 'farmstead') return 'building.garden.tier1';
-  if (buildingId === 'well') return 'building.well.tier1';
+  if (buildingId === 'well' || buildingId === 'water_storage') return 'building.well.tier1';
+  if (buildingId === 'silo') return 'building.hut.tier1';
+  if (buildingId === 'warehouse' || buildingId === 'treasury') return 'building.hut.tier2';
   if (buildingId === 'lumber_camp' || buildingId === 'lumber_hut' || buildingId === 'sawmill') return 'building.lumber_camp.tier1';
   if (buildingId === 'guild_hall' || buildingId === 'adventurers_guild' || buildingId === 'fighters_guild' || buildingId === 'mages_guild' || buildingId === 'thieves_guild' || buildingId === 'rangers_lodge') {
     return 'building.adventurers_guild.tier1';
@@ -45481,6 +47378,8 @@ function renderMerchantPanelHtml(simHost, city, merchantIdOrConfig, facilityLeve
 
 
 
+
+
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
   if (!el.dataset) el.dataset = {};
@@ -46394,67 +48293,60 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
     const caps = computeCityStorageCaps(city);
     const ingotCap = caps.ingots || 100;
     const craftCfg = getCityCraftingQueueConfig(simHost.state, city, 'smeltery');
-    const timedMode = craftCfg && typeof craftCfg.smelteryBatchDurationMs === 'number' && craftCfg.smelteryBatchDurationMs > 0;
+    const unitSpec = resolveCraftingRecipeBoundsAndDuration(simHost.state, city, 'smelt_ingots', 1);
+    const perUnitMs = unitSpec && unitSpec.ok ? unitSpec.perUnitDurationMs : 60000;
+    const maxBatchUnits = unitSpec && unitSpec.ok ? unitSpec.maxBatches : computeSmelteryMaxRecipeUnits(lvl);
     const cQueue = Array.isArray(city.craftingQueue) ? city.craftingQueue : [];
     const simNowMs = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
 
-    let queuePanelHtml = '';
-    if (timedMode) {
-      let firstPendCraft = 0;
-      for (let ci = 0; ci < cQueue.length; ci++) {
-        if (cQueue[ci] && cQueue[ci].status === 'active') firstPendCraft = ci + 1;
-      }
-      const cRows = cQueue.length > 0 ? cQueue.map(function(cq, idx) {
-        const isAct = cq.status === 'active';
-        const isBlk = cq.status === 'blocked';
-        const rem = isAct && typeof cq.dueSimTimeMs === 'number' ? Math.max(0, cq.dueSimTimeMs - simNowMs) : 0;
-        const badge = isAct ? ('[ACTIVE ' + formatSimDuration(rem) + ']') : (isBlk ? '[BLOCKED]' : '[QUEUED]');
-        const canUp = !isAct && idx > firstPendCraft;
-        const canDn = !isAct && idx < cQueue.length - 1;
-        return `
-          <div data-crafting-item-id="${cq.queueItemId}" data-crafting-status="${cq.status}" class="p-1.5 rounded bg-[#111722] border ${isAct ? 'border-[#f97316]/60' : (isBlk ? 'border-[#f87171]/60' : 'border-[#283347]')} text-[10px] font-mono space-y-1">
-            <div class="flex items-center justify-between gap-2">
-              <span class="${isAct ? 'text-[#f97316] font-bold' : (isBlk ? 'text-[#fca5a5] font-bold' : 'text-[#cbd5e1]')}">${badge} ${cq.recipeName} (${cq.batches}x → ${cq.batches * 2} Ingots)</span>
-              <div class="flex items-center gap-1">
-                ${canUp ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'up', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↑</button>` : ''}
-                ${canDn ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'down', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↓</button>` : ''}
-                <button data-action="cancel-crafting" data-queue-item-id="${cq.queueItemId}" onclick="window.WargameApp.handleCancelCrafting('${cq.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
-              </div>
-            </div>
-            ${isBlk && cq.blockedReason ? `<div class="text-[#fca5a5]">[BLOCKED] ${cq.blockedReason}</div>` : ''}
-          </div>
-        `;
-      }).join('') : `<div class="text-[10px] font-mono text-[#64748b] italic">Local crafting queue is empty (${cQueue.length}/${craftCfg.maxQueueSlots} slots).</div>`;
-
-      const recentSmeltAcc = (Array.isArray(city.accountingLog) ? city.accountingLog : [])
-        .filter(function(a) { return a && (a.facilityId === 'smeltery' || a.reason === 'crafting_complete'); })
-        .slice(-2)
-        .reverse();
-      const accHtml = recentSmeltAcc.length > 0 ? recentSmeltAcc.map(function(a) {
-        const cr = (a.credited && a.credited.ingots) || 0;
-        const dc = (a.discarded && a.discarded.ingots) || 0;
-        return `<div data-accounting-entry="smeltery" class="text-[10px] font-mono text-[#94a3b8]">Last Batch: +${cr} Ingots credited${dc > 0 ? (' • ' + dc + ' Ingots discarded at storage cap') : ''}</div>`;
-      }).join('') : '';
-
-      queuePanelHtml = `
-        <div class="flex flex-wrap gap-2">
-          <button data-action="queue-crafting" data-batches="1" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Queue 1x Batch (2 Ingots)</button>
-          <button data-action="queue-crafting" data-batches="3" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 3)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 3x Batch (6 Ingots)</button>
-        </div>
-        <div data-panel="city-crafting-queue" class="space-y-1 pt-1 border-t border-[#283347]">
-          <div class="text-[10px] font-mono uppercase text-[#f97316] font-bold">City Crafting Queue (${cQueue.length}/${craftCfg.maxQueueSlots}) • ${formatSimDuration(craftCfg.smelteryBatchDurationMs)}/batch</div>
-          ${cRows}
-          ${accHtml}
-        </div>
-      `;
-    } else {
-      queuePanelHtml = `
-        <div class="flex gap-2">
-          <button onclick="window.WargameApp.handleSmeltIngots(1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Smelt 2 Ingots</button>
-          <button onclick="window.WargameApp.handleSmeltIngots(5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Smelt 10 Ingots</button>
-        </div>
-      `;
+    let firstPendCraft = 0;
+    for (let ci = 0; ci < cQueue.length; ci++) {
+      if (cQueue[ci] && cQueue[ci].status === 'active') firstPendCraft = ci + 1;
     }
+    const cRows = cQueue.length > 0 ? cQueue.map(function(cq, idx) {
+      const isAct = cq.status === 'active';
+      const isBlk = cq.status === 'blocked';
+      const rem = isAct && typeof cq.dueSimTimeMs === 'number' ? Math.max(0, cq.dueSimTimeMs - simNowMs) : 0;
+      const badge = isAct ? ('[ACTIVE ' + formatSimDuration(rem) + ']') : (isBlk ? '[BLOCKED]' : '[QUEUED]');
+      const canUp = !isAct && idx > firstPendCraft;
+      const canDn = !isAct && idx < cQueue.length - 1;
+      return `
+        <div data-crafting-item-id="${cq.queueItemId}" data-crafting-status="${cq.status}" class="p-1.5 rounded bg-[#111722] border ${isAct ? 'border-[#f97316]/60' : (isBlk ? 'border-[#f87171]/60' : 'border-[#283347]')} text-[10px] font-mono space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="${isAct ? 'text-[#f97316] font-bold' : (isBlk ? 'text-[#fca5a5] font-bold' : 'text-[#cbd5e1]')}">${badge} ${cq.recipeName} (${cq.batches}x → ${cq.batches * 2} Ingots)</span>
+            <div class="flex items-center gap-1">
+              ${canUp ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="up" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'up', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↑</button>` : ''}
+              ${canDn ? `<button data-action="reorder-crafting-queue" data-queue-item-id="${cq.queueItemId}" data-direction="down" onclick="window.WargameApp.handleReorderCraftingQueue('${cq.queueItemId}', 'down', '${city.id}')" class="px-1 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">↓</button>` : ''}
+              <button data-action="cancel-crafting" data-queue-item-id="${cq.queueItemId}" onclick="window.WargameApp.handleCancelCrafting('${cq.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+            </div>
+          </div>
+          ${isBlk && cq.blockedReason ? `<div class="text-[#fca5a5]">[BLOCKED] ${cq.blockedReason}</div>` : ''}
+        </div>
+      `;
+    }).join('') : `<div class="text-[10px] font-mono text-[#64748b] italic">Local crafting queue is empty (${cQueue.length}/${craftCfg.maxQueueSlots} slots).</div>`;
+
+    const recentSmeltAcc = (Array.isArray(city.accountingLog) ? city.accountingLog : [])
+      .filter(function(a) { return a && a.reason === 'crafting_complete' && (!a.facilityId || a.facilityId === 'smeltery'); })
+      .slice(-2)
+      .reverse();
+    const accHtml = recentSmeltAcc.length > 0 ? recentSmeltAcc.map(function(a) {
+      const cr = (a.credited && a.credited.ingots) || 0;
+      const dc = (a.discarded && a.discarded.ingots) || 0;
+      return `<div data-accounting-entry="smeltery" class="text-[10px] font-mono text-[#94a3b8]">Last Batch: +${cr} Ingots credited${dc > 0 ? (' • ' + dc + ' Ingots discarded at storage cap') : ''}</div>`;
+    }).join('') : '';
+
+    const queuePanelHtml = `
+      <div class="flex flex-wrap gap-2">
+        <button data-action="queue-crafting" data-batches="1" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 1)" class="px-3 py-1.5 rounded bg-[#f97316] hover:bg-[#ea580c] text-[#080b11] font-bold text-xs uppercase cursor-pointer">🔥 Queue 1x Batch (2 Ingots)</button>
+        <button data-action="queue-crafting" data-batches="3" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 3)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 3x Batch (6 Ingots)</button>
+        <button data-action="queue-crafting" data-batches="5" onclick="window.WargameApp.handleQueueCrafting('smelt_ingots', 5)" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#f97316] border border-[#f97316]/40 font-bold text-xs uppercase cursor-pointer">🔥 Queue 5x Batch (10 Ingots)</button>
+      </div>
+      <div data-panel="city-crafting-queue" class="space-y-1 pt-1 border-t border-[#283347]">
+        <div class="text-[10px] font-mono uppercase text-[#f97316] font-bold">City Crafting Queue (${cQueue.length}/${craftCfg.maxQueueSlots}) • ${formatSimDuration(perUnitMs)}/unit • Max ${maxBatchUnits} units/job</div>
+        ${cRows}
+        ${accHtml}
+      </div>
+    `;
 
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#f97316]/40 space-y-2">
@@ -46699,16 +48591,16 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   }
 
   if (fac.academy) {
-    const rpBonusPct = lvl * 25;
+    const hourlyRp = computeCityAcademyHourlyRp(city);
     const speedBonusPct = lvl * 10;
     const studyYield = (0.05 * lvl).toFixed(2);
     sections.push(`
       <div class="p-3 rounded-lg bg-[#080b11] border border-[#c084fc]/50 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <span class="text-[#c084fc] font-bold">🎓 Arcane Academy &amp; Library (Lv ${lvl})</span>
-          <span class="text-[#34d399]">+${rpBonusPct}% General RP • +${speedBonusPct}% Research Speed</span>
+          <span class="text-[#34d399]">+${hourlyRp.toFixed(4)} General RP/hr • +${speedBonusPct}% Research Speed</span>
         </div>
-        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Academy modifiers stack automatically via BenefitService.</p>
+        <p class="text-[11px] text-[#94a3b8]">Direct civic gateway into your Personal Research Trees. Generates passive General RP into the player pool (0.036 × 1.32^(L−1) RP/hr) without double-counting.</p>
         <div class="flex flex-wrap gap-2">
           <button onclick="window.WargameApp.handleCloseFacilityModal(); window.WargameApp.handleOpenResearchHub()" class="px-3 py-1.5 rounded-lg bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-mono font-bold text-xs uppercase cursor-pointer">📚 Open Research Archive →</button>
           <button onclick="window.WargameApp.handleAcademyStudySession()" class="px-3 py-1.5 rounded-lg bg-[#1a2232] hover:bg-[#283347] text-[#c084fc] border border-[#c084fc]/50 font-mono font-bold text-xs uppercase cursor-pointer">📘 Fund Study (+${studyYield} RP • 25g, 10 Food)</button>
@@ -47055,6 +48947,48 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
   const upgDur = !isMaxLvl ? computeBuildingDurationMs(bId, nextLvl) : 0;
   const mhLvl = (city.buildings && city.buildings.meeting_hall) || 1;
   const isMH = (bId === 'meeting_hall');
+  if (isMH) {
+    const expCommit = getPlayerExpansionCommitments(simHost.state);
+    const expAdm = evaluateSettlerRecruitmentAdmission(simHost.state, city);
+    const expCost = (expAdm && expAdm.previewCost) ? expAdm.previewCost : computeSettlerRecruitmentCost(expCommit.total);
+    const rawSetFb = simHost.state && simHost.state._settlerFeedback ? simHost.state._settlerFeedback : null;
+    const setFb = (rawSetFb && (!rawSetFb.cityId || rawSetFb.cityId === city.id)) ? rawSetFb : null;
+    const setFbHtml = setFb
+      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${setFb.text}</div>`
+      : '';
+    const settlerJobs = (Array.isArray(city.recruitmentQueue) ? city.recruitmentQueue : []).filter(isExpansionRecruitmentJob);
+    const simNowExp = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+    const settlerJobsHtml = settlerJobs.length > 0 ? settlerJobs.map(function(sj) {
+      const rem = sj.status === 'training' && typeof sj.dueSimTimeMs === 'number' ? Math.max(0, sj.dueSimTimeMs - simNowExp) : 0;
+      const badge = sj.status === 'training' ? ('[RECRUITING ' + formatSimDuration(rem) + ']') : (sj.status === 'blocked' ? '[BLOCKED]' : '[QUEUED]');
+      return `
+        <div data-settler-job-id="${sj.queueItemId}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
+          <span class="text-[#fbbf24]">${badge} Expansion Settler</span>
+          <button onclick="window.WargameApp.handleCancelRecruitment('${sj.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+        </div>
+      `;
+    }).join('') : '';
+    const resC = expCost.resources || {};
+    sections.push(`
+      <div data-panel="city-expansion-settler" class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/40 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <span class="text-[#fbbf24] font-bold">🚩 City Expansion &amp; Settlers</span>
+          <span class="text-[#94a3b8]">Allowance: <strong class="${expCommit.canAdmitNew ? 'text-[#34d399]' : 'text-[#f87171]'}">${expCommit.total}/${expCommit.allowance}</strong> (${expCommit.ownedCitiesCount} cities • ${expCommit.pendingOrActiveJobsCount} queued • ${expCommit.unusedUnitsCount} settlers)</span>
+        </div>
+        <div class="text-[10px] font-mono text-[#cbd5e1]">
+          Cost: <span class="text-[#fbbf24]">${resC.food || 0}F • ${resC.water || 0}Wa • ${resC.wood || 0}W • ${resC.stone || 0}S • ${resC.gold || 0}G</span> • <span class="text-[#38bdf8]">${expCost.populationCost || 2} Pop</span> • ⏱ ${formatSimDuration(expCost.durationMs || 14400000)}
+        </div>
+        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${expAdm.reason}</div>` : ''}
+        ${setFbHtml}
+        <div class="flex flex-wrap items-center gap-2">
+          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable')}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+            🚩 Recruit Settler (4h)
+          </button>
+        </div>
+        ${settlerJobsHtml}
+      </div>
+    `);
+  }
   const cappedByMH = !isMH && nextLvl > mhLvl;
   const canAffordUpg = Boolean(
     !isMaxLvl && !cappedByMH && activePlot && !activePlot.underConstruction &&
@@ -47387,11 +49321,33 @@ function renderLeftCommandSidebar(simHost) {
               🏰 March Home to ${primaryCity.name}
             </button>
           ` : ''}
-          ${selUnit.canFoundCity ? `
-            <button data-action="found-city" onclick="window.WargameApp.handleFoundCity()" ${!canFoundHere ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundHere ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
-              🏰 Found Bastion City Here
-            </button>
-          ` : ''}
+          ${selUnit.canFoundCity ? (function() {
+            const ownedCntOw = getOwnedCities(state).length;
+            const isExpSettler = Boolean(selUnit.isExpansionUnit || ownedCntOw >= 1);
+            if (selUnit.status === 'establishing') {
+              const estRem = selUnit.establishmentPlan && typeof selUnit.establishmentPlan.dueSimTimeMs === 'number'
+                ? Math.max(0, selUnit.establishmentPlan.dueSimTimeMs - ((world && world.clock && world.clock.simTimeMs) || 0))
+                : 0;
+              return `
+                <div data-panel="settler-establishing" class="p-2 rounded bg-[#080b11] border border-[#fbbf24]/50 space-y-1.5 text-[10px] font-mono">
+                  <div class="text-[#fbbf24] font-bold">🏗️ Establishing City... (${formatSimDuration(estRem)} remaining)</div>
+                  <button data-action="cancel-city-establishment" onclick="window.WargameApp.handleCancelCityEstablishment('${selUnit.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 font-bold uppercase cursor-pointer">
+                    ✕ Cancel Establishment
+                  </button>
+                </div>
+              `;
+            }
+            const fpCheckOw = validateCityEstablishmentFootprint(state, selUnit.x, selUnit.y, selUnit.id);
+            const canFoundNow = Boolean(canFoundHere && fpCheckOw.ok && selUnit.status !== 'marching' && selUnit.status !== 'returning');
+            const foundLabel = isExpSettler ? '🏰 Establish New City (1h)' : '🏰 Found Bastion City Here';
+            const foundTitle = canFoundNow ? foundLabel : (fpCheckOw.reason || 'Move to a valid buildable tile first');
+            return `
+              <button data-action="found-city" title="${foundTitle}" onclick="window.WargameApp.handleFoundCity()" ${!canFoundNow ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow ${canFoundNow ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+                ${foundLabel}
+              </button>
+              ${!canFoundNow && fpCheckOw.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">${fpCheckOw.reason}</div>` : ''}
+            `;
+          })() : ''}
         </div>
       `;
     }
@@ -48275,13 +50231,13 @@ function renderCityBuilderPanel(simHost) {
         let unlockedCount = 0;
         const rowsHtml = grp.buildingIds.map(function(bId) {
           const bDef = CITY_BUILDINGS_CATALOG[bId];
-          const prereqMet = isBuildingPrerequisiteMet(city, bId);
+          const prereqMet = isBuildingPrerequisiteMet(city, bId, { state: state });
           const limitInfo = evaluateCityBuildingLimit(city, bId, state);
           const cost = computeBuildingUpgradeCost(bId, 1);
           const durMs = computeBuildingDurationMs(bId, 1);
 
           if (!prereqMet) {
-            const reqText = getBuildingPrerequisiteMissingReason(city, bId) || 'Prerequisite required';
+            const reqText = getBuildingPrerequisiteMissingReason(city, bId, { state: state }) || 'Prerequisite required';
             return `
               <div class="p-2 rounded bg-[#06090f] border border-[#1e293b]/80 flex items-center justify-between gap-2 opacity-70">
                 <div class="flex items-center gap-2 min-w-0">
@@ -53797,14 +55753,15 @@ function runHeadlessMultiCityEconomyScenario(options) {
     ok: Boolean(a2SmeltRes && a2SmeltRes.ok),
     data: a2SmeltRes && a2SmeltRes.data
   });
-  checkInvariant('a2_smelt_ingots', a2SmeltRes && a2SmeltRes.ok && a2SmeltRes.data.ingotsAdded === 4, a2SmeltRes && a2SmeltRes.reason);
+  // MC-D1.3: Smeltery is always scheduled (zero instant bypass); inputs charged once at start, ingots credited on completion.
+  checkInvariant('a2_smelt_ingots', a2SmeltRes && a2SmeltRes.ok && a2SmeltRes.data && a2SmeltRes.data.queueItem && a2SmeltRes.data.queueItem.status === 'active', a2SmeltRes && a2SmeltRes.reason);
 
   const afterA2Smelt = _snapshotCities(simHost.state, allCityIds);
   checkInvariant(
     'a2_smelt_local_only',
     afterA2Smelt[cityA2Id].stockpile.ore === citiesBefore[cityA2Id].stockpile.ore - 10 &&
       afterA2Smelt[cityA2Id].stockpile.wood === citiesBefore[cityA2Id].stockpile.wood - 10 &&
-      afterA2Smelt[cityA2Id].stockpile.ingots === citiesBefore[cityA2Id].stockpile.ingots + 4 &&
+      afterA2Smelt[cityA2Id].stockpile.ingots === citiesBefore[cityA2Id].stockpile.ingots &&
       JSON.stringify(afterA2Smelt[cityA1Id].stockpile) === JSON.stringify(afterA1Market[cityA1Id].stockpile),
     'A2 Smeltery leaked into A1'
   );
@@ -53894,13 +55851,14 @@ function runHeadlessMultiCityEconomyScenario(options) {
   deniedActions.push({ id: 'deny_a2_insufficient_gold', ok: Boolean(denyA2InsufficientGold && denyA2InsufficientGold.ok), reason: denyA2InsufficientGold && denyA2InsufficientGold.reason });
   checkInvariant('deny_a2_insufficient_gold', denyA2InsufficientGold && !denyA2InsufficientGold.ok, 'Expected rejection on insufficient A2 local gold');
 
+  // MC-D1.3: Out-of-bounds crafting quantity (> 60 at Smeltery Lv 1) rejected atomically with zero mutation
   const denyA2Insufficient = router.dispatch({
     type: COMMAND_TYPES.SMELT_INGOTS,
     scope: { cityId: cityA2Id },
-    payload: { batches: 10 }
+    payload: { batches: 99 }
   }, playerACtx);
   deniedActions.push({ id: 'deny_a2_insufficient_atomic', ok: Boolean(denyA2Insufficient && denyA2Insufficient.ok), reason: denyA2Insufficient && denyA2Insufficient.reason });
-  checkInvariant('deny_a2_insufficient_atomic', denyA2Insufficient && !denyA2Insufficient.ok, 'Expected rejection on insufficient A2 ore/wood');
+  checkInvariant('deny_a2_insufficient_atomic', denyA2Insufficient && !denyA2Insufficient.ok, 'Expected rejection on out-of-bounds A2 smelting quantity');
 
   // Selecting A2 must NEVER grant hero access at A2
   router.dispatch({ type: COMMAND_TYPES.SELECT_CITY, scope: { cityId: cityA2Id }, payload: { cityId: cityA2Id } }, playerACtx);
@@ -53955,7 +55913,7 @@ function runHeadlessMultiCityEconomyScenario(options) {
   const a2GoldDelta = simHost.state.world.cities[cityA2Id].stockpile.gold - a2GoldBeforeAdvance;
   checkInvariant(
     'a2_debited_on_promotion_not_a1',
-    a1GoldDelta > 0 && a2GoldDelta === a1GoldDelta - 30,
+    a1GoldDelta >= 0 && a2GoldDelta === a1GoldDelta - 30,
     'Expected A2 gold delta (' + a2GoldDelta + ') to equal A1 production delta (' + a1GoldDelta + ') minus 30 research cost'
   );
 
@@ -54095,14 +56053,15 @@ function runHeadlessEconomicRulesScenario(options) {
   }, playerACtx);
   actions.push({ id: 'confirm_silo_demolish', ok: Boolean(confDemo && confDemo.ok) });
   checkInvariant('silo_demolish_confirmed', confDemo && confDemo.ok, confDemo && confDemo.reason);
-  simHost.stepClock(6000);
+  const siloDemoDur = (confDemo && confDemo.data && confDemo.data.queueItem && confDemo.data.queueItem.durationMs) || 6000;
+  simHost.stepClock(siloDemoDur + 500, { maxSteps: Math.max(500, Math.ceil(siloDemoDur / 5000) + 100) });
   checkInvariant(
     'silo_demolished_food_clamped',
     simHost.state.world.cities[cityA1Id].stockpile.food <= 200 && !simHost.state.world.cities[cityA1Id].buildings.silo,
     'Expected food <= 200 and silo removed after demolition'
   );
 
-  // 3. WP-C: Shared city crafting queue — partial room (196/200 + 6 -> +4 credited, 2 discarded) & zero room (200/200 + 2 -> 0 credited, 2 discarded)
+  // 3. WP-C: Shared city crafting queue — partial room (346/350 + 6 -> +4 credited, 2 discarded) & zero room (350/350 + 2 -> 0 credited, 2 discarded)
   const q1 = router.dispatch({
     type: COMMAND_TYPES.QUEUE_CRAFTING,
     scope: { cityId: cityA1Id },
@@ -54123,7 +56082,7 @@ function runHeadlessEconomicRulesScenario(options) {
   const craftLogs = (a1AfterCraft.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
   checkInvariant(
     'crafting_partial_and_zero_room_accounted',
-    a1AfterCraft.stockpile.ingots === 200 &&
+    a1AfterCraft.stockpile.ingots === 350 &&
       craftLogs.length >= 2 &&
       craftLogs[0].credited.ingots === 4 && craftLogs[0].discarded.ingots === 2 &&
       (craftLogs[1].credited.ingots || 0) === 0 && craftLogs[1].discarded.ingots === 2,
@@ -54153,7 +56112,8 @@ function runHeadlessEconomicRulesScenario(options) {
     'Expected completed civic level 1 and instanceId preserved while upgrading'
   );
 
-  simHost.stepClock(30000);
+  const civicDur = (upgCivic && upgCivic.data && upgCivic.data.queueItem && upgCivic.data.queueItem.durationMs) || 30000;
+  simHost.stepClock(civicDur + 500, { maxSteps: Math.max(500, Math.ceil(civicDur / 5000) + 100) });
   checkInvariant(
     'civic_completed_atomic_same_id',
     mhPlotA1.level === 2 && mhPlotA1.instanceId === civicIdBefore && a1AfterCraft.buildings.meeting_hall === 2 && a1AfterCraft.level === 2,
@@ -54169,7 +56129,7 @@ function runHeadlessEconomicRulesScenario(options) {
   checkInvariant('scoped_setting_a2_passive_false', setPassiveA2 && setPassiveA2.ok, setPassiveA2 && setPassiveA2.reason);
   const a1WoodPre = simHost.state.world.cities[cityA1Id].stockpile.wood;
   const a2WoodPre = simHost.state.world.cities[cityA2Id].stockpile.wood;
-  simHost.stepClock(12000);
+  simHost.stepClock(900000, { maxSteps: 600 }); // 15m -> A1 yields whole wood units under 5/hr subsistence while A2 stays fixed
   checkInvariant(
     'scoped_setting_isolated_to_a2',
     simHost.state.world.cities[cityA1Id].stockpile.wood > a1WoodPre &&
@@ -59721,8 +61681,20 @@ function renderDungeonCanvas() {
 
 
 
+
+
 function evaluateWargameSelfTests() {
   const results = [];
+  function grantTestResearch(hostOrState, researchId, level) {
+    const st = hostOrState && hostOrState.state ? hostOrState.state : hostOrState;
+    const prog = ensureProgressionState(st.world);
+    const pid = getCanonicalPlayerId(st);
+    prog.researchProgress['player:' + pid + ':' + researchId] = { currentLevel: level || 1 };
+  }
+  function stepFull(host, deltaMs) {
+    const ms = Math.max(0, Number(deltaMs) || 0);
+    return host.stepClock(ms, { maxSteps: Math.max(500, Math.ceil(ms / 5000) + 100) });
+  }
 
   // =========================================================================
   // Test 1: Campaign Start Screen & Strict Settler-First Onboarding Contract
@@ -59906,8 +61878,9 @@ function evaluateWargameSelfTests() {
   const pendingRefundVerified = cancelHut2.ok && city4.stockpile.wood === woodBeforeHut2 && city4.buildQueue.length === 1;
 
   // Test active cancel prorated refund + 50% cleanup demolition:
-  // Hut is active (duration 3000ms). Advance 1500ms (50% elapsed).
-  host4.stepClock(1500);
+  // Hut is active (MC-D1.3 duration 10 min). Advance 50% elapsed.
+  const hutDur4 = computeBuildingDurationMs('hut', 1);
+  stepFull(host4, Math.floor(hutDur4 / 2));
   const woodBeforeCancelActive = city4.stockpile.wood;
   const cancelActiveHut = host4.dispatch({
     type: COMMAND_TYPES.CANCEL_BUILDING,
@@ -59916,16 +61889,17 @@ function evaluateWargameSelfTests() {
   const proratedRefundGiven = cancelActiveHut.ok && city4.stockpile.wood > woodBeforeCancelActive;
   const cleanupJobActive = city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'cleanup';
 
-  // Advance clock by 1000ms to finish cleanup
-  host4.stepClock(1000);
+  // Advance clock to finish cleanup
+  const cleanupDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 1000;
+  stepFull(host4, cleanupDur4 + 500);
   const cleanupFinished = city4.buildQueue.length === 0 && !city4.plots[1].underConstruction && !city4.plots[1].demolishing;
 
-  // Re-queue Hut on Plot #1 and advance 3500ms -> Hut completes!
+  // Re-queue Hut on Plot #1 and advance past duration -> Hut completes!
   host4.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
-  host4.stepClock(3500);
+  stepFull(host4, hutDur4 + 500);
   const hutCompleted = city4.buildings.hut === 1;
 
   // Verify 8x8 spatial grid (64 plots) & center Meeting Hall
@@ -59947,8 +61921,9 @@ function evaluateWargameSelfTests() {
   const moveQueued = moveCmd.ok && city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'move';
   const plotsMarkedRelocating = Boolean(city4.plots[1].relocating && city4.plots[10].relocating);
 
-  // Advance clock by 2500ms -> move completes!
-  host4.stepClock(2500);
+  // Advance clock past move duration -> move completes!
+  const moveDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 2500;
+  stepFull(host4, moveDur4 + 500);
   const moveCompleted = city4.plots[1].buildingId === null &&
                         city4.plots[10].buildingId === 'hut' &&
                         city4.plots[10].level === 1 &&
@@ -59962,8 +61937,9 @@ function evaluateWargameSelfTests() {
     payload: { plotIndex: 10 }
   });
   const demolishQueued = demolishCmd.ok && city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'demolish';
-  // Advance 2500ms to complete demolition
-  host4.stepClock(2500);
+  // Advance past demolition duration to complete demolition
+  const demoDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 2500;
+  stepFull(host4, demoDur4 + 500);
   const demolishCompleted = !city4.buildings.hut && city4.plots[10].level === 0 && city4.stockpile.wood > woodBeforeDemolish;
 
   // Test 3-slot build queue limit
@@ -60041,8 +62017,8 @@ function evaluateWargameSelfTests() {
     payload: { plotIndex: 4, buildingId: 'guild_hall' }
   });
 
-  // Advance clock by 6500ms -> Guild finishes and unlocks GUILD_UNLOCKED phase!
-  host5.stepClock(6500);
+  // Advance clock past Guild build duration -> Guild finishes and unlocks GUILD_UNLOCKED phase!
+  host5.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   const guildUnlocked = host5.state.campaignPhase === CAMPAIGN_PHASES.GUILD_UNLOCKED && city5.buildings.guild_hall === 1;
 
   // Claim Task ("Charter the Adventurers Guild") -> grants +100 Gold, +50 Food
@@ -60068,10 +62044,12 @@ function evaluateWargameSelfTests() {
   const fighterQueued = recruitFighter.ok && city5.recruitmentQueue.length === 2 && city5.recruitmentQueue[1].status === 'queued';
 
   // Cancel queued trainee -> 100% full refund
-  const cancelFighter = host5.dispatch({
-    type: COMMAND_TYPES.CANCEL_RECRUITMENT,
-    payload: { queueItemId: recruitFighter.data.queueItem.queueItemId }
-  });
+  const cancelFighter = recruitFighter.ok && recruitFighter.data && recruitFighter.data.queueItem
+    ? host5.dispatch({
+        type: COMMAND_TYPES.CANCEL_RECRUITMENT,
+        payload: { queueItemId: recruitFighter.data.queueItem.queueItemId }
+      })
+    : { ok: false };
   const fighterRefundVerified = cancelFighter.ok && city5.stockpile.gold === goldBeforeFighter && city5.recruitmentQueue.length === 1;
 
   // Advance clock by 30,000ms -> Trainee still in training!
@@ -60126,12 +62104,11 @@ function evaluateWargameSelfTests() {
                          city6.stockpile.water >= 50 &&
                          city6.stockpile.ore >= 20;
 
-  // 2. Verify doubling construction duration:
-  // Base Hut build time = 3000ms. Level 2 = 6000ms. Level 3 = 12000ms.
+  // 2. Verify MC-D1.3 housing construction duration curve (10 min base * 1.40^(L-1)):
   const hutDurLv1 = computeBuildingDurationMs('hut', 1);
   const hutDurLv2 = computeBuildingDurationMs('hut', 2);
   const hutDurLv3 = computeBuildingDurationMs('hut', 3);
-  const durationDoubles = (hutDurLv1 === 3000 && hutDurLv2 === 6000 && hutDurLv3 === 12000);
+  const durationDoubles = (hutDurLv1 === 600000 && hutDurLv2 === 840000 && hutDurLv3 === 1176000);
 
   // 3. Verify Paced Building Unlock Progression:
   // At founding, only Hut is constructible! Garden, Well, Lumber Camp, Quarry, Guild are locked.
@@ -60145,7 +62122,7 @@ function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
-  host6.stepClock(3500); // Complete Hut
+  stepFull(host6, hutDurLv1 + 500); // Complete Hut
   const hutCompleted6 = city6.plots[1].buildingId === 'hut' && city6.plots[1].level === 1;
   const gardenUnlockedAfterHut = isBuildingPrerequisiteMet(city6, 'garden');
 
@@ -60156,7 +62133,7 @@ function evaluateWargameSelfTests() {
   });
   const upgradeBlockedByMeetingHall = !prematureHutUpgrade.ok;
 
-  // Upgrade Meeting Hall (Plot 27) to Level 2 (Takes 10,000ms with doubling duration)
+  // Upgrade Meeting Hall (Plot 27) to Level 2 (MC-D1.3 40 min)
   city6.stockpile.wood = 500;
   city6.stockpile.stone = 500;
   city6.stockpile.gold = 500;
@@ -60166,28 +62143,31 @@ function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 27, buildingId: 'meeting_hall' }
   });
-  host6.stepClock(11000); // Complete Meeting Hall Level 2
+  stepFull(host6, computeBuildingDurationMs('meeting_hall', 2) + 500); // Complete Meeting Hall Level 2
   const meetingHallLevel2 = (city6.buildings.meeting_hall === 2 || city6.buildings.town_hall === 2);
 
-  // Now upgrade Hut to Level 2 (Takes 6,000ms with doubling duration) -> MUST SUCCEED!
+  // Now upgrade Hut to Level 2 -> MUST SUCCEED!
   const validHutUpgrade = host6.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
   const upgradeAllowedAfterMeetingHall = validHutUpgrade.ok;
-  host6.stepClock(7000); // Finish upgrading Hut to Lv 2
+  stepFull(host6, hutDurLv2 + 500); // Finish upgrading Hut to Lv 2
 
   // Build Garden on Plot 2 -> now Well unlocks!
   host6.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 2, buildingId: 'garden' }
   });
-  host6.stepClock(4000);
+  stepFull(host6, computeBuildingDurationMs('garden', 1) + 500);
   const wellUnlockedAfterGarden = isBuildingPrerequisiteMet(city6, 'well');
 
   // 4. Test Population Sustenance Consumption, Growth & Immediate Frontier Growth Task Evaluation
-  // With 5 citizens, consumption is 1 food and 1 water per tick.
-  // With abundant food and water, growthProgress increases by +25 per tick.
+  // Reset population below max (after long MC-D1.3 build times above) so 4 ticks of +25 growthProgress triggers +1 pop.
+  city6.population.current = 5;
+  city6.population.growthProgress = 0;
+  city6.stockpile.food = 150;
+  city6.stockpile.water = 150;
   const popBeforeTick = city6.population.current;
   host6.stepClock(20000); // 4 resource production ticks (20s) -> should grow population by +1!
   const popGrew = city6.population.current >= popBeforeTick + 1;
@@ -60267,7 +62247,7 @@ function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'guild_hall' }
   });
-  host7.stepClock(12000);
+  host7.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
 
   const starfallPoi = dungeonPois7.find(function(p) { return p.id === 'poi_dungeon_starfall'; });
   const starfallRevealedByGuild = Boolean(starfallPoi && starfallPoi.discovered === true);
@@ -60660,18 +62640,24 @@ function evaluateWargameSelfTests() {
   // =========================================================================
   // Test 11: Tier 2 City Industry — Smeltery Ingots, Apothecary Provisions & Warehouse Storage Expansion (Inc 9.6)
   // =========================================================================
-  // Smeltery blocked before building -> succeeds after building
+  // Smeltery blocked before building -> succeeds as scheduled job after building (MC-D1.3 zero instant bypass)
   const smeltBlocked11 = !host7.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 1 } }).ok;
   city7.buildings.smeltery = 1;
   city7.stockpile.ore = 50;
   city7.stockpile.wood = 50;
   const smeltRes11 = host7.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 2 } });
+  const smeltChargedAtStart11 = Boolean(
+    smeltRes11.ok &&
+    city7.stockpile.ore === 40 &&
+    city7.stockpile.wood === 40 &&
+    city7.stockpile.ingots === 0
+  );
+  const smeltDur11 = (smeltRes11.ok && smeltRes11.data && smeltRes11.data.queueItem && smeltRes11.data.queueItem.durationMs) || 120000;
+  stepFull(host7, smeltDur11 + 500);
   const smelteryVerified11 = Boolean(
     smeltBlocked11 &&
-    smeltRes11.ok &&
-    city7.stockpile.ingots === 4 &&
-    city7.stockpile.ore === 40 &&
-    city7.stockpile.wood === 40
+    smeltChargedAtStart11 &&
+    city7.stockpile.ingots === 4
   );
 
   // Apothecary blocked before building -> brews Healing Tonic & scribes Recall Scroll after building
@@ -61345,13 +63331,13 @@ function evaluateWargameSelfTests() {
   city22.stockpile.gold = 200;
   city22.stockpile.ore = 10;
 
-  // 1. Arcane Academy BenefitService modifiers (+50% rp_general accrual, +20% personal research speed)
+  // 1. Arcane Academy BenefitService modifiers (+20% personal research speed; MC-D1.3 passive RP is direct formula without duplicate accrual_modifier)
   const acadEff22 = getCityAcademyBenefitEffects(city22);
   const acadAccrualBonus = resolveNumericStat(0, 'rp_general', acadEff22, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
   const acadSpeedBonus = resolveNumericStat(0, 'personal', acadEff22, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
   const studyRes22 = host22.dispatch({ type: COMMAND_TYPES.ACADEMY_STUDY_SESSION, payload: {} });
   const studyRpBal = getCurrencyBalance(host22.state.world.progression.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
-  const academyOk = acadAccrualBonus === 0.5 && acadSpeedBonus === 0.2 &&
+  const academyOk = acadAccrualBonus === 0 && acadSpeedBonus === 0.2 &&
     studyRes22.ok && studyRes22.data.rpAwarded === 0.1 &&
     studyRpBal === 0.1 && city22.stockpile.gold === 175 && city22.stockpile.food === 90;
 
@@ -61546,7 +63532,7 @@ function evaluateWargameSelfTests() {
   city25.buildings.quarry = 1;
   city25.population = { current: 20, max: 25, growthProgress: 0, starving: false };
   host25.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-  host25.stepClock(60 * 1000);
+  host25.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host25.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Aldric' } });
   host25.stepClock(70 * 1000);
 
@@ -61682,7 +63668,7 @@ function evaluateWargameSelfTests() {
   city26.buildings.quarry = 1;
   city26.population = { current: 20, max: 25, growthProgress: 0, starving: false };
   host26.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-  host26.stepClock(60 * 1000);
+  host26.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host26.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Kaelen' } });
   host26.stepClock(70 * 1000);
 
@@ -62087,7 +64073,7 @@ function evaluateWargameSelfTests() {
 
     // Build Adventurers Guild & complete it so we can recruit heroes
     host28.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-    host28.stepClock(60000);
+    host28.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
     host28.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Aldric' } });
     host28.stepClock(70000);
 
@@ -62142,8 +64128,8 @@ function evaluateWargameSelfTests() {
       host28b.scheduler.size() >= 3
     );
 
-    // Continued play after load: advance clock so march, building, and recruitment all complete
-    host28b.stepClock(120000);
+    // Continued play after load: advance clock so march, building (warehouse 20m), and recruitment all complete
+    stepFull(host28b, computeBuildingDurationMs('warehouse', 1) + 500);
     const continuedPlayOk28 = Boolean(
       unit28b && unit28b.status === 'idle' &&
       unit28b.x === marchDest28.x && unit28b.y === marchDest28.y &&
@@ -62215,7 +64201,7 @@ function evaluateWargameSelfTests() {
     city29.buildings.lumber_camp = 1; city29.buildings.quarry = 1;
     city29.population = { current: 20, max: 25, growthProgress: 0, starving: false };
     host29.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-    host29.stepClock(60000);
+    host29.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
     host29.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Bram' } });
     host29.stepClock(70000);
 
@@ -62481,9 +64467,10 @@ function evaluateWargameSelfTests() {
     city30.stockpile.food === foodBeforeBlocked;
 
   // Build Barracks Lv 1 without Guild Hall -> capacity 10, but infantry still requires Fighter Camp Lv 1!
+  grantTestResearch(host30, 'CITY_MILITARY_001', 1);
   const emptyPlot30a = city30.plots.findIndex(function(p) { return p && !p.buildingId; });
   const buildBarracksRes = host30.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: emptyPlot30a, buildingId: 'barracks' } });
-  host30.stepClock(15000);
+  stepFull(host30, computeBuildingDurationMs('barracks', 1) + 500);
   const infantryLockedBeforeFC30 = Boolean(
     evaluateTroopAvailability(host30.state.world, city30, TROOP_CATALOG.infantry, 1).state === TROOP_AVAILABILITY_STATES.LOCKED &&
     !host30.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 1 } }).ok
@@ -62645,9 +64632,10 @@ function evaluateWargameSelfTests() {
     const city31 = getPrimaryCity(host31.state);
     city31.stockpile.wood = 400; city31.stockpile.stone = 400; city31.stockpile.food = 400; city31.stockpile.gold = 400;
     city31.buildings.quarry = 1;
+    grantTestResearch(host31, 'CITY_MILITARY_001', 1);
     const pIdx31 = city31.plots.findIndex(function(p) { return p && !p.buildingId; });
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31, buildingId: 'barracks' } });
-    host31.stepClock(15000);
+    stepFull(host31, computeBuildingDurationMs('barracks', 1) + 500);
     const pIdx31fc = city31.plots.findIndex(function(p) { return p && !p.buildingId; });
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31fc, buildingId: 'fighter_camp' } });
     const pIdx31ac = city31.plots.findIndex(function(p, idx) { return p && !p.buildingId && idx !== pIdx31fc; });
@@ -62796,9 +64784,10 @@ function evaluateWargameSelfTests() {
       host32.state.world.tasks.task_queue_first_troops.status === 'locked'
     );
 
+    grantTestResearch(host32, 'CITY_MILITARY_001', 1);
     const plotB32 = city32.plots.findIndex(function(p) { return p && !p.buildingId; });
     host32.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotB32, buildingId: 'barracks' } });
-    host32.stepClock(15000);
+    stepFull(host32, computeBuildingDurationMs('barracks', 1) + 500);
     const goldPreClaim32 = city32.stockpile.gold;
     const claimB32 = host32.dispatch({ type: COMMAND_TYPES.CLAIM_TASK_REWARD, payload: { taskId: 'task_build_barracks' } });
     const barracksTaskOk32 = Boolean(
@@ -62920,9 +64909,10 @@ function evaluateWargameSelfTests() {
   city33.buildings.quarry = 1;
   city33.buildings.meeting_hall = 3;
 
+  grantTestResearch(host33, 'CITY_MILITARY_001', 1);
   const pB33 = city33.plots.findIndex(function(p) { return p && !p.buildingId; });
   host33.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB33, buildingId: 'barracks' } });
-  host33.stepClock(15000);
+  stepFull(host33, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC33 = city33.plots.findIndex(function(p) { return p && !p.buildingId; });
   host33.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC33, buildingId: 'fighter_camp' } });
   host33.stepClock(15000);
@@ -63070,8 +65060,9 @@ function evaluateWargameSelfTests() {
   city34.buildings.meeting_hall = 2;
 
   const pB34 = city34.plots.findIndex(function(p) { return p && !p.buildingId; });
+  grantTestResearch(host34, 'CITY_MILITARY_001', 1);
   host34.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB34, buildingId: 'barracks' } });
-  host34.stepClock(15000);
+  stepFull(host34, computeBuildingDurationMs('barracks', 1) + 500);
   city34.plots[pB34].level = 2;
   city34.buildings.barracks = 2; // Capacity 20
   const pFC34 = city34.plots.findIndex(function(p) { return p && !p.buildingId; });
@@ -63229,8 +65220,9 @@ function evaluateWargameSelfTests() {
     city35.stockpile.wood = 500; city35.stockpile.stone = 500; city35.stockpile.food = 500; city35.stockpile.gold = 500;
     city35.buildings.quarry = 1;
     const pB35 = city35.plots.findIndex(function(p) { return p && !p.buildingId; });
+    grantTestResearch(host35, 'CITY_MILITARY_001', 1);
     host35.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB35, buildingId: 'barracks' } });
-    host35.stepClock(15000);
+    stepFull(host35, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC35 = city35.plots.findIndex(function(p) { return p && !p.buildingId; });
     host35.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC35, buildingId: 'fighter_camp' } });
     host35.stepClock(15000);
@@ -63342,8 +65334,9 @@ function evaluateWargameSelfTests() {
     city36.stockpile.wood = 800; city36.stockpile.stone = 800; city36.stockpile.food = 800; city36.stockpile.gold = 800;
     city36.buildings.quarry = 1;
     const pB36 = city36.plots.findIndex(function(p) { return p && !p.buildingId; });
+    grantTestResearch(host36, 'CITY_MILITARY_001', 1);
     host36.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB36, buildingId: 'barracks' } });
-    host36.stepClock(15000);
+    stepFull(host36, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC36 = city36.plots.findIndex(function(p) { return p && !p.buildingId; });
     host36.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC36, buildingId: 'fighter_camp' } });
     host36.stepClock(15000);
@@ -63671,10 +65664,11 @@ function evaluateWargameSelfTests() {
   const ow39 = host39.state.world.overworld;
   city39.stockpile.wood = 900; city39.stockpile.stone = 900; city39.stockpile.food = 900; city39.stockpile.gold = 900;
   city39.buildings.quarry = 1;
+  grantTestResearch(host39, 'CITY_MILITARY_001', 1);
   // Build Barracks, Fighter Camp, Guild Hall & recruit 1 Hero + 5 Infantry Lv 1
   const pB39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB39, buildingId: 'barracks' } });
-  host39.stepClock(15000);
+  stepFull(host39, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC39, buildingId: 'fighter_camp' } });
   host39.stepClock(15000);
@@ -63682,7 +65676,7 @@ function evaluateWargameSelfTests() {
   city39.population.max = 25;
   const pGH39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pGH39, buildingId: 'guild_hall' } });
-  host39.stepClock(40000);
+  host39.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host39.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Alden' } });
   host39.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', level: 1, quantity: 5 } });
   host39.stepClock(120000);
@@ -63771,13 +65765,14 @@ function evaluateWargameSelfTests() {
   const ow40 = host40.state.world.overworld;
   city40.stockpile.wood = 900; city40.stockpile.stone = 900; city40.stockpile.food = 900; city40.stockpile.gold = 900;
   city40.buildings.quarry = 1;
+  grantTestResearch(host40, 'CITY_MILITARY_001', 1);
   const pB40 = city40.plots.findIndex(function(p) { return p && !p.buildingId; });
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB40, buildingId: 'barracks' } });
-  host40.stepClock(15000);
+  stepFull(host40, computeBuildingDurationMs('barracks', 1) + 500);
   // Upgrade Barracks to Lv 2 for 20 capacity (enough for two competing armies)
   city40.buildings.meeting_hall = 2;
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB40, buildingId: 'barracks' } });
-  host40.stepClock(30000);
+  stepFull(host40, computeBuildingDurationMs('barracks', 2) + 500);
   const pFC40 = city40.plots.findIndex(function(p) { return p && !p.buildingId; });
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC40, buildingId: 'fighter_camp' } });
   host40.stepClock(15000);
@@ -63879,9 +65874,10 @@ function evaluateWargameSelfTests() {
     const ow41 = host41.state.world.overworld;
     city41.stockpile.wood = 800; city41.stockpile.stone = 800; city41.stockpile.food = 800; city41.stockpile.gold = 800;
     city41.buildings.quarry = 1;
+    grantTestResearch(host41, 'CITY_MILITARY_001', 1);
     const pB41 = city41.plots.findIndex(function(p) { return p && !p.buildingId; });
     host41.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB41, buildingId: 'barracks' } });
-    host41.stepClock(15000);
+    stepFull(host41, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC41 = city41.plots.findIndex(function(p) { return p && !p.buildingId; });
     host41.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC41, buildingId: 'fighter_camp' } });
     host41.stepClock(15000);
@@ -64014,9 +66010,10 @@ function evaluateWargameSelfTests() {
   const ow42 = host42.state.world.overworld;
   city42.stockpile.wood = 600; city42.stockpile.stone = 600; city42.stockpile.food = 600; city42.stockpile.gold = 600;
   city42.buildings.quarry = 1;
+  grantTestResearch(host42, 'CITY_MILITARY_001', 1);
   const pB42 = city42.plots.findIndex(function(p) { return p && !p.buildingId; });
   host42.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB42, buildingId: 'barracks' } });
-  host42.stepClock(15000);
+  stepFull(host42, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC42 = city42.plots.findIndex(function(p) { return p && !p.buildingId; });
   host42.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC42, buildingId: 'fighter_camp' } });
   host42.stepClock(15000);
@@ -64139,9 +66136,10 @@ function evaluateWargameSelfTests() {
   // PF-05: Formation defaults to Field Army (not Hero Team) & stayDeployed=true keeps army deployed after victory!
   city43.stockpile.wood = 800; city43.stockpile.stone = 800; city43.stockpile.food = 800; city43.stockpile.gold = 800;
   city43.buildings.quarry = 1;
+  grantTestResearch(host43, 'CITY_MILITARY_001', 1);
   const pB43 = city43.plots.findIndex(function(p) { return p && !p.buildingId; });
   host43.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB43, buildingId: 'barracks' } });
-  host43.stepClock(15000);
+  stepFull(host43, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC43 = city43.plots.findIndex(function(p) { return p && !p.buildingId; });
   host43.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC43, buildingId: 'fighter_camp' } });
   host43.stepClock(15000);
@@ -64191,11 +66189,12 @@ function evaluateWargameSelfTests() {
   city44.stockpile.wood = 900; city44.stockpile.stone = 900; city44.stockpile.food = 900; city44.stockpile.gold = 900;
   city44.buildings.quarry = 1;
   city44.buildings.meeting_hall = 2;
+  grantTestResearch(host44, 'CITY_MILITARY_001', 1);
   const pB44 = city44.plots.findIndex(function(p) { return p && !p.buildingId; });
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB44, buildingId: 'barracks' } });
-  host44.stepClock(15000);
+  stepFull(host44, computeBuildingDurationMs('barracks', 1) + 500);
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB44, buildingId: 'barracks' } });
-  host44.stepClock(30000);
+  stepFull(host44, computeBuildingDurationMs('barracks', 2) + 500);
   const pFC44 = city44.plots.findIndex(function(p) { return p && !p.buildingId; });
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC44, buildingId: 'fighter_camp' } });
   host44.stepClock(15000);
@@ -64349,9 +66348,10 @@ function evaluateWargameSelfTests() {
   const ow45 = host45.state.world.overworld;
   city45.stockpile.wood = 800; city45.stockpile.stone = 800; city45.stockpile.food = 800; city45.stockpile.gold = 800;
   city45.buildings.quarry = 1;
+  grantTestResearch(host45, 'CITY_MILITARY_001', 1);
   const pB45 = city45.plots.findIndex(function(p) { return p && !p.buildingId; });
   host45.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB45, buildingId: 'barracks' } });
-  host45.stepClock(15000);
+  stepFull(host45, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC45 = city45.plots.findIndex(function(p) { return p && !p.buildingId; });
   host45.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC45, buildingId: 'fighter_camp' } });
   host45.stepClock(15000);
@@ -64981,6 +66981,8 @@ function evaluateWargameSelfTests() {
     host49.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Guard', worldName: 'Guard Realm', seedCode: 'STAR-4901' } });
     // Before founding city: settler exists on overworld
     const settler49 = host49.state.world.overworld.units.find(function(u) { return u.unitType === 'settler'; });
+    const origSettlerX49 = settler49 ? settler49.x : 0;
+    const origSettlerY49 = settler49 ? settler49.y : 0;
     const dngPoi49 = host49.state.world.overworld.pois.find(function(p) { return p.type === 'dungeon_entrance'; });
     if (settler49 && dngPoi49) {
       dngPoi49.discovered = true;
@@ -64994,6 +66996,11 @@ function evaluateWargameSelfTests() {
       ? !bindCanonicalHeroToDungeonState(host49, dngState49, { partyUnitId: settler49.id, heroId: 'none', heroClassId: 'fighter', dungeon: { dungeonId: 'dng_starfall' } }).ok
       : false;
 
+    // Restore settler to buildable starting tile before founding city
+    if (settler49) {
+      settler49.x = origSettlerX49;
+      settler49.y = origSettlerY49;
+    }
     // Found city, recruit valid fighter, also inject a non-adventuring specialist hero & invalid-class hero
     host49.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Guardkeep' } });
     const city49 = getPrimaryCity(host49.state);
@@ -66077,12 +68084,12 @@ function evaluateWargameSelfTests() {
   host57.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Forgehold' } });
   const city57 = getPrimaryCity(host57.state);
 
-  // 1. Prerequisite chain discoverability (blacksmith locked behind smeltery, smeltery behind quarry)
-  const smReason57 = getBuildingPrerequisiteMissingReason(city57, 'smeltery');
-  const bsReason57 = getBuildingPrerequisiteMissingReason(city57, 'blacksmith');
+  // 1. Prerequisite chain discoverability (blacksmith locked behind smeltery; smeltery behind Meeting Hall Lv 2 / Quarry / Metallurgy I)
+  const smReason57 = getBuildingPrerequisiteMissingReason(city57, 'smeltery', { state: host57.state });
+  const bsReason57 = getBuildingPrerequisiteMissingReason(city57, 'blacksmith', { state: host57.state });
   const prereqDiscoverOk57 = Boolean(
-    !isBuildingPrerequisiteMet(city57, 'blacksmith') &&
-    smReason57 && smReason57.indexOf('Quarry') !== -1 &&
+    !isBuildingPrerequisiteMet(city57, 'blacksmith', { state: host57.state }) &&
+    smReason57 && (smReason57.indexOf('Meeting Hall') !== -1 || smReason57.indexOf('Quarry') !== -1) &&
     bsReason57 && bsReason57.indexOf('Smeltery') !== -1
   );
 
@@ -68482,6 +70489,7 @@ function evaluateWargameSelfTests() {
     city73.buildings.guild_hall = 1;
     city73.buildings.fighters_guild = 1;
     city73.buildings.mages_guild = 1;
+    city73.buildings.arcane_academy = 1; // MC-D1.3: Academy Lv 1 generates 0.036 General RP/hr (0.00001/sec)
     city73.stockpile.gold = 2000;
 
     // 1. Authoritative General RP passive accrual under simHost.stepClock & offline catch-up + fractional display
@@ -69231,12 +71239,13 @@ function evaluateWargameSelfTests() {
   }, p1RemoteCtx78);
 
   const p1RpAfter78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  // MC-D1.3: SMELT_INGOTS enqueues into city craftingQueue and debits inputs atomically at start (zero instant bypass)
   const dualPositiveOk78 = Boolean(
-    p2Smelt78.ok && c2_78.stockpile.ingots === 2 && c2_78.stockpile.ore === 45 &&
+    p2Smelt78.ok && c2_78.stockpile.ingots === 0 && c2_78.stockpile.ore === 45 && c2_78.craftingQueue.length === 1 &&
     p2Queue78.ok && c2_78.buildQueue.length === 1 && c1_78.buildQueue.length === 0 &&
     p2Brew78.ok && c2_78.stockpile.gold < c2GoldPreBrew78 && c1_78.stockpile.gold === c1GoldPreBrew78 &&
     p1RpAfter78 === p1RpBefore78 &&
-    p1Smelt78.ok && c1_78.stockpile.ingots === 2
+    p1Smelt78.ok && c1_78.craftingQueue.length === 1 && c1_78.stockpile.ore === 45
   );
 
   // Add a player_1 barracks troopGroup so we verify player_2 cannot disband player_1's group
@@ -69824,12 +71833,12 @@ function evaluateWargameSelfTests() {
     cityB1_86.buildQueue.length === 0
   );
 
-  // Per-resource cap isolation: A1 wood at cap (200) stops A1 wood only; A1 stone & A2 wood still accumulate
+  // Per-resource cap isolation: A1 wood at cap stops A1 wood only; A1 stone & A2 wood still accumulate
   const a1Caps = computeCityStorageCaps(cityA1_86);
   cityA1_86.stockpile.wood = a1Caps.wood;
   const a1StoneBefore = cityA1_86.stockpile.stone;
   const a2WoodBefore = cityA2_86.stockpile.wood;
-  host86.stepClock(5000);
+  stepFull(host86, 900000); // 15m -> yields whole units at 5/hr subsistence
   const capIsolationOk = Boolean(
     cityA1_86.stockpile.wood === a1Caps.wood &&
     cityA1_86.stockpile.stone > a1StoneBefore &&
@@ -69886,9 +71895,10 @@ function evaluateWargameSelfTests() {
   const cA2 = host87.state.world.cities[scen87.data.cityA2Id];
   const cB1 = host87.state.world.cities[scen87.data.foreignCityB1Id];
   cA1.stockpile.wood = 120; cA1.stockpile.stone = 120;
-  cA2.stockpile.wood = 5;   cA2.stockpile.stone = 5; // Short of Hut cost (15W, 10S)
+  cA2.stockpile.wood = 5;   cA2.stockpile.stone = 5; // Short of MC-D1.3 Hut cost (40W, 20S)
 
   // 1. Enqueue Hut in A1 (starts immediately, debits A1 only) + Hut in A2 (pending, zero debit, 1 active total)
+  const hutDur87 = computeBuildingDurationMs('hut', 1);
   const qA1_1 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
   const a1WoodAfterQ1 = cA1.stockpile.wood;
   const a2WoodBeforeQ2 = cA2.stockpile.wood;
@@ -69899,13 +71909,13 @@ function evaluateWargameSelfTests() {
     pQueueAfter2.length === 2 &&
     pQueueAfter2[0].status === 'building' && pQueueAfter2[0].paid === true && pQueueAfter2[0].cityId === cA1.id &&
     pQueueAfter2[1].status === 'queued' && pQueueAfter2[1].paid === false && pQueueAfter2[1].cityId === cA2.id &&
-    a1WoodAfterQ1 === 105 && cA2.stockpile.wood === a2WoodBeforeQ2
+    a1WoodAfterQ1 === 80 && cA2.stockpile.wood === a2WoodBeforeQ2
   );
 
   // 2. Enqueue a funded 2nd Hut in A1 behind A2; complete A1 #1 -> A2 reaches head, becomes BLOCKED, does NOT skip to A1 #2
   const qA1_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 2, buildingId: 'hut' } });
   const a1WoodBeforeStep = cA1.stockpile.wood;
-  host87.stepClock(3000); // Completes A1 #1 (3000ms); 1 resource tick (+1W/+1S) still leaves A2 short (6W/6S < 15W/10S)
+  stepFull(host87, hutDur87); // Completes A1 #1 (10m); A2 still short (< 40W/20S)
   const pQueueBlocked = getPlayerConstructionQueue(host87.state, CANONICAL_PLAYER_ID);
   const blockedHeadHoldsQueueOk = Boolean(
     qA1_2.ok &&
@@ -69927,7 +71937,7 @@ function evaluateWargameSelfTests() {
     reorderRes.ok &&
     pQueueReordered[0].queueItemId === qA1_2.data.queueItem.queueItemId &&
     pQueueReordered[0].status === 'building' && pQueueReordered[0].paid === true &&
-    cA1.stockpile.wood === a1WoodPreReorder - 15 &&
+    cA1.stockpile.wood === a1WoodPreReorder - 40 &&
     pQueueReordered[1].cityId === cA2.id && !pQueueReordered[1].paid
   );
 
@@ -69946,12 +71956,12 @@ function evaluateWargameSelfTests() {
   const unpaidCancelNoRefundOk = Boolean(cancelUnpaid.ok && cA2.stockpile.wood === a2WoodBeforeCancel && pendingProjectionZeroOk && cancelledProjectionCleanOk);
 
   // Finish A1 #2, re-queue A2 Hut while A2 is still short, save, advance wall clock offline, reload -> A2 produces wood, starts once, completes!
-  host87.stepClock(3500);
-  cA2.stockpile.wood = 10; cA2.stockpile.stone = 10; // Needs 5 more wood (5 ticks @ 3s = 15s + 3s build = 18s)
+  stepFull(host87, hutDur87 + 500);
+  cA2.stockpile.wood = 35; cA2.stockpile.stone = 20; // Needs 5 more wood (~1h at 5/hr subsistence + 10m build)
   const qA2_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA2.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
   const a2QueuedBlocked = Boolean(qA2_2.ok && qA2_2.data.queueItem.status === 'blocked' && !qA2_2.data.queueItem.paid);
   host87.save();
-  wall87 += 40000; // 40s offline elapsed -> 8 ticks @ 5s (+8W/+8S) -> unblocks at tick 5 (15W), completes 3s later!
+  wall87 += 2 * 3600000; // 2h offline elapsed -> produces >= 5W -> unblocks Hut & completes 10m build!
   const host87Reload = createWargameSimHost(null, { runtime: rt87 });
   const loaded87 = host87Reload.load();
   const cA2Reload = host87Reload.state.world.cities[cA2.id];
@@ -70104,9 +72114,9 @@ function evaluateWargameSelfTests() {
   c89A2.stockpile.wood = a2WoodBefore89;
   c89A2.stockpile.stone = a2StoneBefore89;
 
-  // Insufficient A2 cannot spend A1 or empire aggregate; cross-owner, wrong-campaign & missing cityId fail closed with zero mutation
+  // Out-of-bounds crafting, bulk market trade, missing cityId, foreign city & wrong-campaign fail closed with zero mutation
   const snapBeforeDeny89 = JSON.stringify({ a1: c89A1.stockpile, a2: c89A2.stockpile, b1: c89B1.stockpile });
-  const denyAggSmelt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 10 } });
+  const denyAggSmelt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 99 } });
   const denyBulkResourceMkt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_TRADE, scope: { cityId: c89A1.id }, payload: { resourceId: 'wood', side: 'sell' } });
   const denyMissingCity = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, payload: { itemId: 'buy_pick_1' } });
   const denyForeignB1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89B1.id }, payload: { itemId: 'buy_pick_1' } });
@@ -70156,16 +72166,22 @@ function evaluateWargameSelfTests() {
   const denyInsuffBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_pick_1' } });
   const denyTierBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_wep_1' } });
   const smeltA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 1 } });
+  const smeltA2Dur = (smeltA2.ok && smeltA2.data && smeltA2.data.queueItem && smeltA2.data.queueItem.durationMs) || 60000;
+  const smeltA2StartedOk = Boolean(
+    smeltA2.ok &&
+    c89A2.stockpile.wood === a2Wood90 - 5 &&
+    c89A2.stockpile.ore === a2Ore90 - 5 &&
+    c89A2.stockpile.ingots === a2Ingots90
+  );
+  stepFull(host89, smeltA2Dur + 500);
   const localServicesExactOk = Boolean(
     mktBuyA1.ok && mktBuyA1.data.goldSpent === 115 && mktBuyA1.data.item.isSecured === true &&
     mktSellA1.ok && mktSellA1.data.payoutGold === 58 &&
     !denyCrossCitySell.ok && !denyLockedSell.ok && !denyInsuffBuyA2.ok && !denyTierBuyA2.ok &&
-    smeltA2.ok &&
-    c89A1.stockpile.wood === a1Wood90 &&
-    c89A1.stockpile.gold === a1Gold90 - 115 + 58 &&
+    smeltA2StartedOk &&
+    c89A1.stockpile.wood >= a1Wood90 &&
+    c89A1.stockpile.gold >= a1Gold90 - 115 + 58 &&
     c89A1.stockpile.ingots === 4 &&
-    c89A2.stockpile.wood === a2Wood90 - 5 &&
-    c89A2.stockpile.ore === a2Ore90 - 5 &&
     c89A2.stockpile.ingots === a2Ingots90 + 2
   );
 
@@ -70695,9 +72711,11 @@ function evaluateWargameSelfTests() {
   // 1. Nearest-ancestor inheritance + explicit 0 / false / [] never treated as absent
   setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'universe', scopeId: 'default', value: 9000, authorized: true });
   setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'world', scopeId: wId95, value: 4000, authorized: true });
-  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'city', scopeId: cA2_95.id, value: 0, authorized: true });
+  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'city', scopeId: cA2_95.id, value: 1000, authorized: true });
   const rA1Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA1_95.id, building: 'smeltery' });
   const rA2Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA2_95.id, building: 'smeltery' });
+  setScopedSettingValue(host95.state, { key: 'city_crafting_active_cancel_refund_ratio', scope: 'city', scopeId: cA2_95.id, value: 0, authorized: true });
+  const rA2Zero95 = resolveScopedSetting(host95.state, 'city_crafting_active_cancel_refund_ratio', { universe: 'default', world: wId95, player: 'player_1', city: cA2_95.id });
 
   setScopedSettingValue(host95.state, { key: 'city_passive_production_enabled', scope: 'city', scopeId: cA2_95.id, value: false, authorized: true });
   const rA1Pass95 = resolveScopedSetting(host95.state, 'city_passive_production_enabled', { universe: 'default', world: wId95, city: cA1_95.id });
@@ -70746,7 +72764,8 @@ function evaluateWargameSelfTests() {
   const t95Checks = {
     inheritanceAndFalsyValues: Boolean(
       rA1Dur95.ok && rA1Dur95.value === 4000 && rA1Dur95.sourceScope === 'world' &&
-      rA2Dur95.ok && rA2Dur95.value === 0 && rA2Dur95.sourceScope === 'city' &&
+      rA2Dur95.ok && rA2Dur95.value === 1000 && rA2Dur95.sourceScope === 'city' &&
+      rA2Zero95.ok && rA2Zero95.value === 0 && rA2Zero95.sourceScope === 'city' &&
       rA1Pass95.ok && rA1Pass95.value === true &&
       rA2Pass95.ok && rA2Pass95.value === false && rA2Pass95.sourceScope === 'city' &&
       rA1Rec95.ok && rA1Rec95.value.indexOf('smelt_ingots') !== -1 &&
@@ -70814,6 +72833,14 @@ function evaluateWargameSelfTests() {
 
     // 3. Confirm at 360 food -> while demolishing, start an active crafting job AND raise food to 390 -> TOCTOU pauses in awaiting_confirmation!
     const freshPrev96 = previewBuildingDemolition(rel96.state, relA1_96.id, siloPlot96, 'player_1');
+    // Set fixture crafting duration > Silo demolition duration so active crafting remains in-flight across Silo demolition!
+    setScopedSettingValue(rel96.state, {
+      key: 'smeltery_batch_duration_ms',
+      scope: 'city',
+      scopeId: relA1_96.id,
+      value: Math.max(60000, computeBuildingDurationMs('silo', 1) + 60000),
+      authorized: true
+    });
     const startCraft96 = rel96.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: relA1_96.id }, payload: { cityId: relA1_96.id, recipeId: 'smelt_ingots', batches: 1 } });
     const confStart96 = rel96.dispatch({
       type: COMMAND_TYPES.DEMOLISH_BUILDING,
@@ -70821,7 +72848,8 @@ function evaluateWargameSelfTests() {
       payload: { cityId: relA1_96.id, plotIndex: siloPlot96, confirmDemolition: true, confirmedSnapshot: freshPrev96.snapshot }
     });
     relA1_96.stockpile.food = 390; // worsened mid-demolition!
-    rel96.stepClock(3000); // Demolition timer completes -> MUST enter awaiting_confirmation without deleting Silo or food!
+    const siloDemoDur96 = (confStart96.ok && confStart96.data && confStart96.data.queueItem && confStart96.data.queueItem.durationMs) || 3000;
+    stepFull(rel96, siloDemoDur96 + 500); // Demolition timer completes -> MUST enter awaiting_confirmation without deleting Silo or food!
     const pQ96 = getPlayerConstructionQueue(rel96.state, 'player_1');
     const awaitItem96 = pQ96.find(function(q) { return q && q.plotIndex === siloPlot96 && q.status === 'awaiting_confirmation'; });
     const toctouPausedOk96 = Boolean(
@@ -70893,16 +72921,19 @@ function evaluateWargameSelfTests() {
   const prevSaved97 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
   let t97Checks = {};
   try {
-    // 1. Default unconfigured production duration (0ms): immediate SMELT_INGOTS works with cap accounting; QUEUE_CRAFTING rejects cleanly
+    // 1. Default MC-D1.3 production Smeltery duration (60s * qty / 1.32^(L-1), zero instant bypass):
+    //    Both QUEUE_CRAFTING and SMELT_INGOTS schedule into craftingQueue; output credits what fits and discards excess.
     const host97Def = createWargameSimHost();
     host97Def.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Smelt', worldName: 'Smelt World', seedCode: 'SML-97' } });
     host97Def.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Forgehold' } });
     const cDef97 = getPrimaryCity(host97Def.state);
     cDef97.buildings.smeltery = 1;
     cDef97.stockpile.ore = 30; cDef97.stockpile.wood = 30; cDef97.stockpile.ingots = 99; // cap 100 -> 1 room!
-    const denyUnconfQ97 = host97Def.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, recipeId: 'smelt_ingots', batches: 1 } });
-    const immSmelt97 = host97Def.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, batches: 1 } });
-    const unconfDefaultOk97 = Boolean(!denyUnconfQ97.ok && immSmelt97.ok && immSmelt97.data.ingotsAdded === 1 && immSmelt97.data.ingotsDiscarded === 1 && cDef97.stockpile.ingots === 100);
+    const schedSmelt97 = host97Def.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, batches: 1 } });
+    const noInstantBypass97 = Boolean(schedSmelt97.ok && schedSmelt97.data.queueItem.lockedDurationMs === 60000 && cDef97.stockpile.ingots === 99 && cDef97.stockpile.ore === 25);
+    stepFull(host97Def, 60500);
+    const defLogs97 = (cDef97.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+    const unconfDefaultOk97 = Boolean(noInstantBypass97 && cDef97.stockpile.ingots === 100 && defLogs97.length === 1 && defLogs97[0].credited.ingots === 1 && defLogs97[0].discarded.ingots === 1);
 
     // 2. Configured timed crafting: partial/zero room accounting, blocked-head retry, reorder, locked snapshot immutability, multi-city concurrency & offline reload exactly-once
     const host97 = createWargameSimHost();
@@ -70960,7 +72991,7 @@ function evaluateWargameSelfTests() {
     const cLogs97 = (relA1_97.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
     const overflowAndOnceOk97 = Boolean(
       cancelPend97.ok &&
-      relA1_97.stockpile.ingots === 200 &&
+      relA1_97.stockpile.ingots === 350 &&
       relA1_97.craftingQueue.length === 0 &&
       cLogs97.length === 2 &&
       cLogs97[0].credited.ingots === 4 && cLogs97[0].discarded.ingots === 2 &&
@@ -71059,7 +73090,7 @@ function evaluateWargameSelfTests() {
       scope: { cityId: c98.id },
       payload: { cityId: c98.id, plotIndex: mhPlot98.plotIndex, buildingId: 'meeting_hall' }
     });
-    host98.stepClock(25000);
+    stepFull(host98, computeBuildingDurationMs('meeting_hall', 2) + 500);
     host98.save();
     const rel98 = createWargameSimHost();
     rel98.load();
@@ -71118,6 +73149,348 @@ function evaluateWargameSelfTests() {
     detail: t98Pass
       ? 'Persistent civic instanceId, sole-civic demolition rejection, continuous Lv1 operation during upgrade, cancel restoration, atomic Lv2 reload persistence, non-destructive conflict report & deterministic headless runner verified'
       : 'WP-D civic progression failed checks: ' + t98Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 99: MCF-02C — Four Storage Families (L1/L3/L10, Multiple Instances),
+  //          MC-D1.3 Family Curves & Non-Destructive Legacy Save Migration
+  // =========================================================================
+  const host99 = createWargameSimHost();
+  host99.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Storage', worldName: 'Storage Realm', seedCode: 'MCF2C-99' } });
+  host99.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Vaultkeep' } });
+  const c99 = getPrimaryCity(host99.state);
+
+  const storageDefsOk99 = Boolean(
+    CITY_BUILDINGS_CATALOG.silo &&
+    CITY_BUILDINGS_CATALOG.water_storage &&
+    CITY_BUILDINGS_CATALOG.warehouse &&
+    CITY_BUILDINGS_CATALOG.treasury &&
+    CITY_BUILDINGS_CATALOG.water_storage.family === 'storage' &&
+    CITY_BUILDINGS_CATALOG.treasury.family === 'storage' &&
+    CITY_BUILDINGS_CATALOG.treasury.requiresResearch === 'CITY_ECONOMY_001'
+  );
+
+  // Verify exact round(base * 2.5^(L-1)) at L1, L3, L10 for all 4 storage families
+  const sL1 = computeBuildingStorageContribution('silo', 1).food;
+  const sL3 = computeBuildingStorageContribution('silo', 3).food;
+  const sL10 = computeBuildingStorageContribution('silo', 10).food;
+  const wsL1 = computeBuildingStorageContribution('water_storage', 1).water;
+  const wsL3 = computeBuildingStorageContribution('water_storage', 3).water;
+  const wsL10 = computeBuildingStorageContribution('water_storage', 10).water;
+  const whL1 = computeBuildingStorageContribution('warehouse', 1);
+  const whL3 = computeBuildingStorageContribution('warehouse', 3);
+  const whL10 = computeBuildingStorageContribution('warehouse', 10);
+  const trL1 = computeBuildingStorageContribution('treasury', 1).gold;
+  const trL3 = computeBuildingStorageContribution('treasury', 3).gold;
+  const trL10 = computeBuildingStorageContribution('treasury', 10).gold;
+
+  const storageScalingOk99 = Boolean(
+    sL1 === 500 && sL3 === Math.round(500 * Math.pow(2.5, 2)) && sL10 === Math.round(500 * Math.pow(2.5, 9)) &&
+    wsL1 === 500 && wsL3 === Math.round(500 * Math.pow(2.5, 2)) && wsL10 === Math.round(500 * Math.pow(2.5, 9)) &&
+    whL1.wood === 500 && whL1.ingots === 250 &&
+    whL3.wood === Math.round(500 * Math.pow(2.5, 2)) && whL3.ingots === Math.round(250 * Math.pow(2.5, 2)) &&
+    whL10.wood === Math.round(500 * Math.pow(2.5, 9)) && whL10.ingots === Math.round(250 * Math.pow(2.5, 9)) &&
+    trL1 === 500 && trL3 === Math.round(500 * Math.pow(2.5, 2)) && trL10 === Math.round(500 * Math.pow(2.5, 9))
+  );
+
+  // Verify multiple instances sum cleanly & base caps preserved (200 F/Wa/W/S, 100 O/I, 300 G)
+  const baseCaps99 = computeCityStorageCaps(c99);
+  c99.plots[1].buildingId = 'water_storage'; c99.plots[1].level = 1;
+  c99.plots[2].buildingId = 'water_storage'; c99.plots[2].level = 3;
+  c99.plots[3].buildingId = 'treasury'; c99.plots[3].level = 2;
+  c99.plots[4].buildingId = 'treasury'; c99.plots[4].level = 1;
+  const multiCaps99 = computeCityStorageCaps(c99);
+  const multiInstancesOk99 = Boolean(
+    baseCaps99.food === 200 && baseCaps99.water === 200 && baseCaps99.wood === 200 &&
+    baseCaps99.stone === 200 && baseCaps99.ore === 100 && baseCaps99.ingots === 100 && baseCaps99.gold === 300 &&
+    multiCaps99.water === 200 + wsL1 + wsL3 &&
+    multiCaps99.gold === 300 + Math.round(500 * 2.5) + 500
+  );
+
+  // Verify MC-D1.3 family cost/duration/benefit curves (no recursive rounding)
+  const curvesOk99 = Boolean(
+    computeBuildingUpgradeCost('garden', 1).wood === 30 &&
+    computeBuildingUpgradeCost('garden', 3).wood === Math.ceil(30 * Math.pow(1.40, 2)) &&
+    computeBuildingDurationMs('garden', 3) === Math.round(600000 * Math.pow(1.30, 2)) &&
+    Math.abs(computeBuildingHourlyProduction('garden', 1).food - 30) < 1e-6 &&
+    Math.abs(computeBuildingHourlyProduction('garden', 3).food - (30 * Math.pow(1.32, 2))) < 1e-6 &&
+    computeBuildingUpgradeCost('meeting_hall', 2).wood === 100 &&
+    computeBuildingUpgradeCost('meeting_hall', 4).wood === Math.ceil(100 * Math.pow(1.70, 2)) &&
+    computeBuildingDurationMs('meeting_hall', 2) === 40 * 60000 &&
+    computeBuildingDurationMs('meeting_hall', 4) === Math.round(40 * 60000 * Math.pow(1.80, 2)) &&
+    computeBuildingHousingContribution('hut', 1) === 5 &&
+    computeBuildingHousingContribution('hut', 3) === 20
+  );
+
+  const t99Checks = { storageDefsOk: storageDefsOk99, storageScalingOk: storageScalingOk99, multiInstancesOk: multiInstancesOk99, curvesOk: curvesOk99 };
+  const t99Failed = Object.keys(t99Checks).filter(function(k) { return !t99Checks[k]; });
+  results.push({
+    name: '99. MCF-02C: Four Storage Families (L1/L3/L10, Multi-Instance) & MC-D1.3 Building Curves',
+    pass: t99Failed.length === 0,
+    detail: t99Failed.length === 0
+      ? 'Water Storage, Treasury, Silo & Warehouse scaling at L1/L3/L10, multiple-instance summation, base caps & MC-D1.3 family curves verified'
+      : 'MCF-02C storage/curves failed checks: ' + t99Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 100: MCF-02C — Scheduled Smeltery (Scaled Speed/Bounds, Zero Bypass)
+  //           & Academy RP Accrual / MC-D1.3 Research Gates
+  // =========================================================================
+  const host100 = createWargameSimHost();
+  host100.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Forge', worldName: 'Forge Realm', seedCode: 'MCF2C-100' } });
+  host100.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Ironworks' } });
+  const c100 = getPrimaryCity(host100.state);
+  const pid100 = getCanonicalPlayerId(host100.state);
+
+  // 1. Academy RP: 0 Academies = 0 passive RP/hr (no legacy double-counting); Lv 1 = 0.036/hr; Lv 3 = 0.036 * 1.32^2
+  const rpRateZero100 = computePlayerAcademyRpPerSec(host100.state, pid100);
+  c100.plots[1].buildingId = 'arcane_academy'; c100.plots[1].level = 1;
+  c100.buildings.arcane_academy = 1;
+  const rpRateLv1_100 = computeCityAcademyHourlyRp(c100);
+  c100.plots[1].level = 3; c100.buildings.arcane_academy = 3;
+  const rpRateLv3_100 = computeCityAcademyHourlyRp(c100);
+  const academyRpOk100 = Boolean(
+    rpRateZero100 === 0 &&
+    Math.abs(rpRateLv1_100 - 0.036) < 1e-9 &&
+    Math.abs(rpRateLv3_100 - (0.036 * Math.pow(1.32, 2))) < 1e-9
+  );
+
+  // 2. Research Gates: Treasury (Economy I), Smeltery (MH2 + Metallurgy I), Barracks (Military I), MH Lv3 (Economy I)
+  c100.buildings.meeting_hall = 2; c100.plots[27].level = 2;
+  c100.buildings.quarry = 1;
+  const gatesBlockedBefore100 = Boolean(
+    !isBuildingPrerequisiteMet(c100, 'treasury', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'smeltery', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'barracks', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'meeting_hall', { state: host100.state, targetLevel: 3 })
+  );
+  grantTestResearch(host100, 'CITY_ECONOMY_001', 1);
+  grantTestResearch(host100, 'CITY_METALLURGY_001', 1);
+  grantTestResearch(host100, 'CITY_MILITARY_001', 1);
+  const gatesUnlockedAfter100 = Boolean(
+    isBuildingPrerequisiteMet(c100, 'treasury', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'smeltery', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'barracks', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'meeting_hall', { state: host100.state, targetLevel: 3 })
+  );
+
+  // 3. Scheduled Smeltery: level-scaled max units & duration, invalid qty rejected, local debit once, no instant bypass
+  c100.plots[2].buildingId = 'smeltery'; c100.plots[2].level = 3;
+  c100.buildings.smeltery = 3;
+  const maxU1 = computeSmelteryMaxRecipeUnits(1);
+  const maxU3 = computeSmelteryMaxRecipeUnits(3);
+  const durL3Q4 = computeSmelteryJobDurationMs(3, 4);
+  c100.stockpile.ore = 100; c100.stockpile.wood = 100; c100.stockpile.ingots = 96; // cap 100 -> 4 room
+  const badQty100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: maxU3 + 1 } });
+  const badFrac100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: 1.5 } });
+  const smeltStart100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: 4 } }); // 8 ingots -> +4 credited, 4 discarded
+  const smeltNoBypass100 = Boolean(
+    !badQty100.ok && !badFrac100.ok &&
+    maxU1 === 60 && maxU3 === Math.floor(60 * Math.pow(1.40, 2)) &&
+    smeltStart100.ok &&
+    smeltStart100.data.queueItem.lockedDurationMs === durL3Q4 &&
+    c100.stockpile.ore === 80 && c100.stockpile.wood === 80 && c100.stockpile.ingots === 96
+  );
+  stepFull(host100, durL3Q4 + 500);
+  const smeltLogs100 = (c100.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+  const smeltDoneOk100 = Boolean(
+    c100.stockpile.ingots === 100 &&
+    smeltLogs100.length === 1 &&
+    smeltLogs100[0].credited.ingots === 4 &&
+    smeltLogs100[0].discarded.ingots === 4
+  );
+
+  const t100Checks = {
+    academyRpOk: academyRpOk100,
+    gatesBlockedBefore: gatesBlockedBefore100,
+    gatesUnlockedAfter: gatesUnlockedAfter100,
+    smeltNoBypass: smeltNoBypass100,
+    smeltDoneOk: smeltDoneOk100
+  };
+  const t100Failed = Object.keys(t100Checks).filter(function(k) { return !t100Checks[k]; });
+  results.push({
+    name: '100. MCF-02C: Scheduled Smeltery (Scaled Speed/Bounds, Zero Bypass) & Academy RP / Research Gates',
+    pass: t100Failed.length === 0,
+    detail: t100Failed.length === 0
+      ? 'Academy 0.036*1.32^(L-1) RP/hr without double-counting, Economy/Metallurgy/Military/Civic research gates & scheduled scaled Smeltery verified'
+      : 'MCF-02C smeltery/academy/gates failed checks: ' + t100Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 101: MCF-02C — Expansion Allowance (1 -> 2), Grandfathered Over-Limit,
+  //           Escalating Cost, Population Consumption & No Loss Surcharge
+  // =========================================================================
+  const host101 = createWargameSimHost();
+  host101.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Expand', worldName: 'Expand Realm', seedCode: 'MCF2C-101' } });
+  host101.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Origin Keep' } });
+  const c101 = getPrimaryCity(host101.state);
+  const pid101 = getCanonicalPlayerId(host101.state);
+
+  // Baseline allowance = 1 (with 1 owned city -> cannot recruit settler)
+  const baseAllow101 = getPlayerExpansionAllowance(host101.state, pid101);
+  const denyLowCivic101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+
+  // Raise Meeting Hall Lv 5 -> still blocked without Expansion I
+  c101.buildings.meeting_hall = 5; c101.plots[27].level = 5;
+  const denyNoRes101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+
+  // Complete Expansion I -> allowance becomes 2!
+  grantTestResearch(host101, 'CITY_EXPANSION_001', 1);
+  const expAllow101 = getPlayerExpansionAllowance(host101.state, pid101);
+
+  // Escalating cost check: n=1 -> base, n=2 -> ceil(base * 2^1.35)
+  const costN1 = computeSettlerRecruitmentCost(1);
+  const costN2 = computeSettlerRecruitmentCost(2);
+  const costCurveOk101 = Boolean(
+    costN1.resources.food === 3000 && costN1.resources.water === 2000 &&
+    costN1.resources.wood === 5000 && costN1.resources.stone === 5000 && costN1.resources.gold === 3000 &&
+    costN1.populationCost === 2 && costN1.durationMs === SETTLER_RECRUIT_DURATION_MS &&
+    costN2.resources.wood === Math.ceil(5000 * Math.pow(2, 1.35)) &&
+    costN2.populationCost === 2
+  );
+
+  // Fund city + pop 10 -> recruit settler -> consumes 2 pop & exact resources once; 2nd settler blocked by allowance (2/2)!
+  c101.stockpile.food = 10000; c101.stockpile.water = 10000; c101.stockpile.wood = 15000; c101.stockpile.stone = 15000; c101.stockpile.gold = 10000;
+  c101.population = { current: 10, max: 20, growthProgress: 0, starving: false, starveTicks: 0 };
+  const rec1_101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+  const commitAfterRec1 = getPlayerExpansionCommitments(host101.state, pid101);
+  const denyOverAllow101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+  const popAndDebitOk101 = Boolean(
+    rec1_101.ok &&
+    c101.population.current === 8 &&
+    c101.stockpile.wood === 10000 &&
+    c101.stockpile.gold === 7000 &&
+    commitAfterRec1.total === 2 && commitAfterRec1.pendingOrActiveJobsCount === 1 &&
+    !denyOverAllow101.ok
+  );
+
+  // Complete 4h settler recruitment -> spawns alive expansion settler; commitment stays 2 (job replaced by unit!)
+  stepFull(host101, SETTLER_RECRUIT_DURATION_MS + 500);
+  const expSettler101 = host101.state.world.overworld.units.find(function(u) { return u && u.alive && u.isExpansionUnit === true; });
+  const commitAfterSpawn101 = getPlayerExpansionCommitments(host101.state, pid101);
+
+  // Simulate settler death -> releases commitment (2 -> 1), next settler cost uses n=1 (ZERO historical loss surcharge!)
+  if (expSettler101) {
+    expSettler101.alive = false;
+    expSettler101.status = 'killed';
+  }
+  const commitAfterDeath101 = getPlayerExpansionCommitments(host101.state, pid101);
+  const nextCostAfterDeath101 = computeSettlerRecruitmentCost(commitAfterDeath101.total);
+  const deathReleasesNoSurchargeOk101 = Boolean(
+    expSettler101 &&
+    commitAfterSpawn101.total === 2 && commitAfterSpawn101.unusedUnitsCount === 1 &&
+    commitAfterDeath101.total === 1 && commitAfterDeath101.canAdmitNew === true &&
+    nextCostAfterDeath101.resources.wood === 5000
+  );
+
+  const t101Checks = {
+    allowanceProgression: Boolean(baseAllow101 === 1 && expAllow101 === 2 && !denyLowCivic101.ok && !denyNoRes101.ok),
+    costCurveOk: costCurveOk101,
+    popAndDebitOk: popAndDebitOk101,
+    deathReleasesNoSurcharge: deathReleasesNoSurchargeOk101
+  };
+  const t101Failed = Object.keys(t101Checks).filter(function(k) { return !t101Checks[k]; });
+  results.push({
+    name: '101. MCF-02C: Expansion Allowance (1->2), Escalating Cost, 2 Pop Consumption & Zero Loss Surcharge',
+    pass: t101Failed.length === 0,
+    detail: t101Failed.length === 0
+      ? 'Allowance 1->2, civic 5 & Expansion I gates, ceil(base*n^1.35) pricing, 2 pop consumption, commitment replacement & loss release without surcharge verified'
+      : 'MCF-02C expansion allowance/cost failed checks: ' + t101Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 102: MCF-02C — Settler Travel Speed (0.5x), Footprint Claim Contention,
+  //           Cancel/Save/Reload, Atomic 1h City Founding & Repeat-Safe Preset
+  // =========================================================================
+  const prevSaved102 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t102Checks = {};
+  try {
+    const host102 = createWargameSimHost();
+    host102.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Pioneer', worldName: 'Frontier Realm', seedCode: 'MCF2C-102' } });
+    host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Capital One' } });
+    const sc102a = applyScenarioPreset('setup_city_expansion_founding', {}, { simHost: host102 });
+    const c102 = getPrimaryCity(host102.state);
+    const woodSnap102 = c102.stockpile.wood;
+    const sc102b = applyScenarioPreset('setup_city_expansion_founding', {}, { simHost: host102 });
+    const presetRepeatSafeOk102 = Boolean(sc102a.ok && sc102b.ok && c102.stockpile.wood === woodSnap102);
+
+    // Recruit Settler & complete 4h timer
+    const rec102 = host102.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c102.id }, payload: {} });
+    stepFull(host102, SETTLER_RECRUIT_DURATION_MS + 500);
+    const s102 = host102.state.world.overworld.units.find(function(u) { return u && u.alive && u.isExpansionUnit === true; });
+    const speedHalfOk102 = Boolean(rec102.ok && s102 && computeUnitStrategicSpeedMultiplier(s102) === 0.5);
+
+    // Find a valid buildable empty tile for founding (not occupied by city/POI/threat)
+    const ow102 = host102.state.world.overworld;
+    let targetTile102 = null;
+    for (let ty = 1; ty < ow102.height - 1 && !targetTile102; ty++) {
+      for (let tx = 1; tx < ow102.width - 1 && !targetTile102; tx++) {
+        if (validateCityEstablishmentFootprint(host102.state, tx, ty, s102.id).ok) {
+          targetTile102 = { x: tx, y: ty };
+        }
+      }
+    }
+    s102.x = targetTile102.x;
+    s102.y = targetTile102.y;
+
+    // Start 1h establishment -> competing claim & repeat command rejected; cancel releases claim; restart -> save/reload -> complete!
+    const est1 = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    const dupEst = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    const competingCheck = validateCityEstablishmentFootprint(host102.state, targetTile102.x, targetTile102.y, 'other_settler_99');
+    const cancelEst = host102.dispatch({ type: COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT, scope: { unitId: s102.id }, payload: { unitId: s102.id } });
+    const releasedCheck = validateCityEstablishmentFootprint(host102.state, targetTile102.x, targetTile102.y, 'other_settler_99');
+
+    const est2 = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    host102.save();
+    const rel102 = createWargameSimHost();
+    rel102.load();
+    stepFull(rel102, CITY_ESTABLISHMENT_DURATION_MS + 500);
+
+    const relCities102 = getOwnedCities(rel102.state, getCanonicalPlayerId(rel102.state));
+    const newCity102 = relCities102.find(function(c) { return c && c.name === 'Frontier Two'; });
+    const relSettler102 = rel102.state.world.overworld.units.find(function(u) { return u && u.id === s102.id; });
+    const grantLogs102 = newCity102 ? (newCity102.accountingLog || []).filter(function(e) { return e && e.reason === 'city_founding_grant'; }) : [];
+
+    const atomicFoundingOk102 = Boolean(
+      est1.ok && est1.data.establishing === true &&
+      !dupEst.ok &&
+      !competingCheck.ok && competingCheck.code === 'FOOTPRINT_CLAIMED' &&
+      cancelEst.ok && releasedCheck.ok &&
+      est2.ok &&
+      relCities102.length === 2 &&
+      newCity102 &&
+      Object.keys(newCity102.buildings || {}).length === 1 &&
+      newCity102.buildings.meeting_hall === 1 &&
+      newCity102.population.current === NEW_CITY_FOUNDING_POPULATION &&
+      newCity102.stockpile.food >= NEW_CITY_FOUNDING_GRANT.food &&
+      newCity102.stockpile.water >= NEW_CITY_FOUNDING_GRANT.water &&
+      newCity102.stockpile.wood >= NEW_CITY_FOUNDING_GRANT.wood &&
+      newCity102.stockpile.stone >= NEW_CITY_FOUNDING_GRANT.stone &&
+      newCity102.stockpile.gold >= NEW_CITY_FOUNDING_GRANT.gold &&
+      newCity102.stockpile.ore === 0 && newCity102.stockpile.ingots === 0 &&
+      grantLogs102.length === 1 &&
+      relSettler102 && relSettler102.alive === false && relSettler102.status === 'settled' &&
+      getPlayerExpansionCommitments(rel102.state, getCanonicalPlayerId(rel102.state)).total === 2
+    );
+
+    t102Checks = {
+      presetRepeatSafe: presetRepeatSafeOk102,
+      speedHalfMilitia: speedHalfOk102,
+      atomicFoundingAndContention: atomicFoundingOk102
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSaved102 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSaved102);
+    }
+  }
+  const t102Failed = Object.keys(t102Checks).filter(function(k) { return !t102Checks[k]; });
+  results.push({
+    name: '102. MCF-02C: Settler 0.5x Speed, Footprint Contention/Cancel, Save/Reload & Atomic 1h City Founding',
+    pass: t102Failed.length === 0,
+    detail: t102Failed.length === 0
+      ? 'Repeat-safe setup_city_expansion_founding, 0.5x speed, footprint claim contention/release, save/reload mid-establishment & atomic Meeting Hall Lv1 + exact starter grant verified'
+      : 'MCF-02C establishment/founding failed checks: ' + t102Failed.join(', ')
   });
 
   return results;
@@ -73879,20 +76252,50 @@ function handleStepOverworld(dx, dy) {
   syncWargameUI(simHost);
 }
 
-function handleFoundCity() {
+function handleFoundCity(cityName) {
   const selUnit = getSelectedOverworldUnit(simHost.state);
-  if (!selUnit) return;
+  if (!selUnit) return null;
+  const ownedCount = getOwnedCities(simHost.state, getCanonicalPlayerId(simHost.state)).length;
+  const reqName = (typeof cityName === 'string' && cityName.trim())
+    ? cityName.trim()
+    : (ownedCount === 0 ? 'Oakhaven Bastion' : undefined);
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.FOUND_CITY,
     scope: { unitId: selUnit.id },
-    payload: { unitId: selUnit.id, cityName: 'Oakhaven Bastion' }
+    payload: reqName ? { unitId: selUnit.id, cityName: reqName } : { unitId: selUnit.id }
   });
   if (res && res.ok) {
-    simHost.state.activeView = WARGAME_VIEWS.CITY;
+    if (res.data && res.data.establishing) {
+      simHost.state._lastStrategicFeedback = 'City establishment started (' + Math.round((res.data.durationMs || 3600000) / 60000) + 'm) at (' + res.data.x + ', ' + res.data.y + ').';
+    } else {
+      simHost.state.activeView = WARGAME_VIEWS.CITY;
+    }
     simHost.state._dirty = true;
     simHost.save();
+  } else if (res) {
+    simHost.state._lastStrategicFeedback = res.reason || res.error || 'City establishment failed.';
   }
   syncWargameUI(simHost);
+  return res;
+}
+
+function handleCancelCityEstablishment(unitId) {
+  const selUnit = unitId
+    ? ((simHost.state && simHost.state.world && simHost.state.world.overworld && simHost.state.world.overworld.units) || []).find(function(u) { return u && u.id === unitId; })
+    : getSelectedOverworldUnit(simHost.state);
+  if (!selUnit) return null;
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT,
+    scope: { unitId: selUnit.id },
+    payload: { unitId: selUnit.id }
+  });
+  simHost.state._lastStrategicFeedback = (res && res.ok)
+    ? 'City establishment cancelled; footprint claim released.'
+    : ((res && (res.reason || res.error)) || 'Unable to cancel city establishment.');
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
 }
 
 function handleRespawnSettler() {
@@ -74119,9 +76522,34 @@ function handleCancelRecruitment(queueItemId, explicitCityId) {
     scope: scope,
     payload: { queueItemId: queueItemId }
   });
-  simHost.state._recruitFeedback = (res && res.ok)
-    ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled queued hero recruitment and refunded prorated Gold & Food.' }
-    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel recruitment.' };
+  const cancelledItem = res && res.data ? res.data.cancelled : null;
+  const isSettlerCancel = Boolean(cancelledItem && (cancelledItem.itemKind === 'expansion_unit' || cancelledItem.unitType === 'settler'));
+  if (isSettlerCancel) {
+    simHost.state._settlerFeedback = (res && res.ok)
+      ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled Expansion Settler recruitment.' }
+      : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel settler recruitment.' };
+  } else {
+    simHost.state._recruitFeedback = (res && res.ok)
+      ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled queued hero recruitment and refunded prorated Gold & Food.' }
+      : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel recruitment.' };
+  }
+  simHost.state._dirty = true;
+  if (res && res.ok) simHost.save();
+  syncWargameUI(simHost);
+  return res;
+}
+
+function handleRecruitSettler() {
+  const scope = _getSelectedCityScope();
+  const res = appCommandRouter.dispatchAsPlayer({
+    type: COMMAND_TYPES.RECRUIT_SETTLER,
+    scope: scope,
+    payload: {}
+  });
+  const qItem = res && res.ok && res.data ? res.data.queueItem : null;
+  simHost.state._settlerFeedback = (res && res.ok && qItem)
+    ? { cityId: scope.cityId || null, ok: true, text: 'Expansion Settler ' + (qItem.status === 'training' ? 'recruitment started' : 'queued') + ' (' + Math.round((qItem.durationMs || 14400000) / 60000) + 'm).' }
+    : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Settler recruitment failed.' };
   simHost.state._dirty = true;
   if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
@@ -74764,12 +77192,15 @@ function handleSmeltIngots(batches) {
     scope: _getSelectedCityScope(),
     payload: { batches: batches || 1 }
   });
-  if (res && res.ok && res.data) {
-    const disc = res.data.ingotsDiscarded || 0;
-    const discSuffix = disc > 0 ? (' (' + disc + ' discarded at storage cap)') : '';
+  if (res && res.ok && res.data && res.data.queueItem) {
+    const qi = res.data.queueItem;
     simHost.state._smelteryFeedback = {
       ok: true,
-      text: 'Smelted ' + (res.data.ingotsAdded || 0) + ' Forged Ingot(s) in local Smeltery' + discSuffix + '.'
+      text: qi.status === 'active'
+        ? ('Started ' + qi.recipeName + ' (' + qi.batches + 'x) in local crafting queue.')
+        : (qi.status === 'blocked'
+          ? ('Queued ' + qi.recipeName + ' (blocked: ' + (qi.blockedReason || 'waiting on inputs') + ').')
+          : ('Queued ' + qi.recipeName + ' (' + qi.batches + 'x) in local crafting queue.'))
     };
   } else {
     simHost.state._smelteryFeedback = {
@@ -76113,6 +78544,7 @@ const WargameApp = {
   handleTogglePauseClock: handleTogglePauseClock,
   handleStepOverworld: handleStepOverworld,
   handleFoundCity: handleFoundCity,
+  handleCancelCityEstablishment: handleCancelCityEstablishment,
   handleRespawnSettler: handleRespawnSettler,
   handleCancelMarch: handleCancelMarch,
   handleSelectCityPlot: handleSelectCityPlot,
@@ -76125,6 +78557,7 @@ const WargameApp = {
   handleCancelDemolishPreview: handleCancelDemolishPreview,
   handleConfirmDemolishCompletion: handleConfirmDemolishCompletion,
   handleRecruitHero: handleRecruitHero,
+  handleRecruitSettler: handleRecruitSettler,
   handleCancelRecruitment: handleCancelRecruitment,
   handleClaimTask: handleClaimTask,
   handleSelectPartyByHero: handleSelectPartyByHero,

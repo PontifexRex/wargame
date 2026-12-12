@@ -574,7 +574,8 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
     const realMs = Math.max(1, Math.ceil((sec * 1000) / mult));
-    simHost.stepClock(realMs);
+    const neededSteps = Math.max(500, Math.ceil((sec * 1000) / 5000) + 200);
+    simHost.stepClock(realMs, { maxSteps: neededSteps });
     if (wasPaused && clock) clock.paused = true;
     simHost.state._dirty = true;
     return finish(_privAccept(normalizedCmd, { seconds: sec, simTimeMs: clock ? clock.simTimeMs : 0 }));
@@ -599,7 +600,8 @@ export function dispatchPrivilegedCommand(normalizedCmd, runtime) {
     if (wasPaused && clock) clock.paused = false;
     const mult = Math.max(0.1, (clock && clock.speedMultiplier) || 1);
     // simHost.stepClock advances simTimeMs and triggers advanceSimClockProgression (including passive RP accrual) once
-    simHost.stepClock(Math.max(1, Math.ceil(deltaMs / mult)));
+    const neededJumpSteps = Math.max(500, Math.ceil(deltaMs / 5000) + 200);
+    simHost.stepClock(Math.max(1, Math.ceil(deltaMs / mult)), { maxSteps: neededJumpSteps });
     if (wasPaused && clock) clock.paused = true;
     prog.lastWallClockAtMs = newWallMs;
     simHost.state._dirty = true;

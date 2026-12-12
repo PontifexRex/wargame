@@ -5,6 +5,8 @@ import {
   STREAM_TOPICS,
   RESOURCE_PRODUCTION_INTERVAL_MS,
   BASE_HERO_RECRUIT_DURATION_MS,
+  SETTLER_RECRUIT_DURATION_MS,
+  SETTLER_STRATEGIC_SPEED_MULT,
   WINDMILL_ADJACENCY_BONUS,
   ARMY_PATROL_DURATION_MS,
   ARMY_COMBAT_DURATION_MS,
@@ -14,7 +16,10 @@ import {
   CITY_BUILDINGS_CATALOG,
   isBuildingPrerequisiteMet,
   getBuildingPrerequisiteMissingReason,
-  getCityRecruitableClasses
+  getCityRecruitableClasses,
+  computeBuildingHousingContribution,
+  computeBuildingHourlyProduction,
+  LEGACY_TICK_TO_HOURLY_FACTOR
 } from '../data/buildings.js';
 import {
   getTroopDefinition,
@@ -62,8 +67,19 @@ import {
   discardExcessResourcesForCaps,
   terminateDependentActiveJobsOnFacilityLoss,
   creditCityResourcesAccounted,
-  retryAllCityCraftingQueues
+  retryAllCityCraftingQueues,
+  getCityCompletedCivicLevel
 } from './economicRules.js';
+import {
+  SETTLER_RECRUIT_JOB_TYPE,
+  CITY_ESTABLISHMENT_JOB_TYPE,
+  isExpansionRecruitmentJob,
+  evaluateSettlerJobStartRequirements,
+  computeUnitStrategicSpeedMultiplier,
+  validateCityEstablishmentFootprint,
+  releaseCityEstablishmentFootprint,
+  createFoundedExpansionCity
+} from './expansionRules.js';
 
 export function scheduleNextMarchStep(unit, state, scheduler) {
   if (!unit || !unit.marchPlan || !Array.isArray(unit.marchPlan.remainingPath) || unit.marchPlan.remainingPath.length === 0) {
@@ -72,7 +88,8 @@ export function scheduleNextMarchStep(unit, state, scheduler) {
 
   const simTimeMs = state.world.clock.simTimeMs;
   const nextStep = unit.marchPlan.remainingPath[0];
-  let stepDur = Math.max(250, nextStep.stepDurationMs || 3000);
+  const speedMult = computeUnitStrategicSpeedMultiplier(unit);
+  let stepDur = Math.max(250, Math.round((nextStep.stepDurationMs || 3000) / speedMult));
   // Scout Forced Pace individual unit travel efficiency bonus (no group/army-wide boost)
   if (unit.unitType !== 'army' && typeof unit.forcedPaceUntilSimTimeMs === 'number' && unit.forcedPaceUntilSimTimeMs > simTimeMs) {
     const bonus = typeof unit.forcedPaceSpeedBonus === 'number' ? unit.forcedPaceSpeedBonus : 0.25;
@@ -376,6 +393,41 @@ export function resolveOverworldSkirmish(unit, hostile, state, scheduler, simTim
   return { victory: false };
 }
 
+export function killExpansionUnit(unit, state, scheduler, simTimeMs, eventStream, reason) {
+  if (!unit || !unit.alive) return false;
+  if (unit.marchPlan && unit.marchPlan.activeJobId && scheduler) {
+    scheduler.cancelJob(unit.marchPlan.activeJobId);
+  }
+  if (unit.establishmentPlan && unit.establishmentPlan.jobId && scheduler) {
+    scheduler.cancelJob(unit.establishmentPlan.jobId);
+  }
+  if (state && state.world) {
+    const claimKey = (unit.establishmentPlan && unit.establishmentPlan.claimKey) ? unit.establishmentPlan.claimKey : null;
+    releaseCityEstablishmentFootprint(state.world, unit.id, claimKey);
+    const ow = state.world.overworld;
+    if (ow && ow.selectedUnitId === unit.id) {
+      const nextAlive = (ow.units || []).find(function(u) { return u && u.id !== unit.id && u.alive; });
+      ow.selectedUnitId = nextAlive ? nextAlive.id : null;
+    }
+  }
+  unit.alive = false;
+  unit.status = 'killed';
+  unit.marchPlan = null;
+  unit.establishmentPlan = null;
+  unit.cargo = null;
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.SETTLER_KILLED, {
+      unitId: unit.id,
+      unitName: unit.name || unit.shortName || 'Settler',
+      ownerPlayerId: unit.ownerPlayerId || null,
+      x: unit.x,
+      y: unit.y,
+      reason: reason || 'killed_in_field'
+    }, typeof simTimeMs === 'number' ? simTimeMs : 0);
+  }
+  return true;
+}
+
 export function resolveMarchStepJob(job, state, scheduler, eventStream) {
   if (!state || !state.world || !state.world.overworld) return;
   const ow = state.world.overworld;
@@ -392,6 +444,21 @@ export function resolveMarchStepJob(job, state, scheduler, eventStream) {
 
   revealOverworldVision(ow, unit.x, unit.y, unit.visionRadius || 4, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
   checkAndDiscoverDungeonsInVision(ow, job.dueSimTimeMs, eventStream);
+
+  // Expansion Settler ambush by wandering hostile: permanent loss, zero refund, releases expansion commitment (MC-041)
+  if (unit.isExpansionUnit === true && unit.unitType === 'settler' && Array.isArray(ow.hostiles)) {
+    const ambusher = ow.hostiles.find(function(h) {
+      return h && h.alive && h.x === unit.x && h.y === unit.y;
+    });
+    if (ambusher) {
+      killExpansionUnit(unit, state, scheduler, job.dueSimTimeMs, eventStream, 'ambushed_by:' + (ambusher.name || ambusher.id));
+      state._lastStrategicFeedback = (unit.name || 'Pioneer Settler') + ' was lost to ' + (ambusher.name || 'hostile forces') + ' (investment lost, expansion slot released).';
+      state._dirty = true;
+      saveWargameState(state, scheduler);
+      evaluateTaskDAG(state, eventStream);
+      return;
+    }
+  }
 
   // Check for Wandering Hostile interception for Hero Parties (respects Overworld Camouflage!)
   if (unit.unitType === 'hero_party' && Array.isArray(ow.hostiles)) {
@@ -466,7 +533,7 @@ export function resolveMarchStepJob(job, state, scheduler, eventStream) {
 
     if (unit.unitType === 'army') {
       handleArmyArrival(unit, state, scheduler, job.dueSimTimeMs, eventStream);
-    } else {
+    } else if (unit.isExpansionUnit !== true && unit.unitType !== 'settler') {
       // If arriving at a friendly City, restore HP, bank cargo into City Stockpile, and secure unbanked hero loot
       const cityKeys = Object.keys(state.world.cities || {});
       for (let cIdx = 0; cIdx < cityKeys.length; cIdx++) {
@@ -581,15 +648,16 @@ export function activatePlayerConstructionQueue(playerId, state, scheduler, even
       syncAllCityBuildQueueMirrors(state);
       return null;
     }
-    if (!isBuildingPrerequisiteMet(targetCity, headPending.buildingId)) {
+    const targetLvl = headPending.targetLevel || 1;
+    if (!isBuildingPrerequisiteMet(targetCity, headPending.buildingId, { state: state, playerId: pid, targetLevel: targetLvl })) {
       headPending.status = 'blocked';
-      headPending.blockedReason = getBuildingPrerequisiteMissingReason(targetCity, headPending.buildingId) || 'Prerequisites not met in ' + targetCity.name;
+      headPending.blockedReason = getBuildingPrerequisiteMissingReason(targetCity, headPending.buildingId, { state: state, playerId: pid, targetLevel: targetLvl }) || ('Prerequisites not met in ' + targetCity.name);
       syncAllCityBuildQueueMirrors(state);
       return null;
     }
     if (headPending.buildingId !== 'meeting_hall') {
-      const mhLevel = Math.max((targetCity.buildings && targetCity.buildings.meeting_hall) || 0, 1);
-      if ((headPending.targetLevel || 1) > mhLevel) {
+      const mhLevel = Math.max(getCityCompletedCivicLevel(targetCity), 1);
+      if (targetLvl > mhLevel) {
         headPending.status = 'blocked';
         headPending.blockedReason = 'Cannot exceed Meeting Hall level (' + mhLevel + ') in ' + targetCity.name;
         syncAllCityBuildQueueMirrors(state);
@@ -1012,14 +1080,76 @@ export function resolveBuildingMoveJob(job, state, scheduler, eventStream) {
   evaluateTaskDAG(state, eventStream);
 }
 
-export function activateNextCityRecruitQueueItem(city, state, scheduler) {
-  if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0) return null;
+export function activateNextCityRecruitQueueItem(city, state, scheduler, eventStream) {
+  if (!city || !Array.isArray(city.recruitmentQueue) || city.recruitmentQueue.length === 0 || !scheduler) return null;
 
   // Check if an item is already active
   const front = city.recruitmentQueue[0];
   if (front.status === 'training') return front;
 
-  // Live facility eligibility check before promoting pending head (MC-037 / MC-038)
+  const simTimeMs = state.world.clock.simTimeMs;
+
+  // Expansion unit recruitment (Settler at civic facility Lv 5 + Expansion I — MC-040 / MC-041 / MC-047)
+  if (isExpansionRecruitmentJob(front)) {
+    if (front.paid !== true) {
+      const startCheck = evaluateSettlerJobStartRequirements(state, city, front);
+      if (!startCheck.ok) {
+        front.status = 'blocked';
+        front.blockedReason = startCheck.reason || ('Settler requirements not met in ' + city.name);
+        return null;
+      }
+      const costSpec = startCheck.costSpec;
+      const debitRes = debitCityResourcesAtomic(city, costSpec.resources);
+      if (!debitRes.ok) {
+        front.status = 'blocked';
+        front.blockedReason = debitRes.reason || ('Insufficient local stockpiles in ' + city.name);
+        return null;
+      }
+      city.population.current = Math.max(0, (city.population.current || 0) - costSpec.populationCost);
+      front.paid = true;
+      front.populationConsumed = costSpec.populationCost;
+      front.lockedCost = Object.assign({}, costSpec.resources);
+      front.lockedDurationMs = costSpec.durationMs;
+      front.otherCommitmentsAtStart = costSpec.otherCommitments;
+    }
+    front.blockedReason = null;
+    const dur = Math.max(1000, front.lockedDurationMs || front.durationMs || SETTLER_RECRUIT_DURATION_MS);
+    const job = scheduler.scheduleJob({
+      jobId: 'settler_rec_' + city.id + '_' + front.queueItemId + '_' + simTimeMs,
+      jobType: SETTLER_RECRUIT_JOB_TYPE,
+      ownerId: city.id,
+      startSimTimeMs: simTimeMs,
+      dueSimTimeMs: simTimeMs + dur,
+      payload: {
+        cityId: city.id,
+        ownerPlayerId: front.ownerPlayerId || getCityOwnerPlayerId(city, state),
+        queueItemId: front.queueItemId,
+        unitType: front.unitType || 'settler',
+        expansionRole: front.expansionRole || 'settler',
+        unitName: front.unitName || 'Pioneer Settler'
+      }
+    });
+    front.status = 'training';
+    front.jobId = job.jobId;
+    front.startSimTimeMs = simTimeMs;
+    front.dueSimTimeMs = simTimeMs + dur;
+
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.SETTLER_RECRUIT_STARTED, {
+        cityId: city.id,
+        queueItemId: front.queueItemId,
+        ownerPlayerId: front.ownerPlayerId || getCityOwnerPlayerId(city, state),
+        lockedCost: front.lockedCost,
+        populationConsumed: front.populationConsumed || 2,
+        otherCommitmentsAtStart: front.otherCommitmentsAtStart || 1,
+        durationMs: dur,
+        dueSimTimeMs: front.dueSimTimeMs
+      }, simTimeMs);
+    }
+    return front;
+  }
+
+  // Live facility eligibility check before promoting pending hero recruitment head (MC-037 / MC-038)
   const availClasses = getCityRecruitableClasses(city);
   if (front.classId && Array.isArray(availClasses) && availClasses.indexOf(front.classId) === -1) {
     front.status = 'blocked';
@@ -1028,7 +1158,6 @@ export function activateNextCityRecruitQueueItem(city, state, scheduler) {
   }
   front.blockedReason = null;
 
-  const simTimeMs = state.world.clock.simTimeMs;
   const dur = Math.max(1000, front.durationMs || BASE_HERO_RECRUIT_DURATION_MS);
 
   const job = scheduler.scheduleJob({
@@ -1051,6 +1180,214 @@ export function activateNextCityRecruitQueueItem(city, state, scheduler) {
   front.dueSimTimeMs = simTimeMs + dur;
 
   return front;
+}
+
+export function activateAllCityRecruitQueues(state, scheduler, eventStream) {
+  if (!state || !state.world || !state.world.cities || !scheduler) return;
+  const cIds = Object.keys(state.world.cities);
+  for (let i = 0; i < cIds.length; i++) {
+    const c = state.world.cities[cIds[i]];
+    if (c && Array.isArray(c.recruitmentQueue) && c.recruitmentQueue.length > 0) {
+      activateNextCityRecruitQueueItem(c, state, scheduler, eventStream);
+    }
+  }
+}
+
+export function resolveSettlerRecruitJob(job, state, scheduler, eventStream) {
+  if (!state || !state.world || !job) return;
+  const p = job.payload || {};
+  const world = state.world;
+  const city = (world.cities && world.cities[p.cityId]) || null;
+  if (!city || !Array.isArray(city.recruitmentQueue)) return;
+
+  // Idempotency guard: complete ONLY if matching active recruitment entry still exists
+  const idx = city.recruitmentQueue.findIndex(function(q) {
+    return q && q.status === 'training' && isExpansionRecruitmentJob(q) &&
+      (q.queueItemId === p.queueItemId || (job.jobId && q.jobId === job.jobId));
+  });
+  if (idx === -1) return;
+
+  const entry = city.recruitmentQueue.splice(idx, 1)[0];
+  const ow = world.overworld;
+  const settlerArch = UNIT_ARCHETYPES.settler || { name: 'Pioneer Settler Caravan', shortName: 'Settler', maxHp: 100, visionRadius: 4 };
+  const ownerId = entry.ownerPlayerId || p.ownerPlayerId || getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+
+  let maxSeq = 0;
+  if (ow && Array.isArray(ow.units)) {
+    for (let i = 0; i < ow.units.length; i++) {
+      const u = ow.units[i];
+      if (!u || typeof u.id !== 'string') continue;
+      const m = u.id.match(/^unit_settler_(?:exp_)?(\d+)$/);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]) || 0);
+    }
+  }
+  const prevSeq = (typeof world.nextSettlerSeq === 'number' && isFinite(world.nextSettlerSeq)) ? world.nextSettlerSeq : 0;
+  const seq = Math.max(prevSeq, maxSeq) + 1;
+  world.nextSettlerSeq = seq;
+
+  const settlerUnit = {
+    id: 'unit_settler_exp_' + seq,
+    ownerPlayerId: ownerId,
+    originCityId: city.id,
+    name: String(entry.unitName || ('Pioneer Settler #' + seq)).trim(),
+    shortName: 'Settler #' + seq,
+    unitType: entry.unitType || 'settler',
+    isExpansionUnit: true,
+    expansionRole: entry.expansionRole || 'settler',
+    speedMultiplier: SETTLER_STRATEGIC_SPEED_MULT,
+    x: city.x,
+    y: city.y,
+    hp: settlerArch.maxHp || 100,
+    maxHp: settlerArch.maxHp || 100,
+    visionRadius: settlerArch.visionRadius || 4,
+    canFoundCity: true,
+    canEnterDungeon: false,
+    alive: true,
+    status: 'idle',
+    cargo: null,
+    marchPlan: null,
+    establishmentPlan: null,
+    recruitedAtSimMs: job.dueSimTimeMs
+  };
+
+  if (ow) {
+    if (!Array.isArray(ow.units)) ow.units = [];
+    ow.units.push(settlerUnit);
+    const hasSelected = Boolean(ow.selectedUnitId && ow.units.some(function(u) {
+      return u && u.id === ow.selectedUnitId && u.alive;
+    }));
+    if (!hasSelected) {
+      ow.selectedUnitId = settlerUnit.id;
+    }
+    revealOverworldVision(ow, settlerUnit.x, settlerUnit.y, settlerUnit.visionRadius, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
+  }
+
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.SETTLER_RECRUITED, {
+      cityId: city.id,
+      ownerPlayerId: ownerId,
+      queueItemId: entry.queueItemId,
+      unitId: settlerUnit.id,
+      unitName: settlerUnit.name,
+      x: settlerUnit.x,
+      y: settlerUnit.y
+    }, job.dueSimTimeMs);
+  }
+
+  activateNextCityRecruitQueueItem(city, state, scheduler, eventStream);
+  state._dirty = true;
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+  evaluateTaskDAG(state, eventStream);
+}
+
+export function resolveCityEstablishmentJob(job, state, scheduler, eventStream, runtime) {
+  if (!state || !state.world || !state.world.overworld || !job) return;
+  const p = job.payload || {};
+  const world = state.world;
+  const ow = world.overworld;
+
+  const unit = (ow.units || []).find(function(u) {
+    return u && u.id === p.unitId && u.alive && u.status === 'establishing';
+  });
+  if (!unit || !unit.establishmentPlan) {
+    releaseCityEstablishmentFootprint(world, p.unitId || null, p.claimKey || null);
+    return;
+  }
+  if (unit.establishmentPlan.jobId && job.jobId && unit.establishmentPlan.jobId !== job.jobId) {
+    return;
+  }
+
+  const targetX = typeof p.x === 'number' ? Math.floor(p.x) : unit.x;
+  const targetY = typeof p.y === 'number' ? Math.floor(p.y) : unit.y;
+  const claimKey = p.claimKey || unit.establishmentPlan.claimKey || null;
+
+  // Revalidate unit position & destination footprint before atomic conversion (MC-042)
+  if (unit.x !== targetX || unit.y !== targetY) {
+    releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+    state._lastStrategicFeedback = 'City establishment failed: settler is no longer positioned on the claimed footprint.';
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_FAILED, {
+        unitId: unit.id,
+        x: targetX,
+        y: targetY,
+        reason: 'settler_displaced'
+      }, job.dueSimTimeMs);
+    }
+    state._dirty = true;
+    if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+    return;
+  }
+
+  const fpCheck = validateCityEstablishmentFootprint(state, targetX, targetY, unit.id);
+  if (!fpCheck.ok) {
+    releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+    unit.status = 'idle';
+    unit.establishmentPlan = null;
+    state._lastStrategicFeedback = 'City establishment failed: ' + fpCheck.reason;
+    if (eventStream) {
+      eventStream.publish(STREAM_TOPICS.CITY_ESTABLISHMENT_FAILED, {
+        unitId: unit.id,
+        x: targetX,
+        y: targetY,
+        reason: fpCheck.reason,
+        code: fpCheck.code
+      }, job.dueSimTimeMs);
+    }
+    state._dirty = true;
+    if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+    return;
+  }
+
+  // Atomic conversion: consume settler unit, release claim, and create city with Meeting Hall Lv 1 & starter grant
+  const ownerId = unit.ownerPlayerId || p.ownerPlayerId || getCanonicalPlayerId(state);
+  const requestedName = unit.establishmentPlan.cityName || p.cityName || null;
+  releaseCityEstablishmentFootprint(world, unit.id, claimKey);
+  unit.alive = false;
+  unit.status = 'settled';
+  unit.marchPlan = null;
+  unit.establishmentPlan = null;
+
+  if (ow.selectedUnitId === unit.id) {
+    const nextAlive = (ow.units || []).find(function(u) { return u && u.alive; });
+    ow.selectedUnitId = nextAlive ? nextAlive.id : null;
+  }
+
+  const newCity = createFoundedExpansionCity(state, {
+    ownerPlayerId: ownerId,
+    unitId: unit.id,
+    x: targetX,
+    y: targetY,
+    cityName: requestedName,
+    simTimeMs: job.dueSimTimeMs,
+    jobId: job.jobId
+  }, runtime || null, eventStream);
+
+  if (!world.cities) world.cities = {};
+  world.cities[newCity.id] = newCity;
+  if (!world.activeCityId || !world.cities[world.activeCityId]) {
+    world.activeCityId = newCity.id;
+  }
+  if (!world.stats) world.stats = {};
+  world.stats.citiesFounded = (world.stats.citiesFounded || 0) + 1;
+
+  revealOverworldVision(ow, newCity.x, newCity.y, 5, { simTimeMs: job.dueSimTimeMs, eventStream: eventStream });
+
+  if (eventStream) {
+    eventStream.publish(STREAM_TOPICS.CITY_FOUNDED, {
+      cityId: newCity.id,
+      cityName: newCity.name,
+      ownerPlayerId: ownerId,
+      foundedByUnitId: unit.id,
+      x: newCity.x,
+      y: newCity.y
+    }, job.dueSimTimeMs);
+  }
+
+  state._dirty = true;
+  if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
+  evaluateTaskDAG(state, eventStream);
 }
 
 export function resolveRecruitHeroJob(job, state, scheduler, eventStream) {
@@ -2119,51 +2456,62 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
   const cityIds = Object.keys(state.world.cities);
   if (cityIds.length === 0) return;
   let popChanged = false;
+  const tickHours = (RESOURCE_PRODUCTION_INTERVAL_MS || 5000) / 3600000;
 
   for (let i = 0; i < cityIds.length; i++) {
     const city = state.world.cities[cityIds[i]];
     if (!city || !city.stockpile) continue;
 
-    // 1. Recompute population capacity from Meeting Hall and active Huts
+    // 1. Recompute population capacity from Meeting Hall (base 10) and operational Huts (round(5 * 2^(L-1)))
     if (!city.population) {
       city.population = { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 };
     }
     let maxPop = 10;
+    let foundHutPlot = false;
     if (Array.isArray(city.plots)) {
       for (let p = 0; p < city.plots.length; p++) {
         const pl = city.plots[p];
-        if (pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
-          maxPop += (pl.level || 1) * 5;
+        if (pl && pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
+          foundHutPlot = true;
+          maxPop += computeBuildingHousingContribution('hut', pl.level || 1);
         }
       }
+    }
+    if (!foundHutPlot && city.buildings && (city.buildings.hut || 0) > 0) {
+      maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
     }
     city.population.max = maxPop;
     if (typeof city.population.current !== 'number') {
       city.population.current = 5;
     }
 
-    // 2. Subsistence token production: check scoped city_passive_production_enabled (WP-A)
+    // 2. Hourly production reconciled to simulation clock (MC-D1.3 WP-A):
+    //    Basic producers yield 30 * 1.32^(L-1) units/hr; civic subsistence yields 5 units/hr baseline.
     const passiveEnabledRes = resolveScopedSetting(state, 'city_passive_production_enabled', buildCityScopePath(state, city));
     const passiveEnabled = passiveEnabledRes && passiveEnabledRes.ok ? (passiveEnabledRes.value !== false) : true;
-    const gains = passiveEnabled
-      ? { wood: 1, stone: 1, food: 1, gold: 1, water: 1, ore: 0 }
+    const baseSubHr = LEGACY_TICK_TO_HOURLY_FACTOR || 5;
+    const hourlyRates = passiveEnabled
+      ? { wood: baseSubHr, stone: baseSubHr, food: baseSubHr, gold: baseSubHr, water: baseSubHr, ore: 0 }
       : { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
 
+    const seenPlotProdTypes = {};
     if (passiveEnabled && Array.isArray(city.plots) && city.plots.length > 0) {
-      // Spatial plot-based production with adjacency bonuses
+      // Spatial plot-based production using completed operational levels & Windmill adjacency bonuses
       for (let p = 0; p < city.plots.length; p++) {
         const plot = city.plots[p];
+        if (!plot) continue;
         const bId = plot.buildingId;
         const lvl = plot.level || 0;
-        if (!bId || lvl <= 0 || plot.underConstruction || plot.demolishing || plot.relocating) continue;
-
-        // Skip meeting_hall here because token baseline is already accounted for
+        // Completed level remains operational during upgrades; uncompleted (lvl 0), demolishing, or relocating plots do not produce
+        if (!bId || lvl <= 0 || plot.demolishing || plot.relocating) continue;
+        seenPlotProdTypes[bId] = true;
         if (bId === 'meeting_hall') continue;
 
-        const bDef = CITY_BUILDINGS_CATALOG[bId];
-        if (!bDef || !bDef.productionPerTick) continue;
+        const prodHr = computeBuildingHourlyProduction(bId, lvl);
+        const prodKeys = Object.keys(prodHr);
+        if (prodKeys.length === 0) continue;
 
-        // Check for adjacent active Windmills on the 8x8 grid
+        // Check for adjacent operational Windmills on the 8x8 grid
         let windmillCount = 0;
         const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
         const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
@@ -2177,53 +2525,83 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
           const nb = neighbors[n];
           if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
             const nPlot = city.plots[nb.y * 8 + nb.x];
-            if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.underConstruction && !nPlot.demolishing) {
+            if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.demolishing && !nPlot.relocating) {
               windmillCount++;
             }
           }
         }
 
         const mult = 1.0 + (windmillCount * (WINDMILL_ADJACENCY_BONUS || 0.20));
-        const prod = bDef.productionPerTick;
-        if (prod.wood)  gains.wood  += Math.round(prod.wood  * lvl * mult);
-        if (prod.stone) gains.stone += Math.round(prod.stone * lvl * mult);
-        if (prod.food)  gains.food  += Math.round(prod.food  * lvl * mult);
-        if (prod.gold)  gains.gold  += Math.round(prod.gold  * lvl * mult);
-        if (prod.water) gains.water += Math.round(prod.water * lvl * mult);
-        if (prod.ore)   gains.ore   += Math.round(prod.ore   * lvl * mult);
+        for (let pk = 0; pk < prodKeys.length; pk++) {
+          const rk = prodKeys[pk];
+          hourlyRates[rk] = (hourlyRates[rk] || 0) + ((prodHr[rk] || 0) * mult);
+        }
       }
-    } else if (passiveEnabled && city.buildings) {
-      // Fallback for legacy state
+    }
+    if (passiveEnabled && city.buildings) {
+      // Fallback for synthetic/legacy city snapshots seeded via city.buildings without plot entries
       const bKeys = Object.keys(city.buildings);
       for (let k = 0; k < bKeys.length; k++) {
         const bId = bKeys[k];
-        if (bId === 'meeting_hall') continue;
+        if (bId === 'meeting_hall' || seenPlotProdTypes[bId]) continue;
         const lvl = city.buildings[bId] || 0;
         if (lvl <= 0) continue;
-        const bDef = CITY_BUILDINGS_CATALOG[bId];
-        if (bDef && bDef.productionPerTick) {
-          if (bDef.productionPerTick.wood)  gains.wood  += bDef.productionPerTick.wood * lvl;
-          if (bDef.productionPerTick.stone) gains.stone += bDef.productionPerTick.stone * lvl;
-          if (bDef.productionPerTick.food)  gains.food  += bDef.productionPerTick.food * lvl;
-          if (bDef.productionPerTick.gold)  gains.gold  += bDef.productionPerTick.gold * lvl;
-          if (bDef.productionPerTick.water) gains.water += bDef.productionPerTick.water * lvl;
-          if (bDef.productionPerTick.ore)   gains.ore   += bDef.productionPerTick.ore * lvl;
+        const prodHr = computeBuildingHourlyProduction(bId, lvl);
+        const prodKeys = Object.keys(prodHr);
+        for (let pk = 0; pk < prodKeys.length; pk++) {
+          const rk = prodKeys[pk];
+          hourlyRates[rk] = (hourlyRates[rk] || 0) + (prodHr[rk] || 0);
         }
       }
     }
 
-    // Add passive production gains up to per-resource storage caps (never deleting preexisting overflow!)
+    if (!city.productionCarry || typeof city.productionCarry !== 'object') {
+      city.productionCarry = { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+    }
     const caps = computeCityStorageCaps(city);
+    const gains = { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+    const resList = ['wood', 'stone', 'food', 'gold', 'water', 'ore'];
+    for (let ri = 0; ri < resList.length; ri++) {
+      const rk = resList[ri];
+      const curAmt = Number(city.stockpile[rk] || 0);
+      const capAmt = caps[rk];
+      if (typeof capAmt === 'number' && curAmt >= capAmt) {
+        // Full storage stops additional accumulation without banking hidden overflow carry
+        city.productionCarry[rk] = 0;
+        continue;
+      }
+      const nextCarry = (Number(city.productionCarry[rk]) || 0) + ((hourlyRates[rk] || 0) * tickHours);
+      const whole = Math.floor(nextCarry + 1e-9);
+      if (whole >= 1) {
+        gains[rk] = whole;
+        city.productionCarry[rk] = Math.max(0, nextCarry - whole);
+      } else {
+        city.productionCarry[rk] = nextCarry;
+      }
+    }
+
+    // Add whole passive production gains up to per-resource storage caps (never deleting preexisting overflow!)
     creditCityResources(city, gains, { respectCaps: true, caps: caps });
 
-    // 3. Population Sustenance Consumption & Starvation Dynamics
-    // Demand scales with population: 1 food and 1 water per 5 citizens
-    const foodDemand = Math.max(1, Math.ceil(city.population.current / 5));
-    const waterDemand = Math.max(1, Math.ceil(city.population.current / 5));
+    // 3. Population Sustenance Consumption & Starvation Dynamics (reconciled to hourly clock)
+    if (!city.sustenanceCarry || typeof city.sustenanceCarry !== 'object') {
+      city.sustenanceCarry = { food: 0, water: 0 };
+    }
+    const popUnits = Math.max(1, Math.ceil(city.population.current / 5));
+    const hourlySustenance = popUnits * (LEGACY_TICK_TO_HOURLY_FACTOR || 5);
+    const nextFoodSust = (Number(city.sustenanceCarry.food) || 0) + (hourlySustenance * tickHours);
+    const nextWaterSust = (Number(city.sustenanceCarry.water) || 0) + (hourlySustenance * tickHours);
+    const dueFood = Math.floor(nextFoodSust + 1e-9);
+    const dueWater = Math.floor(nextWaterSust + 1e-9);
+    city.sustenanceCarry.food = Math.max(0, nextFoodSust - dueFood);
+    city.sustenanceCarry.water = Math.max(0, nextWaterSust - dueWater);
 
-    if ((city.stockpile.food || 0) >= foodDemand && (city.stockpile.water || 0) >= waterDemand) {
-      city.stockpile.food  -= foodDemand;
-      city.stockpile.water -= waterDemand;
+    const hasFood = (city.stockpile.food || 0) >= Math.max(1, dueFood);
+    const hasWater = (city.stockpile.water || 0) >= Math.max(1, dueWater);
+
+    if (hasFood && hasWater) {
+      if (dueFood > 0) city.stockpile.food -= dueFood;
+      if (dueWater > 0) city.stockpile.water -= dueWater;
       city.population.starving = false;
       city.population.starveTicks = 0;
 
@@ -2236,16 +2614,15 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
           popChanged = true;
         }
       }
-    } else {
+    } else if (dueFood > 0 || dueWater > 0 || (city.stockpile.food || 0) <= 0 || (city.stockpile.water || 0) <= 0) {
       // Starvation: insufficient food or water!
-      city.stockpile.food  = Math.max(0, (city.stockpile.food || 0) - foodDemand);
-      city.stockpile.water = Math.max(0, (city.stockpile.water || 0) - waterDemand);
+      if (dueFood > 0) city.stockpile.food = Math.max(0, (city.stockpile.food || 0) - dueFood);
+      if (dueWater > 0) city.stockpile.water = Math.max(0, (city.stockpile.water || 0) - dueWater);
       city.population.starving = true;
       city.population.growthProgress = 0;
       city.population.starveTicks = (city.population.starveTicks || 0) + 1;
 
-      // After 2 consecutive starved ticks, a citizen is lost to famine
-      if (city.population.starveTicks >= 2 && city.population.current > 3) {
+      if (city.population.starveTicks >= 12 && city.population.current > 2) {
         city.population.current -= 1;
         city.population.starveTicks = 0;
         popChanged = true;
@@ -2269,10 +2646,11 @@ export function processResourceProductionTick(state, eventStream, scheduler = nu
     }
   }
 
-  // Retry blocked/eligible player construction queue heads & city crafting queues after local production
+  // Retry blocked/eligible player construction queue heads, city crafting queues, and settler/hero recruitment queues
   if (scheduler) {
     activateAllPlayerConstructionQueues(state, scheduler, eventStream);
     retryAllCityCraftingQueues(state, scheduler, eventStream);
+    activateAllCityRecruitQueues(state, scheduler, eventStream);
   }
 
   // Immediately re-evaluate Task DAG when population changes (e.g., Frontier Growth to 12)

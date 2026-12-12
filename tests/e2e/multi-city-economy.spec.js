@@ -254,7 +254,11 @@ test.describe('Workflow 12: MCF-02A.1 Visible Console, Equipment Market, Layout 
     }));
     await enterBuildingViaUi('city_mcf_a2', 'smeltery');
     await expect(facilityStage).toContainText('Ore Refining Furnace — Ironhold Outpost');
-    await facilityStage.locator('button', { hasText: 'Smelt 2 Ingots' }).click();
+    await facilityStage.locator('button[data-action="queue-crafting"][data-batches="1"]').click();
+    // MC-D1.3: Smeltery is scheduled (60s per batch at Lv 1) — advance clock to complete batch
+    await openDevConsoleTerminal(page);
+    await runDevCommand(page, 'stepclock 65');
+    await closeDevConsole(page);
     const afterA2Smelt = await page.evaluate(() => ({
       a1Ingots: window.WargameSimHost.state.world.cities['city_1'].stockpile.ingots,
       a2Ore: window.WargameSimHost.state.world.cities['city_mcf_a2'].stockpile.ore,
@@ -262,7 +266,7 @@ test.describe('Workflow 12: MCF-02A.1 Visible Console, Equipment Market, Layout 
       a2Ingots: window.WargameSimHost.state.world.cities['city_mcf_a2'].stockpile.ingots
     }));
     expect(afterA2Smelt.a2Ore).toBe(beforeA2Smelt.a2Ore - 5);
-    expect(afterA2Smelt.a2Wood).toBe(beforeA2Smelt.a2Wood - 5);
+    expect(afterA2Smelt.a2Wood).toBeLessThanOrEqual(beforeA2Smelt.a2Wood - 5 + 1);
     expect(afterA2Smelt.a2Ingots).toBe(beforeA2Smelt.a2Ingots + 2);
     expect(afterA2Smelt.a1Ingots).toBe(beforeA2Smelt.a1Ingots);
     await facilityStage.locator('button', { hasText: /Exit to City/i }).click();

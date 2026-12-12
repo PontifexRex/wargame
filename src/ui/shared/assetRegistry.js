@@ -20,7 +20,9 @@ export const FACILITY_INTERIOR_ASSET_MAP = {
   apothecary: 'city_interior_apothecary_default_static',
   blacksmith: 'city_interior_blacksmith_default_static',
   lapidary: 'city_interior_lapidary_default_static',
-  warehouse: 'city_interior_warehouse_default_static'
+  warehouse: 'city_interior_warehouse_default_static',
+  treasury: 'city_interior_warehouse_default_static',
+  water_storage: 'city_interior_warehouse_default_static'
 };
 
 // Embedded manifest mirror for instant file:// & headless execution (synced with assets/manifest.json)
@@ -647,7 +649,9 @@ export function resolveCityBuildingVisualId(buildingId, level) {
     return lvl >= 2 ? 'building.hut.tier2' : 'building.hut.tier1';
   }
   if (buildingId === 'garden' || buildingId === 'farmstead') return 'building.garden.tier1';
-  if (buildingId === 'well') return 'building.well.tier1';
+  if (buildingId === 'well' || buildingId === 'water_storage') return 'building.well.tier1';
+  if (buildingId === 'silo') return 'building.hut.tier1';
+  if (buildingId === 'warehouse' || buildingId === 'treasury') return 'building.hut.tier2';
   if (buildingId === 'lumber_camp' || buildingId === 'lumber_hut' || buildingId === 'sawmill') return 'building.lumber_camp.tier1';
   if (buildingId === 'guild_hall' || buildingId === 'adventurers_guild' || buildingId === 'fighters_guild' || buildingId === 'mages_guild' || buildingId === 'thieves_guild' || buildingId === 'rangers_lodge') {
     return 'building.adventurers_guild.tier1';

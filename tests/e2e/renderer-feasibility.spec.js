@@ -116,6 +116,9 @@ test.describe('Workflow 6 (AT-F03 / AT-F03.1): Playable Graphics Feasibility, Fi
     expect(city3dStatus.diagnostics.assets.realAssetsLoaded.some((k) => k.startsWith('glb:building.meeting_hall'))).toBe(true);
 
     const tier2Setup = await page.evaluate(() => {
+      // MC-D1.3: Meeting Hall Lv 2 costs 100W/100S + Hut costs 40W/20S (newly founded city starts with 90W/90S)
+      window.WargameApp.handleDevAddStockpile('wood', 100);
+      window.WargameApp.handleDevAddStockpile('stone', 100);
       const projBefore = window.WargameApp.getViewProjection('city');
       const mhPlot = projBefore.data.city.plots.find((p) => p.buildingId === 'meeting_hall');
       const queueRes = window.WargameApp.dispatchPlayerCommand({
@@ -123,7 +126,7 @@ test.describe('Workflow 6 (AT-F03 / AT-F03.1): Playable Graphics Feasibility, Fi
         scope: { cityId: projBefore.data.city.id },
         payload: { plotIndex: mhPlot.plotIndex, buildingId: 'meeting_hall' }
       });
-      window.WargameApp.handleDevTimeJump(60);
+      window.WargameApp.handleDevTimeJump(2500);
       const projAfter = window.WargameApp.getViewProjection('city');
       const mhAfter = projAfter.data.city.plots.find((p) => p.plotIndex === mhPlot.plotIndex);
       const emptyPlots = projAfter.data.city.plots.filter((p) => p.state === 'empty');
@@ -132,13 +135,13 @@ test.describe('Workflow 6 (AT-F03 / AT-F03.1): Playable Graphics Feasibility, Fi
         scope: { cityId: projAfter.data.city.id },
         payload: { plotIndex: emptyPlots[0].plotIndex, buildingId: 'hut' }
       });
-      window.WargameApp.handleDevTimeJump(60);
+      window.WargameApp.handleDevTimeJump(700);
       const moveHutRes = window.WargameApp.dispatchPlayerCommand({
         type: 'CMD_MOVE_BUILDING',
         scope: { cityId: projAfter.data.city.id },
         payload: { fromPlotIndex: emptyPlots[0].plotIndex, toPlotIndex: emptyPlots[1].plotIndex }
       });
-      window.WargameApp.handleDevTimeJump(60);
+      window.WargameApp.handleDevTimeJump(700);
       const projMoved = window.WargameApp.getViewProjection('city');
       const movedHut = projMoved.data.city.plots.find((p) => p.plotIndex === emptyPlots[1].plotIndex);
       return {

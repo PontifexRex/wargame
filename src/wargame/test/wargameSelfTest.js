@@ -112,7 +112,20 @@ import {
   clearOverworldCasualtyFloaters,
   COMBAT_FLOATER_DURATION_MS
 } from '../ui/overworldView.js';
-import { CITY_BUILDINGS_CATALOG, BUILDING_MENU_CATEGORIES, getBuildingMaxPerCity, evaluateCityBuildingLimit, getBuildingsGroupedByMenuCategory, computeBuildingDurationMs, isBuildingPrerequisiteMet, getBuildingPrerequisiteMissingReason, computeMaxPartySize, getCityRecruitableClasses, getCityAcademyBenefitEffects, getBlacksmithForgeRecipePreview, getBlacksmithTemperPreview, isHeroPresentAtCity } from '../data/buildings.js';
+import { CITY_BUILDINGS_CATALOG, BUILDING_MENU_CATEGORIES, getBuildingMaxPerCity, evaluateCityBuildingLimit, getBuildingsGroupedByMenuCategory, computeBuildingUpgradeCost, computeBuildingDurationMs, computeBuildingStorageContribution, computeBuildingHousingContribution, computeBuildingHourlyProduction, computeSmelteryMaxRecipeUnits, computeSmelteryJobDurationMs, computeCityAcademyHourlyRp, computePlayerAcademyRpPerSec, isBuildingPrerequisiteMet, getBuildingPrerequisiteMissingReason, computeMaxPartySize, getCityRecruitableClasses, getCityAcademyBenefitEffects, getBlacksmithForgeRecipePreview, getBlacksmithTemperPreview, isHeroPresentAtCity } from '../data/buildings.js';
+import {
+  getPlayerExpansionAllowance,
+  getPlayerExpansionCommitments,
+  computeSettlerRecruitmentCost,
+  computeUnitStrategicSpeedMultiplier,
+  validateCityEstablishmentFootprint,
+  NEW_CITY_FOUNDING_GRANT,
+  NEW_CITY_FOUNDING_POPULATION
+} from '../engine/expansionRules.js';
+import {
+  SETTLER_RECRUIT_DURATION_MS,
+  CITY_ESTABLISHMENT_DURATION_MS
+} from '../constants.js';
 import { normalizeSharedHeroProfile, buildSharedHeroStatsHtml } from '../../ui/shared/characterSheet.js';
 import {
   TROOP_CATALOG,
@@ -320,6 +333,16 @@ import { createAppCommandRouter } from '../../core/appCommandRouter.js';
 import { listScenarioPresets } from '../../core/scenarioService.js';
 export function evaluateWargameSelfTests() {
   const results = [];
+  function grantTestResearch(hostOrState, researchId, level) {
+    const st = hostOrState && hostOrState.state ? hostOrState.state : hostOrState;
+    const prog = ensureProgressionState(st.world);
+    const pid = getCanonicalPlayerId(st);
+    prog.researchProgress['player:' + pid + ':' + researchId] = { currentLevel: level || 1 };
+  }
+  function stepFull(host, deltaMs) {
+    const ms = Math.max(0, Number(deltaMs) || 0);
+    return host.stepClock(ms, { maxSteps: Math.max(500, Math.ceil(ms / 5000) + 100) });
+  }
 
   // =========================================================================
   // Test 1: Campaign Start Screen & Strict Settler-First Onboarding Contract
@@ -503,8 +526,9 @@ export function evaluateWargameSelfTests() {
   const pendingRefundVerified = cancelHut2.ok && city4.stockpile.wood === woodBeforeHut2 && city4.buildQueue.length === 1;
 
   // Test active cancel prorated refund + 50% cleanup demolition:
-  // Hut is active (duration 3000ms). Advance 1500ms (50% elapsed).
-  host4.stepClock(1500);
+  // Hut is active (MC-D1.3 duration 10 min). Advance 50% elapsed.
+  const hutDur4 = computeBuildingDurationMs('hut', 1);
+  stepFull(host4, Math.floor(hutDur4 / 2));
   const woodBeforeCancelActive = city4.stockpile.wood;
   const cancelActiveHut = host4.dispatch({
     type: COMMAND_TYPES.CANCEL_BUILDING,
@@ -513,16 +537,17 @@ export function evaluateWargameSelfTests() {
   const proratedRefundGiven = cancelActiveHut.ok && city4.stockpile.wood > woodBeforeCancelActive;
   const cleanupJobActive = city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'cleanup';
 
-  // Advance clock by 1000ms to finish cleanup
-  host4.stepClock(1000);
+  // Advance clock to finish cleanup
+  const cleanupDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 1000;
+  stepFull(host4, cleanupDur4 + 500);
   const cleanupFinished = city4.buildQueue.length === 0 && !city4.plots[1].underConstruction && !city4.plots[1].demolishing;
 
-  // Re-queue Hut on Plot #1 and advance 3500ms -> Hut completes!
+  // Re-queue Hut on Plot #1 and advance past duration -> Hut completes!
   host4.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
-  host4.stepClock(3500);
+  stepFull(host4, hutDur4 + 500);
   const hutCompleted = city4.buildings.hut === 1;
 
   // Verify 8x8 spatial grid (64 plots) & center Meeting Hall
@@ -544,8 +569,9 @@ export function evaluateWargameSelfTests() {
   const moveQueued = moveCmd.ok && city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'move';
   const plotsMarkedRelocating = Boolean(city4.plots[1].relocating && city4.plots[10].relocating);
 
-  // Advance clock by 2500ms -> move completes!
-  host4.stepClock(2500);
+  // Advance clock past move duration -> move completes!
+  const moveDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 2500;
+  stepFull(host4, moveDur4 + 500);
   const moveCompleted = city4.plots[1].buildingId === null &&
                         city4.plots[10].buildingId === 'hut' &&
                         city4.plots[10].level === 1 &&
@@ -559,8 +585,9 @@ export function evaluateWargameSelfTests() {
     payload: { plotIndex: 10 }
   });
   const demolishQueued = demolishCmd.ok && city4.buildQueue.length === 1 && city4.buildQueue[0].type === 'demolish';
-  // Advance 2500ms to complete demolition
-  host4.stepClock(2500);
+  // Advance past demolition duration to complete demolition
+  const demoDur4 = (city4.buildQueue[0] && city4.buildQueue[0].durationMs) || 2500;
+  stepFull(host4, demoDur4 + 500);
   const demolishCompleted = !city4.buildings.hut && city4.plots[10].level === 0 && city4.stockpile.wood > woodBeforeDemolish;
 
   // Test 3-slot build queue limit
@@ -638,8 +665,8 @@ export function evaluateWargameSelfTests() {
     payload: { plotIndex: 4, buildingId: 'guild_hall' }
   });
 
-  // Advance clock by 6500ms -> Guild finishes and unlocks GUILD_UNLOCKED phase!
-  host5.stepClock(6500);
+  // Advance clock past Guild build duration -> Guild finishes and unlocks GUILD_UNLOCKED phase!
+  host5.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   const guildUnlocked = host5.state.campaignPhase === CAMPAIGN_PHASES.GUILD_UNLOCKED && city5.buildings.guild_hall === 1;
 
   // Claim Task ("Charter the Adventurers Guild") -> grants +100 Gold, +50 Food
@@ -665,10 +692,12 @@ export function evaluateWargameSelfTests() {
   const fighterQueued = recruitFighter.ok && city5.recruitmentQueue.length === 2 && city5.recruitmentQueue[1].status === 'queued';
 
   // Cancel queued trainee -> 100% full refund
-  const cancelFighter = host5.dispatch({
-    type: COMMAND_TYPES.CANCEL_RECRUITMENT,
-    payload: { queueItemId: recruitFighter.data.queueItem.queueItemId }
-  });
+  const cancelFighter = recruitFighter.ok && recruitFighter.data && recruitFighter.data.queueItem
+    ? host5.dispatch({
+        type: COMMAND_TYPES.CANCEL_RECRUITMENT,
+        payload: { queueItemId: recruitFighter.data.queueItem.queueItemId }
+      })
+    : { ok: false };
   const fighterRefundVerified = cancelFighter.ok && city5.stockpile.gold === goldBeforeFighter && city5.recruitmentQueue.length === 1;
 
   // Advance clock by 30,000ms -> Trainee still in training!
@@ -723,12 +752,11 @@ export function evaluateWargameSelfTests() {
                          city6.stockpile.water >= 50 &&
                          city6.stockpile.ore >= 20;
 
-  // 2. Verify doubling construction duration:
-  // Base Hut build time = 3000ms. Level 2 = 6000ms. Level 3 = 12000ms.
+  // 2. Verify MC-D1.3 housing construction duration curve (10 min base * 1.40^(L-1)):
   const hutDurLv1 = computeBuildingDurationMs('hut', 1);
   const hutDurLv2 = computeBuildingDurationMs('hut', 2);
   const hutDurLv3 = computeBuildingDurationMs('hut', 3);
-  const durationDoubles = (hutDurLv1 === 3000 && hutDurLv2 === 6000 && hutDurLv3 === 12000);
+  const durationDoubles = (hutDurLv1 === 600000 && hutDurLv2 === 840000 && hutDurLv3 === 1176000);
 
   // 3. Verify Paced Building Unlock Progression:
   // At founding, only Hut is constructible! Garden, Well, Lumber Camp, Quarry, Guild are locked.
@@ -742,7 +770,7 @@ export function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
-  host6.stepClock(3500); // Complete Hut
+  stepFull(host6, hutDurLv1 + 500); // Complete Hut
   const hutCompleted6 = city6.plots[1].buildingId === 'hut' && city6.plots[1].level === 1;
   const gardenUnlockedAfterHut = isBuildingPrerequisiteMet(city6, 'garden');
 
@@ -753,7 +781,7 @@ export function evaluateWargameSelfTests() {
   });
   const upgradeBlockedByMeetingHall = !prematureHutUpgrade.ok;
 
-  // Upgrade Meeting Hall (Plot 27) to Level 2 (Takes 10,000ms with doubling duration)
+  // Upgrade Meeting Hall (Plot 27) to Level 2 (MC-D1.3 40 min)
   city6.stockpile.wood = 500;
   city6.stockpile.stone = 500;
   city6.stockpile.gold = 500;
@@ -763,28 +791,31 @@ export function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 27, buildingId: 'meeting_hall' }
   });
-  host6.stepClock(11000); // Complete Meeting Hall Level 2
+  stepFull(host6, computeBuildingDurationMs('meeting_hall', 2) + 500); // Complete Meeting Hall Level 2
   const meetingHallLevel2 = (city6.buildings.meeting_hall === 2 || city6.buildings.town_hall === 2);
 
-  // Now upgrade Hut to Level 2 (Takes 6,000ms with doubling duration) -> MUST SUCCEED!
+  // Now upgrade Hut to Level 2 -> MUST SUCCEED!
   const validHutUpgrade = host6.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'hut' }
   });
   const upgradeAllowedAfterMeetingHall = validHutUpgrade.ok;
-  host6.stepClock(7000); // Finish upgrading Hut to Lv 2
+  stepFull(host6, hutDurLv2 + 500); // Finish upgrading Hut to Lv 2
 
   // Build Garden on Plot 2 -> now Well unlocks!
   host6.dispatch({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 2, buildingId: 'garden' }
   });
-  host6.stepClock(4000);
+  stepFull(host6, computeBuildingDurationMs('garden', 1) + 500);
   const wellUnlockedAfterGarden = isBuildingPrerequisiteMet(city6, 'well');
 
   // 4. Test Population Sustenance Consumption, Growth & Immediate Frontier Growth Task Evaluation
-  // With 5 citizens, consumption is 1 food and 1 water per tick.
-  // With abundant food and water, growthProgress increases by +25 per tick.
+  // Reset population below max (after long MC-D1.3 build times above) so 4 ticks of +25 growthProgress triggers +1 pop.
+  city6.population.current = 5;
+  city6.population.growthProgress = 0;
+  city6.stockpile.food = 150;
+  city6.stockpile.water = 150;
   const popBeforeTick = city6.population.current;
   host6.stepClock(20000); // 4 resource production ticks (20s) -> should grow population by +1!
   const popGrew = city6.population.current >= popBeforeTick + 1;
@@ -864,7 +895,7 @@ export function evaluateWargameSelfTests() {
     type: COMMAND_TYPES.QUEUE_BUILDING,
     payload: { plotIndex: 1, buildingId: 'guild_hall' }
   });
-  host7.stepClock(12000);
+  host7.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
 
   const starfallPoi = dungeonPois7.find(function(p) { return p.id === 'poi_dungeon_starfall'; });
   const starfallRevealedByGuild = Boolean(starfallPoi && starfallPoi.discovered === true);
@@ -1257,18 +1288,24 @@ export function evaluateWargameSelfTests() {
   // =========================================================================
   // Test 11: Tier 2 City Industry — Smeltery Ingots, Apothecary Provisions & Warehouse Storage Expansion (Inc 9.6)
   // =========================================================================
-  // Smeltery blocked before building -> succeeds after building
+  // Smeltery blocked before building -> succeeds as scheduled job after building (MC-D1.3 zero instant bypass)
   const smeltBlocked11 = !host7.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 1 } }).ok;
   city7.buildings.smeltery = 1;
   city7.stockpile.ore = 50;
   city7.stockpile.wood = 50;
   const smeltRes11 = host7.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, payload: { batches: 2 } });
+  const smeltChargedAtStart11 = Boolean(
+    smeltRes11.ok &&
+    city7.stockpile.ore === 40 &&
+    city7.stockpile.wood === 40 &&
+    city7.stockpile.ingots === 0
+  );
+  const smeltDur11 = (smeltRes11.ok && smeltRes11.data && smeltRes11.data.queueItem && smeltRes11.data.queueItem.durationMs) || 120000;
+  stepFull(host7, smeltDur11 + 500);
   const smelteryVerified11 = Boolean(
     smeltBlocked11 &&
-    smeltRes11.ok &&
-    city7.stockpile.ingots === 4 &&
-    city7.stockpile.ore === 40 &&
-    city7.stockpile.wood === 40
+    smeltChargedAtStart11 &&
+    city7.stockpile.ingots === 4
   );
 
   // Apothecary blocked before building -> brews Healing Tonic & scribes Recall Scroll after building
@@ -1942,13 +1979,13 @@ export function evaluateWargameSelfTests() {
   city22.stockpile.gold = 200;
   city22.stockpile.ore = 10;
 
-  // 1. Arcane Academy BenefitService modifiers (+50% rp_general accrual, +20% personal research speed)
+  // 1. Arcane Academy BenefitService modifiers (+20% personal research speed; MC-D1.3 passive RP is direct formula without duplicate accrual_modifier)
   const acadEff22 = getCityAcademyBenefitEffects(city22);
   const acadAccrualBonus = resolveNumericStat(0, 'rp_general', acadEff22, { effectType: EFFECT_TYPES.ACCRUAL_MODIFIER }).finalValue;
   const acadSpeedBonus = resolveNumericStat(0, 'personal', acadEff22, { effectType: EFFECT_TYPES.RESEARCH_SPEED_MODIFIER }).finalValue;
   const studyRes22 = host22.dispatch({ type: COMMAND_TYPES.ACADEMY_STUDY_SESSION, payload: {} });
   const studyRpBal = getCurrencyBalance(host22.state.world.progression.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
-  const academyOk = acadAccrualBonus === 0.5 && acadSpeedBonus === 0.2 &&
+  const academyOk = acadAccrualBonus === 0 && acadSpeedBonus === 0.2 &&
     studyRes22.ok && studyRes22.data.rpAwarded === 0.1 &&
     studyRpBal === 0.1 && city22.stockpile.gold === 175 && city22.stockpile.food === 90;
 
@@ -2143,7 +2180,7 @@ export function evaluateWargameSelfTests() {
   city25.buildings.quarry = 1;
   city25.population = { current: 20, max: 25, growthProgress: 0, starving: false };
   host25.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-  host25.stepClock(60 * 1000);
+  host25.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host25.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Aldric' } });
   host25.stepClock(70 * 1000);
 
@@ -2279,7 +2316,7 @@ export function evaluateWargameSelfTests() {
   city26.buildings.quarry = 1;
   city26.population = { current: 20, max: 25, growthProgress: 0, starving: false };
   host26.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-  host26.stepClock(60 * 1000);
+  host26.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host26.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Kaelen' } });
   host26.stepClock(70 * 1000);
 
@@ -2684,7 +2721,7 @@ export function evaluateWargameSelfTests() {
 
     // Build Adventurers Guild & complete it so we can recruit heroes
     host28.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-    host28.stepClock(60000);
+    host28.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
     host28.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Aldric' } });
     host28.stepClock(70000);
 
@@ -2739,8 +2776,8 @@ export function evaluateWargameSelfTests() {
       host28b.scheduler.size() >= 3
     );
 
-    // Continued play after load: advance clock so march, building, and recruitment all complete
-    host28b.stepClock(120000);
+    // Continued play after load: advance clock so march, building (warehouse 20m), and recruitment all complete
+    stepFull(host28b, computeBuildingDurationMs('warehouse', 1) + 500);
     const continuedPlayOk28 = Boolean(
       unit28b && unit28b.status === 'idle' &&
       unit28b.x === marchDest28.x && unit28b.y === marchDest28.y &&
@@ -2812,7 +2849,7 @@ export function evaluateWargameSelfTests() {
     city29.buildings.lumber_camp = 1; city29.buildings.quarry = 1;
     city29.population = { current: 20, max: 25, growthProgress: 0, starving: false };
     host29.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: 4, buildingId: 'guild_hall' } });
-    host29.stepClock(60000);
+    host29.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
     host29.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Bram' } });
     host29.stepClock(70000);
 
@@ -3078,9 +3115,10 @@ export function evaluateWargameSelfTests() {
     city30.stockpile.food === foodBeforeBlocked;
 
   // Build Barracks Lv 1 without Guild Hall -> capacity 10, but infantry still requires Fighter Camp Lv 1!
+  grantTestResearch(host30, 'CITY_MILITARY_001', 1);
   const emptyPlot30a = city30.plots.findIndex(function(p) { return p && !p.buildingId; });
   const buildBarracksRes = host30.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: emptyPlot30a, buildingId: 'barracks' } });
-  host30.stepClock(15000);
+  stepFull(host30, computeBuildingDurationMs('barracks', 1) + 500);
   const infantryLockedBeforeFC30 = Boolean(
     evaluateTroopAvailability(host30.state.world, city30, TROOP_CATALOG.infantry, 1).state === TROOP_AVAILABILITY_STATES.LOCKED &&
     !host30.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 1 } }).ok
@@ -3242,9 +3280,10 @@ export function evaluateWargameSelfTests() {
     const city31 = getPrimaryCity(host31.state);
     city31.stockpile.wood = 400; city31.stockpile.stone = 400; city31.stockpile.food = 400; city31.stockpile.gold = 400;
     city31.buildings.quarry = 1;
+    grantTestResearch(host31, 'CITY_MILITARY_001', 1);
     const pIdx31 = city31.plots.findIndex(function(p) { return p && !p.buildingId; });
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31, buildingId: 'barracks' } });
-    host31.stepClock(15000);
+    stepFull(host31, computeBuildingDurationMs('barracks', 1) + 500);
     const pIdx31fc = city31.plots.findIndex(function(p) { return p && !p.buildingId; });
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31fc, buildingId: 'fighter_camp' } });
     const pIdx31ac = city31.plots.findIndex(function(p, idx) { return p && !p.buildingId && idx !== pIdx31fc; });
@@ -3393,9 +3432,10 @@ export function evaluateWargameSelfTests() {
       host32.state.world.tasks.task_queue_first_troops.status === 'locked'
     );
 
+    grantTestResearch(host32, 'CITY_MILITARY_001', 1);
     const plotB32 = city32.plots.findIndex(function(p) { return p && !p.buildingId; });
     host32.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: plotB32, buildingId: 'barracks' } });
-    host32.stepClock(15000);
+    stepFull(host32, computeBuildingDurationMs('barracks', 1) + 500);
     const goldPreClaim32 = city32.stockpile.gold;
     const claimB32 = host32.dispatch({ type: COMMAND_TYPES.CLAIM_TASK_REWARD, payload: { taskId: 'task_build_barracks' } });
     const barracksTaskOk32 = Boolean(
@@ -3517,9 +3557,10 @@ export function evaluateWargameSelfTests() {
   city33.buildings.quarry = 1;
   city33.buildings.meeting_hall = 3;
 
+  grantTestResearch(host33, 'CITY_MILITARY_001', 1);
   const pB33 = city33.plots.findIndex(function(p) { return p && !p.buildingId; });
   host33.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB33, buildingId: 'barracks' } });
-  host33.stepClock(15000);
+  stepFull(host33, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC33 = city33.plots.findIndex(function(p) { return p && !p.buildingId; });
   host33.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC33, buildingId: 'fighter_camp' } });
   host33.stepClock(15000);
@@ -3667,8 +3708,9 @@ export function evaluateWargameSelfTests() {
   city34.buildings.meeting_hall = 2;
 
   const pB34 = city34.plots.findIndex(function(p) { return p && !p.buildingId; });
+  grantTestResearch(host34, 'CITY_MILITARY_001', 1);
   host34.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB34, buildingId: 'barracks' } });
-  host34.stepClock(15000);
+  stepFull(host34, computeBuildingDurationMs('barracks', 1) + 500);
   city34.plots[pB34].level = 2;
   city34.buildings.barracks = 2; // Capacity 20
   const pFC34 = city34.plots.findIndex(function(p) { return p && !p.buildingId; });
@@ -3826,8 +3868,9 @@ export function evaluateWargameSelfTests() {
     city35.stockpile.wood = 500; city35.stockpile.stone = 500; city35.stockpile.food = 500; city35.stockpile.gold = 500;
     city35.buildings.quarry = 1;
     const pB35 = city35.plots.findIndex(function(p) { return p && !p.buildingId; });
+    grantTestResearch(host35, 'CITY_MILITARY_001', 1);
     host35.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB35, buildingId: 'barracks' } });
-    host35.stepClock(15000);
+    stepFull(host35, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC35 = city35.plots.findIndex(function(p) { return p && !p.buildingId; });
     host35.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC35, buildingId: 'fighter_camp' } });
     host35.stepClock(15000);
@@ -3939,8 +3982,9 @@ export function evaluateWargameSelfTests() {
     city36.stockpile.wood = 800; city36.stockpile.stone = 800; city36.stockpile.food = 800; city36.stockpile.gold = 800;
     city36.buildings.quarry = 1;
     const pB36 = city36.plots.findIndex(function(p) { return p && !p.buildingId; });
+    grantTestResearch(host36, 'CITY_MILITARY_001', 1);
     host36.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB36, buildingId: 'barracks' } });
-    host36.stepClock(15000);
+    stepFull(host36, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC36 = city36.plots.findIndex(function(p) { return p && !p.buildingId; });
     host36.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC36, buildingId: 'fighter_camp' } });
     host36.stepClock(15000);
@@ -4268,10 +4312,11 @@ export function evaluateWargameSelfTests() {
   const ow39 = host39.state.world.overworld;
   city39.stockpile.wood = 900; city39.stockpile.stone = 900; city39.stockpile.food = 900; city39.stockpile.gold = 900;
   city39.buildings.quarry = 1;
+  grantTestResearch(host39, 'CITY_MILITARY_001', 1);
   // Build Barracks, Fighter Camp, Guild Hall & recruit 1 Hero + 5 Infantry Lv 1
   const pB39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB39, buildingId: 'barracks' } });
-  host39.stepClock(15000);
+  stepFull(host39, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC39, buildingId: 'fighter_camp' } });
   host39.stepClock(15000);
@@ -4279,7 +4324,7 @@ export function evaluateWargameSelfTests() {
   city39.population.max = 25;
   const pGH39 = city39.plots.findIndex(function(p) { return p && !p.buildingId; });
   host39.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pGH39, buildingId: 'guild_hall' } });
-  host39.stepClock(40000);
+  host39.stepClock(computeBuildingDurationMs('guild_hall', 1) + 500);
   host39.dispatch({ type: COMMAND_TYPES.RECRUIT_HERO, payload: { classId: 'adventurer', heroName: 'Alden' } });
   host39.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', level: 1, quantity: 5 } });
   host39.stepClock(120000);
@@ -4368,13 +4413,14 @@ export function evaluateWargameSelfTests() {
   const ow40 = host40.state.world.overworld;
   city40.stockpile.wood = 900; city40.stockpile.stone = 900; city40.stockpile.food = 900; city40.stockpile.gold = 900;
   city40.buildings.quarry = 1;
+  grantTestResearch(host40, 'CITY_MILITARY_001', 1);
   const pB40 = city40.plots.findIndex(function(p) { return p && !p.buildingId; });
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB40, buildingId: 'barracks' } });
-  host40.stepClock(15000);
+  stepFull(host40, computeBuildingDurationMs('barracks', 1) + 500);
   // Upgrade Barracks to Lv 2 for 20 capacity (enough for two competing armies)
   city40.buildings.meeting_hall = 2;
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB40, buildingId: 'barracks' } });
-  host40.stepClock(30000);
+  stepFull(host40, computeBuildingDurationMs('barracks', 2) + 500);
   const pFC40 = city40.plots.findIndex(function(p) { return p && !p.buildingId; });
   host40.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC40, buildingId: 'fighter_camp' } });
   host40.stepClock(15000);
@@ -4476,9 +4522,10 @@ export function evaluateWargameSelfTests() {
     const ow41 = host41.state.world.overworld;
     city41.stockpile.wood = 800; city41.stockpile.stone = 800; city41.stockpile.food = 800; city41.stockpile.gold = 800;
     city41.buildings.quarry = 1;
+    grantTestResearch(host41, 'CITY_MILITARY_001', 1);
     const pB41 = city41.plots.findIndex(function(p) { return p && !p.buildingId; });
     host41.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB41, buildingId: 'barracks' } });
-    host41.stepClock(15000);
+    stepFull(host41, computeBuildingDurationMs('barracks', 1) + 500);
     const pFC41 = city41.plots.findIndex(function(p) { return p && !p.buildingId; });
     host41.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC41, buildingId: 'fighter_camp' } });
     host41.stepClock(15000);
@@ -4611,9 +4658,10 @@ export function evaluateWargameSelfTests() {
   const ow42 = host42.state.world.overworld;
   city42.stockpile.wood = 600; city42.stockpile.stone = 600; city42.stockpile.food = 600; city42.stockpile.gold = 600;
   city42.buildings.quarry = 1;
+  grantTestResearch(host42, 'CITY_MILITARY_001', 1);
   const pB42 = city42.plots.findIndex(function(p) { return p && !p.buildingId; });
   host42.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB42, buildingId: 'barracks' } });
-  host42.stepClock(15000);
+  stepFull(host42, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC42 = city42.plots.findIndex(function(p) { return p && !p.buildingId; });
   host42.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC42, buildingId: 'fighter_camp' } });
   host42.stepClock(15000);
@@ -4736,9 +4784,10 @@ export function evaluateWargameSelfTests() {
   // PF-05: Formation defaults to Field Army (not Hero Team) & stayDeployed=true keeps army deployed after victory!
   city43.stockpile.wood = 800; city43.stockpile.stone = 800; city43.stockpile.food = 800; city43.stockpile.gold = 800;
   city43.buildings.quarry = 1;
+  grantTestResearch(host43, 'CITY_MILITARY_001', 1);
   const pB43 = city43.plots.findIndex(function(p) { return p && !p.buildingId; });
   host43.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB43, buildingId: 'barracks' } });
-  host43.stepClock(15000);
+  stepFull(host43, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC43 = city43.plots.findIndex(function(p) { return p && !p.buildingId; });
   host43.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC43, buildingId: 'fighter_camp' } });
   host43.stepClock(15000);
@@ -4788,11 +4837,12 @@ export function evaluateWargameSelfTests() {
   city44.stockpile.wood = 900; city44.stockpile.stone = 900; city44.stockpile.food = 900; city44.stockpile.gold = 900;
   city44.buildings.quarry = 1;
   city44.buildings.meeting_hall = 2;
+  grantTestResearch(host44, 'CITY_MILITARY_001', 1);
   const pB44 = city44.plots.findIndex(function(p) { return p && !p.buildingId; });
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB44, buildingId: 'barracks' } });
-  host44.stepClock(15000);
+  stepFull(host44, computeBuildingDurationMs('barracks', 1) + 500);
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB44, buildingId: 'barracks' } });
-  host44.stepClock(30000);
+  stepFull(host44, computeBuildingDurationMs('barracks', 2) + 500);
   const pFC44 = city44.plots.findIndex(function(p) { return p && !p.buildingId; });
   host44.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC44, buildingId: 'fighter_camp' } });
   host44.stepClock(15000);
@@ -4946,9 +4996,10 @@ export function evaluateWargameSelfTests() {
   const ow45 = host45.state.world.overworld;
   city45.stockpile.wood = 800; city45.stockpile.stone = 800; city45.stockpile.food = 800; city45.stockpile.gold = 800;
   city45.buildings.quarry = 1;
+  grantTestResearch(host45, 'CITY_MILITARY_001', 1);
   const pB45 = city45.plots.findIndex(function(p) { return p && !p.buildingId; });
   host45.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pB45, buildingId: 'barracks' } });
-  host45.stepClock(15000);
+  stepFull(host45, computeBuildingDurationMs('barracks', 1) + 500);
   const pFC45 = city45.plots.findIndex(function(p) { return p && !p.buildingId; });
   host45.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pFC45, buildingId: 'fighter_camp' } });
   host45.stepClock(15000);
@@ -5578,6 +5629,8 @@ export function evaluateWargameSelfTests() {
     host49.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Guard', worldName: 'Guard Realm', seedCode: 'STAR-4901' } });
     // Before founding city: settler exists on overworld
     const settler49 = host49.state.world.overworld.units.find(function(u) { return u.unitType === 'settler'; });
+    const origSettlerX49 = settler49 ? settler49.x : 0;
+    const origSettlerY49 = settler49 ? settler49.y : 0;
     const dngPoi49 = host49.state.world.overworld.pois.find(function(p) { return p.type === 'dungeon_entrance'; });
     if (settler49 && dngPoi49) {
       dngPoi49.discovered = true;
@@ -5591,6 +5644,11 @@ export function evaluateWargameSelfTests() {
       ? !bindCanonicalHeroToDungeonState(host49, dngState49, { partyUnitId: settler49.id, heroId: 'none', heroClassId: 'fighter', dungeon: { dungeonId: 'dng_starfall' } }).ok
       : false;
 
+    // Restore settler to buildable starting tile before founding city
+    if (settler49) {
+      settler49.x = origSettlerX49;
+      settler49.y = origSettlerY49;
+    }
     // Found city, recruit valid fighter, also inject a non-adventuring specialist hero & invalid-class hero
     host49.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Guardkeep' } });
     const city49 = getPrimaryCity(host49.state);
@@ -6674,12 +6732,12 @@ export function evaluateWargameSelfTests() {
   host57.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Forgehold' } });
   const city57 = getPrimaryCity(host57.state);
 
-  // 1. Prerequisite chain discoverability (blacksmith locked behind smeltery, smeltery behind quarry)
-  const smReason57 = getBuildingPrerequisiteMissingReason(city57, 'smeltery');
-  const bsReason57 = getBuildingPrerequisiteMissingReason(city57, 'blacksmith');
+  // 1. Prerequisite chain discoverability (blacksmith locked behind smeltery; smeltery behind Meeting Hall Lv 2 / Quarry / Metallurgy I)
+  const smReason57 = getBuildingPrerequisiteMissingReason(city57, 'smeltery', { state: host57.state });
+  const bsReason57 = getBuildingPrerequisiteMissingReason(city57, 'blacksmith', { state: host57.state });
   const prereqDiscoverOk57 = Boolean(
-    !isBuildingPrerequisiteMet(city57, 'blacksmith') &&
-    smReason57 && smReason57.indexOf('Quarry') !== -1 &&
+    !isBuildingPrerequisiteMet(city57, 'blacksmith', { state: host57.state }) &&
+    smReason57 && (smReason57.indexOf('Meeting Hall') !== -1 || smReason57.indexOf('Quarry') !== -1) &&
     bsReason57 && bsReason57.indexOf('Smeltery') !== -1
   );
 
@@ -9079,6 +9137,7 @@ export function evaluateWargameSelfTests() {
     city73.buildings.guild_hall = 1;
     city73.buildings.fighters_guild = 1;
     city73.buildings.mages_guild = 1;
+    city73.buildings.arcane_academy = 1; // MC-D1.3: Academy Lv 1 generates 0.036 General RP/hr (0.00001/sec)
     city73.stockpile.gold = 2000;
 
     // 1. Authoritative General RP passive accrual under simHost.stepClock & offline catch-up + fractional display
@@ -9828,12 +9887,13 @@ export function evaluateWargameSelfTests() {
   }, p1RemoteCtx78);
 
   const p1RpAfter78 = getCurrencyBalance(prog78.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_general').available;
+  // MC-D1.3: SMELT_INGOTS enqueues into city craftingQueue and debits inputs atomically at start (zero instant bypass)
   const dualPositiveOk78 = Boolean(
-    p2Smelt78.ok && c2_78.stockpile.ingots === 2 && c2_78.stockpile.ore === 45 &&
+    p2Smelt78.ok && c2_78.stockpile.ingots === 0 && c2_78.stockpile.ore === 45 && c2_78.craftingQueue.length === 1 &&
     p2Queue78.ok && c2_78.buildQueue.length === 1 && c1_78.buildQueue.length === 0 &&
     p2Brew78.ok && c2_78.stockpile.gold < c2GoldPreBrew78 && c1_78.stockpile.gold === c1GoldPreBrew78 &&
     p1RpAfter78 === p1RpBefore78 &&
-    p1Smelt78.ok && c1_78.stockpile.ingots === 2
+    p1Smelt78.ok && c1_78.craftingQueue.length === 1 && c1_78.stockpile.ore === 45
   );
 
   // Add a player_1 barracks troopGroup so we verify player_2 cannot disband player_1's group
@@ -10421,12 +10481,12 @@ export function evaluateWargameSelfTests() {
     cityB1_86.buildQueue.length === 0
   );
 
-  // Per-resource cap isolation: A1 wood at cap (200) stops A1 wood only; A1 stone & A2 wood still accumulate
+  // Per-resource cap isolation: A1 wood at cap stops A1 wood only; A1 stone & A2 wood still accumulate
   const a1Caps = computeCityStorageCaps(cityA1_86);
   cityA1_86.stockpile.wood = a1Caps.wood;
   const a1StoneBefore = cityA1_86.stockpile.stone;
   const a2WoodBefore = cityA2_86.stockpile.wood;
-  host86.stepClock(5000);
+  stepFull(host86, 900000); // 15m -> yields whole units at 5/hr subsistence
   const capIsolationOk = Boolean(
     cityA1_86.stockpile.wood === a1Caps.wood &&
     cityA1_86.stockpile.stone > a1StoneBefore &&
@@ -10483,9 +10543,10 @@ export function evaluateWargameSelfTests() {
   const cA2 = host87.state.world.cities[scen87.data.cityA2Id];
   const cB1 = host87.state.world.cities[scen87.data.foreignCityB1Id];
   cA1.stockpile.wood = 120; cA1.stockpile.stone = 120;
-  cA2.stockpile.wood = 5;   cA2.stockpile.stone = 5; // Short of Hut cost (15W, 10S)
+  cA2.stockpile.wood = 5;   cA2.stockpile.stone = 5; // Short of MC-D1.3 Hut cost (40W, 20S)
 
   // 1. Enqueue Hut in A1 (starts immediately, debits A1 only) + Hut in A2 (pending, zero debit, 1 active total)
+  const hutDur87 = computeBuildingDurationMs('hut', 1);
   const qA1_1 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
   const a1WoodAfterQ1 = cA1.stockpile.wood;
   const a2WoodBeforeQ2 = cA2.stockpile.wood;
@@ -10496,13 +10557,13 @@ export function evaluateWargameSelfTests() {
     pQueueAfter2.length === 2 &&
     pQueueAfter2[0].status === 'building' && pQueueAfter2[0].paid === true && pQueueAfter2[0].cityId === cA1.id &&
     pQueueAfter2[1].status === 'queued' && pQueueAfter2[1].paid === false && pQueueAfter2[1].cityId === cA2.id &&
-    a1WoodAfterQ1 === 105 && cA2.stockpile.wood === a2WoodBeforeQ2
+    a1WoodAfterQ1 === 80 && cA2.stockpile.wood === a2WoodBeforeQ2
   );
 
   // 2. Enqueue a funded 2nd Hut in A1 behind A2; complete A1 #1 -> A2 reaches head, becomes BLOCKED, does NOT skip to A1 #2
   const qA1_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA1.id }, payload: { plotIndex: 2, buildingId: 'hut' } });
   const a1WoodBeforeStep = cA1.stockpile.wood;
-  host87.stepClock(3000); // Completes A1 #1 (3000ms); 1 resource tick (+1W/+1S) still leaves A2 short (6W/6S < 15W/10S)
+  stepFull(host87, hutDur87); // Completes A1 #1 (10m); A2 still short (< 40W/20S)
   const pQueueBlocked = getPlayerConstructionQueue(host87.state, CANONICAL_PLAYER_ID);
   const blockedHeadHoldsQueueOk = Boolean(
     qA1_2.ok &&
@@ -10524,7 +10585,7 @@ export function evaluateWargameSelfTests() {
     reorderRes.ok &&
     pQueueReordered[0].queueItemId === qA1_2.data.queueItem.queueItemId &&
     pQueueReordered[0].status === 'building' && pQueueReordered[0].paid === true &&
-    cA1.stockpile.wood === a1WoodPreReorder - 15 &&
+    cA1.stockpile.wood === a1WoodPreReorder - 40 &&
     pQueueReordered[1].cityId === cA2.id && !pQueueReordered[1].paid
   );
 
@@ -10543,12 +10604,12 @@ export function evaluateWargameSelfTests() {
   const unpaidCancelNoRefundOk = Boolean(cancelUnpaid.ok && cA2.stockpile.wood === a2WoodBeforeCancel && pendingProjectionZeroOk && cancelledProjectionCleanOk);
 
   // Finish A1 #2, re-queue A2 Hut while A2 is still short, save, advance wall clock offline, reload -> A2 produces wood, starts once, completes!
-  host87.stepClock(3500);
-  cA2.stockpile.wood = 10; cA2.stockpile.stone = 10; // Needs 5 more wood (5 ticks @ 3s = 15s + 3s build = 18s)
+  stepFull(host87, hutDur87 + 500);
+  cA2.stockpile.wood = 35; cA2.stockpile.stone = 20; // Needs 5 more wood (~1h at 5/hr subsistence + 10m build)
   const qA2_2 = router87.dispatchAsPlayer({ type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: cA2.id }, payload: { plotIndex: 1, buildingId: 'hut' } });
   const a2QueuedBlocked = Boolean(qA2_2.ok && qA2_2.data.queueItem.status === 'blocked' && !qA2_2.data.queueItem.paid);
   host87.save();
-  wall87 += 40000; // 40s offline elapsed -> 8 ticks @ 5s (+8W/+8S) -> unblocks at tick 5 (15W), completes 3s later!
+  wall87 += 2 * 3600000; // 2h offline elapsed -> produces >= 5W -> unblocks Hut & completes 10m build!
   const host87Reload = createWargameSimHost(null, { runtime: rt87 });
   const loaded87 = host87Reload.load();
   const cA2Reload = host87Reload.state.world.cities[cA2.id];
@@ -10701,9 +10762,9 @@ export function evaluateWargameSelfTests() {
   c89A2.stockpile.wood = a2WoodBefore89;
   c89A2.stockpile.stone = a2StoneBefore89;
 
-  // Insufficient A2 cannot spend A1 or empire aggregate; cross-owner, wrong-campaign & missing cityId fail closed with zero mutation
+  // Out-of-bounds crafting, bulk market trade, missing cityId, foreign city & wrong-campaign fail closed with zero mutation
   const snapBeforeDeny89 = JSON.stringify({ a1: c89A1.stockpile, a2: c89A2.stockpile, b1: c89B1.stockpile });
-  const denyAggSmelt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 10 } });
+  const denyAggSmelt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 99 } });
   const denyBulkResourceMkt = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_TRADE, scope: { cityId: c89A1.id }, payload: { resourceId: 'wood', side: 'sell' } });
   const denyMissingCity = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, payload: { itemId: 'buy_pick_1' } });
   const denyForeignB1 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89B1.id }, payload: { itemId: 'buy_pick_1' } });
@@ -10753,16 +10814,22 @@ export function evaluateWargameSelfTests() {
   const denyInsuffBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_pick_1' } });
   const denyTierBuyA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.MARKET_BUY_EQUIPMENT, scope: { cityId: c89A2.id }, payload: { itemId: 'buy_wep_1' } });
   const smeltA2 = router89.dispatchAsPlayer({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c89A2.id }, payload: { batches: 1 } });
+  const smeltA2Dur = (smeltA2.ok && smeltA2.data && smeltA2.data.queueItem && smeltA2.data.queueItem.durationMs) || 60000;
+  const smeltA2StartedOk = Boolean(
+    smeltA2.ok &&
+    c89A2.stockpile.wood === a2Wood90 - 5 &&
+    c89A2.stockpile.ore === a2Ore90 - 5 &&
+    c89A2.stockpile.ingots === a2Ingots90
+  );
+  stepFull(host89, smeltA2Dur + 500);
   const localServicesExactOk = Boolean(
     mktBuyA1.ok && mktBuyA1.data.goldSpent === 115 && mktBuyA1.data.item.isSecured === true &&
     mktSellA1.ok && mktSellA1.data.payoutGold === 58 &&
     !denyCrossCitySell.ok && !denyLockedSell.ok && !denyInsuffBuyA2.ok && !denyTierBuyA2.ok &&
-    smeltA2.ok &&
-    c89A1.stockpile.wood === a1Wood90 &&
-    c89A1.stockpile.gold === a1Gold90 - 115 + 58 &&
+    smeltA2StartedOk &&
+    c89A1.stockpile.wood >= a1Wood90 &&
+    c89A1.stockpile.gold >= a1Gold90 - 115 + 58 &&
     c89A1.stockpile.ingots === 4 &&
-    c89A2.stockpile.wood === a2Wood90 - 5 &&
-    c89A2.stockpile.ore === a2Ore90 - 5 &&
     c89A2.stockpile.ingots === a2Ingots90 + 2
   );
 
@@ -11292,9 +11359,11 @@ export function evaluateWargameSelfTests() {
   // 1. Nearest-ancestor inheritance + explicit 0 / false / [] never treated as absent
   setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'universe', scopeId: 'default', value: 9000, authorized: true });
   setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'world', scopeId: wId95, value: 4000, authorized: true });
-  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'city', scopeId: cA2_95.id, value: 0, authorized: true });
+  setScopedSettingValue(host95.state, { key: 'smeltery_batch_duration_ms', scope: 'city', scopeId: cA2_95.id, value: 1000, authorized: true });
   const rA1Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA1_95.id, building: 'smeltery' });
   const rA2Dur95 = resolveScopedSetting(host95.state, 'smeltery_batch_duration_ms', { universe: 'default', world: wId95, player: 'player_1', city: cA2_95.id, building: 'smeltery' });
+  setScopedSettingValue(host95.state, { key: 'city_crafting_active_cancel_refund_ratio', scope: 'city', scopeId: cA2_95.id, value: 0, authorized: true });
+  const rA2Zero95 = resolveScopedSetting(host95.state, 'city_crafting_active_cancel_refund_ratio', { universe: 'default', world: wId95, player: 'player_1', city: cA2_95.id });
 
   setScopedSettingValue(host95.state, { key: 'city_passive_production_enabled', scope: 'city', scopeId: cA2_95.id, value: false, authorized: true });
   const rA1Pass95 = resolveScopedSetting(host95.state, 'city_passive_production_enabled', { universe: 'default', world: wId95, city: cA1_95.id });
@@ -11343,7 +11412,8 @@ export function evaluateWargameSelfTests() {
   const t95Checks = {
     inheritanceAndFalsyValues: Boolean(
       rA1Dur95.ok && rA1Dur95.value === 4000 && rA1Dur95.sourceScope === 'world' &&
-      rA2Dur95.ok && rA2Dur95.value === 0 && rA2Dur95.sourceScope === 'city' &&
+      rA2Dur95.ok && rA2Dur95.value === 1000 && rA2Dur95.sourceScope === 'city' &&
+      rA2Zero95.ok && rA2Zero95.value === 0 && rA2Zero95.sourceScope === 'city' &&
       rA1Pass95.ok && rA1Pass95.value === true &&
       rA2Pass95.ok && rA2Pass95.value === false && rA2Pass95.sourceScope === 'city' &&
       rA1Rec95.ok && rA1Rec95.value.indexOf('smelt_ingots') !== -1 &&
@@ -11411,6 +11481,14 @@ export function evaluateWargameSelfTests() {
 
     // 3. Confirm at 360 food -> while demolishing, start an active crafting job AND raise food to 390 -> TOCTOU pauses in awaiting_confirmation!
     const freshPrev96 = previewBuildingDemolition(rel96.state, relA1_96.id, siloPlot96, 'player_1');
+    // Set fixture crafting duration > Silo demolition duration so active crafting remains in-flight across Silo demolition!
+    setScopedSettingValue(rel96.state, {
+      key: 'smeltery_batch_duration_ms',
+      scope: 'city',
+      scopeId: relA1_96.id,
+      value: Math.max(60000, computeBuildingDurationMs('silo', 1) + 60000),
+      authorized: true
+    });
     const startCraft96 = rel96.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: relA1_96.id }, payload: { cityId: relA1_96.id, recipeId: 'smelt_ingots', batches: 1 } });
     const confStart96 = rel96.dispatch({
       type: COMMAND_TYPES.DEMOLISH_BUILDING,
@@ -11418,7 +11496,8 @@ export function evaluateWargameSelfTests() {
       payload: { cityId: relA1_96.id, plotIndex: siloPlot96, confirmDemolition: true, confirmedSnapshot: freshPrev96.snapshot }
     });
     relA1_96.stockpile.food = 390; // worsened mid-demolition!
-    rel96.stepClock(3000); // Demolition timer completes -> MUST enter awaiting_confirmation without deleting Silo or food!
+    const siloDemoDur96 = (confStart96.ok && confStart96.data && confStart96.data.queueItem && confStart96.data.queueItem.durationMs) || 3000;
+    stepFull(rel96, siloDemoDur96 + 500); // Demolition timer completes -> MUST enter awaiting_confirmation without deleting Silo or food!
     const pQ96 = getPlayerConstructionQueue(rel96.state, 'player_1');
     const awaitItem96 = pQ96.find(function(q) { return q && q.plotIndex === siloPlot96 && q.status === 'awaiting_confirmation'; });
     const toctouPausedOk96 = Boolean(
@@ -11490,16 +11569,19 @@ export function evaluateWargameSelfTests() {
   const prevSaved97 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
   let t97Checks = {};
   try {
-    // 1. Default unconfigured production duration (0ms): immediate SMELT_INGOTS works with cap accounting; QUEUE_CRAFTING rejects cleanly
+    // 1. Default MC-D1.3 production Smeltery duration (60s * qty / 1.32^(L-1), zero instant bypass):
+    //    Both QUEUE_CRAFTING and SMELT_INGOTS schedule into craftingQueue; output credits what fits and discards excess.
     const host97Def = createWargameSimHost();
     host97Def.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Smelt', worldName: 'Smelt World', seedCode: 'SML-97' } });
     host97Def.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Forgehold' } });
     const cDef97 = getPrimaryCity(host97Def.state);
     cDef97.buildings.smeltery = 1;
     cDef97.stockpile.ore = 30; cDef97.stockpile.wood = 30; cDef97.stockpile.ingots = 99; // cap 100 -> 1 room!
-    const denyUnconfQ97 = host97Def.dispatch({ type: COMMAND_TYPES.QUEUE_CRAFTING, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, recipeId: 'smelt_ingots', batches: 1 } });
-    const immSmelt97 = host97Def.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, batches: 1 } });
-    const unconfDefaultOk97 = Boolean(!denyUnconfQ97.ok && immSmelt97.ok && immSmelt97.data.ingotsAdded === 1 && immSmelt97.data.ingotsDiscarded === 1 && cDef97.stockpile.ingots === 100);
+    const schedSmelt97 = host97Def.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: cDef97.id }, payload: { cityId: cDef97.id, batches: 1 } });
+    const noInstantBypass97 = Boolean(schedSmelt97.ok && schedSmelt97.data.queueItem.lockedDurationMs === 60000 && cDef97.stockpile.ingots === 99 && cDef97.stockpile.ore === 25);
+    stepFull(host97Def, 60500);
+    const defLogs97 = (cDef97.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+    const unconfDefaultOk97 = Boolean(noInstantBypass97 && cDef97.stockpile.ingots === 100 && defLogs97.length === 1 && defLogs97[0].credited.ingots === 1 && defLogs97[0].discarded.ingots === 1);
 
     // 2. Configured timed crafting: partial/zero room accounting, blocked-head retry, reorder, locked snapshot immutability, multi-city concurrency & offline reload exactly-once
     const host97 = createWargameSimHost();
@@ -11557,7 +11639,7 @@ export function evaluateWargameSelfTests() {
     const cLogs97 = (relA1_97.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
     const overflowAndOnceOk97 = Boolean(
       cancelPend97.ok &&
-      relA1_97.stockpile.ingots === 200 &&
+      relA1_97.stockpile.ingots === 350 &&
       relA1_97.craftingQueue.length === 0 &&
       cLogs97.length === 2 &&
       cLogs97[0].credited.ingots === 4 && cLogs97[0].discarded.ingots === 2 &&
@@ -11656,7 +11738,7 @@ export function evaluateWargameSelfTests() {
       scope: { cityId: c98.id },
       payload: { cityId: c98.id, plotIndex: mhPlot98.plotIndex, buildingId: 'meeting_hall' }
     });
-    host98.stepClock(25000);
+    stepFull(host98, computeBuildingDurationMs('meeting_hall', 2) + 500);
     host98.save();
     const rel98 = createWargameSimHost();
     rel98.load();
@@ -11715,6 +11797,348 @@ export function evaluateWargameSelfTests() {
     detail: t98Pass
       ? 'Persistent civic instanceId, sole-civic demolition rejection, continuous Lv1 operation during upgrade, cancel restoration, atomic Lv2 reload persistence, non-destructive conflict report & deterministic headless runner verified'
       : 'WP-D civic progression failed checks: ' + t98Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 99: MCF-02C — Four Storage Families (L1/L3/L10, Multiple Instances),
+  //          MC-D1.3 Family Curves & Non-Destructive Legacy Save Migration
+  // =========================================================================
+  const host99 = createWargameSimHost();
+  host99.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Storage', worldName: 'Storage Realm', seedCode: 'MCF2C-99' } });
+  host99.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Vaultkeep' } });
+  const c99 = getPrimaryCity(host99.state);
+
+  const storageDefsOk99 = Boolean(
+    CITY_BUILDINGS_CATALOG.silo &&
+    CITY_BUILDINGS_CATALOG.water_storage &&
+    CITY_BUILDINGS_CATALOG.warehouse &&
+    CITY_BUILDINGS_CATALOG.treasury &&
+    CITY_BUILDINGS_CATALOG.water_storage.family === 'storage' &&
+    CITY_BUILDINGS_CATALOG.treasury.family === 'storage' &&
+    CITY_BUILDINGS_CATALOG.treasury.requiresResearch === 'CITY_ECONOMY_001'
+  );
+
+  // Verify exact round(base * 2.5^(L-1)) at L1, L3, L10 for all 4 storage families
+  const sL1 = computeBuildingStorageContribution('silo', 1).food;
+  const sL3 = computeBuildingStorageContribution('silo', 3).food;
+  const sL10 = computeBuildingStorageContribution('silo', 10).food;
+  const wsL1 = computeBuildingStorageContribution('water_storage', 1).water;
+  const wsL3 = computeBuildingStorageContribution('water_storage', 3).water;
+  const wsL10 = computeBuildingStorageContribution('water_storage', 10).water;
+  const whL1 = computeBuildingStorageContribution('warehouse', 1);
+  const whL3 = computeBuildingStorageContribution('warehouse', 3);
+  const whL10 = computeBuildingStorageContribution('warehouse', 10);
+  const trL1 = computeBuildingStorageContribution('treasury', 1).gold;
+  const trL3 = computeBuildingStorageContribution('treasury', 3).gold;
+  const trL10 = computeBuildingStorageContribution('treasury', 10).gold;
+
+  const storageScalingOk99 = Boolean(
+    sL1 === 500 && sL3 === Math.round(500 * Math.pow(2.5, 2)) && sL10 === Math.round(500 * Math.pow(2.5, 9)) &&
+    wsL1 === 500 && wsL3 === Math.round(500 * Math.pow(2.5, 2)) && wsL10 === Math.round(500 * Math.pow(2.5, 9)) &&
+    whL1.wood === 500 && whL1.ingots === 250 &&
+    whL3.wood === Math.round(500 * Math.pow(2.5, 2)) && whL3.ingots === Math.round(250 * Math.pow(2.5, 2)) &&
+    whL10.wood === Math.round(500 * Math.pow(2.5, 9)) && whL10.ingots === Math.round(250 * Math.pow(2.5, 9)) &&
+    trL1 === 500 && trL3 === Math.round(500 * Math.pow(2.5, 2)) && trL10 === Math.round(500 * Math.pow(2.5, 9))
+  );
+
+  // Verify multiple instances sum cleanly & base caps preserved (200 F/Wa/W/S, 100 O/I, 300 G)
+  const baseCaps99 = computeCityStorageCaps(c99);
+  c99.plots[1].buildingId = 'water_storage'; c99.plots[1].level = 1;
+  c99.plots[2].buildingId = 'water_storage'; c99.plots[2].level = 3;
+  c99.plots[3].buildingId = 'treasury'; c99.plots[3].level = 2;
+  c99.plots[4].buildingId = 'treasury'; c99.plots[4].level = 1;
+  const multiCaps99 = computeCityStorageCaps(c99);
+  const multiInstancesOk99 = Boolean(
+    baseCaps99.food === 200 && baseCaps99.water === 200 && baseCaps99.wood === 200 &&
+    baseCaps99.stone === 200 && baseCaps99.ore === 100 && baseCaps99.ingots === 100 && baseCaps99.gold === 300 &&
+    multiCaps99.water === 200 + wsL1 + wsL3 &&
+    multiCaps99.gold === 300 + Math.round(500 * 2.5) + 500
+  );
+
+  // Verify MC-D1.3 family cost/duration/benefit curves (no recursive rounding)
+  const curvesOk99 = Boolean(
+    computeBuildingUpgradeCost('garden', 1).wood === 30 &&
+    computeBuildingUpgradeCost('garden', 3).wood === Math.ceil(30 * Math.pow(1.40, 2)) &&
+    computeBuildingDurationMs('garden', 3) === Math.round(600000 * Math.pow(1.30, 2)) &&
+    Math.abs(computeBuildingHourlyProduction('garden', 1).food - 30) < 1e-6 &&
+    Math.abs(computeBuildingHourlyProduction('garden', 3).food - (30 * Math.pow(1.32, 2))) < 1e-6 &&
+    computeBuildingUpgradeCost('meeting_hall', 2).wood === 100 &&
+    computeBuildingUpgradeCost('meeting_hall', 4).wood === Math.ceil(100 * Math.pow(1.70, 2)) &&
+    computeBuildingDurationMs('meeting_hall', 2) === 40 * 60000 &&
+    computeBuildingDurationMs('meeting_hall', 4) === Math.round(40 * 60000 * Math.pow(1.80, 2)) &&
+    computeBuildingHousingContribution('hut', 1) === 5 &&
+    computeBuildingHousingContribution('hut', 3) === 20
+  );
+
+  const t99Checks = { storageDefsOk: storageDefsOk99, storageScalingOk: storageScalingOk99, multiInstancesOk: multiInstancesOk99, curvesOk: curvesOk99 };
+  const t99Failed = Object.keys(t99Checks).filter(function(k) { return !t99Checks[k]; });
+  results.push({
+    name: '99. MCF-02C: Four Storage Families (L1/L3/L10, Multi-Instance) & MC-D1.3 Building Curves',
+    pass: t99Failed.length === 0,
+    detail: t99Failed.length === 0
+      ? 'Water Storage, Treasury, Silo & Warehouse scaling at L1/L3/L10, multiple-instance summation, base caps & MC-D1.3 family curves verified'
+      : 'MCF-02C storage/curves failed checks: ' + t99Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 100: MCF-02C — Scheduled Smeltery (Scaled Speed/Bounds, Zero Bypass)
+  //           & Academy RP Accrual / MC-D1.3 Research Gates
+  // =========================================================================
+  const host100 = createWargameSimHost();
+  host100.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Forge', worldName: 'Forge Realm', seedCode: 'MCF2C-100' } });
+  host100.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Ironworks' } });
+  const c100 = getPrimaryCity(host100.state);
+  const pid100 = getCanonicalPlayerId(host100.state);
+
+  // 1. Academy RP: 0 Academies = 0 passive RP/hr (no legacy double-counting); Lv 1 = 0.036/hr; Lv 3 = 0.036 * 1.32^2
+  const rpRateZero100 = computePlayerAcademyRpPerSec(host100.state, pid100);
+  c100.plots[1].buildingId = 'arcane_academy'; c100.plots[1].level = 1;
+  c100.buildings.arcane_academy = 1;
+  const rpRateLv1_100 = computeCityAcademyHourlyRp(c100);
+  c100.plots[1].level = 3; c100.buildings.arcane_academy = 3;
+  const rpRateLv3_100 = computeCityAcademyHourlyRp(c100);
+  const academyRpOk100 = Boolean(
+    rpRateZero100 === 0 &&
+    Math.abs(rpRateLv1_100 - 0.036) < 1e-9 &&
+    Math.abs(rpRateLv3_100 - (0.036 * Math.pow(1.32, 2))) < 1e-9
+  );
+
+  // 2. Research Gates: Treasury (Economy I), Smeltery (MH2 + Metallurgy I), Barracks (Military I), MH Lv3 (Economy I)
+  c100.buildings.meeting_hall = 2; c100.plots[27].level = 2;
+  c100.buildings.quarry = 1;
+  const gatesBlockedBefore100 = Boolean(
+    !isBuildingPrerequisiteMet(c100, 'treasury', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'smeltery', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'barracks', { state: host100.state }) &&
+    !isBuildingPrerequisiteMet(c100, 'meeting_hall', { state: host100.state, targetLevel: 3 })
+  );
+  grantTestResearch(host100, 'CITY_ECONOMY_001', 1);
+  grantTestResearch(host100, 'CITY_METALLURGY_001', 1);
+  grantTestResearch(host100, 'CITY_MILITARY_001', 1);
+  const gatesUnlockedAfter100 = Boolean(
+    isBuildingPrerequisiteMet(c100, 'treasury', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'smeltery', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'barracks', { state: host100.state }) &&
+    isBuildingPrerequisiteMet(c100, 'meeting_hall', { state: host100.state, targetLevel: 3 })
+  );
+
+  // 3. Scheduled Smeltery: level-scaled max units & duration, invalid qty rejected, local debit once, no instant bypass
+  c100.plots[2].buildingId = 'smeltery'; c100.plots[2].level = 3;
+  c100.buildings.smeltery = 3;
+  const maxU1 = computeSmelteryMaxRecipeUnits(1);
+  const maxU3 = computeSmelteryMaxRecipeUnits(3);
+  const durL3Q4 = computeSmelteryJobDurationMs(3, 4);
+  c100.stockpile.ore = 100; c100.stockpile.wood = 100; c100.stockpile.ingots = 96; // cap 100 -> 4 room
+  const badQty100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: maxU3 + 1 } });
+  const badFrac100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: 1.5 } });
+  const smeltStart100 = host100.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, scope: { cityId: c100.id }, payload: { batches: 4 } }); // 8 ingots -> +4 credited, 4 discarded
+  const smeltNoBypass100 = Boolean(
+    !badQty100.ok && !badFrac100.ok &&
+    maxU1 === 60 && maxU3 === Math.floor(60 * Math.pow(1.40, 2)) &&
+    smeltStart100.ok &&
+    smeltStart100.data.queueItem.lockedDurationMs === durL3Q4 &&
+    c100.stockpile.ore === 80 && c100.stockpile.wood === 80 && c100.stockpile.ingots === 96
+  );
+  stepFull(host100, durL3Q4 + 500);
+  const smeltLogs100 = (c100.accountingLog || []).filter(function(e) { return e && e.reason === 'crafting_complete'; });
+  const smeltDoneOk100 = Boolean(
+    c100.stockpile.ingots === 100 &&
+    smeltLogs100.length === 1 &&
+    smeltLogs100[0].credited.ingots === 4 &&
+    smeltLogs100[0].discarded.ingots === 4
+  );
+
+  const t100Checks = {
+    academyRpOk: academyRpOk100,
+    gatesBlockedBefore: gatesBlockedBefore100,
+    gatesUnlockedAfter: gatesUnlockedAfter100,
+    smeltNoBypass: smeltNoBypass100,
+    smeltDoneOk: smeltDoneOk100
+  };
+  const t100Failed = Object.keys(t100Checks).filter(function(k) { return !t100Checks[k]; });
+  results.push({
+    name: '100. MCF-02C: Scheduled Smeltery (Scaled Speed/Bounds, Zero Bypass) & Academy RP / Research Gates',
+    pass: t100Failed.length === 0,
+    detail: t100Failed.length === 0
+      ? 'Academy 0.036*1.32^(L-1) RP/hr without double-counting, Economy/Metallurgy/Military/Civic research gates & scheduled scaled Smeltery verified'
+      : 'MCF-02C smeltery/academy/gates failed checks: ' + t100Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 101: MCF-02C — Expansion Allowance (1 -> 2), Grandfathered Over-Limit,
+  //           Escalating Cost, Population Consumption & No Loss Surcharge
+  // =========================================================================
+  const host101 = createWargameSimHost();
+  host101.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Expand', worldName: 'Expand Realm', seedCode: 'MCF2C-101' } });
+  host101.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Origin Keep' } });
+  const c101 = getPrimaryCity(host101.state);
+  const pid101 = getCanonicalPlayerId(host101.state);
+
+  // Baseline allowance = 1 (with 1 owned city -> cannot recruit settler)
+  const baseAllow101 = getPlayerExpansionAllowance(host101.state, pid101);
+  const denyLowCivic101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+
+  // Raise Meeting Hall Lv 5 -> still blocked without Expansion I
+  c101.buildings.meeting_hall = 5; c101.plots[27].level = 5;
+  const denyNoRes101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+
+  // Complete Expansion I -> allowance becomes 2!
+  grantTestResearch(host101, 'CITY_EXPANSION_001', 1);
+  const expAllow101 = getPlayerExpansionAllowance(host101.state, pid101);
+
+  // Escalating cost check: n=1 -> base, n=2 -> ceil(base * 2^1.35)
+  const costN1 = computeSettlerRecruitmentCost(1);
+  const costN2 = computeSettlerRecruitmentCost(2);
+  const costCurveOk101 = Boolean(
+    costN1.resources.food === 3000 && costN1.resources.water === 2000 &&
+    costN1.resources.wood === 5000 && costN1.resources.stone === 5000 && costN1.resources.gold === 3000 &&
+    costN1.populationCost === 2 && costN1.durationMs === SETTLER_RECRUIT_DURATION_MS &&
+    costN2.resources.wood === Math.ceil(5000 * Math.pow(2, 1.35)) &&
+    costN2.populationCost === 2
+  );
+
+  // Fund city + pop 10 -> recruit settler -> consumes 2 pop & exact resources once; 2nd settler blocked by allowance (2/2)!
+  c101.stockpile.food = 10000; c101.stockpile.water = 10000; c101.stockpile.wood = 15000; c101.stockpile.stone = 15000; c101.stockpile.gold = 10000;
+  c101.population = { current: 10, max: 20, growthProgress: 0, starving: false, starveTicks: 0 };
+  const rec1_101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+  const commitAfterRec1 = getPlayerExpansionCommitments(host101.state, pid101);
+  const denyOverAllow101 = host101.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c101.id }, payload: {} });
+  const popAndDebitOk101 = Boolean(
+    rec1_101.ok &&
+    c101.population.current === 8 &&
+    c101.stockpile.wood === 10000 &&
+    c101.stockpile.gold === 7000 &&
+    commitAfterRec1.total === 2 && commitAfterRec1.pendingOrActiveJobsCount === 1 &&
+    !denyOverAllow101.ok
+  );
+
+  // Complete 4h settler recruitment -> spawns alive expansion settler; commitment stays 2 (job replaced by unit!)
+  stepFull(host101, SETTLER_RECRUIT_DURATION_MS + 500);
+  const expSettler101 = host101.state.world.overworld.units.find(function(u) { return u && u.alive && u.isExpansionUnit === true; });
+  const commitAfterSpawn101 = getPlayerExpansionCommitments(host101.state, pid101);
+
+  // Simulate settler death -> releases commitment (2 -> 1), next settler cost uses n=1 (ZERO historical loss surcharge!)
+  if (expSettler101) {
+    expSettler101.alive = false;
+    expSettler101.status = 'killed';
+  }
+  const commitAfterDeath101 = getPlayerExpansionCommitments(host101.state, pid101);
+  const nextCostAfterDeath101 = computeSettlerRecruitmentCost(commitAfterDeath101.total);
+  const deathReleasesNoSurchargeOk101 = Boolean(
+    expSettler101 &&
+    commitAfterSpawn101.total === 2 && commitAfterSpawn101.unusedUnitsCount === 1 &&
+    commitAfterDeath101.total === 1 && commitAfterDeath101.canAdmitNew === true &&
+    nextCostAfterDeath101.resources.wood === 5000
+  );
+
+  const t101Checks = {
+    allowanceProgression: Boolean(baseAllow101 === 1 && expAllow101 === 2 && !denyLowCivic101.ok && !denyNoRes101.ok),
+    costCurveOk: costCurveOk101,
+    popAndDebitOk: popAndDebitOk101,
+    deathReleasesNoSurcharge: deathReleasesNoSurchargeOk101
+  };
+  const t101Failed = Object.keys(t101Checks).filter(function(k) { return !t101Checks[k]; });
+  results.push({
+    name: '101. MCF-02C: Expansion Allowance (1->2), Escalating Cost, 2 Pop Consumption & Zero Loss Surcharge',
+    pass: t101Failed.length === 0,
+    detail: t101Failed.length === 0
+      ? 'Allowance 1->2, civic 5 & Expansion I gates, ceil(base*n^1.35) pricing, 2 pop consumption, commitment replacement & loss release without surcharge verified'
+      : 'MCF-02C expansion allowance/cost failed checks: ' + t101Failed.join(', ')
+  });
+
+  // =========================================================================
+  // TEST 102: MCF-02C — Settler Travel Speed (0.5x), Footprint Claim Contention,
+  //           Cancel/Save/Reload, Atomic 1h City Founding & Repeat-Safe Preset
+  // =========================================================================
+  const prevSaved102 = (typeof localStorage !== 'undefined') ? localStorage.getItem(WARGAME_STORAGE_KEY) : null;
+  let t102Checks = {};
+  try {
+    const host102 = createWargameSimHost();
+    host102.dispatch({ type: COMMAND_TYPES.START_NEW_CAMPAIGN, payload: { houseName: 'House Pioneer', worldName: 'Frontier Realm', seedCode: 'MCF2C-102' } });
+    host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'Capital One' } });
+    const sc102a = applyScenarioPreset('setup_city_expansion_founding', {}, { simHost: host102 });
+    const c102 = getPrimaryCity(host102.state);
+    const woodSnap102 = c102.stockpile.wood;
+    const sc102b = applyScenarioPreset('setup_city_expansion_founding', {}, { simHost: host102 });
+    const presetRepeatSafeOk102 = Boolean(sc102a.ok && sc102b.ok && c102.stockpile.wood === woodSnap102);
+
+    // Recruit Settler & complete 4h timer
+    const rec102 = host102.dispatch({ type: COMMAND_TYPES.RECRUIT_SETTLER, scope: { cityId: c102.id }, payload: {} });
+    stepFull(host102, SETTLER_RECRUIT_DURATION_MS + 500);
+    const s102 = host102.state.world.overworld.units.find(function(u) { return u && u.alive && u.isExpansionUnit === true; });
+    const speedHalfOk102 = Boolean(rec102.ok && s102 && computeUnitStrategicSpeedMultiplier(s102) === 0.5);
+
+    // Find a valid buildable empty tile for founding (not occupied by city/POI/threat)
+    const ow102 = host102.state.world.overworld;
+    let targetTile102 = null;
+    for (let ty = 1; ty < ow102.height - 1 && !targetTile102; ty++) {
+      for (let tx = 1; tx < ow102.width - 1 && !targetTile102; tx++) {
+        if (validateCityEstablishmentFootprint(host102.state, tx, ty, s102.id).ok) {
+          targetTile102 = { x: tx, y: ty };
+        }
+      }
+    }
+    s102.x = targetTile102.x;
+    s102.y = targetTile102.y;
+
+    // Start 1h establishment -> competing claim & repeat command rejected; cancel releases claim; restart -> save/reload -> complete!
+    const est1 = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    const dupEst = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    const competingCheck = validateCityEstablishmentFootprint(host102.state, targetTile102.x, targetTile102.y, 'other_settler_99');
+    const cancelEst = host102.dispatch({ type: COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT, scope: { unitId: s102.id }, payload: { unitId: s102.id } });
+    const releasedCheck = validateCityEstablishmentFootprint(host102.state, targetTile102.x, targetTile102.y, 'other_settler_99');
+
+    const est2 = host102.dispatch({ type: COMMAND_TYPES.FOUND_CITY, scope: { unitId: s102.id }, payload: { unitId: s102.id, cityName: 'Frontier Two' } });
+    host102.save();
+    const rel102 = createWargameSimHost();
+    rel102.load();
+    stepFull(rel102, CITY_ESTABLISHMENT_DURATION_MS + 500);
+
+    const relCities102 = getOwnedCities(rel102.state, getCanonicalPlayerId(rel102.state));
+    const newCity102 = relCities102.find(function(c) { return c && c.name === 'Frontier Two'; });
+    const relSettler102 = rel102.state.world.overworld.units.find(function(u) { return u && u.id === s102.id; });
+    const grantLogs102 = newCity102 ? (newCity102.accountingLog || []).filter(function(e) { return e && e.reason === 'city_founding_grant'; }) : [];
+
+    const atomicFoundingOk102 = Boolean(
+      est1.ok && est1.data.establishing === true &&
+      !dupEst.ok &&
+      !competingCheck.ok && competingCheck.code === 'FOOTPRINT_CLAIMED' &&
+      cancelEst.ok && releasedCheck.ok &&
+      est2.ok &&
+      relCities102.length === 2 &&
+      newCity102 &&
+      Object.keys(newCity102.buildings || {}).length === 1 &&
+      newCity102.buildings.meeting_hall === 1 &&
+      newCity102.population.current === NEW_CITY_FOUNDING_POPULATION &&
+      newCity102.stockpile.food >= NEW_CITY_FOUNDING_GRANT.food &&
+      newCity102.stockpile.water >= NEW_CITY_FOUNDING_GRANT.water &&
+      newCity102.stockpile.wood >= NEW_CITY_FOUNDING_GRANT.wood &&
+      newCity102.stockpile.stone >= NEW_CITY_FOUNDING_GRANT.stone &&
+      newCity102.stockpile.gold >= NEW_CITY_FOUNDING_GRANT.gold &&
+      newCity102.stockpile.ore === 0 && newCity102.stockpile.ingots === 0 &&
+      grantLogs102.length === 1 &&
+      relSettler102 && relSettler102.alive === false && relSettler102.status === 'settled' &&
+      getPlayerExpansionCommitments(rel102.state, getCanonicalPlayerId(rel102.state)).total === 2
+    );
+
+    t102Checks = {
+      presetRepeatSafe: presetRepeatSafeOk102,
+      speedHalfMilitia: speedHalfOk102,
+      atomicFoundingAndContention: atomicFoundingOk102
+    };
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      if (prevSaved102 === null) localStorage.removeItem(WARGAME_STORAGE_KEY);
+      else localStorage.setItem(WARGAME_STORAGE_KEY, prevSaved102);
+    }
+  }
+  const t102Failed = Object.keys(t102Checks).filter(function(k) { return !t102Checks[k]; });
+  results.push({
+    name: '102. MCF-02C: Settler 0.5x Speed, Footprint Contention/Cancel, Save/Reload & Atomic 1h City Founding',
+    pass: t102Failed.length === 0,
+    detail: t102Failed.length === 0
+      ? 'Repeat-safe setup_city_expansion_founding, 0.5x speed, footprint claim contention/release, save/reload mid-establishment & atomic Meeting Hall Lv1 + exact starter grant verified'
+      : 'MCF-02C establishment/founding failed checks: ' + t102Failed.join(', ')
   });
 
   return results;

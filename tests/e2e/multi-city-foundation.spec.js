@@ -72,9 +72,9 @@ test.describe('Workflow 11: MCF-01 Multi-City Ownership, Local Stockpiles & Play
     await page.click('#wgCityPlotInspector button[data-action="queue-building"][data-building-id="hut"]');
     await expect(queuePanel).toContainText('Build Queue (3/3)');
 
-    // 5. Advance clock 4s via Dev Console -> A1 #1 finishes, A2 reaches head & is BLOCKED (insufficient local wood)
+    // 5. Advance clock 605s (MC-D1.3 Hut = 10m) via Dev Console -> A1 #1 finishes, A2 reaches head & is BLOCKED (insufficient local wood)
     await openDevConsoleTerminal(page);
-    await runDevCommand(page, 'stepclock 4');
+    await runDevCommand(page, 'stepclock 605');
     await closeDevConsole(page);
     await expect(queuePanel).toContainText('[BLOCKED]');
     await expect(queuePanel).toContainText('Insufficient local stockpiles in Ironhold Outpost');
@@ -85,9 +85,9 @@ test.describe('Workflow 11: MCF-01 Multi-City Ownership, Local Stockpiles & Play
     await moveUpBtn.click();
     await expect(queuePanel.locator('[data-queue-status="building"]')).toContainText('Oakhaven Bastion');
 
-    // 7. Advance clock 65s -> A1 #2 finishes and A2 produces enough local wood (5s/tick) to auto-start & complete Hut Lv1
+    // 7. Advance clock 8h (28800s) -> A1 #2 finishes and A2 produces enough local wood (5/hr subsistence -> 40W/20S) to auto-start & complete Hut Lv1
     await openDevConsoleTerminal(page);
-    await runDevCommand(page, 'stepclock 65');
+    await runDevCommand(page, 'stepclock 28800');
     await closeDevConsole(page);
 
     // Negative command boundary check: foreign city mutation rejected without side effects
