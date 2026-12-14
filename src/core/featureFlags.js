@@ -29,6 +29,15 @@ export const FEATURE_FLAG_REGISTRY = {
     mutableByPlayer: false,
     affectsRules: false,
     description: 'Host-controlled opt-in for AT-F03 projection-driven renderer feasibility prototypes.'
+  },
+  remote_backend_authority: {
+    id: 'remote_backend_authority',
+    scope: FEATURE_FLAG_SCOPES.HOST_CAPABILITY,
+    defaultLocal: false,
+    defaultRemote: true,
+    mutableByPlayer: false,
+    affectsRules: false,
+    description: 'Explicit opt-in for AT-F04.1 remote authoritative backend mode (default local; zero silent local fallback).'
   }
 };
 

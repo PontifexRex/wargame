@@ -88,6 +88,8 @@ import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, proje
 import { RENDER_BACKENDS, loadRendererBackend } from '../ui/shared/renderAdapter.js';
 import { createDevConsoleController } from '../core/devConsole.js';
 import { renderDevConsolePanel, attachDevConsolePanelListeners } from './ui/devConsolePanel.js';
+import { detectRemoteAuthorityMode } from '../core/remoteClientAdapter.js';
+import { mountRemoteAuthorityUI } from './ui/remoteCityMode.js';
 import { TILE_SIZE, TILE_STAIRS_UP, TILE_STAIRS_DOWN, TILE_CHEST, TILE_SHRINE, TILE_TRAP_VISIBLE } from '../constants.js';
 import { CLASSES } from '../data/classes.js';
 import { formatAttributeDisplay, normalizeHeroBonusStats, getClassLevelGrowth } from '../core/heroStats.js';
@@ -4301,7 +4303,14 @@ export const WargameApp = {
     syncWargameUI(simHost);
     return res;
   },
-  syncWargameUI: function() { syncWargameUI(simHost); }
+  syncWargameUI: function() { syncWargameUI(simHost); },
+  enterRemoteAuthorityMode: function(explicitApiBaseUrl) {
+    const detected = detectRemoteAuthorityMode();
+    return mountRemoteAuthorityUI({
+      apiBaseUrl: explicitApiBaseUrl || detected.apiBaseUrl,
+      onExitToLocal: function() {}
+    });
+  }
 };
 
 export function bootstrapWargame() {
@@ -4362,6 +4371,18 @@ export function bootstrapWargame() {
   appContext.syncFromCampaignPhase();
   syncWargameUI(simHost);
   requestAnimationFrame(wargameMainLoop);
+
+  const remoteMode = detectRemoteAuthorityMode();
+  if (remoteMode.enabled) {
+    mountRemoteAuthorityUI({
+      apiBaseUrl: remoteMode.apiBaseUrl,
+      onExitToLocal: function() {
+        if (typeof window !== 'undefined' && window.location) {
+          window.location.href = window.location.pathname;
+        }
+      }
+    });
+  }
 }
 
 if (typeof window !== 'undefined') {

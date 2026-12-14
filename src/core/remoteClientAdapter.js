@@ -1,0 +1,364 @@
+// Authoritative Remote Backend Client Adapter & Projection Store (MCF-03 / AT-F04.1)
+// Reusable HTTP adapter with cookie credentials, CSRF header, client idempotency keys,
+// monotonic projection versioning, cache reset on logout/account switch, and ZERO silent local fallback.
+
+export function generateClientIdempotencyKey(prefix = 'cmd') {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function detectRemoteAuthorityMode(searchString) {
+  try {
+    const raw = typeof searchString === 'string'
+      ? searchString
+      : (typeof window !== 'undefined' && window.location ? window.location.search : '');
+    const params = new URLSearchParams(raw || '');
+    const mode = (params.get('authority') || '').trim().toLowerCase();
+    const apiParam = (params.get('api') || '').trim();
+    const enabled = mode === 'remote';
+    let apiBaseUrl = 'http://127.0.0.1:3001';
+    if (apiParam) {
+      const parsed = new URL(apiParam);
+      if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+        apiBaseUrl = parsed.origin;
+      }
+    }
+    return { enabled, apiBaseUrl };
+  } catch (_err) {
+    return { enabled: false, apiBaseUrl: 'http://127.0.0.1:3001' };
+  }
+}
+
+export function createRemoteClientAdapter(options = {}) {
+  const baseUrl = String(options.baseUrl || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+  const fetchImpl = options.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+  const listeners = new Set();
+
+  let store = _createEmptyProjectionStore();
+  let cacheEpoch = 1;
+
+  function _createEmptyProjectionStore() {
+    return {
+      authenticated: false,
+      user: null,
+      campaigns: [],
+      activeCampaignId: null,
+      activePlayerId: null,
+      activeCityId: null,
+      citiesSummary: [],
+      cityViewById: {},
+      playerBuildQueue: [],
+      playerVersion: 0,
+      lastEventSeq: 0,
+      simTimeMs: 0,
+      clockPaused: false,
+      events: [],
+      lastError: null,
+      serverUnreachable: false
+    };
+  }
+
+  function _emit() {
+    const snap = getSnapshot();
+    for (const fn of listeners) {
+      try { fn(snap); } catch (_e) {}
+    }
+  }
+
+  function subscribe(fn) {
+    if (typeof fn === 'function') listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  function getSnapshot() {
+    return {
+      authenticated: store.authenticated,
+      user: store.user ? Object.assign({}, store.user) : null,
+      campaigns: store.campaigns.slice(),
+      activeCampaignId: store.activeCampaignId,
+      activePlayerId: store.activePlayerId,
+      activeCityId: store.activeCityId,
+      citiesSummary: store.citiesSummary.slice(),
+      cityViewById: Object.assign({}, store.cityViewById),
+      playerBuildQueue: store.playerBuildQueue.slice(),
+      playerVersion: store.playerVersion,
+      lastEventSeq: store.lastEventSeq,
+      simTimeMs: store.simTimeMs,
+      clockPaused: store.clockPaused,
+      events: store.events.slice(),
+      lastError: store.lastError ? Object.assign({}, store.lastError) : null,
+      serverUnreachable: store.serverUnreachable
+    };
+  }
+
+  function resetCache(keepError = false) {
+    cacheEpoch += 1;
+    const prevErr = keepError ? store.lastError : null;
+    const prevUnreach = keepError ? store.serverUnreachable : false;
+    store = _createEmptyProjectionStore();
+    store.lastError = prevErr;
+    store.serverUnreachable = prevUnreach;
+    _emit();
+  }
+
+  async function _request(method, path, body) {
+    if (!fetchImpl) {
+      throw new Error('Fetch API is unavailable in this environment.');
+    }
+    const url = baseUrl + path;
+    const headers = {
+      'Accept': 'application/json'
+    };
+    const init = {
+      method,
+      credentials: 'include',
+      headers
+    };
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Content-Type'] = 'application/json';
+      headers['X-Aethelgard-CSRF'] = '1';
+      init.body = JSON.stringify(body !== undefined ? body : {});
+    }
+
+    let res;
+    try {
+      res = await fetchImpl(url, init);
+    } catch (networkErr) {
+      const errObj = {
+        code: 'SERVER_UNREACHABLE',
+        httpStatus: 0,
+        reason: 'Authoritative backend is unreachable at ' + baseUrl + '. Local fallback is disabled in remote mode.'
+      };
+      store.serverUnreachable = true;
+      store.lastError = errObj;
+      _emit();
+      return { ok: false, httpStatus: 0, data: errObj, networkError: networkErr };
+    }
+
+    store.serverUnreachable = false;
+    let parsed = null;
+    try {
+      const text = await res.text();
+      parsed = text ? JSON.parse(text) : null;
+    } catch (_parseErr) {
+      parsed = { ok: false, code: 'INVALID_RESPONSE', reason: 'Server returned non-JSON response.' };
+    }
+
+    if (!res.ok) {
+      const errObj = {
+        code: (parsed && parsed.code) || ('HTTP_' + res.status),
+        httpStatus: res.status,
+        reason: (parsed && (parsed.reason || parsed.message)) || ('Request failed with HTTP ' + res.status)
+      };
+      if (res.status === 401) {
+        store.lastError = errObj;
+        resetCache(true);
+        return { ok: false, httpStatus: res.status, data: parsed || errObj };
+      }
+      store.lastError = errObj;
+      _emit();
+      return { ok: false, httpStatus: res.status, data: parsed || errObj };
+    }
+
+    store.lastError = null;
+    return { ok: true, httpStatus: res.status, data: parsed };
+  }
+
+  async function signIn(email, password) {
+    resetCache(false);
+    const res = await _request('POST', '/api/auth/sign-in/email', {
+      email: String(email || '').trim(),
+      password: String(password || '')
+    });
+    if (!res.ok) {
+      return { ok: false, error: store.lastError };
+    }
+    return await refreshSessionAndCampaigns();
+  }
+
+  async function signOut() {
+    await _request('POST', '/api/auth/sign-out', {});
+    resetCache(false);
+    return { ok: true };
+  }
+
+  async function refreshSessionAndCampaigns() {
+    const res = await _request('GET', '/api/me/campaigns');
+    if (!res.ok) {
+      if (res.httpStatus === 401) {
+        resetCache(false);
+      }
+      return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    }
+    const d = res.data || {};
+    const prevUserId = store.user && store.user.id;
+    const nextUserId = d.user && d.user.id;
+    if (prevUserId && nextUserId && prevUserId !== nextUserId) {
+      resetCache(false);
+    }
+    store.authenticated = true;
+    store.user = d.user || null;
+    store.campaigns = Array.isArray(d.campaigns) ? d.campaigns : [];
+    if (!store.activeCampaignId && store.campaigns.length > 0) {
+      store.activeCampaignId = store.campaigns[0].campaignId;
+      store.activePlayerId = store.campaigns[0].playerId;
+    }
+    _emit();
+    return { ok: true, user: store.user, campaigns: store.campaigns };
+  }
+
+  function selectCampaign(campaignId) {
+    if (store.activeCampaignId !== campaignId) {
+      cacheEpoch += 1;
+      const match = store.campaigns.find((c) => c.campaignId === campaignId) || null;
+      store.activeCampaignId = campaignId;
+      store.activePlayerId = match ? match.playerId : null;
+      store.activeCityId = null;
+      store.citiesSummary = [];
+      store.cityViewById = {};
+      store.playerBuildQueue = [];
+      store.playerVersion = 0;
+      store.lastEventSeq = 0;
+      store.events = [];
+      _emit();
+    }
+  }
+
+  function _applyVersionedProjection(payload, { force = false } = {}) {
+    if (!payload || typeof payload !== 'object') return false;
+    const incomingVersion = Number(payload.playerVersion || 0);
+    if (!force && incomingVersion > 0 && store.playerVersion > 0 && incomingVersion < store.playerVersion) {
+      // Stale out-of-order response ignored to preserve monotonic UI state
+      return false;
+    }
+    if (incomingVersion > 0) {
+      store.playerVersion = incomingVersion;
+    }
+    if (typeof payload.simTimeMs === 'number' && (force || payload.simTimeMs >= store.simTimeMs)) {
+      store.simTimeMs = payload.simTimeMs;
+    }
+    if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
+    if (typeof payload.lastEventSeq === 'number' && payload.lastEventSeq > store.lastEventSeq) {
+      store.lastEventSeq = payload.lastEventSeq;
+    }
+    if (Array.isArray(payload.playerBuildQueue)) {
+      store.playerBuildQueue = payload.playerBuildQueue;
+    }
+    if (Array.isArray(payload.cities)) {
+      store.citiesSummary = payload.cities;
+      if (!store.activeCityId && payload.cities.length > 0) {
+        store.activeCityId = payload.cities[0].id;
+      }
+    }
+    if (payload.city && payload.city.id) {
+      store.cityViewById[payload.city.id] = payload.city;
+    }
+    return true;
+  }
+
+  async function loadCities(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
+  async function loadCityView(campaignId, cityId) {
+    const cid = campaignId || store.activeCampaignId;
+    const cty = cityId || store.activeCityId;
+    if (!cid || !cty) return { ok: false, error: { code: 'NO_CITY', reason: 'Campaign and city required.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities/${encodeURIComponent(cty)}`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    store.activeCityId = cty;
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
+  async function dispatchCommand(campaignId, { type, scope, payload, idempotencyKey }) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const key = idempotencyKey || generateClientIdempotencyKey('ui');
+    const body = {
+      idempotencyKey: key,
+      type,
+      scope: scope || {},
+      payload: payload || {}
+    };
+    const res = await _request('POST', `/api/campaigns/${encodeURIComponent(cid)}/commands`, body);
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.httpStatus, error: store.lastError, data: res.data };
+    }
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    const d = res.data || {};
+    if (d.projection) {
+      _applyVersionedProjection({
+        playerVersion: d.playerVersion,
+        simTimeMs: d.simTimeMs,
+        cities: d.projection.cities,
+        city: d.projection.city,
+        playerBuildQueue: d.projection.playerBuildQueue
+      });
+    }
+    _emit();
+    return { ok: true, data: d };
+  }
+
+  async function pollEvents(campaignId, optionsPoll = {}) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, events: [] };
+    const reqEpoch = cacheEpoch;
+    const since = typeof optionsPoll.since === 'number' ? optionsPoll.since : store.lastEventSeq;
+    const limit = typeof optionsPoll.limit === 'number' ? optionsPoll.limit : 50;
+    const res = await _request(
+      'GET',
+      `/api/campaigns/${encodeURIComponent(cid)}/events?since=${encodeURIComponent(since)}&limit=${encodeURIComponent(limit)}`
+    );
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError, events: [] };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, events: [], nextCursor: store.lastEventSeq, hasMore: false };
+    }
+    const d = res.data || {};
+    const newEvents = Array.isArray(d.events) ? d.events : [];
+    if (newEvents.length > 0) {
+      store.events = store.events.concat(newEvents).slice(-100);
+      if (typeof d.nextCursor === 'number' && d.nextCursor > store.lastEventSeq) {
+        store.lastEventSeq = d.nextCursor;
+      }
+      _emit();
+    }
+    return { ok: true, events: newEvents, nextCursor: d.nextCursor, hasMore: Boolean(d.hasMore) };
+  }
+
+  return {
+    baseUrl,
+    subscribe,
+    getSnapshot,
+    resetCache,
+    signIn,
+    signOut,
+    refreshSessionAndCampaigns,
+    selectCampaign,
+    loadCities,
+    loadCityView,
+    dispatchCommand,
+    pollEvents
+  };
+}

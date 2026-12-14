@@ -1,0 +1,480 @@
+// Authoritative Fastify HTTP Routes (MCF-03 / AT-F04.1)
+// Mounts Better Auth (/api/auth/*), strict CSRF/Origin checks, health/readiness,
+// scoped owned-city projections, allowlisted construction command dispatch, and recipient-scoped event polling.
+
+import { resolveAuthenticatedSession } from '../auth/auth.js';
+import {
+  executeAuthoritativeCommand,
+  reconcileOverduePlayerJobsInUnitOfWork,
+  persistUnitOfWorkChanges
+} from '../services/commandExecutor.js';
+import { hydrateScopedUnitOfWork } from '../services/hydration.js';
+import { projectCityView, projectOwnedCitiesSummary } from '../../src/core/stateProjection.js';
+import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
+
+function _extractRequestOrigin(req) {
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim()) return origin.trim();
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && referer.trim()) {
+    try {
+      return new URL(referer).origin;
+    } catch (_e) {
+      return '';
+    }
+  }
+  return '';
+}
+
+function _createSimpleRateLimiter(windowMs, maxRequests) {
+  const buckets = new Map();
+  return function checkRateLimit(key) {
+    const now = Date.now();
+    let entry = buckets.get(key);
+    if (!entry || now - entry.windowStart >= windowMs) {
+      entry = { windowStart: now, count: 0 };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    if (buckets.size > 2000) {
+      for (const [k, v] of buckets.entries()) {
+        if (now - v.windowStart >= windowMs) buckets.delete(k);
+      }
+    }
+    return entry.count <= maxRequests;
+  };
+}
+
+async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, accountId, maxRetries = 3 }) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Lock player row first (matches commandExecutor & schedulerWorker lock order)
+      const pRes = await client.query(
+        `SELECT * FROM campaign_players WHERE campaign_id = $1 AND account_id = $2 FOR UPDATE`,
+        [campaignId, accountId]
+      );
+      if (pRes.rowCount === 0 || pRes.rows[0].status !== 'active') {
+        await client.query('ROLLBACK');
+        return { ok: false, httpStatus: 403, code: 'UNAUTHORIZED_SCOPE', reason: 'No active campaign membership.' };
+      }
+      const playerRow = pRes.rows[0];
+      const campRes = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
+      if (campRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, httpStatus: 403, code: 'UNAUTHORIZED_SCOPE', reason: 'Campaign not accessible.' };
+      }
+      const campaignRow = campRes.rows[0];
+      const citiesRes = await client.query(
+        `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
+        [campaignId, playerRow.player_id]
+      );
+      const jobsRes = await client.query(
+        `SELECT * FROM scheduled_jobs
+         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
+         ORDER BY due_sim_time_ms ASC, seq ASC
+         FOR UPDATE`,
+        [campaignId, playerRow.player_id]
+      );
+
+      const wallNowMs = serverClock.nowWallMs();
+      const simTimeMs = serverClock.computeCampaignSimTimeMs(campaignRow, wallNowMs);
+      const uow = hydrateScopedUnitOfWork({
+        campaignRow,
+        playerRow,
+        cityRows: citiesRes.rows,
+        pendingJobRows: jobsRes.rows,
+        simTimeMs,
+        wallNowMs
+      });
+
+      let playerVersion = Number(playerRow.version || 1);
+      let lastEventSeq = Math.max(0, Number(playerRow.next_event_seq || 1) - 1);
+      const cityVersions = {};
+      for (let i = 0; i < citiesRes.rows.length; i++) {
+        cityVersions[citiesRes.rows[i].city_id] = Number(citiesRes.rows[i].version || 1);
+      }
+
+      if (!campaignRow.clock_paused) {
+        const dueRes = reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
+        if (dueRes.completedCount > 0) {
+          const persisted = await persistUnitOfWorkChanges(client, {
+            campaignId,
+            playerRow,
+            cityRows: citiesRes.rows,
+            uow,
+            completedJobIds: dueRes.completedJobIds
+          });
+          playerVersion = persisted.playerVersion;
+          lastEventSeq = persisted.lastEventSeq;
+          Object.assign(cityVersions, persisted.cityVersions);
+        }
+      }
+
+      await client.query('COMMIT');
+      return {
+        ok: true,
+        uow,
+        playerId: playerRow.player_id,
+        simTimeMs,
+        clockPaused: Boolean(campaignRow.clock_paused),
+        playerVersion,
+        cityVersions,
+        lastEventSeq
+      };
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch (_rb) {}
+      if (err && (err.code === '40001' || err.code === '40P01') && attempt < maxRetries) {
+        const jitterMs = 15 + Math.floor(Math.random() * 35) * (attempt + 1);
+        await new Promise((r) => setTimeout(r, jitterMs));
+        continue;
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+export function registerApiRoutes(fastify, { pool, auth, config, serverClock, scheduler }) {
+  const allowedOriginSet = new Set(config.allowedOrigins || []);
+  const checkCommandRate = _createSimpleRateLimiter(60_000, config.commandRateLimitPerMin || 240);
+  const checkAuthRate = _createSimpleRateLimiter(60_000, config.authRateLimitPerMin || 60);
+
+  // Strict CORS header handling (no wildcard with credentials)
+  fastify.addHook('onRequest', async (req, reply) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOriginSet.has(origin)) {
+      reply.header('Access-Control-Allow-Origin', origin);
+      reply.header('Access-Control-Allow-Credentials', 'true');
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-Aethelgard-CSRF');
+      reply.header('Vary', 'Origin');
+    }
+    if (req.method === 'OPTIONS') {
+      if (origin && !allowedOriginSet.has(origin)) {
+        return reply.code(403).send({ ok: false, code: 'CSRF_ORIGIN_REJECTED', reason: 'Origin not allowed.' });
+      }
+      return reply.code(204).send();
+    }
+  });
+
+  // CSRF / Origin enforcement on all state-changing API routes
+  fastify.addHook('preHandler', async (req, reply) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+    const reqOrigin = _extractRequestOrigin(req);
+    if (!reqOrigin || !allowedOriginSet.has(reqOrigin)) {
+      return reply.code(403).send({
+        ok: false,
+        code: 'CSRF_ORIGIN_REJECTED',
+        reason: 'Missing or disallowed Origin header on state-changing request.'
+      });
+    }
+    if (req.url.startsWith('/api/campaigns/')) {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      const hasCsrfHeader = req.headers['x-aethelgard-csrf'] === '1';
+      if (!ct.includes('application/json') && !hasCsrfHeader) {
+        return reply.code(403).send({
+          ok: false,
+          code: 'CSRF_HEADER_REQUIRED',
+          reason: 'State-changing command requests require application/json or X-Aethelgard-CSRF.'
+        });
+      }
+    }
+  });
+
+  // Better Auth mount (/api/auth/*)
+  fastify.route({
+    method: ['GET', 'POST'],
+    url: '/api/auth/*',
+    async handler(req, reply) {
+      const clientKey = 'auth:' + (req.ip || 'local');
+      if (!checkAuthRate(clientKey)) {
+        return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many authentication requests.' });
+      }
+      try {
+        const baseAuthUrl = config.betterAuthUrl || `http://${config.host}:${config.port}`;
+        const url = new URL(req.url, baseAuthUrl);
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            value.forEach((v) => headers.append(key, v));
+          } else {
+            headers.set(key, String(value));
+          }
+        }
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const body = hasBody && req.body !== undefined
+          ? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body))
+          : undefined;
+        const webReq = new Request(url.toString(), {
+          method: req.method,
+          headers,
+          body
+        });
+        const webRes = await auth.handler(webReq);
+        reply.status(webRes.status);
+
+        const setCookies = typeof webRes.headers.getSetCookie === 'function'
+          ? webRes.headers.getSetCookie()
+          : [];
+        webRes.headers.forEach((value, key) => {
+          if (key.toLowerCase() === 'set-cookie') return;
+          reply.header(key, value);
+        });
+        if (setCookies.length > 0) {
+          reply.header('set-cookie', setCookies);
+        }
+        const text = await webRes.text();
+        return reply.send(text || null);
+      } catch (err) {
+        req.log.error({ err: { message: err && err.message } }, 'Better Auth handler error');
+        return reply.code(500).send({ ok: false, code: 'AUTH_ERROR', reason: 'Authentication service error.' });
+      }
+    }
+  });
+
+  // Health & Readiness (zero secrets)
+  fastify.get('/api/health', async () => {
+    return {
+      ok: true,
+      service: 'aethelgard-authoritative-backend',
+      milestone: 'MCF-03/AT-F04.1',
+      status: 'up'
+    };
+  });
+
+  fastify.get('/api/ready', async (_req, reply) => {
+    try {
+      await pool.query('SELECT 1');
+      const m = scheduler ? scheduler.getMetrics() : null;
+      return {
+        ok: true,
+        database: 'connected',
+        scheduler: m ? {
+          running: Boolean(m.running),
+          ticks: Number(m.ticks || 0),
+          jobsCompleted: Number(m.jobsCompleted || 0),
+          lastLagMs: Number(m.lastLagMs || 0),
+          maxLagMs: Number(m.maxLagMs || 0),
+          hasErrors: Number(m.errors || 0) > 0
+        } : { running: false }
+      };
+    } catch (_err) {
+      return reply.code(503).send({
+        ok: false,
+        database: 'unavailable'
+      });
+    }
+  });
+
+  // List authenticated account's active campaigns
+  fastify.get('/api/me/campaigns', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    const res = await pool.query(
+      `SELECT c.campaign_id, c.name, c.clock_paused, cp.player_id, cp.house_name, cp.version AS player_version
+       FROM campaign_players cp
+       JOIN campaigns c ON c.campaign_id = cp.campaign_id
+       WHERE cp.account_id = $1 AND cp.status = 'active'
+       ORDER BY c.campaign_id ASC`,
+      [authRes.accountId]
+    );
+    return {
+      ok: true,
+      user: {
+        id: authRes.accountId,
+        email: authRes.email,
+        name: authRes.name
+      },
+      campaigns: res.rows.map((r) => ({
+        campaignId: r.campaign_id,
+        name: r.name,
+        clockPaused: Boolean(r.clock_paused),
+        playerId: r.player_id,
+        houseName: r.house_name,
+        playerVersion: Number(r.player_version || 1)
+      }))
+    };
+  });
+
+  // Owned cities summary for authenticated player in campaign
+  fastify.get('/api/campaigns/:campaignId/cities', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    const campaignId = String(req.params.campaignId || '').trim();
+    const snap = await _loadAndReconcilePlayerSnapshot({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId
+    });
+    if (!snap.ok) {
+      return reply.code(snap.httpStatus).send({ ok: false, code: snap.code, reason: snap.reason });
+    }
+    const trustedCtx = createTrustedExecutionContext({
+      accountId: authRes.accountId,
+      playerId: snap.playerId,
+      campaignId: campaignId,
+      role: ACTOR_ROLES.PLAYER,
+      memberships: [snap.playerId],
+      allowPrivilegedCommands: false,
+      remoteHost: true
+    });
+    const summaryRes = projectOwnedCitiesSummary(snap.uow.state, trustedCtx);
+    return {
+      ok: true,
+      campaignId,
+      playerId: snap.playerId,
+      playerVersion: snap.playerVersion,
+      cityVersions: snap.cityVersions,
+      lastEventSeq: snap.lastEventSeq,
+      simTimeMs: snap.simTimeMs,
+      clockPaused: snap.clockPaused,
+      cities: (summaryRes && summaryRes.ok && summaryRes.data && Array.isArray(summaryRes.data.ownedCities)) ? summaryRes.data.ownedCities : [],
+      playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []
+    };
+  });
+
+  // Single owned city detailed projection
+  fastify.get('/api/campaigns/:campaignId/cities/:cityId', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    const campaignId = String(req.params.campaignId || '').trim();
+    const cityId = String(req.params.cityId || '').trim();
+    const snap = await _loadAndReconcilePlayerSnapshot({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId
+    });
+    if (!snap.ok) {
+      return reply.code(snap.httpStatus).send({ ok: false, code: snap.code, reason: snap.reason });
+    }
+    const trustedCtx = createTrustedExecutionContext({
+      accountId: authRes.accountId,
+      playerId: snap.playerId,
+      campaignId: campaignId,
+      role: ACTOR_ROLES.PLAYER,
+      memberships: [snap.playerId],
+      allowPrivilegedCommands: false,
+      remoteHost: true
+    });
+    const view = projectCityView(snap.uow.state, cityId, trustedCtx);
+    if (!view || !view.ok) {
+      return reply.code(403).send({
+        ok: false,
+        code: 'UNAUTHORIZED_SCOPE',
+        reason: 'City does not exist or is not owned by the authenticated player.'
+      });
+    }
+    const liveCity = snap.uow.state.world.cities[cityId];
+    const cityProjected = Object.assign(
+      {},
+      (view.data && view.data.city) ? view.data.city : view.data,
+      { buildings: Object.assign({}, (liveCity && liveCity.buildings) || {}) }
+    );
+    return {
+      ok: true,
+      campaignId,
+      playerId: snap.playerId,
+      playerVersion: snap.playerVersion,
+      cityVersion: snap.cityVersions[cityId] || 1,
+      lastEventSeq: snap.lastEventSeq,
+      simTimeMs: snap.simTimeMs,
+      clockPaused: snap.clockPaused,
+      city: cityProjected,
+      playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []
+    };
+  });
+
+  // Authoritative allowlisted command dispatch
+  fastify.post('/api/campaigns/:campaignId/commands', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    if (!checkCommandRate('cmd:' + authRes.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Command rate limit exceeded.' });
+    }
+    const campaignId = String(req.params.campaignId || '').trim();
+    const result = await executeAuthoritativeCommand({
+      pool,
+      serverClock,
+      accountId: authRes.accountId,
+      campaignId,
+      rawBody: req.body
+    });
+    return reply.code(result.httpStatus || 200).send(result.body);
+  });
+
+  // Recipient-scoped outbox event polling
+  fastify.get('/api/campaigns/:campaignId/events', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    const campaignId = String(req.params.campaignId || '').trim();
+    const sinceRaw = Number(req.query && req.query.since !== undefined ? req.query.since : 0);
+    const since = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? Math.floor(sinceRaw) : 0;
+    const limitRaw = Number(req.query && req.query.limit !== undefined ? req.query.limit : 50);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 50;
+
+    // Re-check active membership on every poll!
+    const pRes = await pool.query(
+      `SELECT player_id, status FROM campaign_players WHERE campaign_id = $1 AND account_id = $2`,
+      [campaignId, authRes.accountId]
+    );
+    if (pRes.rowCount === 0 || pRes.rows[0].status !== 'active') {
+      return reply.code(403).send({ ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'No active campaign membership.' });
+    }
+    const playerId = pRes.rows[0].player_id;
+
+    const evRes = await pool.query(
+      `SELECT event_seq, topic, sim_time_ms, payload, created_at
+       FROM player_events
+       WHERE campaign_id = $1 AND recipient_player_id = $2 AND event_seq > $3
+       ORDER BY event_seq ASC
+       LIMIT $4`,
+      [campaignId, playerId, since, limit + 1]
+    );
+
+    const hasMore = evRes.rows.length > limit;
+    const rows = hasMore ? evRes.rows.slice(0, limit) : evRes.rows;
+    const events = rows.map((r) => ({
+      eventSeq: Number(r.event_seq),
+      topic: r.topic,
+      simTimeMs: Number(r.sim_time_ms || 0),
+      payload: r.payload || {},
+      createdAt: r.created_at
+    }));
+    const nextCursor = events.length > 0 ? events[events.length - 1].eventSeq : since;
+
+    return {
+      ok: true,
+      campaignId,
+      playerId,
+      events,
+      nextCursor,
+      hasMore
+    };
+  });
+
+  // Default-deny unknown routes
+  fastify.setNotFoundHandler((_req, reply) => {
+    reply.code(404).send({
+      ok: false,
+      code: 'NOT_FOUND',
+      reason: 'Endpoint not found or not exposed in authoritative backend scope.'
+    });
+  });
+}
