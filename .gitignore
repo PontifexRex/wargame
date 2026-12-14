@@ -16,6 +16,9 @@ blob-report/
 .env.*
 !.env.example
 
+# Local runtime manager metadata, locks & logs (ADM-01A)
+.aethelgard-runtime/
+
 # Logs & OS clutter
 npm-debug.log*
 yarn-debug.log*
