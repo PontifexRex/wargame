@@ -1,21 +1,26 @@
 # Aethelgard Administration Guide
 
-**Version 0.2 — 2026-12-13 — Validated Local Operations Guide (`AT-F04.1` + `ADM-01A`)**
+**Version 0.3 — 2026-12-13 — Validated Local Operations & Administration Console Guide (`AT-F04.1` + `ADM-01A` + `ADM-01B`)**
 
 ---
 
-## Quick Start (Daily Local Play)
+## Quick Start (Daily Local Play & Administration)
 
 1. Open `G:\Projects\wargame` in Windows Explorer and **double-click `Aethelgard-Manager.cmd`** (no Administrator privileges required).
-2. Press **`1` (Start Environment & Open Remote Game)**.
-   - Starts PostgreSQL 17.12 (`127.0.0.1:5432`) → Fastify Authoritative Backend (`127.0.0.1:3001`) → Vite Frontend (`127.0.0.1:5173`), verifies readiness of all three, and opens `http://127.0.0.1:5173/wargame.html?authority=remote`.
-3. Press **`8` (Exit Manager)** at any time to close the menu window **without stopping** the running game services.
-4. When finished, reopen `Aethelgard-Manager.cmd` and press **`2` (Stop Environment)** for clean shutdown (Frontend → Backend → PostgreSQL).
+2. Press **`1` (Start Environment & Open Remote Game)** to start PostgreSQL (`5432`) → Authoritative Backend (`3001`) → Vite Frontend (`5173`) and open `http://127.0.0.1:5173/wargame.html?authority=remote`.
+3. To open the **Administration Console**, press **`9` (Open Administration Console)** in `Aethelgard-Manager.cmd` (or run `npm.cmd run game:open-admin`, or visit `http://127.0.0.1:5173/admin.html`).
+4. First-time administrator setup (CLI only — never over HTTP):
+   ```powershell
+   npm.cmd run server:migrate
+   npm.cmd run admin:bootstrap
+   ```
+5. Press **`8` (Exit Manager)** to close the menu window **without stopping** running game services. Press **`2` (Stop Environment)** for clean shutdown when finished.
 
 **CLI equivalents from repo root (`G:\Projects\wargame`):**
 ```powershell
 npm.cmd run game:start
 npm.cmd run game:status
+npm.cmd run game:open-admin
 npm.cmd run game:restart
 npm.cmd run game:stop
 ```
@@ -24,13 +29,16 @@ npm.cmd run game:stop
 
 ## 1. Scope and Status
 
-- **Implemented & Validated (`AT-F04.1` + `ADM-01A`):**
+- **Implemented & Validated (`AT-F04.1` + `ADM-01A` + `ADM-01B`):**
   - Authoritative PostgreSQL 17.12 backend (Fastify + Drizzle ORM + Better Auth) with durable server-side construction scheduling and explicit opt-in remote browser mode (`cb75d8f`).
-  - Unified local environment manager (`scripts/env-manager.mjs`), Windows Explorer launcher (`Aethelgard-Manager.cmd` + `scripts/launcher-menu.ps1`), and `npm.cmd run game:*` commands (`ADM-01A`).
-- **Planned / Not Yet Implemented (clearly marked below):**
-  - `ADM-01B`: Independent Admin authorization boundary, secure bootstrap, account CRUD/disable/password reset/session revocation, campaign membership management, and audit log.
-  - `ADM-01C`: Owner-facing campaign status dashboard, administrative pause/resume UI, and operational monitoring.
-- **Operating Rules:** This is a living local operational guide, not a production deployment runbook. Update it with every engineering increment that changes operational workflows. **Never place passwords, secrets, cookies, or `.env.local` contents into this guide or Git.**
+  - Unified local environment manager (`scripts/env-manager.mjs`), Windows Explorer launcher (`Aethelgard-Manager.cmd` + `scripts/launcher-menu.ps1`), and `npm.cmd run game:*` commands (`829d160`).
+  - Separate browser Administration Console (`admin.html`), `/api/admin/*` governance endpoints, independent server-side `admin_grants` capability boundary, CLI first-admin bootstrap & recovery (`server/cli/adminBootstrap.js`), account lifecycle management, session revocation, campaign membership access management, and append-only `admin_audit_log` (`ADM-01B`).
+- **Planned / Deferred (Not Yet Implemented):**
+  - `ADM-01C`: Owner-facing campaign status dashboard, administrative campaign pause/resume UI, and operational monitoring.
+  - `ADM-TD-01`: Graceful Windows SIGTERM handler drain for Fastify (currently Windows `process.kill` uses `TerminateProcess`; PostgreSQL still stops cleanly via `pg_ctl stop -m fast` and all mutations are ACID transactions).
+  - `ADM-TD-02`: Dedicated owner-facing validated backup/restore CLI workflow and retention schedule.
+  - `ADM-TD-03`: Ongoing synchronization of `docs/administration_guide.md` with future increments (`AT-F04.2+`).
+- **Operating Rules:** This is a living local operational guide, not a production deployment runbook. **Never place passwords, secrets, cookies, session tokens, or `.env.local` contents into this guide or Git.**
 
 ---
 
@@ -40,140 +48,131 @@ npm.cmd run game:stop
 |---|---|---|
 | **Repository** | `G:\Projects\wargame` | Tracked code, launcher, scripts, docs |
 | **PostgreSQL 17.12 (User-Space)** | Binaries: `G:\aethelgard-pg\pgsql\bin`<br>Cluster: `G:\aethelgard-pg\data`<br>Port: `127.0.0.1:5432` | Portable ZIP install; zero Windows service, zero admin elevation, zero global `PATH` changes |
-| **Authoritative Backend (Fastify)** | `http://127.0.0.1:3001`<br>Health: `/api/health`<br>Readiness: `/api/ready` | Loopback-only; uses `aethelgard_dev` by default |
-| **Frontend (Vite)** | `http://127.0.0.1:5173`<br>Remote Mode: `/wargame.html?authority=remote`<br>Local Prototype: `/wargame.html` | Remote mode never silently falls back to local `simHost` or `localStorage` |
+| **Authoritative Backend (Fastify)** | `http://127.0.0.1:3001`<br>Health: `/api/health`, Readiness: `/api/ready`<br>Admin API: `/api/admin/*` | Loopback-only; uses `aethelgard_dev` by default |
+| **Frontend (Vite)** | `http://127.0.0.1:5173`<br>Remote Mode: `/wargame.html?authority=remote`<br>Local Prototype: `/wargame.html`<br>Admin Console: `/admin.html` | Admin console is completely separate from player UI and local prototype |
 | **Databases & Roles** | `aethelgard_dev`, `aethelgard_test`<br>Roles: `aethelgard_migrator` (DDL), `aethelgard_app` (DML) | Credentials stored exclusively in gitignored `.env.local` (template: `.env.example`) |
 | **Runtime Metadata & Logs** | `G:\Projects\wargame\.aethelgard-runtime\` | Gitignored (`state.json`, `lifecycle.lock`, `logs/*.log`); never committed |
 
-**Optional Local Environment Overrides (via environment variables or `.env.local`):**
-- `AETHELGARD_PG_BIN` — Override portable PostgreSQL `bin` directory (default `G:\aethelgard-pg\pgsql\bin`).
-- `AETHELGARD_PG_DATA` — Override PostgreSQL cluster data directory (default `G:\aethelgard-pg\data`).
-- `AETHELGARD_PG_HOST` / `AETHELGARD_PG_PORT` — Loopback PostgreSQL host/port (default `127.0.0.1` / `5432`).
-- `AETHELGARD_HOST` / `AETHELGARD_PORT` — Loopback backend host/port (default `127.0.0.1` / `3001`).
-- `AETHELGARD_FRONTEND_HOST` / `AETHELGARD_FRONTEND_PORT` — Loopback Vite host/port (default `127.0.0.1` / `5173`).
-- `AETHELGARD_RUNTIME_DIR` — Override runtime state/log directory (default `<repo>\.aethelgard-runtime`).
-- All hosts are strictly enforced to loopback (`127.0.0.1` or `localhost`); non-loopback bindings are rejected.
+**Optional Local Environment Overrides:** `AETHELGARD_PG_BIN`, `AETHELGARD_PG_DATA`, `AETHELGARD_PG_HOST`, `AETHELGARD_PG_PORT`, `AETHELGARD_HOST`, `AETHELGARD_PORT`, `AETHELGARD_FRONTEND_HOST`, `AETHELGARD_FRONTEND_PORT`, `AETHELGARD_RUNTIME_DIR`. All hosts (including `DATABASE_URL`) are strictly enforced to loopback (`127.0.0.1` or `localhost`).
 
 ---
 
 ## 3. Routine Startup
 
-### Recommended: Unified Environment Manager (Launcher or CLI)
-- **Windows Explorer:** Double-click **`Aethelgard-Manager.cmd`** in `G:\Projects\wargame` and select **`[1] Start Environment & Open Remote Game`**.
-- **CLI (from repo root or any working directory via `node G:\Projects\wargame\scripts\env-manager.mjs`):**
+- **Windows Explorer:** Double-click **`Aethelgard-Manager.cmd`** in `G:\Projects\wargame` → **`[1] Start Environment & Open Remote Game`**, or **`[9] Open Administration Console`** once services are running.
+- **CLI:**
   ```powershell
-  npm.cmd run game:start          # Start PostgreSQL -> Backend -> Frontend
-  npm.cmd run game:status         # Inspect per-service readiness, PIDs, ports & logs
-  npm.cmd run game:open           # Open remote authoritative game in default browser
-  npm.cmd run game:logs           # Show recent redacted logs for all services
+  npm.cmd run game:start
+  npm.cmd run game:status
+  npm.cmd run game:open
+  npm.cmd run game:open-admin
+  npm.cmd run game:logs
   ```
-- **What `game:start` Verifies Automatically:**
-  1. Acquires `.aethelgard-runtime/lifecycle.lock` (blocks concurrent lifecycle runs; safely recovers stale locks from dead PIDs).
-  2. Verifies prerequisites exist (`.env.local`, `pg_ctl.exe`, `pg_isready.exe`, initialized `PG_VERSION`, `server/index.js`, Vite binary). **Does NOT auto-migrate, auto-seed, reset, or run `npm install`.**
-  3. Starts PostgreSQL (if stopped) and verifies `pg_isready` + `SELECT 1` against `aethelgard_dev`.
-  4. Starts Fastify backend (if stopped) and verifies `/api/health` (`service === "aethelgard-authoritative-backend"`) and `/api/ready` (`database === "connected"`).
-  5. Starts Vite frontend (if stopped) and verifies `GET /wargame.html` returns `200` with Aethelgard content.
-  6. If any step fails, rolls back **only** services started by that invocation and leaves pre-existing processes untouched.
-
-### Manual Three-Terminal Fallback
-If you prefer manual control, existing commands remain fully supported:
-```powershell
-# Terminal 1: PostgreSQL
-npm.cmd run pg:start
-
-# Terminal 2: Authoritative Backend
-npm.cmd run server:start
-
-# Terminal 3: Vite Frontend
-npm.cmd run dev
-```
-- Remote Authoritative UI: `http://127.0.0.1:5173/wargame.html?authority=remote`
-- Standalone Local Prototype: `http://127.0.0.1:5173/wargame.html`
-- Use seeded dev fixture credentials from your local provisioning record (never stored in this guide).
+- `game:start` acquires `.aethelgard-runtime/lifecycle.lock`, validates prerequisites (never auto-migrating, auto-seeding, or auto-installing), starts PostgreSQL → Backend → Frontend in order, verifies service identity and readiness, and rolls back only newly started services on partial failure.
+- **Manual Three-Terminal Fallback:** `npm.cmd run pg:start`, `npm.cmd run server:start`, `npm.cmd run dev`.
 
 ---
 
 ## 4. Routine Shutdown, Restart & Campaign Clock Semantics
 
-- **Recommended Shutdown:** Double-click `Aethelgard-Manager.cmd` → **`[2] Stop Environment`** (or run `npm.cmd run game:stop`).
-  - Shuts down strictly in reverse order: **Frontend → Backend (graceful SIGTERM drain of scheduler & PG pool) → Owned/Adopted PostgreSQL (`pg_ctl stop -m fast`)**.
-  - If the backend fails to stop cleanly, PostgreSQL shutdown is aborted to prevent corrupting active transactions.
-  - Running `stop` when already stopped is harmless (`exit 0`).
-- **Recommended Restart:** Option **`[3] Restart Environment`** (or `npm.cmd run game:restart`). Only starts services after clean stop succeeds; preserves all database state and browser data.
-- **Process Ownership & External Service Handoff:**
-  - Every managed service PID is recorded in `.aethelgard-runtime/state.json` along with its executable path, creation timestamp, and command signature. Before stopping any PID, the manager re-verifies process identity to protect against PID reuse.
-  - Services started manually outside the manager are reported as `externally_managed` and are **never** force-killed. To stop an externally started PostgreSQL cluster, run `npm.cmd run pg:stop`, or explicitly hand it off to the manager via:
-    ```powershell
-    node scripts/env-manager.mjs adopt
-    ```
-- **Critical Clock Distinction (Process Stop ≠ Campaign Pause):**
-  - Closing the browser or exiting `Aethelgard-Manager.cmd` leaves services running.
-  - **Stopping the backend or PostgreSQL does NOT administratively pause campaign time.** Continuous simulation time advances during downtime, and overdue construction jobs are reconciled at their true effective `due_sim_time_ms` when the server restarts.
-  - Administrative campaign pause/resume controls are planned for **`ADM-01C`**. Do not manually edit `campaigns` clock columns.
+- **Shutdown:** Option **`[2] Stop Environment`** (or `npm.cmd run game:stop`) shuts down in reverse order: **Frontend → Backend → Owned/Adopted PostgreSQL (`pg_ctl stop -m fast`)**.
+- **Restart:** Option **`[3] Restart Environment`** (or `npm.cmd run game:restart`).
+- **Process Ownership & Handoff:** Managed PIDs are re-verified via `Win32_Process` (`ExecutablePath`, `CommandLine`, `CreationDate`, fail-closed) before termination. Externally started services are reported as `externally_managed` and never force-killed; adopt a verified local PostgreSQL cluster explicitly via `node scripts/env-manager.mjs adopt`.
+- **Process Stop ≠ Campaign Pause:** Stopping the backend or PostgreSQL does **not** administratively pause campaign time. Continuous simulation time advances during downtime and overdue jobs reconcile on restart. Administrative pause/resume controls belong to **`ADM-01C`**.
 
 ---
 
-## 5. Initial Provisioning, Migrations and Fixtures
+## 5. Initial Provisioning, Migrations, Admin Bootstrap & Recovery
 
-For an already provisioned development environment:
+### Database Migrations (`0001_initial.sql` + `0002_admin_console.sql` + `0003_admin_usernames.sql`)
 ```powershell
-npm.cmd run server:migrate   # Apply versioned SQL migrations to aethelgard_dev
-npm.cmd run server:seed      # Repeat-safe dev fixture seed (dev fixtures only!)
+npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard_dev
 ```
-- **Never run migrations or seeding as routine startup steps.**
-- `server:seed` is intended for disposable local development fixtures; do not run `--reset` against campaigns you wish to keep.
-- Always back up `aethelgard_dev` before applying new schema migrations. Do not delete or re-initialize `G:\aethelgard-pg\data` to resolve startup issues.
+- **Never run migrations or seeding as routine startup steps.** Always back up `aethelgard_dev` before schema changes.
+- `0002_admin_console.sql` adds `account_controls`, `admin_grants`, `admin_audit_log`, and `admin_idempotency_receipts`.
+- `0003_admin_usernames.sql` adds a case-insensitive unique `username` column on `"user"` and safely backfills usernames for any existing email-based administrator identities (preserving all data, grants, sessions, and audit history).
+
+### First-Administrator CLI Bootstrap (Username-Based, No Email Required, No Default Password)
+```powershell
+npm.cmd run admin:bootstrap
+```
+- Prompts interactively for an **Administrator Username** (e.g. `admin` — short usernames allowed; no email address required), optional display name, and hidden password (**passing `--password` on the command line is rejected**).
+- **Environment-Configurable Credential Policies (`server/auth/credentialPolicy.js`):**
+  - **Local Development (`NODE_ENV !== 'production'`, `AETHELGARD_ENV !== 'production'`, loopback host):** Allows short admin usernames (min 1 char, e.g. `admin`) and any non-empty password (no length/complexity minimum). Optionally configurable via `AETHELGARD_ADMIN_MIN_PASSWORD_LENGTH`, `AETHELGARD_ADMIN_MIN_USERNAME_LENGTH`, and `AETHELGARD_ADMIN_REQUIRE_COMPLEXITY`.
+  - **Production / Non-Local Fail-Closed:** Outside local loopback development, relaxed settings are **ignored and fail closed**, strictly enforcing `minPasswordLength >= 12`, uppercase + lowercase + digit + symbol complexity, and `minUsernameLength >= 3`.
+  - **Player / Consumer Accounts:** Remain completely independent (`minPasswordLength = 10`, email required).
+- Refuses to accidentally promote seeded player fixture accounts unless `--allow-existing` is explicitly supplied. Repeat-safe.
+
+### Lost Administrator Access Recovery
+If an administrator forgets their password or is locked out:
+```powershell
+node server/cli/adminBootstrap.js --recover
+```
+- Prompts interactively for the administrator **username** (e.g. `admin`) and a new hidden password, hashes via official Better Auth scrypt, reactivates `account_controls` and the `system_admin` grant, revokes all prior sessions, and writes an `admin.bootstrap.recover` audit entry. There is **no** secret backdoor or HTTP recovery bypass.
 
 ---
 
 ## 6. Testing (Isolated `aethelgard_test` Environment)
 
-All automated backend and E2E suites target `aethelgard_test` (never `aethelgard_dev` or owner browser `localStorage`):
+All automated suites run against `aethelgard_test` (never `aethelgard_dev` or owner browser `localStorage`):
 ```powershell
-npm.cmd run server:migrate:test   # Apply migrations to aethelgard_test
-npm.cmd run server:seed:test      # Reset & seed disposable test fixtures in aethelgard_test
-npm.cmd run test:server           # 12 real-PostgreSQL backend authority integration suites
-npm.cmd run test:adm              # ADM-01A environment manager lifecycle & safety suite
+npm.cmd run server:migrate:test   # Apply 0001 + 0002 migrations to aethelgard_test
+npm.cmd run server:seed:test      # Reset & seed disposable player fixtures in aethelgard_test
+npm.cmd run test:server           # 12 AT-F04.1 real-PostgreSQL backend authority suites
+npm.cmd run test:admin            # ADM-01B real-PostgreSQL admin governance & security suites
+npm.cmd run test:adm              # 9 ADM-01A environment manager & launcher menu suites
 npm.cmd run verify:fast           # 146 Node rules tests (44 Roguelike + 102 Wargame)
 npm.cmd run verify:parity         # 146 Legacy ChakraCore parity tests
-npm.cmd run test:e2e              # 17 Playwright Dev browser E2E workflows (retries: 0)
-npm.cmd run test:e2e:prod         # 17 Playwright Prod Preview browser E2E workflows (retries: 0)
+npm.cmd run build                 # Vite production build (index.html, wargame.html, admin.html)
+npm.cmd run test:e2e              # Playwright Dev browser E2E workflows (retries: 0)
+npm.cmd run test:e2e:prod         # Playwright Prod Preview browser E2E workflows (retries: 0)
 ```
-- `server:seed:test` runs with `--reset`, which wipes and recreates `camp_alpha_1` and `camp_beta_2` **in `aethelgard_test` only**.
 
 ---
 
-## 7. Account and Campaign Management *(Planned: `ADM-01B` & `ADM-01C`)*
+## 7. Administration Console & Account Governance (`ADM-01B`)
 
-- **Current (`AT-F04.1` + `ADM-01A`):** CLI fixture seeding (`server:seed`) and standard player email/password login/logout via Better Auth. No owner-facing admin UI or admin HTTP endpoints are exposed. Do not edit `"user"`, `"session"`, or `"account"` tables directly.
-- **Planned (`ADM-01B`):** Independent admin authorization boundary, secure bootstrap, account list/create/edit/disable/reactivate, password reset with session revocation (never displaying plaintext passwords), campaign membership management, controlled deletion policy, and audit history.
-- **Planned (`ADM-01C`):** Campaign status overview, administrative pause/resume controls, and operational monitoring.
+Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-Manager.cmd`).
+
+### Security Boundaries
+- **Independent Admin Authorization & Username Login:** Administrator console sign-in uses `POST /api/admin/auth/login` with username + password (delegating scrypt verification and signed HttpOnly 7-day persistent session cookies to Better Auth, supporting browser credential autofill and reload persistence). Every `/api/admin/*` request performs a fresh DB check on Better Auth `"session"`, `account_controls.status = 'active'`, and `admin_grants.status = 'active'`. Normal players, fixture accounts, and dev-console flags are denied (`403 ADMIN_FORBIDDEN`).
+- **Disabled Public Auth Routes:** Public `/api/auth/*` is strictly restricted to `POST /api/auth/sign-in/email`, `POST /api/auth/sign-out`, and `GET /api/auth/get-session`. Self-service registration (`/api/auth/sign-up/email`), profile update, password change, and self-delete endpoints return `403 AUTH_ROUTE_DISABLED`.
+- **Reauthentication for Sensitive Operations:** Password reset and permanent deletion require either a recently authenticated session (≤ 15 minutes old) or explicit administrator password reauthentication.
+- **Last-Admin & Self-Action Protection:** Concurrent disable/delete requests acquire PostgreSQL advisory lock `pg_advisory_xact_lock(hashtext('aethelgard_admin_grants_guard'))` and block disabling or deleting the final active system administrator (`409 LAST_ADMIN_PROTECTED`) as well as self-disable/self-delete (`409 SELF_ACTION_FORBIDDEN`).
+
+### Supported Operations
+- **Overview:** Read-only counts (accounts, active admins, active sessions, campaigns, audit entries) and scheduler status.
+- **Create Account:** Creates a Better Auth credential identity (`>= 10` char password hashed via Better Auth scrypt), zero default admin grants, zero default campaign memberships.
+- **Modify Account:** Updates display name and/or email only (with optimistic `expectedVersion` conflict detection). Email changes mark `emailVerified = false` (no local verification email delivery) and revoke target sessions.
+- **Reset Password:** Sets a new password via Better Auth scrypt and immediately revokes **all** target sessions. Existing passwords can never be viewed or retrieved.
+- **Disable / Reactivate Account:** Disabling immediately blocks login (`403 ACCOUNT_DISABLED`), revokes all existing sessions, and blocks all player API reads/commands/events/replays. Owned cities and queued server construction jobs are preserved and continue on the scheduler. Reactivating permits fresh login without restoring revoked sessions.
+- **Session Management:** Lists safe session metadata (opaque session ID, created/expiry timestamps — **never** raw session tokens) with single-session and revoke-all actions.
+- **Permanent Deletion (Eligible Accounts Only):** Allowed **only** when an account has zero campaign memberships, zero command receipts, and zero active admin grants (rechecked transactionally). Accounts with gameplay history/assets are blocked (`409 DELETE_BLOCKED_DEPENDENCIES`) — use **Disable Account** instead. Audit history is retained permanently after deletion.
+- **Campaign Memberships:** Lists existing campaign player relationships and allows **Revoke** (`status = 'revoked'`) and **Reactivate** (`status = 'active'`) without deleting cities, stockpiles, or queued jobs. Creating new players/cities in live campaigns is explicitly unsupported in `ADM-01B`.
+- **Append-Only Audit Log:** Newest-first paginated view with operation/outcome filters. No edit or delete audit endpoints exist; all sensitive fields (`password`, `token`, `cookie`, `secret`, `hash`) are excluded.
 
 ---
 
 ## 8. Backup, Recovery and Maintenance
 
-- **Current Validation Status:** A disposable `pg_dump.exe` + `psql.exe` backup/restore smoke test is verified in `npm.cmd run test:server` (Test 7.1). A dedicated owner-facing backup/restore CLI workflow and retention schedule have **not yet been separately validated** and remain a planned operational improvement.
-- **Manual Dev Backup Example (using portable PostgreSQL binaries; never paste `.env.local` secrets into logs):**
-  - Use `G:\aethelgard-pg\pgsql\bin\pg_dump.exe` with `--no-owner --no-acl` against `aethelgard_dev`, and always test restores into a disposable database before touching live data.
-  - Keep `.env.local` backed up securely and separately from SQL dumps.
-- **Log Retention & Cleanup:** Logs in `.aethelgard-runtime/logs/` (`manager.log`, `postgres.log`, `backend.log`, `frontend.log`) automatically rotate at 2 MB (keeping 1 backup `.log.1`) and redact connection strings, passwords, cookies, and tokens. To clean logs manually while services are stopped, delete `.aethelgard-runtime\logs\*.log*`.
+- **Current Validation Status:** A disposable `pg_dump.exe` + `psql.exe` backup/restore smoke test is verified in `npm.cmd run test:server`. A dedicated owner-facing backup/restore CLI workflow remains tracked under **`ADM-TD-02`**.
+- **Pre-Migration Backup Guidance:** Back up `aethelgard_dev` with `G:\aethelgard-pg\pgsql\bin\pg_dump.exe --no-owner --no-acl` before applying new migrations, and test restores into a disposable database first. Keep `.env.local` backed up separately from SQL dumps.
+- **Log Retention & Cleanup:** `.aethelgard-runtime/logs/*.log` rotates at 2 MB (keeping 1 `.log.1` backup) and redacts credentials, connection strings, and tokens.
 
 ---
 
 ## 9. Troubleshooting & Recovery
 
-- **Partial Start Failure:** `game:start` automatically rolls back only services started during that invocation and reports exact failure diagnostics. Check `.aethelgard-runtime/logs/` (`manager.log`, `backend.log`, `frontend.log`, `postgres.log`).
-- **Port Conflict (`port_conflict`):** Another application is bound to `5432`, `3001`, or `5173`. Identify the process (e.g., `Get-NetTCPConnection -LocalPort 3001`) and stop it manually, or override the port via `AETHELGARD_PORT` / `AETHELGARD_FRONTEND_PORT`. The manager will never force-kill unknown processes.
-- **Stale PID or Reused PID (`stale_pid`):** If a service crashed or Windows reused its PID, `game:status` reports `stale_pid` and `game:stop` clears the stale metadata without touching the unrelated process.
-- **Stale Lifecycle Lock (`LIFECYCLE_LOCKED`):** Wait for any active `start`/`stop`/`restart` command to complete. If a previous manager process crashed, the next run automatically recovers the lock after confirming the owning PID has exited.
-- **Backend Unhealthy / DB Down:** `game:status` checks `/api/ready` (`database === "connected"`), not just port reachability. If PostgreSQL stopped unexpectedly, check `postgres.log` before restarting. Never fall back to local mode as a recovery strategy for remote data.
-- **Browser Did Not Open Automatically:** Open `http://127.0.0.1:5173/wargame.html?authority=remote` directly in your browser (or run `npm.cmd run game:open`).
-- **Login Fails:** Confirm you are on the intended URL (`?authority=remote`) and environment (`dev`), and never paste passwords or session cookies into logs or reports.
+- **Admin Console Login Denied (`403 ADMIN_FORBIDDEN`):** You signed in with a normal player account. Sign in with an account provisioned via `npm.cmd run admin:bootstrap`.
+- **Locked Out of Admin Account:** Run `node server/cli/adminBootstrap.js --recover` locally.
+- **Reauthentication Required (`403 REAUTH_REQUIRED`):** Enter your current administrator password in the reauthentication field (or sign out and sign in fresh) before resetting a password or deleting an account.
+- **Deletion Blocked (`409 DELETE_BLOCKED_DEPENDENCIES`):** The account has campaign memberships or command history. Use **Disable Account** instead.
+- **Partial Start Failure / Port Conflict / Stale PID / Lock:** See `npm.cmd run game:status` and `.aethelgard-runtime/logs/`. Never force-kill unknown processes or fall back to local mode for remote data.
 
 ---
 
 ## 10. Documentation Maintenance & Changelog
 
-- **Version 0.2 (2026-12-13, `ADM-01A`):** Validated all commands on Windows (`G:\Projects\wargame`), added Quick Start, documented `Aethelgard-Manager.cmd`, `npm.cmd run game:*`, `.aethelgard-runtime/` ownership/locking/redacted logs, external process handoff (`adopt`), configuration overrides, partial-failure rollback, and clarified `ADM-01B`/`ADM-01C` planned boundaries.
-- **Maintenance Contract:** Every future engineering increment (`ADM-01B`, `ADM-01C`, `AT-F04.2+`) must update `docs/administration_guide.md` whenever startup, configuration, accounts, campaigns, backup/restore, or troubleshooting procedures change.
+- **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` migration, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).
+- **Version 0.2 (2026-12-13, `ADM-01A`):** Added `Aethelgard-Manager.cmd`, `npm.cmd run game:*`, `.aethelgard-runtime/` ownership/locking/redacted logs, and external process handoff.
+- **Maintenance Contract:** Every subsequent engineering increment (`ADM-01C`, `AT-F04.2+`) must update `docs/administration_guide.md`.

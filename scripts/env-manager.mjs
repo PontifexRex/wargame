@@ -84,6 +84,7 @@ export function resolveEnvConfig(overrides = {}) {
   const frontendUrl = `http://${frontendHost}:${frontendPort}`;
   const remoteGameUrl = `${frontendUrl}/wargame.html?authority=remote${backendPort !== 3001 ? '&api=' + encodeURIComponent(backendUrl) : ''}`;
   const localPrototypeUrl = `${frontendUrl}/wargame.html`;
+  const adminConsoleUrl = `${frontendUrl}/admin.html${backendPort !== 3001 ? '?api=' + encodeURIComponent(backendUrl) : ''}`;
 
   return {
     repoRoot: REPO_ROOT,
@@ -106,6 +107,7 @@ export function resolveEnvConfig(overrides = {}) {
     viteBin: path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js'),
     remoteGameUrl,
     localPrototypeUrl,
+    adminConsoleUrl,
     runtimeDir,
     logsDir,
     stateFile,
@@ -510,6 +512,7 @@ export async function getEnvironmentStatus(cfg) {
     urls: {
       remoteGame: cfg.remoteGameUrl,
       localPrototype: cfg.localPrototypeUrl,
+      adminConsole: cfg.adminConsoleUrl,
       backendHealth: `${cfg.backendUrl}/api/health`,
       backendReady: `${cfg.backendUrl}/api/ready`
     },
@@ -1057,6 +1060,7 @@ function printStatusSummary(st) {
   }
   console.log(`Remote Game   : ${st.urls.remoteGame}`);
   console.log(`Local Proto   : ${st.urls.localPrototype}`);
+  console.log(`Admin Console : ${st.urls.adminConsole}`);
   console.log(`Logs Dir      : ${st.logsDir}\n`);
 }
 
@@ -1144,6 +1148,12 @@ if (isMain) {
       const opened = openUrlInBrowser(targetUrl);
       if (asJson) console.log(JSON.stringify(opened));
       else console.log(opened.ok ? `Opened: ${targetUrl}` : `Could not open browser automatically. Open manually: ${targetUrl}`);
+      process.exit(0);
+    } else if (cmd === 'open-admin') {
+      const targetUrl = cfg.adminConsoleUrl;
+      const opened = openUrlInBrowser(targetUrl);
+      if (asJson) console.log(JSON.stringify(opened));
+      else console.log(opened.ok ? `Opened Administration Console: ${targetUrl}` : `Could not open browser automatically. Open manually: ${targetUrl}`);
       process.exit(0);
     } else if (cmd === 'logs') {
       const svc = args[1] && !args[1].startsWith('--') ? args[1] : 'all';

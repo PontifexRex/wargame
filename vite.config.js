@@ -14,6 +14,8 @@ const BLOCKED_DEV_PREFIXES = [
   '/.agents',
   '/.git',
   '/scripts',
+  '/server',
+  '/.aethelgard-runtime',
   '/tests',
   '/docs',
   '/dist/',
@@ -283,8 +285,10 @@ function isBlockedDevPath(rawUrl) {
   } catch (_) {
     return true;
   }
-  const lower = pathname.toLowerCase();
+  const normalized = pathname.replace(/\/+/g, '/');
+  const lower = normalized.toLowerCase();
   if (lower.includes('..')) return true;
+  if (lower === '/.env' || lower.startsWith('/.env.') || lower.startsWith('/.env/') || lower.startsWith('/@fs/')) return true;
   return BLOCKED_DEV_PREFIXES.some((prefix) => lower === prefix || lower.startsWith(prefix + '/') || (prefix.endsWith('/') && lower.startsWith(prefix)));
 }
 
@@ -366,7 +370,10 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    strictPort: false
+    strictPort: false,
+    fs: {
+      deny: ['.env', '.env.*', 'server/**', 'scripts/**', '.aethelgard-runtime/**']
+    }
   },
   preview: {
     host: '127.0.0.1',
@@ -379,7 +386,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         wargame: resolve(__dirname, 'wargame.html'),
-        roguelike: resolve(__dirname, 'index.html')
+        roguelike: resolve(__dirname, 'index.html'),
+        admin: resolve(__dirname, 'admin.html')
       }
     }
   }

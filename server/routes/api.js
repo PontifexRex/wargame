@@ -11,6 +11,13 @@ import {
 import { hydrateScopedUnitOfWork } from '../services/hydration.js';
 import { projectCityView, projectOwnedCitiesSummary } from '../../src/core/stateProjection.js';
 import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
+import { registerAdminRoutes } from './adminApi.js';
+
+const ALLOWED_PUBLIC_AUTH_ROUTES = new Set([
+  'POST /api/auth/sign-in/email',
+  'POST /api/auth/sign-out',
+  'GET /api/auth/get-session'
+]);
 
 function _extractRequestOrigin(req) {
   const origin = req.headers.origin;
@@ -148,8 +155,8 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     if (origin && allowedOriginSet.has(origin)) {
       reply.header('Access-Control-Allow-Origin', origin);
       reply.header('Access-Control-Allow-Credentials', 'true');
-      reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-Aethelgard-CSRF');
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-Aethelgard-CSRF, X-Idempotency-Key, X-Correlation-Id');
       reply.header('Vary', 'Origin');
     }
     if (req.method === 'OPTIONS') {
@@ -172,27 +179,65 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
         reason: 'Missing or disallowed Origin header on state-changing request.'
       });
     }
-    if (req.url.startsWith('/api/campaigns/')) {
+    if (req.url.startsWith('/api/campaigns/') || req.url.startsWith('/api/admin/') || req.url.startsWith('/api/auth/')) {
       const ct = String(req.headers['content-type'] || '').toLowerCase();
       const hasCsrfHeader = req.headers['x-aethelgard-csrf'] === '1';
       if (!ct.includes('application/json') && !hasCsrfHeader) {
         return reply.code(403).send({
           ok: false,
           code: 'CSRF_HEADER_REQUIRED',
-          reason: 'State-changing command requests require application/json or X-Aethelgard-CSRF.'
+          reason: 'State-changing API requests require application/json or X-Aethelgard-CSRF.'
         });
       }
     }
   });
 
-  // Better Auth mount (/api/auth/*)
+  // Better Auth mount (/api/auth/*) — strictly allowlisted routes only (ADM-01B)
   fastify.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
     async handler(req, reply) {
+      const pathname = String(req.url || '').split('?')[0].replace(/\/+$/, '');
+      const routeKey = `${req.method.toUpperCase()} ${pathname}`;
+      if (!ALLOWED_PUBLIC_AUTH_ROUTES.has(routeKey)) {
+        return reply.code(403).send({
+          ok: false,
+          code: 'AUTH_ROUTE_DISABLED',
+          reason: 'This authentication endpoint is disabled in the current local increment.'
+        });
+      }
       const clientKey = 'auth:' + (req.ip || 'local');
       if (!checkAuthRate(clientKey)) {
         return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many authentication requests.' });
+      }
+      // Enforce account_controls on GET /api/auth/get-session (never return disabled session metadata)
+      if (routeKey === 'GET /api/auth/get-session') {
+        const activeSess = await resolveAuthenticatedSession(auth, req.headers, pool);
+        if (!activeSess) {
+          return reply.code(200).send(null);
+        }
+      }
+      // Reject disabled accounts BEFORE Better Auth can mint a new session cookie
+      let signInEmail = '';
+      if (routeKey === 'POST /api/auth/sign-in/email' && req.body && typeof req.body === 'object' && typeof req.body.email === 'string') {
+        signInEmail = req.body.email.trim().toLowerCase();
+        if (signInEmail) {
+          const disabledCheck = await pool.query(
+            `SELECT ac.status
+             FROM "user" u
+             JOIN account_controls ac ON ac.account_id = u.id
+             WHERE LOWER(u.email) = LOWER($1) AND ac.status = 'disabled'
+             LIMIT 1`,
+            [signInEmail]
+          );
+          if (disabledCheck.rowCount > 0) {
+            return reply.code(403).send({
+              ok: false,
+              code: 'ACCOUNT_DISABLED',
+              reason: 'This account has been disabled by an administrator.'
+            });
+          }
+        }
       }
       try {
         const baseAuthUrl = config.betterAuthUrl || `http://${config.host}:${config.port}`;
@@ -216,6 +261,27 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
           body
         });
         const webRes = await auth.handler(webReq);
+
+        // Post-sign-in TOCTOU guard: if account was disabled concurrently during scrypt verification, delete newly minted session
+        if (routeKey === 'POST /api/auth/sign-in/email' && webRes.ok && signInEmail) {
+          const postCheck = await pool.query(
+            `SELECT u.id
+             FROM "user" u
+             JOIN account_controls ac ON ac.account_id = u.id
+             WHERE LOWER(u.email) = LOWER($1) AND ac.status = 'disabled'
+             LIMIT 1`,
+            [signInEmail]
+          );
+          if (postCheck.rowCount > 0) {
+            await pool.query('DELETE FROM "session" WHERE "userId" = $1', [postCheck.rows[0].id]);
+            return reply.code(403).send({
+              ok: false,
+              code: 'ACCOUNT_DISABLED',
+              reason: 'This account has been disabled by an administrator.'
+            });
+          }
+        }
+
         reply.status(webRes.status);
 
         const setCookies = typeof webRes.headers.getSetCookie === 'function'
@@ -273,7 +339,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
 
   // List authenticated account's active campaigns
   fastify.get('/api/me/campaigns', async (req, reply) => {
-    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
@@ -305,7 +371,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
 
   // Owned cities summary for authenticated player in campaign
   fastify.get('/api/campaigns/:campaignId/cities', async (req, reply) => {
-    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
@@ -345,7 +411,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
 
   // Single owned city detailed projection
   fastify.get('/api/campaigns/:campaignId/cities/:cityId', async (req, reply) => {
-    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
@@ -399,7 +465,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
 
   // Authoritative allowlisted command dispatch
   fastify.post('/api/campaigns/:campaignId/commands', async (req, reply) => {
-    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
@@ -419,7 +485,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
 
   // Recipient-scoped outbox event polling
   fastify.get('/api/campaigns/:campaignId/events', async (req, reply) => {
-    const authRes = await resolveAuthenticatedSession(auth, req.headers);
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
@@ -468,6 +534,9 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
       hasMore
     };
   });
+
+  // Mount ADM-01B Administration API routes (/api/admin/*)
+  registerAdminRoutes(fastify, { pool, auth, config, scheduler });
 
   // Default-deny unknown routes
   fastify.setNotFoundHandler((_req, reply) => {

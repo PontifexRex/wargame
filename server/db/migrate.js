@@ -51,6 +51,11 @@ export async function runMigrations(options) {
           if (roleCheck.rowCount > 0) {
             await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "${appRole}"`);
             await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "${appRole}"`);
+            // Enforce append-only audit log at the PostgreSQL role level for the runtime app role
+            const auditTbl = await client.query(`SELECT to_regclass('public.admin_audit_log') AS tbl`);
+            if (auditTbl.rows[0] && auditTbl.rows[0].tbl) {
+              await client.query(`REVOKE UPDATE, DELETE ON TABLE public.admin_audit_log FROM "${appRole}"`);
+            }
           }
           await client.query('COMMIT');
           applied.push(file);

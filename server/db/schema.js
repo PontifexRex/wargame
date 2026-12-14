@@ -24,6 +24,7 @@ export const authUser = pgTable('user', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   email: text('email').notNull().unique(),
+  username: text('username'),
   emailVerified: boolean('emailVerified').notNull().default(false),
   image: text('image'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
@@ -178,4 +179,54 @@ export const playerEvents = pgTable('player_events', {
     foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
     name: 'fk_player_events_recipient'
   }).onDelete('cascade')
+]);
+
+// ---------------------------------------------------------------------------
+// 6. ADM-01B Administration Governance Tables
+// ---------------------------------------------------------------------------
+export const accountControls = pgTable('account_controls', {
+  accountId: text('account_id').primaryKey().references(() => authUser.id, { onDelete: 'cascade' }),
+  status: text('status').notNull().default('active'),
+  disabledAt: timestamp('disabled_at', { withTimezone: true }),
+  disabledByAccountId: text('disabled_by_account_id'),
+  disabledReason: text('disabled_reason'),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const adminGrants = pgTable('admin_grants', {
+  grantId: text('grant_id').primaryKey(),
+  accountId: text('account_id').notNull().references(() => authUser.id, { onDelete: 'cascade' }),
+  capabilitySet: text('capability_set').notNull().default('system_admin'),
+  status: text('status').notNull().default('active'),
+  grantedBy: text('granted_by').notNull(),
+  grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  version: bigint('version', { mode: 'number' }).notNull().default(1)
+});
+
+export const adminAuditLog = pgTable('admin_audit_log', {
+  auditSeq: bigint('audit_seq', { mode: 'number' }).primaryKey(),
+  actionId: text('action_id').notNull().unique(),
+  correlationId: text('correlation_id').notNull(),
+  actorAccountId: text('actor_account_id'),
+  actorEmail: text('actor_email'),
+  targetType: text('target_type').notNull(),
+  targetId: text('target_id').notNull(),
+  operation: text('operation').notNull(),
+  outcome: text('outcome').notNull(),
+  summaryJson: jsonb('summary_json').notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const adminIdempotencyReceipts = pgTable('admin_idempotency_receipts', {
+  actorAccountId: text('actor_account_id').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  operation: text('operation').notNull(),
+  payloadSha256: text('payload_sha256').notNull(),
+  httpStatus: integer('http_status').notNull(),
+  responseJson: jsonb('response_json').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.actorAccountId, t.idempotencyKey] })
 ]);

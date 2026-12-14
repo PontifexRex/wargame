@@ -20,7 +20,8 @@ export function createAuthInstance({ pool, config }) {
     emailAndPassword: {
       enabled: true,
       autoSignIn: true,
-      minPasswordLength: 8,
+      // Policy enforcement (player >= 10, prod admin >= 12 + complexity, local dev admin >= 1) is handled by credentialPolicy.js
+      minPasswordLength: 1,
       maxPasswordLength: 128
     },
     session: {
@@ -56,7 +57,11 @@ export function toWebHeaders(rawHeaders) {
   return headers;
 }
 
-export async function resolveAuthenticatedSession(auth, rawHeaders) {
+export async function resolveAuthenticatedSession(auth, rawHeaders, pool) {
+  if (!pool) {
+    // Fail closed: pool is required so disabled-account DB checks can never be skipped
+    return null;
+  }
   try {
     const sessionRes = await auth.api.getSession({
       headers: toWebHeaders(rawHeaders)
@@ -64,11 +69,25 @@ export async function resolveAuthenticatedSession(auth, rawHeaders) {
     if (!sessionRes || !sessionRes.user || !sessionRes.session) {
       return null;
     }
+    // Fresh DB check: disabled accounts are rejected immediately on every request
+    const ctrl = await pool.query(
+      `SELECT u.username, COALESCE(ac.status, 'active') AS status
+       FROM "user" u
+       LEFT JOIN account_controls ac ON ac.account_id = u.id
+       WHERE u.id = $1`,
+      [sessionRes.user.id]
+    );
+    if (ctrl.rowCount === 0 || ctrl.rows[0].status === 'disabled') {
+      return null;
+    }
+    const username = ctrl.rows[0].username || null;
     return {
       accountId: sessionRes.user.id,
+      username,
       email: sessionRes.user.email,
       name: sessionRes.user.name,
       sessionId: sessionRes.session.id,
+      sessionCreatedAt: sessionRes.session.createdAt || null,
       expiresAt: sessionRes.session.expiresAt
     };
   } catch (_err) {

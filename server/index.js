@@ -33,7 +33,16 @@ export async function createAethelgardServer(options = {}) {
     logger: options.logger !== undefined ? options.logger : {
       level: process.env.LOG_LEVEL || 'info',
       redact: {
-        paths: ['req.headers.cookie', 'req.headers.authorization', 'req.body.password', '*.password'],
+        paths: [
+          'req.headers.cookie',
+          'req.headers.authorization',
+          'req.body.password',
+          'req.body.newPassword',
+          'req.body.reauthPassword',
+          '*.password',
+          '*.newPassword',
+          '*.reauthPassword'
+        ],
         censor: '[REDACTED]'
       }
     }

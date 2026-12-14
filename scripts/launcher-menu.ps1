@@ -50,11 +50,12 @@ while ($true) {
   Write-Host '  [6] Open Local Prototype (Standalone Local Mode)' -ForegroundColor White
   Write-Host '  [7] View Recent Logs' -ForegroundColor White
   Write-Host '  [8] Exit Manager (leaves game services running)' -ForegroundColor DarkYellow
+  Write-Host '  [9] Open Administration Console (ADM-01B)' -ForegroundColor Magenta
   Write-Host ''
 
   $choice = $null
   try {
-    $choice = Read-Host 'Select an option (1-8)'
+    $choice = Read-Host 'Select an option (1-9)'
   } catch {
     exit 0
   }
@@ -116,8 +117,13 @@ while ($true) {
       Write-Host 'Closing Environment Manager. Any running game services remain active in the background.' -ForegroundColor Yellow
       exit 0
     }
+    '9' {
+      Write-Host ''
+      Invoke-EnvManager @('open-admin')
+      Wait-ReturnToMenu
+    }
     default {
-      Write-Host 'Invalid selection. Please enter a number from 1 to 8.' -ForegroundColor Red
+      Write-Host 'Invalid selection. Please enter a number from 1 to 9.' -ForegroundColor Red
     }
   }
 }
