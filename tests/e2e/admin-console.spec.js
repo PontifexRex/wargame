@@ -109,6 +109,50 @@ test.describe('ADM-01B Secure Administration Console Browser E2E', () => {
     await expect(page.getByTestId('admin-audit-section')).toHaveCount(0);
   });
 
+  test('ADM-01C: Admin inspects campaign, pauses/resumes clock, checks monitoring diagnostics, and verifies audit log', async ({ page }) => {
+    const adminUrl = `/admin.html?api=${encodeURIComponent(apiBaseUrl)}`;
+    await page.goto(adminUrl);
+
+    // Sign in as bootstrapped admin
+    await page.getByTestId('admin-login-username').fill(E2E_ADMIN_USERNAME);
+    await page.getByTestId('admin-login-password').fill(E2E_ADMIN_PASS);
+    await page.getByTestId('admin-login-submit').click();
+    await expect(page.getByTestId('admin-overview-section')).toBeVisible();
+
+    // Open Campaigns tab & inspect camp_alpha_1
+    await page.getByTestId('admin-tab-campaigns').click();
+    await expect(page.getByTestId('admin-campaigns-section')).toBeVisible();
+    await expect(page.getByTestId('admin-campaign-row-camp_alpha_1')).toBeVisible();
+    await page.getByTestId('admin-inspect-campaign-camp_alpha_1').click();
+    await expect(page.getByTestId('admin-campaign-detail')).toBeVisible();
+    await expect(page.getByTestId('admin-campaign-detail-status')).toContainText('RUNNING');
+    await expect(page.getByTestId('admin-campaign-sim-time')).toBeVisible();
+
+    // Pause campaign
+    await page.getByTestId('admin-clock-reason').fill('E2E pause check');
+    await page.getByTestId('admin-pause-campaign-btn').click();
+    await expect(page.getByTestId('admin-campaign-detail-status')).toContainText('PAUSED');
+    await expect(page.getByTestId('admin-notice-banner')).toContainText('paused');
+
+    // Resume campaign
+    await page.getByTestId('admin-clock-reason').fill('E2E resume check');
+    await page.getByTestId('admin-resume-campaign-btn').click();
+    await expect(page.getByTestId('admin-campaign-detail-status')).toContainText('RUNNING');
+    await expect(page.getByTestId('admin-notice-banner')).toContainText('resumed');
+
+    // Open Monitoring tab and verify DB & worker diagnostics
+    await page.getByTestId('admin-tab-monitoring').click();
+    await expect(page.getByTestId('admin-monitoring-section')).toBeVisible();
+    await expect(page.getByTestId('admin-diag-db')).toContainText('connected');
+    await expect(page.getByTestId('admin-diag-worker')).toBeVisible();
+    await expect(page.getByTestId('admin-diag-overall')).toBeVisible();
+
+    // Verify audit entries recorded for pause & resume
+    await page.getByTestId('admin-tab-audit').click();
+    await expect(page.getByTestId('admin-audit-section')).toContainText('admin.campaign.pause');
+    await expect(page.getByTestId('admin-audit-section')).toContainText('admin.campaign.resume');
+  });
+
   test('Backend outage displays explicit SERVER_UNREACHABLE banner with zero fallback', async ({ page }) => {
     await page.goto('/admin.html?api=http%3A%2F%2F127.0.0.1%3A39998');
     await expect(page.getByTestId('admin-error-banner')).toBeVisible({ timeout: 8000 });

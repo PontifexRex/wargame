@@ -10,6 +10,7 @@ import pg from 'pg';
 import { seedFixtures, SEED_FIXTURE_ACCOUNTS, SEED_CAMPAIGNS } from '../fixtures/seed.js';
 import { bootstrapAdminAccount } from '../cli/adminBootstrap.js';
 import { createAccount, resetAccountPassword } from '../services/adminService.js';
+import { setCampaignPauseState } from '../services/campaignAdminService.js';
 import { resolveAdminCredentialPolicy, resolvePlayerCredentialPolicy } from '../auth/credentialPolicy.js';
 import { createServerClock } from '../services/clock.js';
 import { COMMAND_TYPES } from '../../src/wargame/constants.js';
@@ -593,11 +594,338 @@ async function main() {
       assert.equal(prodResetReject.body.code, 'WEAK_PASSWORD');
     });
 
+    // 11. ADM-01C: Auth, Read Privacy, Allowlisted Job Metadata & Zero Job-Mutation Endpoints
+    await runTest('11. ADM-01C: campaign/job/diagnostics auth boundaries, read privacy, and no job-mutation endpoints', async () => {
+      const adm = await signInAdmin(baseUrl, ADMIN1_USER, ADMIN1_PASS);
+      assert.equal(adm.status, 200);
+      const playerA = await signIn(baseUrl, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
+      assert.equal(playerA.status, 200);
+
+      // Anonymous denied (401)
+      for (const ep of [
+        '/api/admin/campaigns',
+        `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`,
+        `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/jobs`,
+        '/api/admin/diagnostics'
+      ]) {
+        const anon = await httpReq(baseUrl, 'GET', ep);
+        assert.equal(anon.status, 401, `Anonymous must get 401 on ${ep}`);
+        const plr = await httpReq(baseUrl, 'GET', ep, { cookie: playerA.cookie });
+        assert.equal(plr.status, 403, `Player must get 403 on ${ep}`);
+      }
+
+      // Unknown campaign -> 404
+      const missing = await httpReq(baseUrl, 'GET', '/api/admin/campaigns/nonexistent_camp_999', { cookie: adm.cookie });
+      assert.equal(missing.status, 404);
+
+      // Admin reads campaign list & detail
+      const listRes = await httpReq(baseUrl, 'GET', '/api/admin/campaigns', { cookie: adm.cookie });
+      assert.equal(listRes.status, 200);
+      assert.ok(listRes.json.campaigns.length >= 2, 'Should list seeded campaigns');
+      const alphaRow = listRes.json.campaigns.find((c) => c.campaignId === SEED_CAMPAIGNS.alpha);
+      assert.ok(alphaRow, 'camp_alpha_1 must appear in list');
+      assert.equal(typeof alphaRow.simTimeMs, 'number');
+      assert.equal(typeof alphaRow.wallTimeMs, 'number');
+      assert.equal(alphaRow.clockPaused, false);
+
+      // Queue one construction job in camp_alpha_1 so jobs inspection has a real row
+      const cmdRes = await httpReq(baseUrl, 'POST', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/commands`, {
+        cookie: playerA.cookie,
+        body: {
+          idempotencyKey: uid('adm1c_q'),
+          type: COMMAND_TYPES.QUEUE_BUILDING,
+          scope: { cityId: 'city_a1' },
+          payload: { cityId: 'city_a1', plotIndex: 2, buildingId: 'hut' }
+        }
+      });
+      assert.equal(cmdRes.status, 200);
+
+      // Read-only jobs list: allowlisted columns only, ZERO raw payload
+      const jobsRes = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/jobs`, { cookie: adm.cookie });
+      assert.equal(jobsRes.status, 200);
+      assert.ok(jobsRes.json.jobs.length >= 1);
+      const job0 = jobsRes.json.jobs[0];
+      assert.equal('payload' in job0, false, 'Raw payload JSONB must NEVER be exposed');
+      assert.equal(typeof job0.jobId, 'string');
+      assert.equal(typeof job0.jobType, 'string');
+      assert.equal(typeof job0.dueSimTimeMs, 'number');
+      assert.equal(typeof job0.stateLabel, 'string');
+
+      // No job mutation endpoints exist (404)
+      const cancelTry = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/jobs/${job0.jobId}/cancel`, {
+        cookie: adm.cookie, body: {}
+      });
+      assert.equal(cancelTry.status, 404);
+      const delTry = await httpReq(baseUrl, 'DELETE', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/jobs/${job0.jobId}`, {
+        cookie: adm.cookie,
+        headers: { 'X-Aethelgard-CSRF': '1' }
+      });
+      assert.equal(delTry.status, 404);
+    });
+
+    // 12. ADM-01C: Pause/Resume Durability, Restart Persistence & Cross-Campaign Isolation
+    await runTest('12. ADM-01C: pause freezes clock across restart without affecting other campaigns; resume completes job exactly once', async () => {
+      // Fresh seed so both camp_alpha_1 and camp_beta_2 have clean known states
+      await seedFixtures({ pool, auth, reset: true, nowMs: virtualWallNow });
+      await bootstrapAdminAccount({
+        pool, auth, username: ADMIN1_USER, name: 'Sys Admin One', password: ADMIN1_PASS, recover: true
+      });
+      const adm = await signInAdmin(baseUrl, ADMIN1_USER, ADMIN1_PASS);
+      assert.equal(adm.status, 200);
+
+      const playerA = await signIn(baseUrl, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
+      const playerB = await signIn(baseUrl, SEED_FIXTURE_ACCOUNTS.accountB.email, SEED_FIXTURE_ACCOUNTS.accountB.password);
+      assert.equal(playerA.status, 200);
+      assert.equal(playerB.status, 200);
+
+      // Queue construction in both alpha and beta using each player's owned city
+      const citiesAInit = await httpReq(baseUrl, 'GET', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/cities`, { cookie: playerA.cookie });
+      const citiesBInit = await httpReq(baseUrl, 'GET', `/api/campaigns/${SEED_CAMPAIGNS.beta}/cities`, { cookie: playerB.cookie });
+      assert.equal(citiesAInit.status, 200);
+      assert.equal(citiesBInit.status, 200);
+      const cityAId = citiesAInit.json.cities[0].id;
+      const cityBId = citiesBInit.json.cities[0].id;
+
+      const qA = await httpReq(baseUrl, 'POST', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/commands`, {
+        cookie: playerA.cookie,
+        body: {
+          idempotencyKey: uid('qa'),
+          type: COMMAND_TYPES.QUEUE_BUILDING,
+          scope: { cityId: cityAId },
+          payload: { cityId: cityAId, plotIndex: 1, buildingId: 'hut' }
+        }
+      });
+      assert.equal(qA.status, 200);
+      const qB = await httpReq(baseUrl, 'POST', `/api/campaigns/${SEED_CAMPAIGNS.beta}/commands`, {
+        cookie: playerB.cookie,
+        body: {
+          idempotencyKey: uid('qb'),
+          type: COMMAND_TYPES.QUEUE_BUILDING,
+          scope: { cityId: cityBId },
+          payload: { cityId: cityBId, plotIndex: 1, buildingId: 'hut' }
+        }
+      });
+      assert.equal(qB.status, 200);
+
+      // Pause ONLY camp_alpha_1
+      const detBefore = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`, { cookie: adm.cookie });
+      assert.equal(detBefore.status, 200);
+      const pauseRes = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': uid('pause_alpha') },
+        body: { expectedVersion: detBefore.json.campaign.version, reason: 'Maintenance window' }
+      });
+      assert.equal(pauseRes.status, 200);
+      assert.equal(pauseRes.json.campaign.clockPaused, true);
+      const frozenSimTime = pauseRes.json.campaign.simTimeMs;
+
+      // Advance wall clock by 15 minutes (far past hut build duration) and run scheduler tick
+      virtualWallNow += 15 * 60 * 1000;
+      await scheduler.processDueJobsOnce();
+
+      // Verify camp_alpha_1 is STILL frozen & job is pending, while camp_beta_2 completed normally!
+      const detPaused = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`, { cookie: adm.cookie });
+      assert.equal(detPaused.json.campaign.clockPaused, true);
+      assert.equal(detPaused.json.campaign.simTimeMs, frozenSimTime, 'Paused campaign sim time must remain frozen');
+      const alphaJobsPaused = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/jobs`, { cookie: adm.cookie });
+      assert.equal(alphaJobsPaused.json.jobs[0].status, 'pending');
+      assert.equal(alphaJobsPaused.json.jobs[0].stateLabel, 'paused_pending');
+
+      const cityBAfter = await httpReq(baseUrl, 'GET', `/api/campaigns/${SEED_CAMPAIGNS.beta}/cities/${cityBId}`, { cookie: playerB.cookie });
+      assert.equal(cityBAfter.status, 200);
+      assert.equal(cityBAfter.json.city.buildings.hut, 1, 'Other running campaign must complete normally');
+
+      // Simulate server restart: boot a fresh server instance against the same DB
+      const server2 = await createAethelgardServer({
+        useTestDb: true,
+        port: testPort + 25,
+        serverClock: clock,
+        startScheduler: false,
+        logger: { level: 'error' }
+      });
+      const baseUrl2 = await server2.start();
+      try {
+        virtualWallNow += 10 * 60 * 1000;
+        await server2.scheduler.processDueJobsOnce();
+
+        const detRestart = await httpReq(baseUrl2, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`, { cookie: adm.cookie });
+        assert.equal(detRestart.status, 200);
+        assert.equal(detRestart.json.campaign.clockPaused, true, 'Paused state must persist across server restart');
+        assert.equal(detRestart.json.campaign.simTimeMs, frozenSimTime, 'Sim time must stay frozen across restart');
+
+        // Resume camp_alpha_1 on restarted server
+        const resumeRes = await httpReq(baseUrl2, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/resume`, {
+          cookie: adm.cookie,
+          headers: { 'X-Idempotency-Key': uid('resume_alpha') },
+          body: { expectedVersion: detRestart.json.campaign.version, reason: 'Window closed' }
+        });
+        assert.equal(resumeRes.status, 200);
+        assert.equal(resumeRes.json.campaign.clockPaused, false);
+        assert.equal(resumeRes.json.campaign.simTimeMs, frozenSimTime, 'Paused wall time must NOT be credited on resume');
+
+        // Immediate tick after resume: job still has remaining duration so must NOT complete yet
+        await server2.scheduler.processDueJobsOnce();
+        const cityAMid = await httpReq(baseUrl2, 'GET', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/cities/${cityAId}`, { cookie: playerA.cookie });
+        assert.equal(cityAMid.status, 200);
+        assert.equal(cityAMid.json.city.buildings.hut || 0, 0, 'Job must not complete prematurely right after resume');
+
+        // Advance wall clock by 10 minutes of actual running time -> job completes exactly once
+        virtualWallNow += 10 * 60 * 1000;
+        await server2.scheduler.processDueJobsOnce();
+        await server2.scheduler.processDueJobsOnce(); // second tick must be a no-op (exactly-once)
+
+        const cityADone = await httpReq(baseUrl2, 'GET', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/cities/${cityAId}`, { cookie: playerA.cookie });
+        assert.equal(cityADone.status, 200);
+        assert.equal(cityADone.json.city.buildings.hut, 1, 'Job must complete exactly once after resumed time elapses');
+      } finally {
+        await server2.close();
+      }
+    });
+
+    // 13. ADM-01C: Idempotency, Conflicts, Concurrent Scheduler Race & Atomic Rollback
+    await runTest('13. ADM-01C: pause/resume idempotency, conflict guards, concurrent tick race, and atomic rollback', async () => {
+      const adm = await signInAdmin(baseUrl, ADMIN1_USER, ADMIN1_PASS);
+      assert.equal(adm.status, 200);
+
+      const det0 = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`, { cookie: adm.cookie });
+      const ver0 = det0.json.campaign.version;
+      assert.equal(det0.json.campaign.clockPaused, false);
+
+      // Stale expectedVersion -> 409 VERSION_CONFLICT
+      const stale = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': uid('stale_p') },
+        body: { expectedVersion: ver0 + 99, reason: 'Stale' }
+      });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.json.code, 'VERSION_CONFLICT');
+
+      // Pause with idempotency key
+      const idemKey = uid('idem_p');
+      const p1 = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemKey },
+        body: { expectedVersion: ver0, reason: 'Idem test' }
+      });
+      assert.equal(p1.status, 200);
+      assert.equal(p1.json.campaign.clockPaused, true);
+
+      // Identical replay -> 200 idempotentReplay: true
+      const pReplay = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemKey },
+        body: { expectedVersion: ver0, reason: 'Idem test' }
+      });
+      assert.equal(pReplay.status, 200);
+      assert.equal(pReplay.json.idempotentReplay, true);
+
+      // Conflicting payload with same key -> 409 IDEMPOTENCY_CONFLICT
+      const pConflict = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemKey },
+        body: { expectedVersion: ver0, reason: 'Different reason' }
+      });
+      assert.equal(pConflict.status, 409);
+      assert.equal(pConflict.json.code, 'IDEMPOTENCY_CONFLICT');
+
+      // Repeated pause with new key -> 409 ALREADY_PAUSED
+      const pAgain = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': uid('again_p') },
+        body: { expectedVersion: p1.json.campaign.version }
+      });
+      assert.equal(pAgain.status, 409);
+      assert.equal(pAgain.json.code, 'ALREADY_PAUSED');
+
+      // Atomic rollback on injected pre-commit failure: state & audit must remain untouched
+      const auditCountBefore = Number((await pool.query(`SELECT COUNT(*)::int AS c FROM admin_audit_log WHERE operation = 'admin.campaign.resume'`)).rows[0].c);
+      await assert.rejects(
+        () => setCampaignPauseState({
+          pool,
+          serverClock: clock,
+          auth,
+          admin: { accountId: admin1Id, username: ADMIN1_USER, sessionId: 'test_sess' },
+          correlationId: 'corr_rollback_test',
+          campaignId: SEED_CAMPAIGNS.alpha,
+          targetPaused: false,
+          expectedVersion: p1.json.campaign.version,
+          reason: 'Should roll back',
+          reauthPassword: ADMIN1_PASS,
+          idempotencyKey: uid('rb_key'),
+          injectFailureBeforeCommit: () => { throw new Error('INJECTED_PRE_COMMIT_FAILURE'); }
+        }),
+        /INJECTED_PRE_COMMIT_FAILURE/
+      );
+      const afterRb = await httpReq(baseUrl, 'GET', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}`, { cookie: adm.cookie });
+      assert.equal(afterRb.json.campaign.clockPaused, true, 'Rolled-back resume must leave campaign paused');
+      const auditCountAfter = Number((await pool.query(`SELECT COUNT(*)::int AS c FROM admin_audit_log WHERE operation = 'admin.campaign.resume'`)).rows[0].c);
+      assert.equal(auditCountAfter, auditCountBefore, 'Rolled-back resume must NOT leave orphan audit row');
+
+      // Resume cleanly, then race concurrent pause + scheduler.processDueJobsOnce()
+      const resOk = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/resume`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': uid('res_race') },
+        body: { expectedVersion: p1.json.campaign.version }
+      });
+      assert.equal(resOk.status, 200);
+      const verRunning = resOk.json.campaign.version;
+
+      virtualWallNow += 1000;
+      const [racePause] = await Promise.all([
+        httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/pause`, {
+          cookie: adm.cookie,
+          headers: { 'X-Idempotency-Key': uid('race_p') },
+          body: { expectedVersion: verRunning }
+        }),
+        scheduler.processDueJobsOnce()
+      ]);
+      assert.equal(racePause.status, 200, 'Concurrent pause + scheduler tick must serialize without deadlock');
+      // Restore alpha to running for clean subsequent test
+      await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/resume`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': uid('res_clean') },
+        body: { expectedVersion: racePause.json.campaign.version }
+      });
+    });
+
+    // 14. ADM-01C: Service Health Diagnostics, Process-Local Labeling & Zero Secret Exposure
+    await runTest('14. ADM-01C: diagnostics reports DB/worker/posture states accurately and exposes zero secrets', async () => {
+      const adm = await signInAdmin(baseUrl, ADMIN1_USER, ADMIN1_PASS);
+      assert.equal(adm.status, 200);
+
+      // Scheduler is stopped on this test server -> workerState === 'stopped', overallStatus === 'degraded'
+      const dStopped = await httpReq(baseUrl, 'GET', '/api/admin/diagnostics', { cookie: adm.cookie });
+      assert.equal(dStopped.status, 200);
+      assert.equal(dStopped.json.database.status, 'connected');
+      assert.equal(dStopped.json.scheduler.processLocal, true);
+      assert.equal(dStopped.json.scheduler.workerState, 'stopped');
+      assert.equal(dStopped.json.overallStatus, 'degraded');
+
+      // Start scheduler briefly and verify healthy posture
+      scheduler.start();
+      await scheduler.processDueJobsOnce();
+      try {
+        const dHealthy = await httpReq(baseUrl, 'GET', '/api/admin/diagnostics', { cookie: adm.cookie });
+        assert.equal(dHealthy.status, 200);
+        assert.equal(dHealthy.json.scheduler.workerState, 'healthy');
+        assert.ok(['healthy', 'healthy_idle'].includes(dHealthy.json.overallStatus));
+        assert.ok(dHealthy.json.scheduler.ticks >= 1);
+
+        // Zero secrets, connection strings, or filesystem paths
+        const raw = JSON.stringify(dHealthy.json);
+        assert.equal(/postgres(ql)?:\/\//i.test(raw), false, 'Must never expose connection string');
+        assert.equal(/G:\\Projects|C:\\Users/i.test(raw), false, 'Must never expose local filesystem paths');
+        assert.equal(/password|secret|cookie|bearer/i.test(raw), false, 'Must never expose secret keys');
+      } finally {
+        scheduler.stop();
+      }
+    });
+
   } finally {
     await server.close();
   }
 
-  console.log(`\n=== ADM-01B Administration Authority Test Summary: ${passed}/${passed + failed} PASSED ===\n`);
+  console.log(`\n=== ADM-01B + ADM-01C Administration Authority Test Summary: ${passed}/${passed + failed} PASSED ===\n`);
   if (failed > 0) process.exit(1);
 }
 

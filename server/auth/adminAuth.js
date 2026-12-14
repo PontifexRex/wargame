@@ -18,7 +18,11 @@ export const ADMIN_CAPABILITIES = Object.freeze({
   SESSIONS_REVOKE: 'admin.sessions.revoke',
   MEMBERSHIPS_READ: 'admin.memberships.read',
   MEMBERSHIPS_MANAGE: 'admin.memberships.manage',
-  AUDIT_READ: 'admin.audit.read'
+  AUDIT_READ: 'admin.audit.read',
+  CAMPAIGNS_READ: 'admin.campaigns.read',
+  CAMPAIGNS_CLOCK: 'admin.campaigns.clock',
+  JOBS_READ: 'admin.jobs.read',
+  DIAGNOSTICS_READ: 'admin.diagnostics.read'
 });
 
 const SYSTEM_ADMIN_CAPABILITIES = new Set(Object.values(ADMIN_CAPABILITIES));

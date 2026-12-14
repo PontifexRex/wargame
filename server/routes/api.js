@@ -535,8 +535,8 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     };
   });
 
-  // Mount ADM-01B Administration API routes (/api/admin/*)
-  registerAdminRoutes(fastify, { pool, auth, config, scheduler });
+  // Mount ADM-01B / ADM-01C Administration API routes (/api/admin/*)
+  registerAdminRoutes(fastify, { pool, auth, config, serverClock, scheduler });
 
   // Default-deny unknown routes
   fastify.setNotFoundHandler((_req, reply) => {

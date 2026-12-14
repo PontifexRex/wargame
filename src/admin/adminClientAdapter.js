@@ -41,6 +41,10 @@ export function createAdminClientAdapter(options = {}) {
       credentialPolicies: null,
       environment: 'dev',
       overview: null,
+      campaignsPage: { page: 1, pageSize: 20, total: 0, campaigns: [] },
+      selectedCampaign: null,
+      campaignJobsPage: { page: 1, pageSize: 25, total: 0, jobs: [], summary: null },
+      diagnostics: null,
       accountsPage: { page: 1, pageSize: 20, total: 0, accounts: [] },
       selectedAccount: null,
       membershipsPage: { page: 1, pageSize: 50, total: 0, memberships: [], provisioningNote: '' },
@@ -282,6 +286,63 @@ export function createAdminClientAdapter(options = {}) {
     return res;
   }
 
+  async function loadCampaigns({ search = '', status = '', page = 1, pageSize = 20 } = {}) {
+    const epoch = cacheEpoch;
+    const qs = new URLSearchParams({ search, status, page: String(page), pageSize: String(pageSize) });
+    const res = await _req('GET', `/api/admin/campaigns?${qs.toString()}`);
+    if (!res.ok || epoch !== cacheEpoch) return res;
+    state.campaignsPage = res.data;
+    _emit();
+    return res;
+  }
+
+  let campaignDetailSeq = 0;
+  let campaignJobsSeq = 0;
+
+  async function loadCampaignDetail(campaignId) {
+    const epoch = cacheEpoch;
+    const seq = ++campaignDetailSeq;
+    const res = await _req('GET', `/api/admin/campaigns/${encodeURIComponent(campaignId)}`);
+    if (!res.ok || epoch !== cacheEpoch || seq !== campaignDetailSeq) return res;
+    state.selectedCampaign = res.data.campaign;
+    _emit();
+    return res;
+  }
+
+  async function pauseCampaign(campaignId, { expectedVersion, reason = '', reauthPassword = '' } = {}) {
+    const key = generateAdminIdempotencyKey('pause');
+    const body = { expectedVersion, reason };
+    if (reauthPassword) body.reauthPassword = reauthPassword;
+    return await _req('POST', `/api/admin/campaigns/${encodeURIComponent(campaignId)}/pause`, body, { 'X-Idempotency-Key': key });
+  }
+
+  async function resumeCampaign(campaignId, { expectedVersion, reason = '', reauthPassword = '' } = {}) {
+    const key = generateAdminIdempotencyKey('resume');
+    const body = { expectedVersion, reason };
+    if (reauthPassword) body.reauthPassword = reauthPassword;
+    return await _req('POST', `/api/admin/campaigns/${encodeURIComponent(campaignId)}/resume`, body, { 'X-Idempotency-Key': key });
+  }
+
+  async function loadCampaignJobs(campaignId, { status = '', page = 1, pageSize = 25 } = {}) {
+    const epoch = cacheEpoch;
+    const seq = ++campaignJobsSeq;
+    const qs = new URLSearchParams({ status, page: String(page), pageSize: String(pageSize) });
+    const res = await _req('GET', `/api/admin/campaigns/${encodeURIComponent(campaignId)}/jobs?${qs.toString()}`);
+    if (!res.ok || epoch !== cacheEpoch || seq !== campaignJobsSeq) return res;
+    state.campaignJobsPage = res.data;
+    _emit();
+    return res;
+  }
+
+  async function loadDiagnostics() {
+    const epoch = cacheEpoch;
+    const res = await _req('GET', '/api/admin/diagnostics');
+    if (!res.ok || epoch !== cacheEpoch) return res;
+    state.diagnostics = res.data;
+    _emit();
+    return res;
+  }
+
   return {
     baseUrl,
     subscribe,
@@ -291,6 +352,12 @@ export function createAdminClientAdapter(options = {}) {
     signIn,
     signOut,
     loadOverview,
+    loadCampaigns,
+    loadCampaignDetail,
+    pauseCampaign,
+    resumeCampaign,
+    loadCampaignJobs,
+    loadDiagnostics,
     loadAccounts,
     loadAccountDetail,
     createAccount,

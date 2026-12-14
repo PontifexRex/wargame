@@ -16,15 +16,40 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
     lastLagMs: 0,
     maxLagMs: 0,
     errors: 0,
-    lastError: null
+    lastError: null,
+    startedAt: null,
+    lastPollAt: null,
+    lastSuccessAt: null,
+    recentErrors: []
   };
+
+  function _recordSanitizedError(err, campaignId = null) {
+    metrics.errors += 1;
+    const pgCode = err && typeof err.code === 'string' ? err.code : null;
+    let classification = 'worker_error';
+    if (pgCode === '40001' || pgCode === '40P01') classification = 'tx_conflict';
+    else if (pgCode && pgCode.startsWith('08')) classification = 'database_connection_error';
+    else if (pgCode) classification = 'database_error';
+    metrics.lastError = classification;
+    metrics.recentErrors.push({
+      at: new Date().toISOString(),
+      classification,
+      code: pgCode,
+      campaignId: campaignId || null
+    });
+    if (metrics.recentErrors.length > 10) {
+      metrics.recentErrors.shift();
+    }
+  }
 
   async function processDueJobsOnce(explicitWallNowMs) {
     if (inFlight) return { processed: 0, skippedOverlap: true };
     inFlight = true;
     let totalCompleted = 0;
+    let tickHadError = false;
     try {
       metrics.ticks += 1;
+      metrics.lastPollAt = new Date().toISOString();
       const wallNowMs = typeof explicitWallNowMs === 'number' ? explicitWallNowMs : serverClock.nowWallMs();
 
       // 1. Discover non-paused campaigns (read-only, no locks held)
@@ -80,8 +105,9 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             }
             const playerRow = pRes.rows[0];
 
-            // Re-read campaign pause state so administrative pause halts completions atomically
-            const freshCamp = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1', [campaignId]);
+            // Re-read campaign pause state with FOR SHARE so administrative pause (campaigns FOR UPDATE)
+            // serializes strictly with job completion (preserving lock order: campaign_players -> campaigns -> cities -> scheduled_jobs)
+            const freshCamp = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
             if (freshCamp.rowCount === 0 || freshCamp.rows[0].clock_paused) {
               await client.query('ROLLBACK');
               continue;
@@ -133,8 +159,8 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             }
           } catch (err) {
             try { await client.query('ROLLBACK'); } catch (_rbErr) {}
-            metrics.errors += 1;
-            metrics.lastError = err ? String(err.message || err) : 'unknown_error';
+            tickHadError = true;
+            _recordSanitizedError(err, campaignId);
             if (logger && typeof logger.error === 'function') {
               logger.error({ err: err.message, campaignId, ownerPlayerId }, 'scheduler_worker_tx_error');
             }
@@ -143,7 +169,13 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
           }
         }
       }
+      if (!tickHadError) {
+        metrics.lastSuccessAt = new Date().toISOString();
+      }
       return { processed: totalCompleted, skippedOverlap: false };
+    } catch (err) {
+      _recordSanitizedError(err, null);
+      throw err;
     } finally {
       inFlight = false;
     }
@@ -152,14 +184,14 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
   function start() {
     if (running) return;
     running = true;
+    metrics.startedAt = new Date().toISOString();
     const scheduleNext = () => {
       if (!running) return;
       timer = setTimeout(async () => {
         try {
           await processDueJobsOnce();
-        } catch (err) {
-          metrics.errors += 1;
-          metrics.lastError = err ? String(err.message || err) : 'unknown_error';
+        } catch (_err) {
+          // Outer errors are already sanitized and recorded inside processDueJobsOnce()
         }
         scheduleNext();
       }, pollMs);
@@ -183,7 +215,36 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
   }
 
   function getMetrics() {
-    return Object.assign({ running, inFlight }, metrics);
+    const nowMs = Date.now();
+    const lastPollMs = metrics.lastPollAt ? new Date(metrics.lastPollAt).getTime() : null;
+    const staleThresholdMs = Math.max(10_000, pollMs * 10);
+    let workerState = 'stopped';
+    if (running) {
+      if (lastPollMs !== null && (nowMs - lastPollMs) > staleThresholdMs) {
+        workerState = 'stale';
+      } else if (metrics.recentErrors.length > 0 && (!metrics.lastSuccessAt || new Date(metrics.recentErrors[metrics.recentErrors.length - 1].at).getTime() > new Date(metrics.lastSuccessAt).getTime())) {
+        workerState = 'degraded';
+      } else {
+        workerState = 'healthy';
+      }
+    }
+    return {
+      running,
+      inFlight,
+      workerState,
+      pollMs,
+      processLocal: true,
+      startedAt: metrics.startedAt,
+      lastPollAt: metrics.lastPollAt,
+      lastSuccessAt: metrics.lastSuccessAt,
+      ticks: metrics.ticks,
+      jobsCompleted: metrics.jobsCompleted,
+      lastLagMs: metrics.lastLagMs,
+      maxLagMs: metrics.maxLagMs,
+      errors: metrics.errors,
+      lastError: metrics.lastError,
+      recentErrors: metrics.recentErrors.slice()
+    };
   }
 
   return {

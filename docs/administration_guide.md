@@ -1,6 +1,6 @@
 # Aethelgard Administration Guide
 
-**Version 0.3 — 2026-12-13 — Validated Local Operations & Administration Console Guide (`AT-F04.1` + `ADM-01A` + `ADM-01B`)**
+**Version 0.4 — 2026-12-14 — Validated Local Operations, Administration Console & Campaign Monitoring Guide (`AT-F04.1` + `ADM-01A` + `ADM-01B` + `ADM-01C`)**
 
 ---
 
@@ -29,12 +29,14 @@ npm.cmd run game:stop
 
 ## 1. Scope and Status
 
-- **Implemented & Validated (`AT-F04.1` + `ADM-01A` + `ADM-01B`):**
+- **Implemented & Validated (`AT-F04.1` + `ADM-01A` + `ADM-01B` + `ADM-01C`):**
   - Authoritative PostgreSQL 17.12 backend (Fastify + Drizzle ORM + Better Auth) with durable server-side construction scheduling and explicit opt-in remote browser mode (`cb75d8f`).
   - Unified local environment manager (`scripts/env-manager.mjs`), Windows Explorer launcher (`Aethelgard-Manager.cmd` + `scripts/launcher-menu.ps1`), and `npm.cmd run game:*` commands (`829d160`).
-  - Separate browser Administration Console (`admin.html`), `/api/admin/*` governance endpoints, independent server-side `admin_grants` capability boundary, CLI first-admin bootstrap & recovery (`server/cli/adminBootstrap.js`), account lifecycle management, session revocation, campaign membership access management, and append-only `admin_audit_log` (`ADM-01B`).
+  - Separate browser Administration Console (`admin.html`), `/api/admin/*` governance endpoints, independent server-side `admin_grants` capability boundary, CLI first-admin bootstrap & recovery (`server/cli/adminBootstrap.js`), username-based admin login with fail-closed credential policy, account lifecycle management, session revocation, campaign membership access management, and role-enforced append-only `admin_audit_log` (`7920b32`).
+  - Campaign administration & operational monitoring (`ADM-01C`): paginated/searchable campaign overview & detail, authoritative campaign clock **Pause** / **Resume** controls with restart-persisted pause state, read-only scheduled-job backlog inspection, and sanitized service health / scheduler diagnostics (`Campaigns` & `Monitoring` tabs in `admin.html`).
 - **Planned / Deferred (Not Yet Implemented):**
-  - `ADM-01C`: Owner-facing campaign status dashboard, administrative campaign pause/resume UI, and operational monitoring.
+  - `AT-F04.2+`: Expanded authoritative domain actions (combat, research, smeltery, movement/settlers) and live push transport.
+  - Campaign creation/reset/deletion, simulation speed modification, and scheduled-job edit/cancel/retry/execute-now controls (explicitly deferred beyond `ADM-01C`).
   - `ADM-TD-01`: Graceful Windows SIGTERM handler drain for Fastify (currently Windows `process.kill` uses `TerminateProcess`; PostgreSQL still stops cleanly via `pg_ctl stop -m fast` and all mutations are ACID transactions).
   - `ADM-TD-02`: Dedicated owner-facing validated backup/restore CLI workflow and retention schedule.
   - `ADM-TD-03`: Ongoing synchronization of `docs/administration_guide.md` with future increments (`AT-F04.2+`).
@@ -78,19 +80,20 @@ npm.cmd run game:stop
 - **Shutdown:** Option **`[2] Stop Environment`** (or `npm.cmd run game:stop`) shuts down in reverse order: **Frontend → Backend → Owned/Adopted PostgreSQL (`pg_ctl stop -m fast`)**.
 - **Restart:** Option **`[3] Restart Environment`** (or `npm.cmd run game:restart`).
 - **Process Ownership & Handoff:** Managed PIDs are re-verified via `Win32_Process` (`ExecutablePath`, `CommandLine`, `CreationDate`, fail-closed) before termination. Externally started services are reported as `externally_managed` and never force-killed; adopt a verified local PostgreSQL cluster explicitly via `node scripts/env-manager.mjs adopt`.
-- **Process Stop ≠ Campaign Pause:** Stopping the backend or PostgreSQL does **not** administratively pause campaign time. Continuous simulation time advances during downtime and overdue jobs reconcile on restart. Administrative pause/resume controls belong to **`ADM-01C`**.
+- **Process Stop ≠ Campaign Pause:** Stopping the backend or PostgreSQL does **not** administratively pause a **running** campaign: its authoritative simulation clock continues advancing against wall-clock time during downtime, and any jobs that become due while stopped reconcile when the backend restarts. Conversely, if a campaign is **administratively paused** via `admin.html` (`Campaigns` tab → **Pause Campaign**), its `is_paused = true` flag and frozen `anchor_sim_time_ms` are persisted in PostgreSQL, so the campaign **remains paused across backend and PostgreSQL restarts** until an administrator explicitly clicks **Resume Campaign**. When resumed, wall-clock time elapsed while paused is **never** credited to simulation time.
 
 ---
 
 ## 5. Initial Provisioning, Migrations, Admin Bootstrap & Recovery
 
-### Database Migrations (`0001_initial.sql` + `0002_admin_console.sql` + `0003_admin_usernames.sql`)
+### Database Migrations (`0001_initial.sql` .. `0004_campaign_monitoring_indexes.sql`)
 ```powershell
 npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard_dev
 ```
 - **Never run migrations or seeding as routine startup steps.** Always back up `aethelgard_dev` before schema changes.
 - `0002_admin_console.sql` adds `account_controls`, `admin_grants`, `admin_audit_log`, and `admin_idempotency_receipts`.
 - `0003_admin_usernames.sql` adds a case-insensitive unique `username` column on `"user"` and safely backfills usernames for any existing email-based administrator identities (preserving all data, grants, sessions, and audit history).
+- `0004_campaign_monitoring_indexes.sql` adds the composite index `idx_scheduled_jobs_campaign_status_due` on `scheduled_jobs(campaign_id, status, due_sim_time_ms ASC, seq ASC)` for efficient read-only scheduled-job backlog queries.
 
 ### First-Administrator CLI Bootstrap (Username-Based, No Email Required, No Default Password)
 ```powershell
@@ -116,10 +119,10 @@ node server/cli/adminBootstrap.js --recover
 
 All automated suites run against `aethelgard_test` (never `aethelgard_dev` or owner browser `localStorage`):
 ```powershell
-npm.cmd run server:migrate:test   # Apply 0001 + 0002 migrations to aethelgard_test
+npm.cmd run server:migrate:test   # Apply 0001..0004 migrations to aethelgard_test
 npm.cmd run server:seed:test      # Reset & seed disposable player fixtures in aethelgard_test
 npm.cmd run test:server           # 12 AT-F04.1 real-PostgreSQL backend authority suites
-npm.cmd run test:admin            # ADM-01B real-PostgreSQL admin governance & security suites
+npm.cmd run test:admin            # 14 ADM-01B + ADM-01C real-PostgreSQL admin & monitoring suites
 npm.cmd run test:adm              # 9 ADM-01A environment manager & launcher menu suites
 npm.cmd run verify:fast           # 146 Node rules tests (44 Roguelike + 102 Wargame)
 npm.cmd run verify:parity         # 146 Legacy ChakraCore parity tests
@@ -149,7 +152,29 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 - **Session Management:** Lists safe session metadata (opaque session ID, created/expiry timestamps — **never** raw session tokens) with single-session and revoke-all actions.
 - **Permanent Deletion (Eligible Accounts Only):** Allowed **only** when an account has zero campaign memberships, zero command receipts, and zero active admin grants (rechecked transactionally). Accounts with gameplay history/assets are blocked (`409 DELETE_BLOCKED_DEPENDENCIES`) — use **Disable Account** instead. Audit history is retained permanently after deletion.
 - **Campaign Memberships:** Lists existing campaign player relationships and allows **Revoke** (`status = 'revoked'`) and **Reactivate** (`status = 'active'`) without deleting cities, stockpiles, or queued jobs. Creating new players/cities in live campaigns is explicitly unsupported in `ADM-01B`.
-- **Append-Only Audit Log:** Newest-first paginated view with operation/outcome filters. No edit or delete audit endpoints exist; all sensitive fields (`password`, `token`, `cookie`, `secret`, `hash`) are excluded.
+- **Append-Only Audit Log:** Newest-first paginated view with operation/outcome filters. No edit or delete audit endpoints exist (PostgreSQL revokes `UPDATE` and `DELETE` on `admin_audit_log` from `aethelgard_app`); all sensitive fields (`password`, `token`, `cookie`, `secret`, `hash`) are excluded.
+
+---
+
+## 7B. Campaign Administration & Operational Monitoring (`ADM-01C`)
+
+`ADM-01C` adds two read/control tabs to **`admin.html`** backed by four dedicated capabilities (`admin.campaigns.read`, `admin.campaigns.clock`, `admin.jobs.read`, `admin.diagnostics.read`, granted to `system_admin`):
+
+### Campaigns Tab (`GET /api/admin/campaigns`, `GET /api/admin/campaigns/:id`, `POST .../pause`, `POST .../resume`)
+- **Separated Time Presentation:** Campaign views always distinguish **Authoritative Simulation Time** (`simTimeMs`) from **Server Wall Clock** (`wallTimeMs`), alongside clock state (`RUNNING` vs `PAUSED`), `speedMultiplier`, `anchorSimTimeMs`, `anchorWallTimeMs`, optimistic `version`, player/city/job counts, and `lastActivityAt` (`null` / `No activity recorded` when none exists — never `0`).
+- **Authoritative Pause & Resume Controls:**
+  - `POST /api/admin/campaigns/:campaignId/pause` and `POST /api/admin/campaigns/:campaignId/resume` require fresh admin authorization, recent authentication (or password reauthentication), `X-Idempotency-Key`, optimistic `expectedVersion`, and an optional audit reason.
+  - Mutations lock only `campaigns FOR UPDATE` (preserving lock ordering with player commands and scheduler ticks), commit the clock transition and `admin_audit_log` entry (`admin.campaign.pause` / `admin.campaign.resume`) atomically, and return `409 ALREADY_PAUSED`, `409 ALREADY_RUNNING`, or `409 VERSION_CONFLICT` on invalid/stale transitions.
+  - While a campaign is paused, its simulation clock does not advance and due jobs do not execute, while **other running campaigns continue unaffected**. Paused state persists across backend and PostgreSQL restarts.
+- **Read-Only Scheduled Jobs Inspection (`GET /api/admin/campaigns/:campaignId/jobs`):**
+  - Displays per-campaign counts (`pending`, `dueNow`, `pausedDue`, `completed`, `cancelled`), `earliestDueSimTimeMs`, and `overdueLagMs` (only computed for running campaigns so paused jobs are never misclassified as an unhealthy backlog).
+  - Lists paginated jobs with **safe allowlisted metadata only** (`id`, `seq`, `jobType`, `status`, `cityId`, `cityName`, `dueSimTimeMs`, `createdAt`, `completedAt`, `overdueState`). Raw `payload` JSONB is never exposed, and no edit, cancel, retry, or execute-now endpoints exist.
+
+### Monitoring Tab (`GET /api/admin/diagnostics`)
+- **Service Health & Posture:** Reports overall operational status (`healthy`, `healthy_idle`, `paused`, `degraded`, `unavailable`), PostgreSQL connectivity (`SELECT 1`) with latency, persisted campaign/backlog counts, and process uptime.
+- **Process-Local Scheduler Metrics:** Explicitly labeled **`processLocal: true`** (reset on backend restart, unlike PostgreSQL campaign/job counts). Reports `workerState` (`healthy`, `degraded`, `stale`, `stopped`), `running`, `inFlight`, `pollMs`, `ticks`, `jobsCompleted`, `lastPollAt`, `lastSuccessAt`, `lastLagMs`, `maxLagMs`, and a bounded ring buffer of sanitized error classifications (never exposing secrets, connection strings, filesystem paths, or raw logs).
+- **Controlled Refresh:** Auto-refreshes every 5 seconds with non-overlapping requests while the `Monitoring` tab is active, and immediately halts polling and clears in-memory caches on tab switch, logout, or `401`/`403` responses.
+- **No Shell Control Over HTTP:** Starting, stopping, or restarting local services remains exclusively in `Aethelgard-Manager.cmd` and `npm.cmd run game:*` (`ADM-01A`).
 
 ---
 
@@ -167,12 +192,15 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 - **Locked Out of Admin Account:** Run `node server/cli/adminBootstrap.js --recover` locally.
 - **Reauthentication Required (`403 REAUTH_REQUIRED`):** Enter your current administrator password in the reauthentication field (or sign out and sign in fresh) before resetting a password or deleting an account.
 - **Deletion Blocked (`409 DELETE_BLOCKED_DEPENDENCIES`):** The account has campaign memberships or command history. Use **Disable Account** instead.
+- **Campaign Pause/Resume Conflict (`409 ALREADY_PAUSED` / `409 ALREADY_RUNNING` / `409 VERSION_CONFLICT`):** Refresh the campaign detail to load the latest version and clock state before retrying.
+- **Monitoring Shows `degraded` or `stale` Scheduler Worker:** Confirm the backend process is healthy (`npm.cmd run game:status`), inspect `.aethelgard-runtime/logs/backend.log`, and restart via `Aethelgard-Manager.cmd` Option `[3]` if the worker stopped unexpectedly.
 - **Partial Start Failure / Port Conflict / Stale PID / Lock:** See `npm.cmd run game:status` and `.aethelgard-runtime/logs/`. Never force-kill unknown processes or fall back to local mode for remote data.
 
 ---
 
 ## 10. Documentation Maintenance & Changelog
 
-- **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` migration, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).
+- **Version 0.4 (2026-12-14, `ADM-01C`):** Added `Campaigns` and `Monitoring` tabs in `admin.html`, authoritative campaign Pause/Resume controls with restart-persisted pause state, read-only scheduled-job backlog inspection, sanitized service health and process-local scheduler diagnostics, `0004_campaign_monitoring_indexes.sql`, and new admin capabilities (`admin.campaigns.read`, `admin.campaigns.clock`, `admin.jobs.read`, `admin.diagnostics.read`).
+- **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` + `0003_admin_usernames.sql` migrations, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).
 - **Version 0.2 (2026-12-13, `ADM-01A`):** Added `Aethelgard-Manager.cmd`, `npm.cmd run game:*`, `.aethelgard-runtime/` ownership/locking/redacted logs, and external process handoff.
-- **Maintenance Contract:** Every subsequent engineering increment (`ADM-01C`, `AT-F04.2+`) must update `docs/administration_guide.md`.
+- **Maintenance Contract:** Every subsequent engineering increment (`AT-F04.2+`) must update `docs/administration_guide.md`.

@@ -21,6 +21,13 @@ import {
   setMembershipStatus,
   listAuditLog
 } from '../services/adminService.js';
+import {
+  listCampaigns,
+  getCampaignDetail,
+  setCampaignPauseState,
+  listCampaignJobs,
+  getServiceDiagnostics
+} from '../services/campaignAdminService.js';
 
 function _createRateLimiter(windowMs, maxRequests) {
   const buckets = new Map();
@@ -58,7 +65,7 @@ function _getIdempotencyKey(req) {
   return '';
 }
 
-export function registerAdminRoutes(fastify, { pool, auth, config, scheduler }) {
+export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, scheduler }) {
   const checkSensitiveRate = _createRateLimiter(60_000, config.adminSensitiveRateLimitPerMin || 30);
 
   async function requireAdmin(req, reply, capability) {
@@ -429,5 +436,108 @@ export function registerAdminRoutes(fastify, { pool, auth, config, scheduler }) 
       page: q.page,
       pageSize: q.pageSize
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // ADM-01C: Campaign Administration, Authoritative Clock & Monitoring Routes
+  // -------------------------------------------------------------------------
+  fastify.get('/api/admin/campaigns', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.CAMPAIGNS_READ);
+    if (!ctx) return;
+    const q = req.query || {};
+    return await listCampaigns({
+      pool,
+      serverClock,
+      search: q.search || '',
+      status: q.status || '',
+      page: q.page,
+      pageSize: q.pageSize
+    });
+  });
+
+  fastify.get('/api/admin/campaigns/:campaignId', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.CAMPAIGNS_READ);
+    if (!ctx) return;
+    const res = await getCampaignDetail({
+      pool,
+      serverClock,
+      campaignId: String(req.params.campaignId || '').trim()
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/pause', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.CAMPAIGNS_CLOCK);
+    if (!ctx) return;
+    if (!checkSensitiveRate('clock:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many campaign clock control requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const badPauseKeys = Object.keys(body).filter((k) => !['expectedVersion', 'reason', 'reauthPassword'].includes(k));
+    if (badPauseKeys.length > 0) {
+      return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in clock control request.' });
+    }
+    const res = await setCampaignPauseState({
+      pool,
+      serverClock,
+      auth,
+      admin: ctx.admin,
+      correlationId: ctx.correlationId,
+      idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      targetPaused: true,
+      expectedVersion: body.expectedVersion,
+      reason: body.reason || '',
+      reauthPassword: body.reauthPassword
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/resume', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.CAMPAIGNS_CLOCK);
+    if (!ctx) return;
+    if (!checkSensitiveRate('clock:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many campaign clock control requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const badResumeKeys = Object.keys(body).filter((k) => !['expectedVersion', 'reason', 'reauthPassword'].includes(k));
+    if (badResumeKeys.length > 0) {
+      return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in clock control request.' });
+    }
+    const res = await setCampaignPauseState({
+      pool,
+      serverClock,
+      auth,
+      admin: ctx.admin,
+      correlationId: ctx.correlationId,
+      idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      targetPaused: false,
+      expectedVersion: body.expectedVersion,
+      reason: body.reason || '',
+      reauthPassword: body.reauthPassword
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.get('/api/admin/campaigns/:campaignId/jobs', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.JOBS_READ);
+    if (!ctx) return;
+    const q = req.query || {};
+    const res = await listCampaignJobs({
+      pool,
+      serverClock,
+      campaignId: String(req.params.campaignId || '').trim(),
+      status: q.status || '',
+      page: q.page,
+      pageSize: q.pageSize
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.get('/api/admin/diagnostics', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DIAGNOSTICS_READ);
+    if (!ctx) return;
+    return await getServiceDiagnostics({ pool, serverClock, scheduler, config });
   });
 }

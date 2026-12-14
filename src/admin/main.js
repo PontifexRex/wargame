@@ -14,14 +14,26 @@ function esc(v) {
 }
 
 function fmtDate(d) {
-  if (!d) return '—';
+  if (!d) return 'Unavailable';
   try { return new Date(d).toLocaleString(); } catch (_e) { return String(d); }
+}
+
+function fmtSimDuration(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return 'Unavailable';
+  const totalSec = Math.max(0, Math.floor(Number(ms) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}h ${m}m ${s}s (${Math.floor(Number(ms))} ms)`;
 }
 
 const adapter = createAdminClientAdapter({ baseUrl: resolveAdminApiBaseUrl() });
 const root = document.getElementById('admin-console-root');
 
-let activeTab = 'overview'; // 'overview' | 'accounts' | 'memberships' | 'audit'
+let activeTab = 'overview'; // 'overview' | 'campaigns' | 'monitoring' | 'accounts' | 'memberships' | 'audit'
+let campaignSearch = '';
+let campaignStatusFilter = '';
+let campaignJobStatusFilter = '';
 let accountSearch = '';
 let accountStatusFilter = '';
 let accountPage = 1;
@@ -30,27 +42,66 @@ let auditOutcomeFilter = '';
 let auditPage = 1;
 let busy = false;
 let notice = '';
+let monitoringAutoRefresh = true;
+let monitoringTimer = null;
+let monitoringPollInFlight = false;
+
+function stopMonitoringPoll() {
+  if (monitoringTimer) {
+    clearInterval(monitoringTimer);
+    monitoringTimer = null;
+  }
+}
+
+function syncMonitoringPoll() {
+  stopMonitoringPoll();
+  const snap = adapter.getSnapshot();
+  if (!snap.authenticated || activeTab !== 'monitoring' || !monitoringAutoRefresh) return;
+  monitoringTimer = setInterval(async () => {
+    if (monitoringPollInFlight) return;
+    const cur = adapter.getSnapshot();
+    if (!cur.authenticated || activeTab !== 'monitoring' || !monitoringAutoRefresh) {
+      stopMonitoringPoll();
+      return;
+    }
+    monitoringPollInFlight = true;
+    try {
+      await adapter.loadDiagnostics();
+    } finally {
+      monitoringPollInFlight = false;
+    }
+  }, 5000);
+}
 
 async function refreshTabData() {
   const snap = adapter.getSnapshot();
-  if (!snap.authenticated) return;
+  if (!snap.authenticated) {
+    stopMonitoringPoll();
+    return;
+  }
   if (activeTab === 'overview') {
     await adapter.loadOverview();
+  } else if (activeTab === 'campaigns') {
+    await adapter.loadCampaigns({ search: campaignSearch, status: campaignStatusFilter, page: 1 });
+    const after = adapter.getSnapshot();
+    if (after.selectedCampaign && after.selectedCampaign.campaignId) {
+      await adapter.loadCampaignDetail(after.selectedCampaign.campaignId);
+      await adapter.loadCampaignJobs(after.selectedCampaign.campaignId, { status: campaignJobStatusFilter, page: 1 });
+    }
+  } else if (activeTab === 'monitoring') {
+    await adapter.loadDiagnostics();
   } else if (activeTab === 'accounts') {
     await adapter.loadAccounts({ search: accountSearch, status: accountStatusFilter, page: accountPage });
     const after = adapter.getSnapshot();
     if (after.selectedAccount && after.selectedAccount.id) {
-      const det = await adapter.loadAccountDetail(after.selectedAccount.id);
-      if (!det.ok && det.httpStatus === 404) {
-        // Account was deleted
-        after.selectedAccount = null;
-      }
+      await adapter.loadAccountDetail(after.selectedAccount.id);
     }
   } else if (activeTab === 'memberships') {
     await adapter.loadMemberships({});
   } else if (activeTab === 'audit') {
     await adapter.loadAudit({ operation: auditOperationFilter, outcome: auditOutcomeFilter, page: auditPage });
   }
+  syncMonitoringPoll();
 }
 
 function renderLogin(snap) {
@@ -120,8 +171,8 @@ function renderOverview(snap) {
       </div>
 
       <div class="bg-[#111827] border border-[#263147] rounded-lg p-4">
-        <h2 class="text-sm font-bold text-white mb-2">Campaigns (Read-Only Navigation Context)</h2>
-        <p class="text-xs text-[#94a3b8] mb-3">Campaign clock pause/resume and detailed operational monitoring are deferred to ADM-01C.</p>
+        <h2 class="text-sm font-bold text-white mb-2">Campaigns (Navigation Context)</h2>
+        <p class="text-xs text-[#94a3b8] mb-3">Use the <strong>Campaigns</strong> tab for authoritative clock pause/resume and read-only scheduled-job inspection, or <strong>Monitoring</strong> for service health.</p>
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="text-xs text-[#94a3b8] uppercase">
@@ -368,6 +419,252 @@ function renderMemberships(snap) {
   `;
 }
 
+function renderCampaigns(snap) {
+  const pg = snap.campaignsPage || { campaigns: [], total: 0 };
+  const rows = (pg.campaigns || []).map((c) => `
+    <tr data-testid="admin-campaign-row-${esc(c.campaignId)}" class="border-t border-[#1e293b] hover:bg-[#1e293b]/40">
+      <td class="py-2 px-3">
+        <div class="text-sm font-medium text-white">${esc(c.name)}</div>
+        <div class="text-xs font-mono text-[#7dd3fc]">${esc(c.campaignId)} (${esc(c.seedCode)})</div>
+      </td>
+      <td class="py-2 px-3 text-xs">
+        <span data-testid="admin-campaign-status-${esc(c.campaignId)}" class="px-2 py-0.5 rounded-full font-semibold ${c.clockPaused ? 'bg-amber-950 text-amber-300 border border-amber-700' : 'bg-emerald-950 text-emerald-300 border border-emerald-700'}">
+          ${c.clockPaused ? 'PAUSED' : 'RUNNING'}
+        </span>
+      </td>
+      <td class="py-2 px-3 text-xs font-mono text-[#cbd5e1]">${esc(fmtSimDuration(c.simTimeMs))}</td>
+      <td class="py-2 px-3 text-xs text-[#cbd5e1]">${c.counts.activeMembers}/${c.counts.members} players • ${c.counts.cities} cities</td>
+      <td class="py-2 px-3 text-xs text-[#cbd5e1]">${c.counts.pendingJobs} pending (${c.counts.dueJobs} due)</td>
+      <td class="py-2 px-3 text-xs text-[#94a3b8]">${esc(fmtDate(c.lastActivityAt))}</td>
+      <td class="py-2 px-3 text-right">
+        <button data-action="inspect-campaign" data-campaign-id="${esc(c.campaignId)}" data-testid="admin-inspect-campaign-${esc(c.campaignId)}"
+          class="px-3 py-1 rounded bg-[#1e3a5f] hover:bg-[#2563eb] text-xs text-white cursor-pointer">
+          Inspect
+        </button>
+      </td>
+    </tr>
+  `).join('');
+
+  const det = snap.selectedCampaign;
+  let detailHtml = '';
+  if (det) {
+    const jobsPg = snap.campaignJobsPage || { jobs: [], summary: null, total: 0 };
+    const jRows = (jobsPg.jobs || []).map((j) => `
+      <tr data-testid="admin-job-row-${esc(j.jobId)}" class="border-t border-[#1e293b] text-xs">
+        <td class="py-1.5 px-2 font-mono text-[#7dd3fc]">${esc(j.jobId.slice(0, 24))}</td>
+        <td class="py-1.5 px-2 font-mono">${esc(j.jobType)}</td>
+        <td class="py-1.5 px-2">
+          <span class="px-1.5 py-0.5 rounded ${j.stateLabel === 'due' ? 'bg-red-950 text-red-300' : (j.stateLabel.startsWith('paused') ? 'bg-amber-950 text-amber-300' : 'bg-slate-800 text-slate-200')}">
+            ${esc(j.stateLabel)}
+          </span>
+        </td>
+        <td class="py-1.5 px-2 font-mono">${esc(fmtSimDuration(j.dueSimTimeMs))}</td>
+        <td class="py-1.5 px-2 font-mono">${j.status === 'pending' ? esc(fmtSimDuration(j.remainingSimMs)) : '—'}</td>
+        <td class="py-1.5 px-2 font-mono text-[#94a3b8]">${esc(j.ownerPlayerId)} / ${esc(j.cityId)}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="6" class="py-3 px-2 text-xs text-[#64748b]">No scheduled jobs match this filter.</td></tr>';
+
+    detailHtml = `
+      <div data-testid="admin-campaign-detail" class="bg-[#111827] border border-[#fbbf24]/50 rounded-lg p-5 space-y-5">
+        <div class="flex flex-wrap justify-between items-start gap-3 border-b border-[#1e293b] pb-3">
+          <div>
+            <h3 class="text-base font-bold text-[#fbbf24]">${esc(det.name)} <span class="text-xs font-mono text-[#94a3b8]">(${esc(det.campaignId)})</span></h3>
+            <div class="text-xs text-[#94a3b8] mt-1">
+              Clock Status: <strong data-testid="admin-campaign-detail-status" class="${det.clockPaused ? 'text-amber-300' : 'text-emerald-300'}">${det.clockPaused ? 'PAUSED' : 'RUNNING'}</strong>
+              | Rate: <strong>${det.clockSpeedMultiplier}x</strong>
+              | Version: <strong data-testid="admin-campaign-version">${det.version}</strong>
+            </div>
+          </div>
+          <button data-action="refresh-campaign" data-campaign-id="${esc(det.campaignId)}" data-testid="admin-refresh-campaign-btn"
+            class="px-3 py-1 rounded bg-[#1e293b] border border-[#475569] text-xs text-white cursor-pointer">
+            Refresh
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div class="bg-[#080c14] border border-[#1e293b] rounded p-3">
+            <div class="text-[#94a3b8]">Authoritative Simulation Time (Game Clock)</div>
+            <div data-testid="admin-campaign-sim-time" class="font-mono text-sm text-white mt-1">${esc(fmtSimDuration(det.simTimeMs))}</div>
+            <div class="text-[11px] text-[#64748b] mt-1">Sim Anchor: ${det.clockSimAnchorMs} ms</div>
+          </div>
+          <div class="bg-[#080c14] border border-[#1e293b] rounded p-3">
+            <div class="text-[#94a3b8]">Server Wall Time (Reference Only)</div>
+            <div class="font-mono text-sm text-[#cbd5e1] mt-1">${esc(fmtDate(det.wallTimeMs))}</div>
+            <div class="text-[11px] text-[#64748b] mt-1">Wall Anchor: ${esc(fmtDate(det.clockWallAnchorMs))}</div>
+          </div>
+          <div class="bg-[#080c14] border border-[#1e293b] rounded p-3">
+            <div class="text-[#94a3b8]">Scheduled Job Posture</div>
+            <div class="text-sm text-white mt-1">${det.counts.pendingJobs} pending • ${det.counts.dueJobs} due</div>
+            <div class="text-[11px] text-[#64748b] mt-1">
+              ${det.clockPaused ? 'Paused (jobs frozen until resume)' : `Unpaused Overdue Lag: ${det.overdueLagMs} ms`}
+            </div>
+          </div>
+        </div>
+
+        <form id="admin-clock-control-form" data-campaign-id="${esc(det.campaignId)}" data-version="${det.version}" data-paused="${det.clockPaused ? '1' : '0'}"
+          class="bg-[#0b1120] border border-[#263147] rounded p-4 space-y-3">
+          <div class="text-xs font-bold text-white">Authoritative Campaign Clock Control</div>
+          <p class="text-xs text-[#94a3b8]">
+            Pausing freezes game simulation time and prevents job completions across restarts without stopping OS processes.
+            Resuming continues from the frozen simulation time without crediting paused wall time.
+          </p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <input data-testid="admin-clock-reason" name="reason" type="text" maxlength="240" placeholder="Reason for audit log (optional)"
+              class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-xs text-white" />
+            <input data-testid="admin-clock-reauth" name="reauthPassword" type="password" autocomplete="current-password" placeholder="Admin Password (if session > 15m)"
+              class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-xs text-white" />
+          </div>
+          <div class="flex gap-2">
+            ${!det.clockPaused ? `
+              <button data-testid="admin-pause-campaign-btn" type="submit" data-clock-intent="pause" ${busy ? 'disabled' : ''}
+                class="px-4 py-1.5 rounded bg-amber-700 hover:bg-amber-600 text-xs font-semibold text-white cursor-pointer disabled:opacity-50">
+                ${busy ? 'Pausing...' : 'Pause Campaign Clock'}
+              </button>
+            ` : `
+              <button data-testid="admin-resume-campaign-btn" type="submit" data-clock-intent="resume" ${busy ? 'disabled' : ''}
+                class="px-4 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs font-semibold text-white cursor-pointer disabled:opacity-50">
+                ${busy ? 'Resuming...' : 'Resume Campaign Clock'}
+              </button>
+            `}
+          </div>
+        </form>
+
+        <div class="space-y-2">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div class="text-xs font-bold text-white">Scheduled Jobs (Read-Only Inspection — ${jobsPg.total || 0} total)</div>
+            <select data-testid="admin-job-status-filter" id="admin-job-status-filter"
+              class="px-2 py-1 rounded bg-[#080c14] border border-[#334155] text-xs text-white">
+              <option value="" ${campaignJobStatusFilter === '' ? 'selected' : ''}>All Statuses</option>
+              <option value="pending" ${campaignJobStatusFilter === 'pending' ? 'selected' : ''}>Pending</option>
+              <option value="due" ${campaignJobStatusFilter === 'due' ? 'selected' : ''}>Due</option>
+              <option value="completed" ${campaignJobStatusFilter === 'completed' ? 'selected' : ''}>Completed</option>
+              <option value="cancelled" ${campaignJobStatusFilter === 'cancelled' ? 'selected' : ''}>Cancelled</option>
+            </select>
+          </div>
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="text-[11px] text-[#94a3b8] uppercase">
+                <th class="py-1.5 px-2">Job ID</th>
+                <th class="py-1.5 px-2">Type</th>
+                <th class="py-1.5 px-2">State</th>
+                <th class="py-1.5 px-2">Due Sim Time</th>
+                <th class="py-1.5 px-2">Remaining</th>
+                <th class="py-1.5 px-2">Owner / City</th>
+              </tr>
+            </thead>
+            <tbody>${jRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <section data-testid="admin-campaigns-section" class="space-y-5">
+      <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <form id="admin-campaign-search-form" class="flex gap-2">
+            <input data-testid="admin-campaign-search" name="search" type="text" value="${esc(campaignSearch)}" placeholder="Search campaign ID, name, seed..."
+              class="px-3 py-1.5 rounded bg-[#080c14] border border-[#334155] text-xs text-white w-64" />
+            <select data-testid="admin-campaign-status-filter" name="status" class="px-2 py-1.5 rounded bg-[#080c14] border border-[#334155] text-xs text-white">
+              <option value="" ${campaignStatusFilter === '' ? 'selected' : ''}>All States</option>
+              <option value="running" ${campaignStatusFilter === 'running' ? 'selected' : ''}>Running</option>
+              <option value="paused" ${campaignStatusFilter === 'paused' ? 'selected' : ''}>Paused</option>
+            </select>
+            <button type="submit" class="px-3 py-1.5 rounded bg-[#1e293b] border border-[#475569] text-xs text-white cursor-pointer">Filter</button>
+          </form>
+          <div class="text-xs text-[#94a3b8]">Total: ${pg.total || 0}</div>
+        </div>
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="text-xs text-[#94a3b8] uppercase">
+              <th class="py-2 px-3">Campaign</th>
+              <th class="py-2 px-3">Clock</th>
+              <th class="py-2 px-3">Authoritative Sim Time</th>
+              <th class="py-2 px-3">Scope</th>
+              <th class="py-2 px-3">Jobs</th>
+              <th class="py-2 px-3">Last Activity</th>
+              <th class="py-2 px-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody>${rows || '<tr><td colspan="7" class="py-4 px-3 text-xs text-[#64748b]">No campaigns found.</td></tr>'}</tbody>
+        </table>
+      </div>
+      ${detailHtml}
+    </section>
+  `;
+}
+
+function renderMonitoring(snap) {
+  const d = snap.diagnostics;
+  if (!d) return '<div class="text-sm text-[#94a3b8]">Loading service diagnostics...</div>';
+  const db = d.database || {};
+  const sch = d.scheduler || {};
+  const post = d.posture || {};
+  const proc = d.process || {};
+
+  const errRows = (sch.recentErrors || []).slice().reverse().map((e) => `
+    <div class="text-xs font-mono text-red-200 border-t border-[#1e293b] py-1">
+      ${esc(fmtDate(e.at))} — <strong>${esc(e.classification)}</strong>${e.code ? ` (${esc(e.code)})` : ''}${e.campaignId ? ` [${esc(e.campaignId)}]` : ''}
+    </div>
+  `).join('') || '<div class="text-xs text-[#64748b]">No sanitized worker errors recorded in this process lifetime.</div>';
+
+  return `
+    <section data-testid="admin-monitoring-section" class="space-y-5">
+      <div class="flex flex-wrap justify-between items-center gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-white">Service Health & Operational Diagnostics</h2>
+          <div class="text-xs text-[#94a3b8]">Checked at: ${esc(fmtDate(d.checkedAt))} | Overall: <strong data-testid="admin-diag-overall">${esc(d.overallStatus)}</strong></div>
+        </div>
+        <div class="flex gap-2">
+          <button data-testid="admin-diag-toggle-poll" id="admin-diag-toggle-poll"
+            class="px-3 py-1 rounded bg-[#1e293b] border border-[#475569] text-xs text-white cursor-pointer">
+            ${monitoringAutoRefresh ? 'Pause Auto-Refresh (5s)' : 'Resume Auto-Refresh (5s)'}
+          </button>
+          <button data-testid="admin-diag-refresh-btn" id="admin-diag-refresh-btn"
+            class="px-3 py-1 rounded bg-[#1e3a5f] border border-[#38bdf8] text-xs text-white cursor-pointer">
+            Refresh Now
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-1">
+          <div class="text-[#94a3b8]">PostgreSQL Database</div>
+          <div data-testid="admin-diag-db" class="text-lg font-bold ${db.status === 'connected' ? 'text-emerald-400' : 'text-red-400'}">${esc(db.status || 'unavailable')}</div>
+          <div class="text-[#94a3b8]">Probe Latency: ${db.latencyMs !== null && db.latencyMs !== undefined ? `${db.latencyMs} ms` : 'Unavailable'}</div>
+          ${db.errorClassification ? `<div class="text-red-300">Error: ${esc(db.errorClassification)}</div>` : ''}
+        </div>
+
+        <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-1">
+          <div class="text-[#94a3b8]">Scheduler Worker (Process-Local)</div>
+          <div data-testid="admin-diag-worker" class="text-lg font-bold ${sch.workerState === 'healthy' ? 'text-emerald-400' : 'text-amber-400'}">${esc(sch.workerState || 'unknown')}</div>
+          <div class="text-[#94a3b8]">Ticks: ${sch.ticks ?? 'Unavailable'} | Completed: ${sch.jobsCompleted ?? 'Unavailable'} | Errors: ${sch.errors ?? 0}</div>
+          <div class="text-[#94a3b8]">Last Poll: ${esc(fmtDate(sch.lastPollAt))} | Last Lag: ${sch.lastLagMs ?? 0} ms</div>
+        </div>
+
+        <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-1">
+          <div class="text-[#94a3b8]">Campaign & Backlog Posture</div>
+          <div class="text-lg font-bold text-white">${post.runningCampaigns ?? 'Unavailable'} running / ${post.pausedCampaigns ?? 'Unavailable'} paused</div>
+          <div class="text-[#94a3b8]">Pending Jobs: ${post.pendingJobsTotal ?? 'Unavailable'}</div>
+          <div class="text-[#94a3b8]">Unpaused Due: ${post.dueJobsUnpausedTotal ?? 'Unavailable'} | Paused Due: ${post.dueJobsPausedTotal ?? 'Unavailable'}</div>
+        </div>
+      </div>
+
+      <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-2">
+        <div class="text-xs font-bold text-white">Recent Sanitized Worker Errors (Process-Local — Resets on Restart)</div>
+        ${errRows}
+      </div>
+
+      <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 text-xs text-[#94a3b8] space-y-1">
+        <div><strong class="text-white">Backend Process:</strong> Uptime ${proc.uptimeSec ?? 'Unavailable'}s | Node ${esc(proc.nodeVersion || 'Unavailable')}</div>
+        <div>${esc(proc.processLocalMetricsNote || '')}</div>
+        <div>Local OS service startup, shutdown, and redacted file logs remain managed exclusively via <code>Aethelgard-Manager.cmd</code> / <code>npm.cmd run game:status</code>.</div>
+      </div>
+    </section>
+  `;
+}
+
 function renderAudit(snap) {
   const pg = snap.auditPage || { entries: [], total: 0 };
   const rows = (pg.entries || []).map((e) => `
@@ -417,6 +714,9 @@ function renderAudit(snap) {
 
 function render() {
   const snap = adapter.getSnapshot();
+  if (!snap.authenticated) {
+    stopMonitoringPoll();
+  }
   const errHtml = snap.lastError ? `
     <div data-testid="admin-error-banner" class="bg-red-950/90 border border-red-600 rounded-lg px-4 py-3 mb-4 text-xs text-red-100">
       <strong>Error (${esc(snap.lastError.code)}):</strong> ${esc(snap.lastError.reason)}
@@ -432,6 +732,8 @@ function render() {
     <nav class="flex flex-wrap gap-2 mb-5 border-b border-[#1e293b] pb-3">
       ${[
         ['overview', 'Overview'],
+        ['campaigns', 'Campaigns'],
+        ['monitoring', 'Monitoring'],
         ['accounts', 'Accounts'],
         ['memberships', 'Memberships'],
         ['audit', 'Audit History']
@@ -449,6 +751,10 @@ function render() {
     contentHtml = renderLogin(snap);
   } else if (activeTab === 'overview') {
     contentHtml = renderOverview(snap);
+  } else if (activeTab === 'campaigns') {
+    contentHtml = renderCampaigns(snap);
+  } else if (activeTab === 'monitoring') {
+    contentHtml = renderMonitoring(snap);
   } else if (activeTab === 'accounts') {
     contentHtml = renderAccounts(snap);
   } else if (activeTab === 'memberships') {
@@ -509,7 +815,11 @@ function bindEvents() {
   const logoutBtn = document.getElementById('admin-logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', async () => {
+      stopMonitoringPoll();
       activeTab = 'overview';
+      campaignSearch = '';
+      campaignStatusFilter = '';
+      campaignJobStatusFilter = '';
       accountSearch = '';
       accountStatusFilter = '';
       accountPage = 1;
@@ -526,11 +836,106 @@ function bindEvents() {
     btn.addEventListener('click', async () => {
       activeTab = btn.getAttribute('data-nav-tab');
       notice = '';
+      if (activeTab !== 'monitoring') stopMonitoringPoll();
       render();
       await refreshTabData();
       render();
     });
   });
+
+  const campSearchForm = document.getElementById('admin-campaign-search-form');
+  if (campSearchForm) {
+    campSearchForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      campaignSearch = campSearchForm.querySelector('[name="search"]').value;
+      campaignStatusFilter = campSearchForm.querySelector('[name="status"]').value;
+      await adapter.loadCampaigns({ search: campaignSearch, status: campaignStatusFilter, page: 1 });
+      render();
+    });
+  }
+
+  root.querySelectorAll('[data-action="inspect-campaign"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const cid = btn.getAttribute('data-campaign-id');
+      notice = '';
+      await adapter.loadCampaignDetail(cid);
+      await adapter.loadCampaignJobs(cid, { status: campaignJobStatusFilter, page: 1 });
+      render();
+    });
+  });
+
+  root.querySelectorAll('[data-action="refresh-campaign"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const cid = btn.getAttribute('data-campaign-id');
+      await adapter.loadCampaignDetail(cid);
+      await adapter.loadCampaignJobs(cid, { status: campaignJobStatusFilter, page: 1 });
+      render();
+    });
+  });
+
+  const jobStatusSel = document.getElementById('admin-job-status-filter');
+  if (jobStatusSel) {
+    jobStatusSel.addEventListener('change', async () => {
+      campaignJobStatusFilter = jobStatusSel.value;
+      const cur = adapter.getSnapshot().selectedCampaign;
+      if (cur && cur.campaignId) {
+        await adapter.loadCampaignJobs(cur.campaignId, { status: campaignJobStatusFilter, page: 1 });
+      }
+      render();
+    });
+  }
+
+  const clockForm = document.getElementById('admin-clock-control-form');
+  if (clockForm) {
+    clockForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const cid = clockForm.getAttribute('data-campaign-id');
+      const expectedVersion = Number(clockForm.getAttribute('data-version'));
+      const isPaused = clockForm.getAttribute('data-paused') === '1';
+      const reason = clockForm.querySelector('[name="reason"]').value;
+      const reauthEl = clockForm.querySelector('[name="reauthPassword"]');
+      const reauthPassword = reauthEl ? reauthEl.value : '';
+      if (reauthEl) reauthEl.value = '';
+      busy = true; notice = ''; render();
+      const res = isPaused
+        ? await adapter.resumeCampaign(cid, { expectedVersion, reason, reauthPassword })
+        : await adapter.pauseCampaign(cid, { expectedVersion, reason, reauthPassword });
+      busy = false;
+      if (res.ok) {
+        notice = isPaused
+          ? `Campaign ${cid} clock resumed from frozen simulation time.`
+          : `Campaign ${cid} clock paused at authoritative simulation time.`;
+        await adapter.loadCampaigns({ search: campaignSearch, status: campaignStatusFilter, page: 1 });
+        await adapter.loadCampaignDetail(cid);
+        await adapter.loadCampaignJobs(cid, { status: campaignJobStatusFilter, page: 1 });
+      }
+      render();
+    });
+  }
+
+  const diagRefreshBtn = document.getElementById('admin-diag-refresh-btn');
+  if (diagRefreshBtn) {
+    diagRefreshBtn.addEventListener('click', async () => {
+      if (monitoringPollInFlight) return;
+      monitoringPollInFlight = true;
+      try {
+        await adapter.loadDiagnostics();
+      } finally {
+        monitoringPollInFlight = false;
+      }
+      render();
+    });
+  }
+
+  const diagTogglePoll = document.getElementById('admin-diag-toggle-poll');
+  if (diagTogglePoll) {
+    diagTogglePoll.addEventListener('click', () => {
+      monitoringAutoRefresh = !monitoringAutoRefresh;
+      syncMonitoringPoll();
+      render();
+    });
+  }
 
   const createForm = document.getElementById('admin-create-account-form');
   if (createForm) {

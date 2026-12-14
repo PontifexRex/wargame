@@ -47,9 +47,14 @@ export function createServerClock(nowFnOrOpts) {
 
 // Explicit administrative pause / resume SQL helper (updates durable anchors atomically)
 export async function setCampaignClockPaused(clientOrPool, campaignId, paused, currentWallMs) {
-  const isPool = clientOrPool && typeof clientOrPool.connect === 'function';
+  const isPool = Boolean(
+    clientOrPool &&
+    typeof clientOrPool.connect === 'function' &&
+    typeof clientOrPool.release !== 'function' &&
+    typeof clientOrPool.totalCount === 'number'
+  );
   const client = isPool ? await clientOrPool.connect() : clientOrPool;
-  const wallMs = (typeof currentWallMs === 'number' && Number.isFinite(currentWallMs)) ? currentWallMs : Date.now();
+  const wallMs = (typeof currentWallMs === 'number' && Number.isFinite(currentWallMs)) ? Math.floor(currentWallMs) : Date.now();
   try {
     if (isPool) await client.query('BEGIN');
     const res = await client.query(
