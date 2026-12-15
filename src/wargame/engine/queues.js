@@ -2451,6 +2451,106 @@ export function resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStre
   evaluateTaskDAG(state, eventStream);
 }
 
+export function computeCityEconomyRates(state, city) {
+  if (!city) {
+    return {
+      maxPop: 10,
+      hourlyRates: { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 },
+      hourlySustenance: { food: 5, water: 5 },
+      passiveEnabled: true
+    };
+  }
+  let maxPop = 10;
+  let foundHutPlot = false;
+  if (Array.isArray(city.plots)) {
+    for (let p = 0; p < city.plots.length; p++) {
+      const pl = city.plots[p];
+      if (pl && pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
+        foundHutPlot = true;
+        maxPop += computeBuildingHousingContribution('hut', pl.level || 1);
+      }
+    }
+  }
+  if (!foundHutPlot && city.buildings && (city.buildings.hut || 0) > 0) {
+    maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
+  }
+
+  const passiveEnabledRes = state ? resolveScopedSetting(state, 'city_passive_production_enabled', buildCityScopePath(state, city)) : null;
+  const passiveEnabled = passiveEnabledRes && passiveEnabledRes.ok ? (passiveEnabledRes.value !== false) : true;
+  const baseSubHr = LEGACY_TICK_TO_HOURLY_FACTOR || 5;
+  const hourlyRates = passiveEnabled
+    ? { wood: baseSubHr, stone: baseSubHr, food: baseSubHr, gold: baseSubHr, water: baseSubHr, ore: 0 }
+    : { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+
+  const seenPlotProdTypes = {};
+  if (passiveEnabled && Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let p = 0; p < city.plots.length; p++) {
+      const plot = city.plots[p];
+      if (!plot) continue;
+      const bId = plot.buildingId;
+      const lvl = plot.level || 0;
+      if (!bId || lvl <= 0 || plot.demolishing || plot.relocating) continue;
+      seenPlotProdTypes[bId] = true;
+      if (bId === 'meeting_hall') continue;
+
+      const prodHr = computeBuildingHourlyProduction(bId, lvl);
+      const prodKeys = Object.keys(prodHr);
+      if (prodKeys.length === 0) continue;
+
+      let windmillCount = 0;
+      const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
+      const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
+      const neighbors = [
+        { x: px + 1, y: py },
+        { x: px - 1, y: py },
+        { x: px, y: py + 1 },
+        { x: px, y: py - 1 }
+      ];
+      for (let n = 0; n < neighbors.length; n++) {
+        const nb = neighbors[n];
+        if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
+          const nPlot = city.plots[nb.y * 8 + nb.x];
+          if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.demolishing && !nPlot.relocating) {
+            windmillCount++;
+          }
+        }
+      }
+
+      const mult = 1.0 + (windmillCount * (WINDMILL_ADJACENCY_BONUS || 0.20));
+      for (let pk = 0; pk < prodKeys.length; pk++) {
+        const rk = prodKeys[pk];
+        hourlyRates[rk] = (hourlyRates[rk] || 0) + ((prodHr[rk] || 0) * mult);
+      }
+    }
+  }
+  if (passiveEnabled && city.buildings) {
+    const bKeys = Object.keys(city.buildings);
+    for (let k = 0; k < bKeys.length; k++) {
+      const bId = bKeys[k];
+      if (bId === 'meeting_hall' || seenPlotProdTypes[bId]) continue;
+      const lvl = city.buildings[bId] || 0;
+      if (lvl <= 0) continue;
+      const prodHr = computeBuildingHourlyProduction(bId, lvl);
+      const prodKeys = Object.keys(prodHr);
+      for (let pk = 0; pk < prodKeys.length; pk++) {
+        const rk = prodKeys[pk];
+        hourlyRates[rk] = (hourlyRates[rk] || 0) + (prodHr[rk] || 0);
+      }
+    }
+  }
+
+  const curPop = (city.population && typeof city.population.current === 'number') ? city.population.current : 5;
+  const popUnits = Math.max(1, Math.ceil(curPop / 5));
+  const sustHr = popUnits * (LEGACY_TICK_TO_HOURLY_FACTOR || 5);
+
+  return {
+    maxPop: maxPop,
+    hourlyRates: hourlyRates,
+    hourlySustenance: { food: sustHr, water: sustHr },
+    passiveEnabled: passiveEnabled
+  };
+}
+
 export function processResourceProductionTick(state, eventStream, scheduler = null) {
   if (!state || !state.world || !state.world.cities) return;
   const cityIds = Object.keys(state.world.cities);

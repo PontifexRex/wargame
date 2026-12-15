@@ -145,7 +145,9 @@ export const STREAM_TOPICS = {
   ABILITY_LEARNED:      'training.abilityLearned',
   PRACTICE_QUALIFICATION_PASSED: 'training.qualificationPassed',
   STRATEGIC_ABILITY_EXECUTED: 'ability.strategicExecuted',
-  HERO_FIELD_PROGRESS:  'hero.fieldProgress'
+  HERO_FIELD_PROGRESS:  'hero.fieldProgress',
+  ACCELERATOR_APPLIED:  'accelerator.applied',
+  ACCELERATOR_GRANTED:  'accelerator.granted'
 };
 
 // Authoritative Command Types (Serializable Intent Envelopes)
@@ -223,6 +225,7 @@ export const COMMAND_TYPES = {
   EXIT_DUNGEON_TO_SURFACE:    'CMD_EXIT_DUNGEON_TO_SURFACE',
   RESOLVE_DUNGEON_RETURN:     'CMD_RESOLVE_DUNGEON_RETURN',
   CLAIM_TASK_REWARD:     'CMD_CLAIM_TASK_REWARD',
+  USE_ACCELERATOR:       'CMD_USE_ACCELERATOR',
   SET_SIM_SPEED:      'CMD_SET_SIM_SPEED',
   SWITCH_VIEW:        'CMD_SWITCH_VIEW'
 };

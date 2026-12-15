@@ -27,6 +27,13 @@ import {
   UNIT_ARCHETYPES
 } from '../data/terrain.js';
 import {
+  ACCELERATOR_CATEGORIES,
+  ACCELERATOR_SUPPORTED_TARGETS_INC_A,
+  grantInitialAcceleratorPackageIfEligible,
+  aggregateAndValidateAcceleratorUse,
+  decrementPlayerAcceleratorStacks
+} from '../data/accelerators.js';
+import {
   getRecruitableHeroEntry,
   evaluateHeroRecruitmentEligibility
 } from '../data/heroRecruitment.js';
@@ -675,6 +682,21 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       }, simTimeMs);
     }
 
+    if (existingCitiesCount === 0) {
+      const accGrant = grantInitialAcceleratorPackageIfEligible(world, {
+        simTimeMs: simTimeMs,
+        wallNowMs: (runtime && runtime.clock && typeof runtime.clock.now === 'function') ? runtime.clock.now() : Date.now()
+      });
+      if (accGrant && accGrant.granted && eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_GRANTED, {
+          source: 'initial_entitlement',
+          entitlementKey: accGrant.entitlement.entitlementKey,
+          configVersion: accGrant.entitlement.configVersion,
+          totalItems: accGrant.entitlement.totalItems
+        }, simTimeMs);
+      }
+    }
+
     evaluateTaskDAG(state, eventStream);
 
     return accept({
@@ -973,6 +995,159 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
 
     activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
     return accept({ queue: playerQueue, movedItemId: qId, newIndex: destIdx });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7A-ACC. USE PROGRESSION ACCELERATOR (ACC-01 Increment A: Active Construction Builds)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.USE_ACCELERATOR) {
+    if (world.clock && world.clock.paused) {
+      return { ok: false, code: 'CAMPAIGN_PAUSED', reason: 'Cannot apply accelerators while campaign clock is paused.' };
+    }
+    const targetType = typeof payload.targetType === 'string' ? payload.targetType.trim() : '';
+    const targetJobId = typeof payload.targetJobId === 'string' ? payload.targetJobId.trim() : '';
+    const allowExcess = payload.allowExcess === true;
+
+    if (!targetJobId) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'targetJobId is required.' };
+    }
+    const agg = aggregateAndValidateAcceleratorUse(world, targetType, payload.items, {
+      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_A
+    });
+    if (!agg.ok) {
+      return { ok: false, code: agg.code, reason: agg.reason };
+    }
+
+    // Increment A target: active construction build/upgrade job owned by execPlayerId
+    if (targetType === ACCELERATOR_CATEGORIES.CONSTRUCTION) {
+      const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+      const qEntry = playerQueue.find(function(q) {
+        return q && (q.queueItemId === targetJobId || q.jobId === targetJobId);
+      }) || null;
+
+      if (!qEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target construction job not found or already completed.' };
+      }
+      if (qEntry.status !== 'building' && qEntry.status !== 'active') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active in-progress construction builds can be accelerated (current status: ' + String(qEntry.status || 'unknown') + ').'
+        };
+      }
+      if (qEntry.type && qEntry.type !== 'build' && qEntry.type !== 'upgrade') {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_TARGET',
+          reason: 'Building ' + String(qEntry.type) + ' operations are not eligible for construction accelerators.'
+        };
+      }
+      const targetCity = world.cities && world.cities[qEntry.cityId];
+      if (!targetCity || getCityOwnerPlayerId(targetCity, state) !== execPlayerId) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'Target construction job belongs to an inaccessible city.' };
+      }
+      if (payload.cityId && payload.cityId !== qEntry.cityId) {
+        return { ok: false, code: 'INVALID_SCOPE', reason: 'Target construction job does not belong to specified city.' };
+      }
+      if (!scheduler) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Simulation scheduler unavailable.' };
+      }
+      const allJobs = scheduler.serializeJobs();
+      const activeJob = allJobs.find(function(j) {
+        return j &&
+          (j.jobType === 'CITY_BUILDING_COMPLETE' || j.jobType === 'BUILD_COMPLETE') &&
+          (j.jobId === qEntry.jobId || (j.payload && j.payload.queueItemId === qEntry.queueItemId));
+      }) || null;
+      if (!activeJob) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'No active scheduled construction completion job found.' };
+      }
+
+      const remainingMs = Math.max(0, Number(activeJob.dueSimTimeMs) - simTimeMs);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target construction job is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining construction time; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: qEntry.queueItemId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      // Atomically decrement player stacks
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      let completedNow = false;
+      let completedJobId = null;
+
+      if (newRemainingMs <= 0) {
+        // Complete immediately at exact authoritative simTimeMs via the ordinary completion handler!
+        const popped = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        popped.dueSimTimeMs = simTimeMs;
+        qEntry.dueSimTimeMs = simTimeMs;
+        qEntry.completesAtSimMs = simTimeMs;
+        resolveBuildingCompleteJob(popped, state, scheduler, eventStream);
+        completedNow = true;
+        completedJobId = popped.jobId;
+      } else {
+        const nextDueMs = simTimeMs + newRemainingMs;
+        const removed = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        scheduler.scheduleJob({
+          jobId: removed.jobId,
+          jobType: removed.jobType,
+          ownerId: removed.ownerId,
+          startSimTimeMs: removed.startSimTimeMs,
+          dueSimTimeMs: nextDueMs,
+          payload: removed.payload
+        });
+        qEntry.dueSimTimeMs = nextDueMs;
+        qEntry.completesAtSimMs = nextDueMs;
+        syncAllCityBuildQueueMirrors(state);
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: qEntry.queueItemId,
+          cityId: qEntry.cityId,
+          buildingId: qEntry.buildingId,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: qEntry.queueItemId,
+        cityId: qEntry.cityId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    return { ok: false, code: 'UNSUPPORTED_TARGET', reason: 'Unsupported accelerator target.' };
   }
 
   // ---------------------------------------------------------------------------

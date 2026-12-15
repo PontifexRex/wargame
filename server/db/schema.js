@@ -96,6 +96,9 @@ export const campaignPlayers = pgTable('campaign_players', {
   tasks: jsonb('tasks').notNull().default({}),
   nextEventSeq: bigint('next_event_seq', { mode: 'number' }).notNull().default(1),
   nextJobSeq: bigint('next_job_seq', { mode: 'number' }).notNull().default(1),
+  lastAccrualSimMs: bigint('last_accrual_sim_ms', { mode: 'number' }).notNull().default(0),
+  nextResourceTickMs: bigint('next_resource_tick_ms', { mode: 'number' }).notNull().default(5000),
+  hasBlockedConstructionHead: boolean('has_blocked_construction_head').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
@@ -122,6 +125,7 @@ export const cities = pgTable('cities', {
   troopTrainingQueue: jsonb('troop_training_queue').notNull().default([]),
   accountingLog: jsonb('accounting_log').notNull().default([]),
   storageMeta: jsonb('storage_meta').notNull().default({}),
+  economyCarry: jsonb('economy_carry').notNull().default({ productionCarry: {}, sustenanceCarry: {} }),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
@@ -229,4 +233,39 @@ export const adminIdempotencyReceipts = pgTable('admin_idempotency_receipts', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
   primaryKey({ columns: [t.actorAccountId, t.idempotencyKey] })
+]);
+
+// AT-F04.2A / ACC-01: Player-Scoped Inventory Stacks & Lifetime Entitlements (0005)
+export const playerInventoryStacks = pgTable('player_inventory_stacks', {
+  campaignId: text('campaign_id').notNull(),
+  playerId: text('player_id').notNull(),
+  itemKey: text('item_key').notNull(),
+  itemType: text('item_type').notNull().default('accelerator'),
+  category: text('category').notNull(),
+  durationSec: integer('duration_sec').notNull(),
+  quantity: integer('quantity').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.playerId, t.itemKey] }),
+  foreignKey({
+    columns: [t.campaignId, t.playerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_inventory_stacks_player'
+  }).onDelete('cascade')
+]);
+
+export const playerEntitlements = pgTable('player_entitlements', {
+  campaignId: text('campaign_id').notNull(),
+  playerId: text('player_id').notNull(),
+  entitlementKey: text('entitlement_key').notNull(),
+  configVersion: text('config_version').notNull(),
+  grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+  metadata: jsonb('metadata').notNull().default({})
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.playerId, t.entitlementKey] }),
+  foreignKey({
+    columns: [t.campaignId, t.playerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_entitlements_player'
+  }).onDelete('cascade')
 ]);

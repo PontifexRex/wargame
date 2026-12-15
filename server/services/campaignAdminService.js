@@ -5,6 +5,14 @@
 import crypto from 'node:crypto';
 import { setCampaignClockPaused } from './clock.js';
 import { writeAuditRecord, verifyRecentAuthOrReauth } from '../auth/adminAuth.js';
+import { isLocalDevelopmentEnvironment } from '../auth/credentialPolicy.js';
+import {
+  ACCELERATOR_ENTITLEMENT_KEY,
+  DEFAULT_ACCELERATOR_STARTING_PACKAGE,
+  MAX_ACCELERATOR_GRANT_QTY,
+  validateAcceleratorItemSpec,
+  makeAcceleratorItemKey
+} from '../../src/wargame/data/accelerators.js';
 
 function _canonicalStringify(val) {
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
@@ -594,4 +602,276 @@ export async function getServiceDiagnostics({ pool, serverClock, scheduler, conf
       dueJobsPausedTotal
     }
   };
+}
+
+// ---------------------------------------------------------------------------
+// 6. ACC-01 One-Time New-Player Entitlement Seam (Durable Lifetime Marker)
+// ---------------------------------------------------------------------------
+export async function grantInitialAcceleratorEntitlementForNewPlayer({
+  clientOrPool,
+  campaignId,
+  playerId,
+  packageConfig = DEFAULT_ACCELERATOR_STARTING_PACKAGE
+}) {
+  const isPool = Boolean(
+    clientOrPool &&
+    typeof clientOrPool.connect === 'function' &&
+    typeof clientOrPool.release !== 'function' &&
+    typeof clientOrPool.totalCount === 'number'
+  );
+  const client = isPool ? await clientOrPool.connect() : clientOrPool;
+  try {
+    if (isPool) await client.query('BEGIN');
+    // Lock campaign_players FOR UPDATE first (matching live acyclic lock order)
+    await client.query(
+      `SELECT player_id FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE`,
+      [campaignId, playerId]
+    );
+    const entKey = ACCELERATOR_ENTITLEMENT_KEY;
+    const cfgVer = String((packageConfig && packageConfig.configVersion) || 'acc-pkg-v0.1');
+    const rawItems = Array.isArray(packageConfig && packageConfig.items) ? packageConfig.items : [];
+    const items = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const v = validateAcceleratorItemSpec(rawItems[i], MAX_ACCELERATOR_GRANT_QTY);
+      if (!v.ok) {
+        if (isPool) await client.query('ROLLBACK');
+        return { ok: false, granted: false, code: v.code, reason: v.reason };
+      }
+      items.push(v);
+    }
+    // Sort deterministically by itemKey ASC (matching player_inventory_stacks lock order)
+    items.sort((a, b) => (a.itemKey < b.itemKey ? -1 : (a.itemKey > b.itemKey ? 1 : 0)));
+    const totalItems = items.reduce((s, it) => s + it.quantity, 0);
+
+    const insEnt = await client.query(
+      `INSERT INTO player_entitlements (campaign_id, player_id, entitlement_key, config_version, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       ON CONFLICT (campaign_id, player_id, entitlement_key) DO NOTHING
+       RETURNING entitlement_key`,
+      [campaignId, playerId, entKey, cfgVer, JSON.stringify({ totalItems })]
+    );
+
+    if (insEnt.rowCount === 0) {
+      if (isPool) await client.query('COMMIT');
+      return { ok: true, granted: false, reason: 'already_entitled' };
+    }
+
+    const grantedStacks = [];
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      const up = await client.query(
+        `INSERT INTO player_inventory_stacks (campaign_id, player_id, item_key, item_type, category, duration_sec, quantity, updated_at)
+         VALUES ($1, $2, $3, 'accelerator', $4, $5, $6, NOW())
+         ON CONFLICT (campaign_id, player_id, item_key)
+         DO UPDATE SET quantity = player_inventory_stacks.quantity + EXCLUDED.quantity, updated_at = NOW()
+         RETURNING quantity`,
+        [campaignId, playerId, v.itemKey, v.category, v.durationSec, v.quantity]
+      );
+      grantedStacks.push({
+        itemKey: v.itemKey,
+        category: v.category,
+        durationSec: v.durationSec,
+        added: v.quantity,
+        newQuantity: Number(up.rows[0].quantity)
+      });
+    }
+
+    if (isPool) await client.query('COMMIT');
+    return { ok: true, granted: true, entitlementKey: entKey, configVersion: cfgVer, totalItems, grantedStacks };
+  } catch (err) {
+    if (isPool) {
+      try { await client.query('ROLLBACK'); } catch (_rb) {}
+    }
+    throw err;
+  } finally {
+    if (isPool) client.release();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7. ACC-01 Audited Administrator Accelerator Grant (Fail-Closed Outside Local/Dev/Test)
+// ---------------------------------------------------------------------------
+export async function grantPlayerAccelerators({
+  pool,
+  auth,
+  config,
+  admin,
+  correlationId,
+  idempotencyKey,
+  campaignId,
+  playerId,
+  mode = 'starting_package',
+  category = '',
+  durationSec = 0,
+  quantity = 0,
+  reason = '',
+  reauthPassword = '',
+  packageConfig = DEFAULT_ACCELERATOR_STARTING_PACKAGE,
+  maxRetries = 3
+}) {
+  // Environment restriction: fail closed outside local development/test loopback environments!
+  if (!isLocalDevelopmentEnvironment(config, process.env)) {
+    return {
+      httpStatus: 403,
+      body: {
+        ok: false,
+        code: 'ENVIRONMENT_FORBIDDEN',
+        reason: 'Administrator accelerator grants are restricted to local development/test loopback environments.'
+      }
+    };
+  }
+  if (reauthPassword !== undefined && reauthPassword !== null && typeof reauthPassword !== 'string') {
+    return { httpStatus: 400, body: { ok: false, code: 'INVALID_PAYLOAD', reason: 'reauthPassword must be a string.' } };
+  }
+
+  const reauth = await verifyRecentAuthOrReauth({
+    auth,
+    pool,
+    adminSession: admin,
+    reauthPassword
+  });
+  if (!reauth.ok) {
+    return { httpStatus: 403, body: { ok: false, code: reauth.code, reason: reauth.reason } };
+  }
+
+  const cleanMode = String(mode || '').trim();
+  let itemsToGrant = [];
+  if (cleanMode === 'starting_package') {
+    const rawItems = Array.isArray(packageConfig && packageConfig.items) ? packageConfig.items : [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const v = validateAcceleratorItemSpec(rawItems[i], MAX_ACCELERATOR_GRANT_QTY);
+      if (!v.ok) return { httpStatus: 400, body: { ok: false, code: v.code, reason: v.reason } };
+      itemsToGrant.push(v);
+    }
+  } else if (cleanMode === 'item') {
+    const v = validateAcceleratorItemSpec({ category, durationSec, quantity }, MAX_ACCELERATOR_GRANT_QTY);
+    if (!v.ok) return { httpStatus: 400, body: { ok: false, code: v.code, reason: v.reason } };
+    itemsToGrant.push(v);
+  } else {
+    return { httpStatus: 400, body: { ok: false, code: 'INVALID_PAYLOAD', reason: 'mode must be "starting_package" or "item".' } };
+  }
+
+  // Deterministic sort by itemKey for consistent lock order
+  itemsToGrant.sort((a, b) => (a.itemKey < b.itemKey ? -1 : (a.itemKey > b.itemKey ? 1 : 0)));
+
+  const idemKey = String(idempotencyKey || '').trim().slice(0, 128);
+  const cleanReason = String(reason || '').trim().slice(0, 240) || null;
+  const op = 'admin.accelerator.grant';
+  const payloadHash = _hashPayload({
+    campaignId,
+    playerId,
+    mode: cleanMode,
+    items: itemsToGrant.map((x) => ({ k: x.itemKey, q: x.quantity })),
+    reason: cleanReason
+  });
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const idem = await _checkAdminIdempotency(client, admin.accountId, idemKey, op, payloadHash);
+      if (idem.hit) {
+        await client.query('COMMIT');
+        return { httpStatus: idem.httpStatus, body: idem.body };
+      }
+
+      // Lock Order: campaign_players FOR UPDATE -> player_inventory_stacks ORDER BY item_key ASC FOR UPDATE
+      // Never advances simulation clock or economy (safe during pause!)
+      const pRes = await client.query(
+        `SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE`,
+        [campaignId, playerId]
+      );
+      if (pRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return { httpStatus: 404, body: { ok: false, code: 'NOT_FOUND', reason: 'Campaign player not found.' } };
+      }
+
+      // Lock existing stacks in deterministic item_key ASC order
+      await client.query(
+        `SELECT item_key FROM player_inventory_stacks WHERE campaign_id = $1 AND player_id = $2 ORDER BY item_key ASC FOR UPDATE`,
+        [campaignId, playerId]
+      );
+
+      const granted = [];
+      let totalAdded = 0;
+      for (let i = 0; i < itemsToGrant.length; i++) {
+        const it = itemsToGrant[i];
+        const up = await client.query(
+          `INSERT INTO player_inventory_stacks (campaign_id, player_id, item_key, item_type, category, duration_sec, quantity, updated_at)
+           VALUES ($1, $2, $3, 'accelerator', $4, $5, $6, NOW())
+           ON CONFLICT (campaign_id, player_id, item_key)
+           DO UPDATE SET quantity = player_inventory_stacks.quantity + EXCLUDED.quantity, updated_at = NOW()
+           RETURNING quantity`,
+          [campaignId, playerId, it.itemKey, it.category, it.durationSec, it.quantity]
+        );
+        totalAdded += it.quantity;
+        granted.push({
+          itemKey: it.itemKey,
+          category: it.category,
+          durationSec: it.durationSec,
+          added: it.quantity,
+          newQuantity: Number(up.rows[0].quantity)
+        });
+      }
+
+      // Emit recipient-scoped player_events notification & bump player version so live remote clients pick up granted items automatically
+      const nextEvSeq = Number(pRes.rows[0].next_event_seq || 1);
+      await client.query(
+        `INSERT INTO player_events (campaign_id, recipient_player_id, event_seq, topic, sim_time_ms, payload)
+         VALUES ($1, $2, $3, 'accelerator.granted', $4, $5::jsonb)`,
+        [campaignId, playerId, nextEvSeq, Number(pRes.rows[0].last_accrual_sim_ms || 0), JSON.stringify({ mode: cleanMode, totalItemsAdded: totalAdded, stackCount: granted.length })]
+      );
+      await client.query(
+        `UPDATE campaign_players SET next_event_seq = $3, version = version + 1 WHERE campaign_id = $1 AND player_id = $2`,
+        [campaignId, playerId, nextEvSeq + 1]
+      );
+
+      const audit = await writeAuditRecord(client, {
+        correlationId,
+        actorAccountId: admin.accountId,
+        actorEmail: _actorLabel(admin),
+        targetType: 'campaign_player',
+        targetId: `${campaignId}:${playerId}`,
+        operation: op,
+        outcome: 'succeeded',
+        summary: {
+          campaignId,
+          playerId,
+          mode: cleanMode,
+          totalItemsAdded: totalAdded,
+          stackCount: granted.length,
+          grantedItems: granted.map((g) => ({ key: g.itemKey, added: g.added })),
+          reason: cleanReason,
+          reauthMethod: reauth.method
+        }
+      });
+
+      const respBody = {
+        ok: true,
+        code: 'OK',
+        actionId: audit.actionId,
+        idempotentReplay: false,
+        campaignId,
+        playerId,
+        mode: cleanMode,
+        totalItemsAdded: totalAdded,
+        granted
+      };
+
+      await _saveAdminIdempotency(client, admin.accountId, idemKey, op, payloadHash, 200, respBody);
+      await client.query('COMMIT');
+      return { httpStatus: 200, body: respBody };
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch (_rb) {}
+      if (_isRetryablePgError(err) && attempt < maxRetries) {
+        const jitterMs = 15 + Math.floor(Math.random() * 35) * (attempt + 1);
+        await new Promise((r) => setTimeout(r, jitterMs));
+        continue;
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
 }

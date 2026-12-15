@@ -150,7 +150,9 @@ const STREAM_TOPICS = {
   ABILITY_LEARNED:      'training.abilityLearned',
   PRACTICE_QUALIFICATION_PASSED: 'training.qualificationPassed',
   STRATEGIC_ABILITY_EXECUTED: 'ability.strategicExecuted',
-  HERO_FIELD_PROGRESS:  'hero.fieldProgress'
+  HERO_FIELD_PROGRESS:  'hero.fieldProgress',
+  ACCELERATOR_APPLIED:  'accelerator.applied',
+  ACCELERATOR_GRANTED:  'accelerator.granted'
 };
 
 // Authoritative Command Types (Serializable Intent Envelopes)
@@ -228,6 +230,7 @@ const COMMAND_TYPES = {
   EXIT_DUNGEON_TO_SURFACE:    'CMD_EXIT_DUNGEON_TO_SURFACE',
   RESOLVE_DUNGEON_RETURN:     'CMD_RESOLVE_DUNGEON_RETURN',
   CLAIM_TASK_REWARD:     'CMD_CLAIM_TASK_REWARD',
+  USE_ACCELERATOR:       'CMD_USE_ACCELERATOR',
   SET_SIM_SPEED:      'CMD_SET_SIM_SPEED',
   SWITCH_VIEW:        'CMD_SWITCH_VIEW'
 };
@@ -17651,7 +17654,9 @@ function createNewCampaignWorldState(options = {}) {
         id: CANONICAL_PLAYER_ID,
         houseName: houseName,
         guildArchetype: 'adventurer', // 'adventurer' | 'war' | 'social'
-        divineFavor: 0
+        divineFavor: 0,
+        inventoryStacks: {},
+        entitlements: {}
       },
       clock: {
         simTimeMs: 0,
@@ -19547,6 +19552,15 @@ function loadWargameState(scheduler = null, options = null) {
         }
       }
     }
+    if (parsed.world.player && typeof parsed.world.player === 'object') {
+      // ACC-01: Ensure inventory/entitlement containers exist on legacy saves WITHOUT silent retroactive grant
+      if (!parsed.world.player.inventoryStacks || typeof parsed.world.player.inventoryStacks !== 'object' || Array.isArray(parsed.world.player.inventoryStacks)) {
+        parsed.world.player.inventoryStacks = {};
+      }
+      if (!parsed.world.player.entitlements || typeof parsed.world.player.entitlements !== 'object' || Array.isArray(parsed.world.player.entitlements)) {
+        parsed.world.player.entitlements = {};
+      }
+    }
     if (parsed.world.cities) {
       Object.keys(parsed.world.cities).forEach(function(cid) {
         const c = parsed.world.cities[cid];
@@ -19740,6 +19754,355 @@ function collectOverworldDiscoveries(world) {
     locations: locations,
     all: all
   };
+}
+
+  // --- Module: src/wargame/data/accelerators.js ---
+// =============================================================================
+// ACC-01: PROGRESSION ACCELERATOR ITEMS & SHARED DURATION FORMATTER
+// Extensible, player-scoped consumable stacks keyed by (category, durationSec).
+// Strictly ES2017-compatible so both Node/Vite and legacy Chakra bundles share
+// identical rules and save/load parity.
+// =============================================================================
+
+const ACCELERATOR_CATEGORIES = {
+  CONSTRUCTION: 'construction',
+  RESEARCH: 'research',
+  MILITARY_TRAINING: 'military_training',
+  UNIVERSAL: 'universal'
+};
+
+const VALID_ACCELERATOR_CATEGORIES = [
+  ACCELERATOR_CATEGORIES.CONSTRUCTION,
+  ACCELERATOR_CATEGORIES.RESEARCH,
+  ACCELERATOR_CATEGORIES.MILITARY_TRAINING,
+  ACCELERATOR_CATEGORIES.UNIVERSAL
+];
+
+// Increment A enables active construction build/upgrade jobs only.
+// Research and atomic military_training targets activate in Increment B on this exact same model.
+const ACCELERATOR_SUPPORTED_TARGETS_INC_A = [
+  ACCELERATOR_CATEGORIES.CONSTRUCTION
+];
+
+// Stable lifetime entitlement key (independent of package configVersion and stack balances)
+const ACCELERATOR_ENTITLEMENT_KEY = 'acc_initial_grant_v1';
+
+const MAX_ACCELERATOR_DURATION_SEC = 2592000; // 30 days
+const MAX_ACCELERATOR_GRANT_QTY = 10000;
+const MAX_ACCELERATOR_USE_QTY = 1000;
+
+// Provisional starting package configuration (ACC-01 §3: 88 items, 1,000 nominal minutes)
+// Editable configuration: changing this affects future new-player entitlements only.
+const DEFAULT_ACCELERATOR_STARTING_PACKAGE = {
+  configVersion: 'acc-pkg-v0.1',
+  items: [
+    { category: ACCELERATOR_CATEGORIES.CONSTRUCTION, durationSec: 60, quantity: 20 },
+    { category: ACCELERATOR_CATEGORIES.CONSTRUCTION, durationSec: 300, quantity: 20 },
+    { category: ACCELERATOR_CATEGORIES.CONSTRUCTION, durationSec: 900, quantity: 10 },
+    { category: ACCELERATOR_CATEGORIES.CONSTRUCTION, durationSec: 3600, quantity: 5 },
+    { category: ACCELERATOR_CATEGORIES.RESEARCH, durationSec: 300, quantity: 10 },
+    { category: ACCELERATOR_CATEGORIES.RESEARCH, durationSec: 900, quantity: 5 },
+    { category: ACCELERATOR_CATEGORIES.MILITARY_TRAINING, durationSec: 300, quantity: 10 },
+    { category: ACCELERATOR_CATEGORIES.MILITARY_TRAINING, durationSec: 900, quantity: 5 },
+    { category: ACCELERATOR_CATEGORIES.UNIVERSAL, durationSec: 3600, quantity: 3 }
+  ]
+};
+
+function isValidAcceleratorCategory(category) {
+  return typeof category === 'string' && VALID_ACCELERATOR_CATEGORIES.indexOf(category) !== -1;
+}
+
+function makeAcceleratorItemKey(category, durationSec) {
+  return 'acc:' + String(category) + ':' + String(Math.floor(Number(durationSec)));
+}
+
+function formatDurationDHMS(ms) {
+  const totalSec = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const remAfterDays = totalSec % 86400;
+  const hours = Math.floor(remAfterDays / 3600);
+  const remAfterHours = remAfterDays % 3600;
+  const mins = Math.floor(remAfterHours / 60);
+  const secs = remAfterHours % 60;
+  const pad2 = function(n) { return n < 10 ? ('0' + n) : String(n); };
+  if (days > 0) {
+    return days + 'd:' + pad2(hours) + 'h:' + pad2(mins) + 'm:' + pad2(secs) + 's';
+  }
+  if (hours > 0) {
+    return hours + 'h:' + pad2(mins) + 'm:' + pad2(secs) + 's';
+  }
+  if (mins > 0) {
+    return mins + 'm:' + pad2(secs) + 's';
+  }
+  return secs + 's';
+}
+
+function formatAcceleratorDurationShort(durationSec) {
+  const sec = Math.max(1, Math.floor(Number(durationSec || 0)));
+  if (sec % 86400 === 0) return (sec / 86400) + 'd';
+  if (sec % 3600 === 0) return (sec / 3600) + 'h';
+  if (sec % 60 === 0) return (sec / 60) + 'm';
+  return sec + 's';
+}
+
+function formatAcceleratorLabel(category, durationSec) {
+  const catNames = {
+    construction: 'Construction',
+    research: 'Research',
+    military_training: 'Military Training',
+    universal: 'Universal'
+  };
+  const label = catNames[category] || String(category || 'Accelerator');
+  return label + ' Speedup (' + formatAcceleratorDurationShort(durationSec) + ')';
+}
+
+function validateAcceleratorItemSpec(spec, maxQty) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Accelerator item entry must be an object.' };
+  }
+  const category = typeof spec.category === 'string' ? spec.category.trim() : '';
+  if (!isValidAcceleratorCategory(category)) {
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Invalid accelerator category: "' + String(spec.category) + '".' };
+  }
+  const durationSec = Number(spec.durationSec);
+  if (!Number.isInteger(durationSec) || durationSec < 1 || durationSec > MAX_ACCELERATOR_DURATION_SEC) {
+    return {
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+      reason: 'durationSec must be an integer between 1 and ' + MAX_ACCELERATOR_DURATION_SEC + '.'
+    };
+  }
+  const qtyLimit = typeof maxQty === 'number' && maxQty > 0 ? maxQty : MAX_ACCELERATOR_USE_QTY;
+  const quantity = Number(spec.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > qtyLimit) {
+    return {
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+      reason: 'quantity must be an integer between 1 and ' + qtyLimit + '.'
+    };
+  }
+  return {
+    ok: true,
+    category: category,
+    durationSec: durationSec,
+    quantity: quantity,
+    itemKey: makeAcceleratorItemKey(category, durationSec)
+  };
+}
+
+function isAcceleratorCompatibleWithTarget(itemCategory, targetCategory) {
+  if (!isValidAcceleratorCategory(itemCategory)) return false;
+  if (targetCategory !== ACCELERATOR_CATEGORIES.CONSTRUCTION &&
+      targetCategory !== ACCELERATOR_CATEGORIES.RESEARCH &&
+      targetCategory !== ACCELERATOR_CATEGORIES.MILITARY_TRAINING) {
+    return false;
+  }
+  return itemCategory === targetCategory || itemCategory === ACCELERATOR_CATEGORIES.UNIVERSAL;
+}
+
+function ensurePlayerInventoryState(world) {
+  if (!world || typeof world !== 'object') return null;
+  if (!world.player || typeof world.player !== 'object') {
+    world.player = { id: 'player_1', houseName: 'House Vanguard' };
+  }
+  if (!world.player.inventoryStacks || typeof world.player.inventoryStacks !== 'object' || Array.isArray(world.player.inventoryStacks)) {
+    world.player.inventoryStacks = {};
+  }
+  if (!world.player.entitlements || typeof world.player.entitlements !== 'object' || Array.isArray(world.player.entitlements)) {
+    world.player.entitlements = {};
+  }
+  return world.player;
+}
+
+function listPlayerAcceleratorStacks(world, filterTargetCategory) {
+  const player = ensurePlayerInventoryState(world);
+  if (!player) return [];
+  const stacks = player.inventoryStacks;
+  const keys = Object.keys(stacks);
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const s = stacks[keys[i]];
+    if (!s || s.itemType !== 'accelerator' || !Number.isInteger(s.quantity) || s.quantity <= 0) continue;
+    if (filterTargetCategory && !isAcceleratorCompatibleWithTarget(s.category, filterTargetCategory)) continue;
+    out.push({
+      itemKey: s.itemKey || keys[i],
+      itemType: 'accelerator',
+      category: s.category,
+      durationSec: s.durationSec,
+      quantity: s.quantity,
+      label: formatAcceleratorLabel(s.category, s.durationSec)
+    });
+  }
+  const catOrder = { construction: 1, research: 2, military_training: 3, universal: 4 };
+  out.sort(function(a, b) {
+    const ca = catOrder[a.category] || 99;
+    const cb = catOrder[b.category] || 99;
+    if (ca !== cb) return ca - cb;
+    return a.durationSec - b.durationSec;
+  });
+  return out;
+}
+
+function addAcceleratorStacksToPlayer(world, items) {
+  const player = ensurePlayerInventoryState(world);
+  if (!player) return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Missing world player.' };
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'At least one accelerator item is required.' };
+  }
+  const validated = [];
+  for (let i = 0; i < items.length; i++) {
+    const v = validateAcceleratorItemSpec(items[i], MAX_ACCELERATOR_GRANT_QTY);
+    if (!v.ok) return v;
+    validated.push(v);
+  }
+  const granted = [];
+  for (let i = 0; i < validated.length; i++) {
+    const v = validated[i];
+    const existing = player.inventoryStacks[v.itemKey];
+    const prevQty = (existing && Number.isInteger(existing.quantity) && existing.quantity > 0) ? existing.quantity : 0;
+    const nextQty = prevQty + v.quantity;
+    if (!Number.isSafeInteger(nextQty) || nextQty > 1000000000) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Inventory stack quantity overflow.' };
+    }
+    player.inventoryStacks[v.itemKey] = {
+      itemKey: v.itemKey,
+      itemType: 'accelerator',
+      category: v.category,
+      durationSec: v.durationSec,
+      quantity: nextQty
+    };
+    granted.push({
+      itemKey: v.itemKey,
+      category: v.category,
+      durationSec: v.durationSec,
+      added: v.quantity,
+      newQuantity: nextQty
+    });
+  }
+  return { ok: true, granted: granted };
+}
+
+function grantInitialAcceleratorPackageIfEligible(world, options) {
+  const player = ensurePlayerInventoryState(world);
+  if (!player) return { ok: false, granted: false, reason: 'missing_player' };
+  const opts = options || {};
+  const entKey = opts.entitlementKey || ACCELERATOR_ENTITLEMENT_KEY;
+  if (player.entitlements[entKey]) {
+    return { ok: true, granted: false, reason: 'already_entitled', entitlement: player.entitlements[entKey] };
+  }
+  const pkg = opts.packageConfig || DEFAULT_ACCELERATOR_STARTING_PACKAGE;
+  const addRes = addAcceleratorStacksToPlayer(world, pkg.items || []);
+  if (!addRes.ok) return { ok: false, granted: false, reason: addRes.reason };
+
+  const ent = {
+    entitlementKey: entKey,
+    configVersion: String(pkg.configVersion || 'acc-pkg-v0.1'),
+    grantedAtSimMs: typeof opts.simTimeMs === 'number' ? opts.simTimeMs : 0,
+    grantedAtWallMs: typeof opts.wallNowMs === 'number' ? opts.wallNowMs : Date.now(),
+    totalItems: (pkg.items || []).reduce(function(sum, it) { return sum + (Number(it.quantity) || 0); }, 0)
+  };
+  player.entitlements[entKey] = ent;
+  return { ok: true, granted: true, entitlement: ent, grantedStacks: addRes.granted };
+}
+
+function aggregateAndValidateAcceleratorUse(world, targetCategory, rawItems, options) {
+  const opts = options || {};
+  const supportedTargets = Array.isArray(opts.supportedTargets) ? opts.supportedTargets : ACCELERATOR_SUPPORTED_TARGETS_INC_A;
+  if (supportedTargets.indexOf(targetCategory) === -1) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_TARGET',
+      reason: 'Accelerator target "' + String(targetCategory || '') + '" is not enabled in this increment.'
+    };
+  }
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 32) {
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'items must be a non-empty array (max 32 entries).' };
+  }
+  const player = ensurePlayerInventoryState(world);
+  if (!player) return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Missing world player.' };
+
+  // Aggregate duplicate stack entries so split requests cannot bypass inventory checks!
+  const byKey = {};
+  const orderedKeys = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const v = validateAcceleratorItemSpec(rawItems[i], MAX_ACCELERATOR_USE_QTY);
+    if (!v.ok) return v;
+    if (!isAcceleratorCompatibleWithTarget(v.category, targetCategory)) {
+      return {
+        ok: false,
+        code: 'INCOMPATIBLE_ACCELERATOR',
+        reason: 'Accelerator category "' + v.category + '" cannot be applied to "' + targetCategory + '".'
+      };
+    }
+    if (!byKey[v.itemKey]) {
+      byKey[v.itemKey] = {
+        itemKey: v.itemKey,
+        category: v.category,
+        durationSec: v.durationSec,
+        quantity: 0
+      };
+      orderedKeys.push(v.itemKey);
+    }
+    byKey[v.itemKey].quantity += v.quantity;
+    if (byKey[v.itemKey].quantity > MAX_ACCELERATOR_USE_QTY) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Aggregated quantity exceeds maximum per request.' };
+    }
+  }
+
+  let totalReductionMs = 0;
+  const aggregatedItems = [];
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const req = byKey[orderedKeys[i]];
+    const stack = player.inventoryStacks[req.itemKey];
+    const available = (stack && Number.isInteger(stack.quantity) && stack.quantity > 0) ? stack.quantity : 0;
+    if (available < req.quantity) {
+      return {
+        ok: false,
+        code: 'INSUFFICIENT_INVENTORY',
+        reason: 'Insufficient ' + formatAcceleratorLabel(req.category, req.durationSec) + ' (have ' + available + ', need ' + req.quantity + ').'
+      };
+    }
+    const addMs = req.durationSec * 1000 * req.quantity;
+    if (!Number.isSafeInteger(totalReductionMs + addMs)) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'Total acceleration duration overflow.' };
+    }
+    totalReductionMs += addMs;
+    aggregatedItems.push(req);
+  }
+
+  return {
+    ok: true,
+    aggregatedItems: aggregatedItems,
+    totalReductionMs: totalReductionMs
+  };
+}
+
+function decrementPlayerAcceleratorStacks(world, aggregatedItems) {
+  const player = ensurePlayerInventoryState(world);
+  if (!player) return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Missing world player.' };
+  // Pre-verify all stacks before mutating any (all-or-nothing)
+  for (let i = 0; i < aggregatedItems.length; i++) {
+    const req = aggregatedItems[i];
+    const stack = player.inventoryStacks[req.itemKey];
+    const avail = (stack && Number.isInteger(stack.quantity)) ? stack.quantity : 0;
+    if (avail < req.quantity) {
+      return { ok: false, code: 'INSUFFICIENT_INVENTORY', reason: 'Insufficient stack for ' + req.itemKey };
+    }
+  }
+  const consumed = [];
+  for (let i = 0; i < aggregatedItems.length; i++) {
+    const req = aggregatedItems[i];
+    const stack = player.inventoryStacks[req.itemKey];
+    stack.quantity -= req.quantity;
+    consumed.push({
+      itemKey: req.itemKey,
+      category: req.category,
+      durationSec: req.durationSec,
+      quantity: req.quantity,
+      remainingQuantity: stack.quantity
+    });
+  }
+  return { ok: true, consumed: consumed };
 }
 
   // --- Module: src/wargame/data/merchants.js ---
@@ -27009,6 +27372,106 @@ function resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream) {
   evaluateTaskDAG(state, eventStream);
 }
 
+function computeCityEconomyRates(state, city) {
+  if (!city) {
+    return {
+      maxPop: 10,
+      hourlyRates: { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 },
+      hourlySustenance: { food: 5, water: 5 },
+      passiveEnabled: true
+    };
+  }
+  let maxPop = 10;
+  let foundHutPlot = false;
+  if (Array.isArray(city.plots)) {
+    for (let p = 0; p < city.plots.length; p++) {
+      const pl = city.plots[p];
+      if (pl && pl.buildingId === 'hut' && (pl.level || 0) > 0 && !pl.demolishing) {
+        foundHutPlot = true;
+        maxPop += computeBuildingHousingContribution('hut', pl.level || 1);
+      }
+    }
+  }
+  if (!foundHutPlot && city.buildings && (city.buildings.hut || 0) > 0) {
+    maxPop += computeBuildingHousingContribution('hut', city.buildings.hut);
+  }
+
+  const passiveEnabledRes = state ? resolveScopedSetting(state, 'city_passive_production_enabled', buildCityScopePath(state, city)) : null;
+  const passiveEnabled = passiveEnabledRes && passiveEnabledRes.ok ? (passiveEnabledRes.value !== false) : true;
+  const baseSubHr = LEGACY_TICK_TO_HOURLY_FACTOR || 5;
+  const hourlyRates = passiveEnabled
+    ? { wood: baseSubHr, stone: baseSubHr, food: baseSubHr, gold: baseSubHr, water: baseSubHr, ore: 0 }
+    : { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 };
+
+  const seenPlotProdTypes = {};
+  if (passiveEnabled && Array.isArray(city.plots) && city.plots.length > 0) {
+    for (let p = 0; p < city.plots.length; p++) {
+      const plot = city.plots[p];
+      if (!plot) continue;
+      const bId = plot.buildingId;
+      const lvl = plot.level || 0;
+      if (!bId || lvl <= 0 || plot.demolishing || plot.relocating) continue;
+      seenPlotProdTypes[bId] = true;
+      if (bId === 'meeting_hall') continue;
+
+      const prodHr = computeBuildingHourlyProduction(bId, lvl);
+      const prodKeys = Object.keys(prodHr);
+      if (prodKeys.length === 0) continue;
+
+      let windmillCount = 0;
+      const px = plot.x !== undefined ? plot.x : (plot.plotIndex % 8);
+      const py = plot.y !== undefined ? plot.y : Math.floor(plot.plotIndex / 8);
+      const neighbors = [
+        { x: px + 1, y: py },
+        { x: px - 1, y: py },
+        { x: px, y: py + 1 },
+        { x: px, y: py - 1 }
+      ];
+      for (let n = 0; n < neighbors.length; n++) {
+        const nb = neighbors[n];
+        if (nb.x >= 0 && nb.x < 8 && nb.y >= 0 && nb.y < 8) {
+          const nPlot = city.plots[nb.y * 8 + nb.x];
+          if (nPlot && nPlot.buildingId === 'windmill' && (nPlot.level || 0) > 0 && !nPlot.demolishing && !nPlot.relocating) {
+            windmillCount++;
+          }
+        }
+      }
+
+      const mult = 1.0 + (windmillCount * (WINDMILL_ADJACENCY_BONUS || 0.20));
+      for (let pk = 0; pk < prodKeys.length; pk++) {
+        const rk = prodKeys[pk];
+        hourlyRates[rk] = (hourlyRates[rk] || 0) + ((prodHr[rk] || 0) * mult);
+      }
+    }
+  }
+  if (passiveEnabled && city.buildings) {
+    const bKeys = Object.keys(city.buildings);
+    for (let k = 0; k < bKeys.length; k++) {
+      const bId = bKeys[k];
+      if (bId === 'meeting_hall' || seenPlotProdTypes[bId]) continue;
+      const lvl = city.buildings[bId] || 0;
+      if (lvl <= 0) continue;
+      const prodHr = computeBuildingHourlyProduction(bId, lvl);
+      const prodKeys = Object.keys(prodHr);
+      for (let pk = 0; pk < prodKeys.length; pk++) {
+        const rk = prodKeys[pk];
+        hourlyRates[rk] = (hourlyRates[rk] || 0) + (prodHr[rk] || 0);
+      }
+    }
+  }
+
+  const curPop = (city.population && typeof city.population.current === 'number') ? city.population.current : 5;
+  const popUnits = Math.max(1, Math.ceil(curPop / 5));
+  const sustHr = popUnits * (LEGACY_TICK_TO_HOURLY_FACTOR || 5);
+
+  return {
+    maxPop: maxPop,
+    hourlyRates: hourlyRates,
+    hourlySustenance: { food: sustHr, water: sustHr },
+    passiveEnabled: passiveEnabled
+  };
+}
+
 function processResourceProductionTick(state, eventStream, scheduler = null) {
   if (!state || !state.world || !state.world.cities) return;
   const cityIds = Object.keys(state.world.cities);
@@ -27369,6 +27832,7 @@ function consumeBridgeHandoff(expectedDirection) {
   // --- Module: src/wargame/engine/commandBus.js ---
 // Authoritative Command Bus & Simulation Host Engine
 // All player actions are dispatched as serializable Command Envelopes, validated, and applied to the World state.
+
 
 
 
@@ -27844,6 +28308,21 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       }, simTimeMs);
     }
 
+    if (existingCitiesCount === 0) {
+      const accGrant = grantInitialAcceleratorPackageIfEligible(world, {
+        simTimeMs: simTimeMs,
+        wallNowMs: (runtime && runtime.clock && typeof runtime.clock.now === 'function') ? runtime.clock.now() : Date.now()
+      });
+      if (accGrant && accGrant.granted && eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_GRANTED, {
+          source: 'initial_entitlement',
+          entitlementKey: accGrant.entitlement.entitlementKey,
+          configVersion: accGrant.entitlement.configVersion,
+          totalItems: accGrant.entitlement.totalItems
+        }, simTimeMs);
+      }
+    }
+
     evaluateTaskDAG(state, eventStream);
 
     return accept({
@@ -28142,6 +28621,159 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
 
     activatePlayerConstructionQueue(execPlayerId, state, scheduler, eventStream);
     return accept({ queue: playerQueue, movedItemId: qId, newIndex: destIdx });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7A-ACC. USE PROGRESSION ACCELERATOR (ACC-01 Increment A: Active Construction Builds)
+  // ---------------------------------------------------------------------------
+  if (cmdType === COMMAND_TYPES.USE_ACCELERATOR) {
+    if (world.clock && world.clock.paused) {
+      return { ok: false, code: 'CAMPAIGN_PAUSED', reason: 'Cannot apply accelerators while campaign clock is paused.' };
+    }
+    const targetType = typeof payload.targetType === 'string' ? payload.targetType.trim() : '';
+    const targetJobId = typeof payload.targetJobId === 'string' ? payload.targetJobId.trim() : '';
+    const allowExcess = payload.allowExcess === true;
+
+    if (!targetJobId) {
+      return { ok: false, code: 'INVALID_PAYLOAD', reason: 'targetJobId is required.' };
+    }
+    const agg = aggregateAndValidateAcceleratorUse(world, targetType, payload.items, {
+      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_A
+    });
+    if (!agg.ok) {
+      return { ok: false, code: agg.code, reason: agg.reason };
+    }
+
+    // Increment A target: active construction build/upgrade job owned by execPlayerId
+    if (targetType === ACCELERATOR_CATEGORIES.CONSTRUCTION) {
+      const playerQueue = ensurePlayerConstructionQueue(state, execPlayerId);
+      const qEntry = playerQueue.find(function(q) {
+        return q && (q.queueItemId === targetJobId || q.jobId === targetJobId);
+      }) || null;
+
+      if (!qEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target construction job not found or already completed.' };
+      }
+      if (qEntry.status !== 'building' && qEntry.status !== 'active') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active in-progress construction builds can be accelerated (current status: ' + String(qEntry.status || 'unknown') + ').'
+        };
+      }
+      if (qEntry.type && qEntry.type !== 'build' && qEntry.type !== 'upgrade') {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_TARGET',
+          reason: 'Building ' + String(qEntry.type) + ' operations are not eligible for construction accelerators.'
+        };
+      }
+      const targetCity = world.cities && world.cities[qEntry.cityId];
+      if (!targetCity || getCityOwnerPlayerId(targetCity, state) !== execPlayerId) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'Target construction job belongs to an inaccessible city.' };
+      }
+      if (payload.cityId && payload.cityId !== qEntry.cityId) {
+        return { ok: false, code: 'INVALID_SCOPE', reason: 'Target construction job does not belong to specified city.' };
+      }
+      if (!scheduler) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Simulation scheduler unavailable.' };
+      }
+      const allJobs = scheduler.serializeJobs();
+      const activeJob = allJobs.find(function(j) {
+        return j &&
+          (j.jobType === 'CITY_BUILDING_COMPLETE' || j.jobType === 'BUILD_COMPLETE') &&
+          (j.jobId === qEntry.jobId || (j.payload && j.payload.queueItemId === qEntry.queueItemId));
+      }) || null;
+      if (!activeJob) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'No active scheduled construction completion job found.' };
+      }
+
+      const remainingMs = Math.max(0, Number(activeJob.dueSimTimeMs) - simTimeMs);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target construction job is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining construction time; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: qEntry.queueItemId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      // Atomically decrement player stacks
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      let completedNow = false;
+      let completedJobId = null;
+
+      if (newRemainingMs <= 0) {
+        // Complete immediately at exact authoritative simTimeMs via the ordinary completion handler!
+        const popped = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        popped.dueSimTimeMs = simTimeMs;
+        qEntry.dueSimTimeMs = simTimeMs;
+        qEntry.completesAtSimMs = simTimeMs;
+        resolveBuildingCompleteJob(popped, state, scheduler, eventStream);
+        completedNow = true;
+        completedJobId = popped.jobId;
+      } else {
+        const nextDueMs = simTimeMs + newRemainingMs;
+        const removed = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        scheduler.scheduleJob({
+          jobId: removed.jobId,
+          jobType: removed.jobType,
+          ownerId: removed.ownerId,
+          startSimTimeMs: removed.startSimTimeMs,
+          dueSimTimeMs: nextDueMs,
+          payload: removed.payload
+        });
+        qEntry.dueSimTimeMs = nextDueMs;
+        qEntry.completesAtSimMs = nextDueMs;
+        syncAllCityBuildQueueMirrors(state);
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: qEntry.queueItemId,
+          cityId: qEntry.cityId,
+          buildingId: qEntry.buildingId,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: qEntry.queueItemId,
+        cityId: qEntry.cityId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    return { ok: false, code: 'UNSUPPORTED_TARGET', reason: 'Unsupported accelerator target.' };
   }
 
   // ---------------------------------------------------------------------------
@@ -35023,7 +35655,9 @@ const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.CANCEL_BUILDING,
   COMMAND_TYPES.REORDER_BUILDING_QUEUE,
   COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
   COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.USE_ACCELERATOR,
   COMMAND_TYPES.SMELT_INGOTS,
   COMMAND_TYPES.BREW_PROVISION,
   COMMAND_TYPES.TRANSFER_CITY_PROVISION,
@@ -43063,7 +43697,7 @@ function createAppCommandRouter(options) {
       if (!res || !res.ok) {
         return createCommandOutcome({
           ok: false,
-          code: COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+          code: (res && res.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
           reason: (res && res.reason) || 'Strategic command rejected.',
           data: res && res.data !== undefined ? res.data : null,
           commandId: cmd.commandId,
@@ -54805,6 +55439,8 @@ function runCorridor(dx, dy, state = gameState) {
 
 
 
+
+
 function _spFail(code, reason) {
   return { ok: false, code: code, reason: reason, data: null };
 }
@@ -55139,6 +55775,8 @@ function projectCityView(simHostState, cityId, trustedContext) {
       status: q.status || 'queued',
       blockedReason: q.blockedReason || null,
       paid: Boolean(q.paid),
+      totalDurationMs: Math.max(0, Number(q.durationMs || q.totalDurationMs || 0)),
+      dueSimTimeMs: dueMs,
       remainingMs: remaining
     };
   });
@@ -55168,6 +55806,18 @@ function projectCityView(simHostState, cityId, trustedContext) {
     ? JSON.parse(JSON.stringify(c.accountingLog.slice(-10)))
     : [];
 
+  const econRates = computeCityEconomyRates(simHostState, c);
+  const liveOverCap = detectLegacyOverCapacity(c);
+  const popOut = c.population
+    ? {
+        current: typeof c.population.current === 'number' ? c.population.current : 5,
+        max: econRates.maxPop,
+        growthProgress: typeof c.population.growthProgress === 'number' ? c.population.growthProgress : 0,
+        starving: Boolean(c.population.starving),
+        starveTicks: typeof c.population.starveTicks === 'number' ? c.population.starveTicks : 0
+      }
+    : { current: 5, max: econRates.maxPop, growthProgress: 0, starving: false, starveTicks: 0 };
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -55188,6 +55838,10 @@ function projectCityView(simHostState, cityId, trustedContext) {
         moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
         storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
+        population: popOut,
+        hourlyRates: JSON.parse(JSON.stringify(econRates.hourlyRates)),
+        hourlySustenance: JSON.parse(JSON.stringify(econRates.hourlySustenance)),
+        overCapacity: liveOverCap,
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
         buildQueue: queueOut,
@@ -55195,6 +55849,26 @@ function projectCityView(simHostState, cityId, trustedContext) {
         accountingLog: recentAccounting,
         legacyOverCapacityReport: c._legacyOverCapacityReport ? JSON.parse(JSON.stringify(c._legacyOverCapacityReport)) : null
       }
+    }
+  };
+}
+
+function projectPlayerInventory(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+  const player = ensurePlayerInventoryState(world);
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: ctxCheck.actorId,
+      accelerators: listPlayerAcceleratorStacks(world),
+      entitlements: JSON.parse(JSON.stringify(player ? (player.entitlements || {}) : {}))
     }
   };
 }
@@ -55253,9 +55927,12 @@ function projectOwnedCitiesSummary(simHostState, trustedContext) {
       blockedReason: q.blockedReason || null,
       paid: Boolean(q.paid),
       grandfathered: Boolean(q.grandfathered),
+      totalDurationMs: Math.max(0, Number(q.durationMs || q.totalDurationMs || 0)),
+      dueSimTimeMs: dueMs,
       remainingMs: rem,
       canReorder: !isActive,
-      canCancel: q.type !== 'cleanup'
+      canCancel: q.type !== 'cleanup',
+      canAccelerate: (q.status === 'building' || q.status === 'active') && (!q.type || q.type === 'build' || q.type === 'upgrade')
     };
   });
 
@@ -74602,6 +75279,7 @@ function createRemoteClientAdapter(options = {}) {
 
   let store = _createEmptyProjectionStore();
   let cacheEpoch = 1;
+  let cityViewSeq = 0;
 
   function _createEmptyProjectionStore() {
     return {
@@ -74614,9 +75292,12 @@ function createRemoteClientAdapter(options = {}) {
       citiesSummary: [],
       cityViewById: {},
       playerBuildQueue: [],
+      accelerators: [],
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
+      targetSimTimeMs: 0,
+      catchUpPending: false,
       clockPaused: false,
       events: [],
       lastError: null,
@@ -74647,9 +75328,12 @@ function createRemoteClientAdapter(options = {}) {
       citiesSummary: store.citiesSummary.slice(),
       cityViewById: Object.assign({}, store.cityViewById),
       playerBuildQueue: store.playerBuildQueue.slice(),
+      accelerators: store.accelerators.slice(),
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
+      targetSimTimeMs: store.targetSimTimeMs,
+      catchUpPending: store.catchUpPending,
       clockPaused: store.clockPaused,
       events: store.events.slice(),
       lastError: store.lastError ? Object.assign({}, store.lastError) : null,
@@ -74783,6 +75467,7 @@ function createRemoteClientAdapter(options = {}) {
       store.citiesSummary = [];
       store.cityViewById = {};
       store.playerBuildQueue = [];
+      store.accelerators = [];
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.events = [];
@@ -74803,12 +75488,17 @@ function createRemoteClientAdapter(options = {}) {
     if (typeof payload.simTimeMs === 'number' && (force || payload.simTimeMs >= store.simTimeMs)) {
       store.simTimeMs = payload.simTimeMs;
     }
+    if (typeof payload.targetSimTimeMs === 'number') store.targetSimTimeMs = payload.targetSimTimeMs;
+    if (typeof payload.catchUpPending === 'boolean') store.catchUpPending = payload.catchUpPending;
     if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
     if (typeof payload.lastEventSeq === 'number' && payload.lastEventSeq > store.lastEventSeq) {
       store.lastEventSeq = payload.lastEventSeq;
     }
     if (Array.isArray(payload.playerBuildQueue)) {
       store.playerBuildQueue = payload.playerBuildQueue;
+    }
+    if (Array.isArray(payload.accelerators)) {
+      store.accelerators = payload.accelerators;
     }
     if (Array.isArray(payload.cities)) {
       store.citiesSummary = payload.cities;
@@ -74822,11 +75512,25 @@ function createRemoteClientAdapter(options = {}) {
     return true;
   }
 
+  async function _requestWithCatchupRetry(method, path) {
+    for (let i = 0; i < 10; i++) {
+      const res = await _request(method, path);
+      if (!res.ok && res.httpStatus === 409 && res.data && res.data.code === 'CATCHUP_IN_PROGRESS') {
+        store.catchUpPending = true;
+        _emit();
+        continue;
+      }
+      store.catchUpPending = false;
+      return res;
+    }
+    return await _request(method, path);
+  }
+
   async function loadCities(campaignId) {
     const cid = campaignId || store.activeCampaignId;
     if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
     const reqEpoch = cacheEpoch;
-    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities`);
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities`);
     if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
     if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
@@ -74841,9 +75545,10 @@ function createRemoteClientAdapter(options = {}) {
     const cty = cityId || store.activeCityId;
     if (!cid || !cty) return { ok: false, error: { code: 'NO_CITY', reason: 'Campaign and city required.' } };
     const reqEpoch = cacheEpoch;
-    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities/${encodeURIComponent(cty)}`);
+    const reqSeq = ++cityViewSeq;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities/${encodeURIComponent(cty)}`);
     if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
-    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+    if (reqEpoch !== cacheEpoch || reqSeq !== cityViewSeq || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
     }
     store.activeCityId = cty;
@@ -74877,7 +75582,8 @@ function createRemoteClientAdapter(options = {}) {
         simTimeMs: d.simTimeMs,
         cities: d.projection.cities,
         city: d.projection.city,
-        playerBuildQueue: d.projection.playerBuildQueue
+        playerBuildQueue: d.projection.playerBuildQueue,
+        accelerators: d.projection.accelerators
       });
     }
     _emit();
@@ -74910,6 +75616,20 @@ function createRemoteClientAdapter(options = {}) {
     return { ok: true, events: newEvents, nextCursor: d.nextCursor, hasMore: Boolean(d.hasMore) };
   }
 
+  async function loadInventory(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/inventory`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
   return {
     baseUrl,
     subscribe,
@@ -74921,6 +75641,7 @@ function createRemoteClientAdapter(options = {}) {
     selectCampaign,
     loadCities,
     loadCityView,
+    loadInventory,
     dispatchCommand,
     pollEvents
   };
@@ -74931,6 +75652,7 @@ function createRemoteClientAdapter(options = {}) {
 // Provides real browser login, campaign & owned-city selection, construction queue/cancel/reorder,
 // live event polling & server-side completion reflection, and explicit server-down error handling
 // with ZERO silent fallback to local simHost or LocalStorage.
+
 
 
 
@@ -74958,8 +75680,7 @@ function _esc(str) {
 }
 
 function _formatDurationSec(ms) {
-  const sec = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
-  return `${sec}s`;
+  return formatDurationDHMS(ms);
 }
 
 function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
@@ -74972,7 +75693,22 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
   let busyMessage = '';
   let selectedPlotIndex = null;
   let selectedBuildingId = 'hut';
+  let selectedBuiltPlotIndex = null;
+  let selectedMoveDestPlotIndex = null;
   let statusNotice = '';
+  let activeAccelJobId = null;
+  let accelQuantities = {};
+  let accelAllowExcess = false;
+  let accelExcessPrompt = null;
+  let pendingDemolishConfirm = null;
+
+  function _resetTransientUiState() {
+    activeAccelJobId = null;
+    accelQuantities = {};
+    accelAllowExcess = false;
+    accelExcessPrompt = null;
+    pendingDemolishConfirm = null;
+  }
 
   const root = document.createElement('div');
   root.id = 'remote-authority-root';
@@ -75033,10 +75769,21 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
     const snap = adapter.getSnapshot();
     const activeCity = snap.activeCityId ? snap.cityViewById[snap.activeCityId] : null;
     const emptyPlots = activeCity && Array.isArray(activeCity.plots)
-      ? activeCity.plots.filter((p) => p && !p.buildingId && !p.underConstruction)
+      ? activeCity.plots.filter((p) => p && !p.buildingId && !p.underConstruction && !p.demolishing && !p.relocating)
+      : [];
+    const builtPlots = activeCity && Array.isArray(activeCity.plots)
+      ? activeCity.plots.filter((p) => p && p.buildingId && (p.level || 0) > 0 && !p.underConstruction && !p.demolishing && !p.relocating)
       : [];
     if (emptyPlots.length > 0 && (selectedPlotIndex === null || !emptyPlots.some((p) => p.plotIndex === selectedPlotIndex))) {
       selectedPlotIndex = emptyPlots[0].plotIndex;
+    }
+    if (emptyPlots.length > 0 && (selectedMoveDestPlotIndex === null || !emptyPlots.some((p) => p.plotIndex === selectedMoveDestPlotIndex))) {
+      selectedMoveDestPlotIndex = emptyPlots[0].plotIndex;
+    }
+    if (builtPlots.length > 0 && (selectedBuiltPlotIndex === null || !builtPlots.some((p) => p.plotIndex === selectedBuiltPlotIndex))) {
+      selectedBuiltPlotIndex = builtPlots[0].plotIndex;
+    } else if (builtPlots.length === 0) {
+      selectedBuiltPlotIndex = null;
     }
 
     const errorBannerHtml = snap.lastError ? `
@@ -75058,7 +75805,7 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
     const headerHtml = `
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #263147;padding-bottom:14px;margin-bottom:18px;">
         <div>
-          <div style="font-size:20px;font-weight:700;color:#fbbf24;letter-spacing:0.02em;">Aethelgard — Remote Authoritative Mode (AT-F04.1)</div>
+          <div style="font-size:20px;font-weight:700;color:#fbbf24;letter-spacing:0.02em;">Aethelgard — Remote Authoritative Mode (AT-F04.2A / ACC-01)</div>
           <div style="font-size:12px;color:#94a3b8;margin-top:2px;">
             API: <code style="color:#7dd3fc;">${_esc(adapter.baseUrl)}</code> |
             Authority: <strong style="color:#34d399;">PostgreSQL Server-Authoritative</strong> (Zero Local Fallback)
@@ -75079,9 +75826,10 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
 
     const scopeBadgesHtml = `
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;font-size:12px;">
-        <span style="background:#064e3b;border:1px solid #10b981;color:#a7f3d0;padding:4px 10px;border-radius:999px;">Active: City Construction (Queue / Cancel / Reorder / Server Completion)</span>
-        <span data-testid="remote-unsupported-overworld" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Disabled in AT-F04.1: Overworld / Fog</span>
-        <span data-testid="remote-unsupported-dungeon" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Disabled in AT-F04.1: Dungeon / Heroes / Research / Market</span>
+        <span style="background:#064e3b;border:1px solid #10b981;color:#a7f3d0;padding:4px 10px;border-radius:999px;">Active: City Economy, Full Construction (Queue/Cancel/Reorder/Move/Demolish) & Construction Accelerators</span>
+        <span data-testid="remote-unsupported-inc-b" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred to Inc B: Research / Crafting / Ordinary Troops</span>
+        <span data-testid="remote-unsupported-overworld" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred: Overworld / Fog</span>
+        <span data-testid="remote-unsupported-dungeon" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred: Dungeon / Heroes / Market</span>
       </div>
     `;
 
@@ -75129,6 +75877,11 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
       }).join('');
 
       const sp = (activeCity && activeCity.stockpile) || {};
+      const caps = (activeCity && activeCity.storageCaps) || {};
+      const rates = (activeCity && activeCity.hourlyRates) || {};
+      const sust = (activeCity && activeCity.hourlySustenance) || {};
+      const pop = (activeCity && activeCity.population) || { current: 5, max: 10, starving: false };
+      const overCap = (activeCity && activeCity.overCapacity && activeCity.overCapacity.hasOverCapacity) ? activeCity.overCapacity : null;
       const buildingsObj = (activeCity && activeCity.buildings) || {};
       const buildingsList = Object.keys(buildingsObj)
         .filter((k) => Number(buildingsObj[k]) > 0)
@@ -75136,6 +75889,15 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
           const def = CITY_BUILDINGS_CATALOG[k];
           return `<span data-testid="remote-building-${_esc(k)}" style="background:#1e293b;border:1px solid #334155;padding:4px 10px;border-radius:6px;font-size:12px;">${_esc(def ? def.name : k)} Lv.${_esc(buildingsObj[k])}</span>`;
         }).join('') || '<span style="color:#64748b;font-size:12px;">No completed buildings</span>';
+
+      const builtPlotOptions = builtPlots.map((p) => {
+        const def = CITY_BUILDINGS_CATALOG[p.buildingId];
+        return `<option value="${p.plotIndex}" ${p.plotIndex === selectedBuiltPlotIndex ? 'selected' : ''}>Plot #${p.plotIndex}: ${_esc(def ? def.name : p.buildingId)} Lv.${p.level}</option>`;
+      }).join('');
+
+      const moveDestOptions = emptyPlots.slice(0, 20).map((p) => `
+        <option value="${p.plotIndex}" ${p.plotIndex === selectedMoveDestPlotIndex ? 'selected' : ''}>Plot #${p.plotIndex} (${p.x}, ${p.y})</option>
+      `).join('');
 
       const plotOptions = emptyPlots.slice(0, 20).map((p) => `
         <option value="${p.plotIndex}" ${p.plotIndex === selectedPlotIndex ? 'selected' : ''}>
@@ -75149,24 +75911,102 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
         return `<option value="${_esc(bid)}" ${bid === selectedBuildingId ? 'selected' : ''}>${_esc(label)}</option>`;
       }).join('');
 
+      const compatibleConstrStacks = (snap.accelerators || []).filter((s) => isAcceleratorCompatibleWithTarget(s.category, ACCELERATOR_CATEGORIES.CONSTRUCTION));
+      const allInvHtml = (snap.accelerators || []).map((s) => {
+        const usableInA = isAcceleratorCompatibleWithTarget(s.category, ACCELERATOR_CATEGORIES.CONSTRUCTION);
+        return `
+          <span data-testid="remote-inv-stack-${_esc(s.itemKey)}" style="background:#0f172a;border:1px solid ${usableInA ? '#38bdf8' : '#334155'};padding:4px 10px;border-radius:6px;font-size:12px;color:${usableInA ? '#e0f2fe' : '#94a3b8'};">
+            ${_esc(s.label || formatAcceleratorLabel(s.category, s.durationSec))}: <strong>x${s.quantity}</strong>${usableInA ? '' : ' (Inc B)'}
+          </span>
+        `;
+      }).join('') || '<span data-testid="remote-inv-empty" style="font-size:12px;color:#64748b;">No accelerator items in player inventory. Use Admin Console to grant test items.</span>';
+
       const queueRows = (snap.playerBuildQueue || []).map((item, idx) => {
         const def = CITY_BUILDINGS_CATALOG[item.buildingId];
         const bName = def ? def.name : item.buildingId;
         const isActive = item.status === 'building' || item.status === 'active' || item.status === 'demolishing' || item.status === 'moving';
+        const canAccelerate = item.canAccelerate !== undefined
+          ? Boolean(item.canAccelerate)
+          : ((item.status === 'building' || item.status === 'active') && (!item.type || item.type === 'build' || item.type === 'upgrade'));
         const remMs = isActive && item.dueSimTimeMs
           ? Math.max(0, Number(item.dueSimTimeMs) - Number(snap.simTimeMs || 0))
-          : Number(item.durationMs || 0);
+          : Number(item.remainingMs || item.totalDurationMs || item.durationMs || 0);
         const statusColor = isActive ? '#34d399' : (item.status === 'blocked' ? '#f87171' : '#fbbf24');
+        const blockedHtml = item.blockedReason ? `<div style="font-size:11px;color:#fca5a5;margin-top:3px;">Blocked: ${_esc(item.blockedReason)}</div>` : '';
+
+        let pickerHtml = '';
+        if (canAccelerate && activeAccelJobId === item.queueItemId) {
+          let totalRedMs = 0;
+          const stackInputs = compatibleConstrStacks.map((s) => {
+            const qVal = Math.max(0, Math.min(s.quantity, Number(accelQuantities[s.itemKey] || 0)));
+            totalRedMs += qVal * s.durationSec * 1000;
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid #1e293b;font-size:12px;">
+                <span>${_esc(s.label)} (avail: ${s.quantity})</span>
+                <input data-testid="remote-acc-qty-${_esc(s.itemKey)}" data-acc-key="${_esc(s.itemKey)}" type="number" min="0" max="${s.quantity}" value="${qVal}"
+                  style="width:72px;padding:3px 6px;background:#0b101b;border:1px solid #475569;border-radius:4px;color:#f8fafc;" />
+              </div>
+            `;
+          }).join('') || '<div style="font-size:12px;color:#94a3b8;">No compatible construction/universal accelerators available.</div>';
+
+          const effectiveRem = (accelExcessPrompt && accelExcessPrompt.targetJobId === item.queueItemId)
+            ? accelExcessPrompt.remainingMs
+            : remMs;
+          const resultingRem = Math.max(0, effectiveRem - totalRedMs);
+          const excessMs = Math.max(0, totalRedMs - effectiveRem);
+          const isExcess = excessMs > 0;
+
+          pickerHtml = `
+            <div data-testid="remote-acc-picker" style="width:100%;margin-top:10px;padding:12px;background:#0b1120;border:1px solid #38bdf8;border-radius:8px;">
+              <div style="font-size:12px;font-weight:700;color:#7dd3fc;margin-bottom:6px;">Accelerate Active Construction: ${_esc(bName)}</div>
+              ${stackInputs}
+              <div data-testid="remote-acc-preview" style="margin-top:8px;font-size:12px;color:#cbd5e1;">
+                Remaining: <strong>${_formatDurationSec(effectiveRem)}</strong> |
+                Selected Reduction: <strong>${_formatDurationSec(totalRedMs)}</strong> |
+                Resulting Remaining: <strong>${_formatDurationSec(resultingRem)}</strong>
+              </div>
+              ${isExcess ? `
+                <div data-testid="remote-acc-excess-warning" style="margin-top:8px;padding:8px;background:#451a03;border:1px solid #f59e0b;border-radius:6px;font-size:12px;color:#fde68a;">
+                  <strong>Excess Time Warning:</strong> ${_formatDurationSec(excessMs)} exceeds remaining time and will be discarded (no spillover to next queue item).
+                  <label style="display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer;">
+                    <input data-testid="remote-acc-allow-excess" type="checkbox" ${accelAllowExcess ? 'checked' : ''} />
+                    I confirm discarding excess time
+                  </label>
+                </div>
+              ` : ''}
+              <div style="display:flex;gap:8px;margin-top:10px;">
+                <button data-testid="remote-acc-apply-btn" data-action="apply-accel" data-qi="${_esc(item.queueItemId)}" data-city="${_esc(item.cityId)}"
+                  ${totalRedMs <= 0 || snap.clockPaused ? 'disabled' : ''}
+                  style="background:#0284c7;color:#fff;border:1px solid #38bdf8;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;">
+                  Apply Accelerators
+                </button>
+                <button data-testid="remote-acc-close-btn" data-action="close-accel"
+                  style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;">
+                  Close
+                </button>
+              </div>
+            </div>
+          `;
+        }
+
         return `
           <div data-testid="remote-queue-item-${_esc(item.queueItemId)}" data-queue-index="${idx}"
             style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;">
             <div>
-              <strong style="color:#f8fafc;">#${idx + 1} ${_esc(bName)}</strong>
+              <strong style="color:#f8fafc;">#${idx + 1} ${_esc(bName)} ${item.type && item.type !== 'build' ? `[${_esc(item.type)}]` : ''}</strong>
               <span style="font-size:12px;color:#94a3b8;margin-left:6px;">City: ${_esc(item.cityId)} | Plot #${_esc(item.plotIndex)}</span>
               <span style="font-size:11px;font-weight:700;color:${statusColor};margin-left:8px;text-transform:uppercase;">${_esc(item.status || 'queued')}</span>
-              <span style="font-size:12px;color:#cbd5e1;margin-left:8px;">(${_formatDurationSec(remMs)})</span>
+              <span data-testid="remote-queue-rem-${_esc(item.queueItemId)}" style="font-size:12px;color:#cbd5e1;margin-left:8px;">(${_formatDurationSec(remMs)})</span>
+              ${blockedHtml}
             </div>
             <div style="display:flex;gap:6px;">
+              ${canAccelerate ? `
+                <button data-testid="remote-accelerate-open-${_esc(item.queueItemId)}" data-action="open-accel" data-qi="${_esc(item.queueItemId)}"
+                  ${snap.clockPaused ? 'disabled' : ''}
+                  style="background:#0369a1;color:#e0f2fe;border:1px solid #38bdf8;border-radius:5px;padding:4px 10px;font-size:12px;cursor:pointer;">
+                  Accelerate
+                </button>
+              ` : ''}
               ${idx > 0 && !isActive ? `
                 <button data-testid="remote-reorder-up-${_esc(item.queueItemId)}" data-action="reorder-up" data-qi="${_esc(item.queueItemId)}"
                   style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:4px 8px;font-size:12px;cursor:pointer;">Up</button>
@@ -75178,6 +76018,7 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
               <button data-testid="remote-cancel-btn-${_esc(item.queueItemId)}" data-action="cancel" data-qi="${_esc(item.queueItemId)}" data-city="${_esc(item.cityId)}"
                 style="background:#450a0a;color:#fecaca;border:1px solid #ef4444;border-radius:5px;padding:4px 10px;font-size:12px;cursor:pointer;">Cancel</button>
             </div>
+            ${pickerHtml}
           </div>
         `;
       }).join('') || '<div data-testid="remote-queue-empty" style="color:#64748b;font-size:13px;">No buildings currently queued.</div>';
@@ -75202,7 +76043,8 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
             <div style="font-size:12px;color:#94a3b8;">
               Player Version: <strong data-testid="remote-player-version" style="color:#38bdf8;">${snap.playerVersion}</strong> |
               Event Cursor: <strong data-testid="remote-event-cursor" style="color:#34d399;">${snap.lastEventSeq}</strong> |
-              Clock: <strong>${snap.clockPaused ? 'PAUSED' : 'RUNNING'}</strong>
+              Clock: <strong data-testid="remote-clock-state">${snap.clockPaused ? 'PAUSED' : 'RUNNING'}</strong>
+              ${snap.catchUpPending ? ' | <strong data-testid="remote-catchup-badge" style="color:#fbbf24;">CATCHING UP...</strong>' : ''}
             </div>
           </div>
 
@@ -75212,15 +76054,23 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
 
           ${activeCity ? `
             <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;">
-                <h3 data-testid="remote-active-city-name" style="margin:0;font-size:17px;color:#fbbf24;">${_esc(activeCity.name)} (${_esc(activeCity.id)})</h3>
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;">
+                <div>
+                  <h3 data-testid="remote-active-city-name" style="margin:0;font-size:17px;color:#fbbf24;">${_esc(activeCity.name)} (${_esc(activeCity.id)})</h3>
+                  <div data-testid="remote-city-pop" style="font-size:12px;color:#94a3b8;margin-top:2px;">
+                    Population: <strong style="color:#f8fafc;">${pop.current} / ${pop.max}</strong>
+                    ${pop.starving ? '<span data-testid="remote-starving-badge" style="color:#f87171;font-weight:700;margin-left:6px;">STARVING</span>' : '<span style="color:#34d399;margin-left:6px;">Fed</span>'}
+                    | Sustenance: -${Math.round(sust.food || 5)}/hr Food & Water
+                    ${overCap ? '<span data-testid="remote-overcap-badge" style="color:#fbbf24;font-weight:700;margin-left:8px;">OVER CAPACITY</span>' : ''}
+                  </div>
+                </div>
                 <div data-testid="remote-city-stockpile" style="display:flex;flex-wrap:wrap;gap:12px;font-size:13px;">
-                  <span>Wood: <strong data-testid="remote-res-wood">${Math.floor(sp.wood || 0)}</strong></span>
-                  <span>Stone: <strong data-testid="remote-res-stone">${Math.floor(sp.stone || 0)}</strong></span>
-                  <span>Food: <strong data-testid="remote-res-food">${Math.floor(sp.food || 0)}</strong></span>
-                  <span>Gold: <strong data-testid="remote-res-gold">${Math.floor(sp.gold || 0)}</strong></span>
-                  <span>Water: <strong data-testid="remote-res-water">${Math.floor(sp.water || 0)}</strong></span>
-                  <span>Ore: <strong data-testid="remote-res-ore">${Math.floor(sp.ore || 0)}</strong></span>
+                  <span>Wood: <strong data-testid="remote-res-wood">${Math.floor(sp.wood || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.wood || 200} (+${Math.round(rates.wood || 0)}/h)</span></span>
+                  <span>Stone: <strong data-testid="remote-res-stone">${Math.floor(sp.stone || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.stone || 200} (+${Math.round(rates.stone || 0)}/h)</span></span>
+                  <span>Food: <strong data-testid="remote-res-food">${Math.floor(sp.food || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.food || 200} (+${Math.round(rates.food || 0)}/h)</span></span>
+                  <span>Gold: <strong data-testid="remote-res-gold">${Math.floor(sp.gold || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.gold || 300} (+${Math.round(rates.gold || 0)}/h)</span></span>
+                  <span>Water: <strong data-testid="remote-res-water">${Math.floor(sp.water || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.water || 200} (+${Math.round(rates.water || 0)}/h)</span></span>
+                  <span>Ore: <strong data-testid="remote-res-ore">${Math.floor(sp.ore || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.ore || 100} (+${Math.round(rates.ore || 0)}/h)</span></span>
                 </div>
               </div>
 
@@ -75247,8 +76097,45 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
                   Queue Building
                 </button>
               </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;border-top:1px solid #1e293b;margin-top:12px;padding-top:12px;">
+                <label style="font-size:12px;color:#cbd5e1;">
+                  Existing Plot
+                  <select data-testid="remote-built-plot-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
+                    ${builtPlotOptions || '<option value="">No built plots</option>'}
+                  </select>
+                </label>
+                <label style="font-size:12px;color:#cbd5e1;">
+                  Move Destination
+                  <select data-testid="remote-move-dest-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
+                    ${moveDestOptions || '<option value="">No empty plots</option>'}
+                  </select>
+                </label>
+                <button data-testid="remote-move-building-btn" ${builtPlots.length === 0 || emptyPlots.length === 0 ? 'disabled' : ''}
+                  style="background:#1e3a5f;color:#e0f2fe;border:1px solid #38bdf8;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;">
+                  Move Building
+                </button>
+                <button data-testid="remote-demolish-building-btn" ${builtPlots.length === 0 ? 'disabled' : ''}
+                  style="background:#7f1d1d;color:#fecaca;border:1px solid #f87171;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;">
+                  Demolish Building
+                </button>
+              </div>
+              ${pendingDemolishConfirm ? `
+                <div data-testid="remote-demolish-confirm-box" style="margin-top:10px;padding:10px;background:#450a0a;border:1px solid #f87171;border-radius:6px;font-size:12px;color:#fecaca;">
+                  <strong>Demolition Consequences Warning:</strong> ${_esc(pendingDemolishConfirm.reason || 'Storage excess or active dependent jobs will be affected.')}
+                  <div style="display:flex;gap:8px;margin-top:8px;">
+                    <button data-testid="remote-demolish-confirm-btn" style="background:#dc2626;color:#fff;border:1px solid #fca5a5;border-radius:5px;padding:5px 12px;cursor:pointer;">Confirm Demolition</button>
+                    <button data-testid="remote-demolish-abort-btn" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:5px;padding:5px 10px;cursor:pointer;">Abort</button>
+                  </div>
+                </div>
+              ` : ''}
             </div>
           ` : ''}
+
+          <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
+            <h3 style="margin:0 0 8px 0;font-size:15px;color:#7dd3fc;">Player Progression Accelerators (ACC-01 — Shared Across Owned Cities)</h3>
+            <div data-testid="remote-player-inventory" style="display:flex;flex-wrap:wrap;gap:8px;">${allInvHtml}</div>
+          </div>
 
           <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
             <h3 style="margin:0 0 10px 0;font-size:15px;color:#f8fafc;">Player Construction Queue (Cross-City Authoritative)</h3>
@@ -75309,6 +76196,7 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
     if (logoutBtn) {
       logoutBtn.addEventListener('click', async () => {
         _stopPolling();
+        _resetTransientUiState();
         statusNotice = 'Signed out. Cleared client projection cache.';
         await adapter.signOut();
         _render();
@@ -75340,6 +76228,7 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
       campSelect.addEventListener('change', async () => {
         adapter.selectCampaign(campSelect.value);
         selectedPlotIndex = null;
+        _resetTransientUiState();
         await _refreshActiveCampaign();
         _render();
       });
@@ -75349,6 +76238,7 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
       btn.addEventListener('click', async () => {
         const cid = btn.getAttribute('data-city-id');
         selectedPlotIndex = null;
+        _resetTransientUiState();
         await adapter.loadCityView(adapter.getSnapshot().activeCampaignId, cid);
         _render();
       });
@@ -75437,6 +76327,185 @@ function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
         _render();
       });
     });
+
+    const builtSel = root.querySelector('[data-testid="remote-built-plot-select"]');
+    if (builtSel) builtSel.addEventListener('change', () => { selectedBuiltPlotIndex = Number(builtSel.value); });
+    const moveDestSel = root.querySelector('[data-testid="remote-move-dest-select"]');
+    if (moveDestSel) moveDestSel.addEventListener('change', () => { selectedMoveDestPlotIndex = Number(moveDestSel.value); });
+
+    const moveBtn = root.querySelector('[data-testid="remote-move-building-btn"]');
+    if (moveBtn) {
+      moveBtn.addEventListener('click', async () => {
+        const snap = adapter.getSnapshot();
+        if (!snap.activeCampaignId || !snap.activeCityId || selectedBuiltPlotIndex === null || selectedMoveDestPlotIndex === null) return;
+        busyMessage = 'Dispatching CMD_MOVE_BUILDING...';
+        statusNotice = '';
+        _render();
+        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
+          type: COMMAND_TYPES.MOVE_BUILDING,
+          scope: { cityId: snap.activeCityId },
+          payload: { cityId: snap.activeCityId, fromPlotIndex: Number(selectedBuiltPlotIndex), toPlotIndex: Number(selectedMoveDestPlotIndex) }
+        });
+        busyMessage = '';
+        if (res.ok) {
+          statusNotice = `Queued relocation from plot #${selectedBuiltPlotIndex} to #${selectedMoveDestPlotIndex}.`;
+          await _refreshActiveCampaign();
+        }
+        _render();
+      });
+    }
+
+    const demoBtn = root.querySelector('[data-testid="remote-demolish-building-btn"]');
+    if (demoBtn) {
+      demoBtn.addEventListener('click', async () => {
+        const snap = adapter.getSnapshot();
+        if (!snap.activeCampaignId || !snap.activeCityId || selectedBuiltPlotIndex === null) return;
+        busyMessage = 'Dispatching CMD_DEMOLISH_BUILDING...';
+        statusNotice = '';
+        pendingDemolishConfirm = null;
+        _render();
+        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
+          type: COMMAND_TYPES.DEMOLISH_BUILDING,
+          scope: { cityId: snap.activeCityId },
+          payload: { cityId: snap.activeCityId, plotIndex: Number(selectedBuiltPlotIndex) }
+        });
+        busyMessage = '';
+        if (res.ok) {
+          statusNotice = `Queued demolition on plot #${selectedBuiltPlotIndex}.`;
+          await _refreshActiveCampaign();
+        } else if (res.data && (res.data.code === 'CONFIRMATION_REQUIRED' || res.data.code === 'STALE_CONFIRMATION')) {
+          pendingDemolishConfirm = {
+            cityId: snap.activeCityId,
+            plotIndex: Number(selectedBuiltPlotIndex),
+            reason: res.data.reason,
+            snapshot: res.data.data && res.data.data.preview ? res.data.data.preview.snapshot : null
+          };
+        }
+        _render();
+      });
+    }
+
+    const demoConfirmBtn = root.querySelector('[data-testid="remote-demolish-confirm-btn"]');
+    if (demoConfirmBtn && pendingDemolishConfirm) {
+      demoConfirmBtn.addEventListener('click', async () => {
+        const snap = adapter.getSnapshot();
+        const pend = pendingDemolishConfirm;
+        busyMessage = 'Confirming demolition...';
+        _render();
+        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
+          type: COMMAND_TYPES.DEMOLISH_BUILDING,
+          scope: { cityId: pend.cityId },
+          payload: {
+            cityId: pend.cityId,
+            plotIndex: pend.plotIndex,
+            confirmDemolition: true,
+            confirmedSnapshot: pend.snapshot
+          }
+        });
+        busyMessage = '';
+        pendingDemolishConfirm = null;
+        if (res.ok) {
+          statusNotice = `Confirmed demolition on plot #${pend.plotIndex}.`;
+          await _refreshActiveCampaign();
+        }
+        _render();
+      });
+    }
+
+    const demoAbortBtn = root.querySelector('[data-testid="remote-demolish-abort-btn"]');
+    if (demoAbortBtn) {
+      demoAbortBtn.addEventListener('click', () => {
+        pendingDemolishConfirm = null;
+        _render();
+      });
+    }
+
+    // ACC-01 Accelerator Picker handlers
+    root.querySelectorAll('[data-action="open-accel"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeAccelJobId = btn.getAttribute('data-qi');
+        accelQuantities = {};
+        accelAllowExcess = false;
+        accelExcessPrompt = null;
+        _render();
+      });
+    });
+
+    const closeAccBtn = root.querySelector('[data-action="close-accel"]');
+    if (closeAccBtn) {
+      closeAccBtn.addEventListener('click', () => {
+        activeAccelJobId = null;
+        accelQuantities = {};
+        accelAllowExcess = false;
+        accelExcessPrompt = null;
+        _render();
+      });
+    }
+
+    root.querySelectorAll('[data-acc-key]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const key = inp.getAttribute('data-acc-key');
+        const val = Math.max(0, Math.floor(Number(inp.value || 0)));
+        accelQuantities[key] = val;
+        accelAllowExcess = false;
+        accelExcessPrompt = null;
+        _render();
+      });
+    });
+
+    const excessChk = root.querySelector('[data-testid="remote-acc-allow-excess"]');
+    if (excessChk) {
+      excessChk.addEventListener('change', () => {
+        accelAllowExcess = Boolean(excessChk.checked);
+      });
+    }
+
+    const applyAccBtn = root.querySelector('[data-action="apply-accel"]');
+    if (applyAccBtn) {
+      applyAccBtn.addEventListener('click', async () => {
+        const snap = adapter.getSnapshot();
+        const qi = applyAccBtn.getAttribute('data-qi');
+        const cty = applyAccBtn.getAttribute('data-city') || snap.activeCityId;
+        const items = [];
+        for (const s of (snap.accelerators || [])) {
+          const qty = Math.floor(Number(accelQuantities[s.itemKey] || 0));
+          if (qty > 0) {
+            items.push({ category: s.category, durationSec: s.durationSec, quantity: qty });
+          }
+        }
+        if (items.length === 0) return;
+        busyMessage = 'Applying progression accelerators...';
+        statusNotice = '';
+        _render();
+        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
+          type: COMMAND_TYPES.USE_ACCELERATOR,
+          scope: { cityId: cty },
+          payload: {
+            targetType: ACCELERATOR_CATEGORIES.CONSTRUCTION,
+            targetJobId: qi,
+            cityId: cty,
+            items: items,
+            allowExcess: accelAllowExcess
+          }
+        });
+        busyMessage = '';
+        if (res.ok) {
+          const d = res.data && res.data.data ? res.data.data : {};
+          statusNotice = d.completedNow
+            ? `Accelerated construction completed immediately! (${d.excessDiscardedMs > 0 ? formatDurationDHMS(d.excessDiscardedMs) + ' excess discarded' : 'exact finish'})`
+            : `Applied acceleration: ${formatDurationDHMS(d.resultingRemainingMs)} remaining.`;
+          activeAccelJobId = null;
+          accelQuantities = {};
+          accelAllowExcess = false;
+          accelExcessPrompt = null;
+          await _refreshActiveCampaign();
+        } else if (res.data && res.data.code === 'EXCESS_CONFIRMATION_REQUIRED' && res.data.data) {
+          accelExcessPrompt = res.data.data;
+          statusNotice = 'Remaining time changed: confirm excess time warning before applying.';
+        }
+        _render();
+      });
+    }
   }
 
   adapter.subscribe(() => _render());

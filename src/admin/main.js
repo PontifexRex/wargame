@@ -398,23 +398,66 @@ function renderMemberships(snap) {
     </tr>
   `).join('');
 
+  const memOptions = (pg.memberships || []).map((m) => `
+    <option value="${esc(m.campaignId)}::${esc(m.playerId)}">${esc(m.campaignName)} — ${esc(m.playerId)} (${esc(m.accountEmail)})</option>
+  `).join('');
+
   return `
-    <section data-testid="admin-memberships-section" class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-3">
-      <h2 class="text-sm font-bold text-white">Campaign Memberships</h2>
-      <p class="text-xs text-[#94a3b8]">${esc(pg.provisioningNote || '')}</p>
-      <table class="w-full text-left border-collapse">
-        <thead>
-          <tr class="text-xs text-[#94a3b8] uppercase">
-            <th class="py-2 px-3">Campaign</th>
-            <th class="py-2 px-3">Player</th>
-            <th class="py-2 px-3">Account</th>
-            <th class="py-2 px-3">Cities</th>
-            <th class="py-2 px-3">Access</th>
-            <th class="py-2 px-3 text-right">Action</th>
-          </tr>
-        </thead>
-        <tbody>${rows || '<tr><td colspan="6" class="py-4 px-3 text-xs text-[#64748b]">No memberships found.</td></tr>'}</tbody>
-      </table>
+    <section data-testid="admin-memberships-section" class="space-y-5">
+      <div class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-3">
+        <h2 class="text-sm font-bold text-white">Campaign Memberships</h2>
+        <p class="text-xs text-[#94a3b8]">${esc(pg.provisioningNote || '')}</p>
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="text-xs text-[#94a3b8] uppercase">
+              <th class="py-2 px-3">Campaign</th>
+              <th class="py-2 px-3">Player</th>
+              <th class="py-2 px-3">Account</th>
+              <th class="py-2 px-3">Cities</th>
+              <th class="py-2 px-3">Access</th>
+              <th class="py-2 px-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody>${rows || '<tr><td colspan="6" class="py-4 px-3 text-xs text-[#64748b]">No memberships found.</td></tr>'}</tbody>
+        </table>
+      </div>
+
+      <div data-testid="admin-acc-grant-card" class="bg-[#111827] border border-[#263147] rounded-lg p-4 space-y-3">
+        <h3 class="text-sm font-bold text-[#fbbf24]">Grant Progression Accelerators (ACC-01 — Local/Dev/Test Only)</h3>
+        <p class="text-xs text-[#94a3b8]">
+          Grant the provisional 88-item starting package (1,000 nominal minutes) or a custom accelerator stack to an existing campaign player.
+          Audited in <code>admin_audit_log</code>; allowed during pause without advancing simulation time.
+        </p>
+        <form id="admin-acc-grant-form" data-testid="admin-acc-grant-form" class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+          <select data-testid="admin-acc-target" name="target" required class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white">
+            ${memOptions || '<option value="">No players available</option>'}
+          </select>
+          <select data-testid="admin-acc-mode" name="mode" class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white">
+            <option value="starting_package">Configured Starting Package (88 items / 1000m)</option>
+            <option value="item">Custom Single Stack</option>
+          </select>
+          <select data-testid="admin-acc-category" name="category" class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white">
+            <option value="construction">Construction (Usable in Inc A)</option>
+            <option value="universal">Universal (Usable for Construction in Inc A)</option>
+            <option value="research">Research (Stored; usable in Inc B)</option>
+            <option value="military_training">Military Training (Stored; usable in Inc B)</option>
+          </select>
+          <input data-testid="admin-acc-duration" name="durationSec" type="number" min="1" max="2592000" value="300" placeholder="Duration (sec, e.g. 300)"
+            class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white" />
+          <input data-testid="admin-acc-quantity" name="quantity" type="number" min="1" max="10000" value="5" placeholder="Quantity"
+            class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white" />
+          <input data-testid="admin-acc-reason" name="reason" type="text" maxlength="240" placeholder="Audit reason (optional)"
+            class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white" />
+          <input data-testid="admin-acc-reauth" name="reauthPassword" type="password" autocomplete="current-password" placeholder="Admin Password (if session > 15m)"
+            class="px-2.5 py-1.5 rounded bg-[#080c14] border border-[#334155] text-white" />
+          <div class="md:col-span-2 flex items-center">
+            <button data-testid="admin-acc-grant-submit" type="submit" ${busy || !memOptions ? 'disabled' : ''}
+              class="px-4 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 font-semibold text-white cursor-pointer disabled:opacity-50">
+              ${busy ? 'Granting...' : 'Grant Accelerators'}
+            </button>
+          </div>
+        </form>
+      </div>
     </section>
   `;
 }
@@ -933,6 +976,35 @@ function bindEvents() {
     diagTogglePoll.addEventListener('click', () => {
       monitoringAutoRefresh = !monitoringAutoRefresh;
       syncMonitoringPoll();
+      render();
+    });
+  }
+
+  const accGrantForm = document.getElementById('admin-acc-grant-form');
+  if (accGrantForm) {
+    accGrantForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const targetVal = accGrantForm.querySelector('[name="target"]').value || '';
+      const parts = targetVal.split('::');
+      if (parts.length !== 2) return;
+      const [cid, pid] = parts;
+      const mode = accGrantForm.querySelector('[name="mode"]').value;
+      const category = accGrantForm.querySelector('[name="category"]').value;
+      const durationSec = Number(accGrantForm.querySelector('[name="durationSec"]').value || 300);
+      const quantity = Number(accGrantForm.querySelector('[name="quantity"]').value || 1);
+      const reason = accGrantForm.querySelector('[name="reason"]').value || '';
+      const reauthEl = accGrantForm.querySelector('[name="reauthPassword"]');
+      const reauthPassword = reauthEl ? reauthEl.value : '';
+      if (reauthEl) reauthEl.value = '';
+      busy = true; notice = ''; render();
+      const res = await adapter.grantPlayerAccelerators(cid, pid, {
+        mode, category, durationSec, quantity, reason, reauthPassword
+      });
+      busy = false;
+      if (res.ok) {
+        notice = `Granted ${res.data.totalItemsAdded} accelerator item(s) to ${pid} in ${cid} (${res.data.mode}).`;
+      }
       render();
     });
   }

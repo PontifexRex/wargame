@@ -19,7 +19,9 @@ import {
   getPlayerConstructionQueue,
   getPlayerConstructionQueueConfig
 } from '../wargame/engine/state.js';
-import { getCityPrimaryCivicPlot, getCityCompletedCivicLevel } from '../wargame/engine/economicRules.js';
+import { getCityPrimaryCivicPlot, getCityCompletedCivicLevel, detectLegacyOverCapacity } from '../wargame/engine/economicRules.js';
+import { computeCityEconomyRates } from '../wargame/engine/queues.js';
+import { listPlayerAcceleratorStacks, ensurePlayerInventoryState } from '../wargame/data/accelerators.js';
 import { ensureDungeonFloorHydrated } from '../engine/state.js';
 import { hasLineOfSight } from '../engine/combat.js';
 import { TILE_FLOOR, TILE_TRAP_HIDDEN } from '../constants.js';
@@ -364,6 +366,8 @@ export function projectCityView(simHostState, cityId, trustedContext) {
       status: q.status || 'queued',
       blockedReason: q.blockedReason || null,
       paid: Boolean(q.paid),
+      totalDurationMs: Math.max(0, Number(q.durationMs || q.totalDurationMs || 0)),
+      dueSimTimeMs: dueMs,
       remainingMs: remaining
     };
   });
@@ -393,6 +397,18 @@ export function projectCityView(simHostState, cityId, trustedContext) {
     ? JSON.parse(JSON.stringify(c.accountingLog.slice(-10)))
     : [];
 
+  const econRates = computeCityEconomyRates(simHostState, c);
+  const liveOverCap = detectLegacyOverCapacity(c);
+  const popOut = c.population
+    ? {
+        current: typeof c.population.current === 'number' ? c.population.current : 5,
+        max: econRates.maxPop,
+        growthProgress: typeof c.population.growthProgress === 'number' ? c.population.growthProgress : 0,
+        starving: Boolean(c.population.starving),
+        starveTicks: typeof c.population.starveTicks === 'number' ? c.population.starveTicks : 0
+      }
+    : { current: 5, max: econRates.maxPop, growthProgress: 0, starving: false, starveTicks: 0 };
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -413,6 +429,10 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         moveSourcePlotIndex: moveSrc,
         stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
         storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
+        population: popOut,
+        hourlyRates: JSON.parse(JSON.stringify(econRates.hourlyRates)),
+        hourlySustenance: JSON.parse(JSON.stringify(econRates.hourlySustenance)),
+        overCapacity: liveOverCap,
         provisions: JSON.parse(JSON.stringify(c.provisions || {})),
         plots: plotsOut,
         buildQueue: queueOut,
@@ -420,6 +440,26 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         accountingLog: recentAccounting,
         legacyOverCapacityReport: c._legacyOverCapacityReport ? JSON.parse(JSON.stringify(c._legacyOverCapacityReport)) : null
       }
+    }
+  };
+}
+
+export function projectPlayerInventory(simHostState, trustedContext) {
+  const world = simHostState && simHostState.world ? simHostState.world : null;
+  const ctxCheck = _spValidateQueryContext(trustedContext, world);
+  if (!ctxCheck.ok) return _spFail(ctxCheck.code, ctxCheck.reason);
+  if (!world) {
+    return _spFail(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'No active campaign world.');
+  }
+  const player = ensurePlayerInventoryState(world);
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      campaignId: world.campaignId || null,
+      actorPlayerId: ctxCheck.actorId,
+      accelerators: listPlayerAcceleratorStacks(world),
+      entitlements: JSON.parse(JSON.stringify(player ? (player.entitlements || {}) : {}))
     }
   };
 }
@@ -478,9 +518,12 @@ export function projectOwnedCitiesSummary(simHostState, trustedContext) {
       blockedReason: q.blockedReason || null,
       paid: Boolean(q.paid),
       grandfathered: Boolean(q.grandfathered),
+      totalDurationMs: Math.max(0, Number(q.durationMs || q.totalDurationMs || 0)),
+      dueSimTimeMs: dueMs,
       remainingMs: rem,
       canReorder: !isActive,
-      canCancel: q.type !== 'cleanup'
+      canCancel: q.type !== 'cleanup',
+      canAccelerate: (q.status === 'building' || q.status === 'active') && (!q.type || q.type === 'build' || q.type === 'upgrade')
     };
   });
 

@@ -95,7 +95,9 @@ export function createNewCampaignWorldState(options = {}) {
         id: CANONICAL_PLAYER_ID,
         houseName: houseName,
         guildArchetype: 'adventurer', // 'adventurer' | 'war' | 'social'
-        divineFavor: 0
+        divineFavor: 0,
+        inventoryStacks: {},
+        entitlements: {}
       },
       clock: {
         simTimeMs: 0,
@@ -1989,6 +1991,15 @@ export function loadWargameState(scheduler = null, options = null) {
         if (parsed.world.heroes[hi]) {
           normalizePersistentHeroInstance(parsed.world.heroes[hi]);
         }
+      }
+    }
+    if (parsed.world.player && typeof parsed.world.player === 'object') {
+      // ACC-01: Ensure inventory/entitlement containers exist on legacy saves WITHOUT silent retroactive grant
+      if (!parsed.world.player.inventoryStacks || typeof parsed.world.player.inventoryStacks !== 'object' || Array.isArray(parsed.world.player.inventoryStacks)) {
+        parsed.world.player.inventoryStacks = {};
+      }
+      if (!parsed.world.player.entitlements || typeof parsed.world.player.entitlements !== 'object' || Array.isArray(parsed.world.player.entitlements)) {
+        parsed.world.player.entitlements = {};
       }
     }
     if (parsed.world.cities) {

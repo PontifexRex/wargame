@@ -22,7 +22,8 @@ export const ADMIN_CAPABILITIES = Object.freeze({
   CAMPAIGNS_READ: 'admin.campaigns.read',
   CAMPAIGNS_CLOCK: 'admin.campaigns.clock',
   JOBS_READ: 'admin.jobs.read',
-  DIAGNOSTICS_READ: 'admin.diagnostics.read'
+  DIAGNOSTICS_READ: 'admin.diagnostics.read',
+  ACCELERATORS_GRANT: 'admin.accelerators.grant'
 });
 
 const SYSTEM_ADMIN_CAPABILITIES = new Set(Object.values(ADMIN_CAPABILITIES));

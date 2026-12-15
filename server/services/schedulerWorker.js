@@ -72,11 +72,22 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
 
         const simTimeMs = serverClock.computeCampaignSimTimeMs(campaignRow, wallNowMs);
 
-        // 2. Discover distinct players with due pending jobs (no job lock held while finding candidates!)
+        // 2. Discover distinct players with due pending jobs OR blocked construction heads needing zero-client wakeup
         const duePlayersRes = await pool.query(
-          `SELECT owner_player_id, MIN(due_sim_time_ms) AS earliest_due
-           FROM scheduled_jobs
-           WHERE campaign_id = $1 AND status = 'pending' AND due_sim_time_ms <= $2
+          `SELECT owner_player_id, MIN(earliest_due) AS earliest_due, BOOL_OR(has_blocked) AS has_blocked
+           FROM (
+             SELECT owner_player_id, MIN(due_sim_time_ms) AS earliest_due, FALSE AS has_blocked
+             FROM scheduled_jobs
+             WHERE campaign_id = $1 AND status = 'pending' AND due_sim_time_ms <= $2
+             GROUP BY owner_player_id
+             UNION ALL
+             SELECT player_id AS owner_player_id, next_resource_tick_ms AS earliest_due, TRUE AS has_blocked
+             FROM campaign_players
+             WHERE campaign_id = $1
+               AND status = 'active'
+               AND has_blocked_construction_head = TRUE
+               AND next_resource_tick_ms <= $2
+           ) candidates
            GROUP BY owner_player_id
            ORDER BY earliest_due ASC
            LIMIT $3`,
@@ -118,6 +129,10 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
               [campaignId, ownerPlayerId]
             );
+            const invRes = await client.query(
+              `SELECT * FROM player_inventory_stacks WHERE campaign_id = $1 AND player_id = $2 ORDER BY item_key ASC FOR UPDATE`,
+              [campaignId, ownerPlayerId]
+            );
             const jobsRes = await client.query(
               `SELECT * FROM scheduled_jobs
                WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
@@ -126,9 +141,10 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               [campaignId, ownerPlayerId]
             );
 
-            // Revalidate: if another worker/command already processed all due jobs, skip cleanly!
+            // Revalidate: if another worker/command already processed all due jobs and no blocked head needs wakeup, skip cleanly!
             const hasDue = jobsRes.rows.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
-            if (!hasDue) {
+            const needsBlockedWakeup = Boolean(playerRow.has_blocked_construction_head && Number(playerRow.next_resource_tick_ms || 0) <= freshSimMs);
+            if (!hasDue && !needsBlockedWakeup) {
               await client.query('ROLLBACK');
               continue;
             }
@@ -138,12 +154,13 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               playerRow,
               cityRows: citiesRes.rows,
               pendingJobRows: jobsRes.rows,
+              inventoryRows: invRes.rows,
               simTimeMs: freshSimMs,
               wallNowMs
             });
 
             const reconciled = reconcileOverduePlayerJobsInUnitOfWork(uow, freshSimMs);
-            if (reconciled.completedCount > 0) {
+            if (reconciled.didMutate) {
               await persistUnitOfWorkChanges(client, {
                 campaignId,
                 playerRow,

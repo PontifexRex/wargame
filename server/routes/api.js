@@ -9,7 +9,7 @@ import {
   persistUnitOfWorkChanges
 } from '../services/commandExecutor.js';
 import { hydrateScopedUnitOfWork } from '../services/hydration.js';
-import { projectCityView, projectOwnedCitiesSummary } from '../../src/core/stateProjection.js';
+import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory } from '../../src/core/stateProjection.js';
 import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
 import { registerAdminRoutes } from './adminApi.js';
 
@@ -77,6 +77,14 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
         [campaignId, playerRow.player_id]
       );
+      const invRes = await client.query(
+        `SELECT * FROM player_inventory_stacks WHERE campaign_id = $1 AND player_id = $2 ORDER BY item_key ASC FOR UPDATE`,
+        [campaignId, playerRow.player_id]
+      );
+      const entRes = await client.query(
+        `SELECT * FROM player_entitlements WHERE campaign_id = $1 AND player_id = $2`,
+        [campaignId, playerRow.player_id]
+      );
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
          WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
@@ -92,12 +100,16 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         playerRow,
         cityRows: citiesRes.rows,
         pendingJobRows: jobsRes.rows,
+        inventoryRows: invRes.rows,
+        entitlementRows: entRes.rows,
         simTimeMs,
         wallNowMs
       });
 
       let playerVersion = Number(playerRow.version || 1);
       let lastEventSeq = Math.max(0, Number(playerRow.next_event_seq || 1) - 1);
+      let catchUpPending = false;
+      let effectiveSimTimeMs = simTimeMs;
       const cityVersions = {};
       for (let i = 0; i < citiesRes.rows.length; i++) {
         cityVersions[citiesRes.rows[i].city_id] = Number(citiesRes.rows[i].version || 1);
@@ -105,7 +117,9 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
 
       if (!campaignRow.clock_paused) {
         const dueRes = reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
-        if (dueRes.completedCount > 0) {
+        catchUpPending = !dueRes.reachedTarget;
+        effectiveSimTimeMs = dueRes.finalSimTimeMs;
+        if (dueRes.didMutate) {
           const persisted = await persistUnitOfWorkChanges(client, {
             campaignId,
             playerRow,
@@ -117,6 +131,16 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
           lastEventSeq = persisted.lastEventSeq;
           Object.assign(cityVersions, persisted.cityVersions);
         }
+        if (catchUpPending) {
+          await client.query('COMMIT');
+          return {
+            ok: false,
+            httpStatus: 409,
+            code: 'CATCHUP_IN_PROGRESS',
+            reason: 'Campaign economy catch-up batch persisted; retry request to complete reconciliation.',
+            data: { reconciledUpToSimMs: effectiveSimTimeMs, targetSimTimeMs: simTimeMs }
+          };
+        }
       }
 
       await client.query('COMMIT');
@@ -124,7 +148,9 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         ok: true,
         uow,
         playerId: playerRow.player_id,
-        simTimeMs,
+        simTimeMs: effectiveSimTimeMs,
+        targetSimTimeMs: simTimeMs,
+        catchUpPending,
         clockPaused: Boolean(campaignRow.clock_paused),
         playerVersion,
         cityVersions,
@@ -395,6 +421,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
       remoteHost: true
     });
     const summaryRes = projectOwnedCitiesSummary(snap.uow.state, trustedCtx);
+    const invRes = projectPlayerInventory(snap.uow.state, trustedCtx);
     return {
       ok: true,
       campaignId,
@@ -403,9 +430,53 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
       cityVersions: snap.cityVersions,
       lastEventSeq: snap.lastEventSeq,
       simTimeMs: snap.simTimeMs,
+      targetSimTimeMs: snap.targetSimTimeMs,
+      catchUpPending: snap.catchUpPending,
       clockPaused: snap.clockPaused,
       cities: (summaryRes && summaryRes.ok && summaryRes.data && Array.isArray(summaryRes.data.ownedCities)) ? summaryRes.data.ownedCities : [],
-      playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []
+      playerBuildQueue: (summaryRes && summaryRes.ok && summaryRes.data && Array.isArray(summaryRes.data.playerConstructionQueue))
+        ? summaryRes.data.playerConstructionQueue
+        : ((snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []),
+      accelerators: (invRes && invRes.ok && invRes.data) ? invRes.data.accelerators : []
+    };
+  });
+
+  // Player-scoped inventory & entitlements projection (ACC-01)
+  fastify.get('/api/campaigns/:campaignId/inventory', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    const campaignId = String(req.params.campaignId || '').trim();
+    const snap = await _loadAndReconcilePlayerSnapshot({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId
+    });
+    if (!snap.ok) {
+      return reply.code(snap.httpStatus).send({ ok: false, code: snap.code, reason: snap.reason });
+    }
+    const trustedCtx = createTrustedExecutionContext({
+      accountId: authRes.accountId,
+      playerId: snap.playerId,
+      campaignId: campaignId,
+      role: ACTOR_ROLES.PLAYER,
+      memberships: [snap.playerId],
+      allowPrivilegedCommands: false,
+      remoteHost: true
+    });
+    const invRes = projectPlayerInventory(snap.uow.state, trustedCtx);
+    return {
+      ok: true,
+      campaignId,
+      playerId: snap.playerId,
+      playerVersion: snap.playerVersion,
+      simTimeMs: snap.simTimeMs,
+      catchUpPending: snap.catchUpPending,
+      clockPaused: snap.clockPaused,
+      accelerators: (invRes && invRes.ok && invRes.data) ? invRes.data.accelerators : [],
+      entitlements: (invRes && invRes.ok && invRes.data) ? invRes.data.entitlements : {}
     };
   });
 
@@ -457,6 +528,8 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
       cityVersion: snap.cityVersions[cityId] || 1,
       lastEventSeq: snap.lastEventSeq,
       simTimeMs: snap.simTimeMs,
+      targetSimTimeMs: snap.targetSimTimeMs,
+      catchUpPending: snap.catchUpPending,
       clockPaused: snap.clockPaused,
       city: cityProjected,
       playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []

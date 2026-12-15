@@ -1,6 +1,6 @@
 # Aethelgard Administration Guide
 
-**Version 0.4 — 2026-12-14 — Validated Local Operations, Administration Console & Campaign Monitoring Guide (`AT-F04.1` + `ADM-01A` + `ADM-01B` + `ADM-01C`)**
+**Version 0.5 — 2026-12-14 — Validated Local Operations, Administration Console, Campaign Monitoring & ACC-01 Grants Guide (`AT-F04.1` + `ADM-01A/B/C` + `AT-F04.2A/ACC-01`)**
 
 ---
 
@@ -86,7 +86,7 @@ npm.cmd run game:stop
 
 ## 5. Initial Provisioning, Migrations, Admin Bootstrap & Recovery
 
-### Database Migrations (`0001_initial.sql` .. `0004_campaign_monitoring_indexes.sql`)
+### Database Migrations (`0001_initial.sql` .. `0006_backfill_blocked_construction_head.sql`)
 ```powershell
 npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard_dev
 ```
@@ -94,6 +94,8 @@ npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard
 - `0002_admin_console.sql` adds `account_controls`, `admin_grants`, `admin_audit_log`, and `admin_idempotency_receipts`.
 - `0003_admin_usernames.sql` adds a case-insensitive unique `username` column on `"user"` and safely backfills usernames for any existing email-based administrator identities (preserving all data, grants, sessions, and audit history).
 - `0004_campaign_monitoring_indexes.sql` adds the composite index `idx_scheduled_jobs_campaign_status_due` on `scheduled_jobs(campaign_id, status, due_sim_time_ms ASC, seq ASC)` for efficient read-only scheduled-job backlog queries.
+- `0005_economy_and_accelerators.sql` adds durable economy accrual cursors (`campaign_players.last_accrual_sim_ms`, `next_resource_tick_ms`, `has_blocked_construction_head`), per-city fractional carry (`cities.economy_carry`), player-scoped accelerator inventory (`player_inventory_stacks`), and lifetime entitlement markers (`player_entitlements`). Anchors existing `campaign_players` rows to their campaign's current simulation instant without retroactive windfalls or silent entitlements.
+- `0006_backfill_blocked_construction_head.sql` backfills `has_blocked_construction_head = TRUE` for any pre-existing active `campaign_players` rows whose `construction_queue` already contained a `blocked` entry, ensuring zero-client scheduler wakeups immediately after upgrade.
 
 ### First-Administrator CLI Bootstrap (Username-Based, No Email Required, No Default Password)
 ```powershell
@@ -119,10 +121,12 @@ node server/cli/adminBootstrap.js --recover
 
 All automated suites run against `aethelgard_test` (never `aethelgard_dev` or owner browser `localStorage`):
 ```powershell
-npm.cmd run server:migrate:test   # Apply 0001..0004 migrations to aethelgard_test
+npm.cmd run server:migrate:test   # Apply 0001..0006 migrations to aethelgard_test
 npm.cmd run server:seed:test      # Reset & seed disposable player fixtures in aethelgard_test
 npm.cmd run test:server           # 12 AT-F04.1 real-PostgreSQL backend authority suites
 npm.cmd run test:admin            # 14 ADM-01B + ADM-01C real-PostgreSQL admin & monitoring suites
+npm.cmd run test:economy          # 6 AT-F04.2A + ACC-01 real-PostgreSQL economy & accelerator suites
+npm.cmd run benchmark:economy     # AT-F04.2A early economy reconciliation & PG burst benchmark
 npm.cmd run test:adm              # 9 ADM-01A environment manager & launcher menu suites
 npm.cmd run verify:fast           # 146 Node rules tests (44 Roguelike + 102 Wargame)
 npm.cmd run verify:parity         # 146 Legacy ChakraCore parity tests
@@ -176,12 +180,20 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 - **Controlled Refresh:** Auto-refreshes every 5 seconds with non-overlapping requests while the `Monitoring` tab is active, and immediately halts polling and clears in-memory caches on tab switch, logout, or `401`/`403` responses.
 - **No Shell Control Over HTTP:** Starting, stopping, or restarting local services remains exclusively in `Aethelgard-Manager.cmd` and `npm.cmd run game:*` (`ADM-01A`).
 
+### Progression Accelerator Grants (`AT-F04.2A` / `ACC-01`)
+- **Capability & Endpoint:** `POST /api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant` requires capability `admin.accelerators.grant`, fresh admin authorization, CSRF, rate limiting, recent auth or password reauthentication, and `X-Idempotency-Key`.
+- **Environment Fail-Closed Policy:** Restricted strictly to local development/test loopback environments (`NODE_ENV !== 'production'` and loopback host); returns `403 ENVIRONMENT_FORBIDDEN` in production.
+- **Supported Modes (in `admin.html` → `Memberships` tab):**
+  - **Configured Starting Package:** Grants the provisional 88-item / 1,000-minute package (`construction` 60s×20, 300s×20, 900s×10, 3600s×5; `research` 300s×10, 900s×5; `military_training` 300s×10, 900s×5; `universal` 3600s×3).
+  - **Custom Single Stack:** Grants any positive integer `durationSec` and `quantity` for `construction`, `research`, `military_training`, or `universal`.
+- **Pause & Audit Semantics:** Grants are allowed while a campaign is paused and never advance simulation time or economy. Every grant is recorded atomically in `admin_audit_log` (`admin.accelerator.grant`). No public/player grant endpoint exists.
+
 ---
 
 ## 8. Backup, Recovery and Maintenance
 
 - **Current Validation Status:** A disposable `pg_dump.exe` + `psql.exe` backup/restore smoke test is verified in `npm.cmd run test:server`. A dedicated owner-facing backup/restore CLI workflow remains tracked under **`ADM-TD-02`**.
-- **Pre-Migration Backup Guidance:** Back up `aethelgard_dev` with `G:\aethelgard-pg\pgsql\bin\pg_dump.exe --no-owner --no-acl` before applying new migrations, and test restores into a disposable database first. Keep `.env.local` backed up separately from SQL dumps.
+- **Pre-Migration Backup & Binary Rollback Guidance (`AT-F04.2A`):** Back up `aethelgard_dev` with `G:\aethelgard-pg\pgsql\bin\pg_dump.exe --no-owner --no-acl` before applying new migrations, and test restores into a disposable database first. Keep `.env.local` backed up separately from SQL dumps. **Do not hot-downgrade an active `AT-F04.2A` database to an older `AT-F04.1` backend binary:** while older binaries ignore the additive `0005`/`0006` columns and tables on read, they do not advance `last_accrual_sim_ms`/`next_resource_tick_ms`/`economy_carry` or serve accelerator/move/demolish endpoints—leaving economy cursors stale and risking catch-up drift if re-upgraded later. Recover via **forward fix** or **validated pre-cutover `pg_dump` restore**; never drop populated tables or columns to revert behavior.
 - **Log Retention & Cleanup:** `.aethelgard-runtime/logs/*.log` rotates at 2 MB (keeping 1 `.log.1` backup) and redacts credentials, connection strings, and tokens.
 
 ---
@@ -200,6 +212,7 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 
 ## 10. Documentation Maintenance & Changelog
 
+- **Version 0.5 (2026-12-14, `AT-F04.2A` / `ACC-01`):** Added `0005_economy_and_accelerators.sql` additive migration, `admin.accelerators.grant` capability, fail-closed `POST /api/admin/campaigns/:id/players/:pid/accelerators/grant` endpoint, and **Grant Progression Accelerators** UI in `admin.html` (`Memberships` tab).
 - **Version 0.4 (2026-12-14, `ADM-01C`):** Added `Campaigns` and `Monitoring` tabs in `admin.html`, authoritative campaign Pause/Resume controls with restart-persisted pause state, read-only scheduled-job backlog inspection, sanitized service health and process-local scheduler diagnostics, `0004_campaign_monitoring_indexes.sql`, and new admin capabilities (`admin.campaigns.read`, `admin.campaigns.clock`, `admin.jobs.read`, `admin.diagnostics.read`).
 - **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` + `0003_admin_usernames.sql` migrations, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).
 - **Version 0.2 (2026-12-13, `ADM-01A`):** Added `Aethelgard-Manager.cmd`, `npm.cmd run game:*`, `.aethelgard-runtime/` ownership/locking/redacted logs, and external process handoff.

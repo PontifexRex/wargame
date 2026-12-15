@@ -226,7 +226,7 @@ export function createAppCommandRouter(options) {
       if (!res || !res.ok) {
         return createCommandOutcome({
           ok: false,
-          code: COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+          code: (res && res.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
           reason: (res && res.reason) || 'Strategic command rejected.',
           data: res && res.data !== undefined ? res.data : null,
           commandId: cmd.commandId,

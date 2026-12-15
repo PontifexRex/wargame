@@ -343,6 +343,23 @@ export function createAdminClientAdapter(options = {}) {
     return res;
   }
 
+  async function grantPlayerAccelerators(campaignId, playerId, { mode = 'starting_package', category = '', durationSec = 0, quantity = 0, reason = '', reauthPassword = '' } = {}) {
+    const key = generateAdminIdempotencyKey('accgrant');
+    const body = { mode, reason };
+    if (mode === 'item') {
+      body.category = category;
+      body.durationSec = Number(durationSec);
+      body.quantity = Number(quantity);
+    }
+    if (reauthPassword) body.reauthPassword = reauthPassword;
+    return await _req(
+      'POST',
+      `/api/admin/campaigns/${encodeURIComponent(campaignId)}/players/${encodeURIComponent(playerId)}/accelerators/grant`,
+      body,
+      { 'X-Idempotency-Key': key }
+    );
+  }
+
   return {
     baseUrl,
     subscribe,
@@ -370,6 +387,7 @@ export function createAdminClientAdapter(options = {}) {
     deleteAccount,
     loadMemberships,
     setMembershipStatus,
+    grantPlayerAccelerators,
     loadAudit
   };
 }

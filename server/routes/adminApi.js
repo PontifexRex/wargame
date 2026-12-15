@@ -26,7 +26,8 @@ import {
   getCampaignDetail,
   setCampaignPauseState,
   listCampaignJobs,
-  getServiceDiagnostics
+  getServiceDiagnostics,
+  grantPlayerAccelerators
 } from '../services/campaignAdminService.js';
 
 function _createRateLimiter(windowMs, maxRequests) {
@@ -539,5 +540,35 @@ export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, 
     const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DIAGNOSTICS_READ);
     if (!ctx) return;
     return await getServiceDiagnostics({ pool, serverClock, scheduler, config });
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.ACCELERATORS_GRANT);
+    if (!ctx) return;
+    if (!checkSensitiveRate('grant:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many accelerator grant requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const badKeys = Object.keys(body).filter((k) => !['mode', 'category', 'durationSec', 'quantity', 'reason', 'reauthPassword'].includes(k));
+    if (badKeys.length > 0) {
+      return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in accelerator grant request.' });
+    }
+    const res = await grantPlayerAccelerators({
+      pool,
+      auth,
+      config,
+      admin: ctx.admin,
+      correlationId: ctx.correlationId,
+      idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(req.params.playerId || '').trim(),
+      mode: body.mode || 'starting_package',
+      category: body.category || '',
+      durationSec: body.durationSec,
+      quantity: body.quantity,
+      reason: body.reason || '',
+      reauthPassword: body.reauthPassword
+    });
+    return reply.code(res.httpStatus).send(res.body);
   });
 }

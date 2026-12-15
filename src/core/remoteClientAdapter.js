@@ -39,6 +39,7 @@ export function createRemoteClientAdapter(options = {}) {
 
   let store = _createEmptyProjectionStore();
   let cacheEpoch = 1;
+  let cityViewSeq = 0;
 
   function _createEmptyProjectionStore() {
     return {
@@ -51,9 +52,12 @@ export function createRemoteClientAdapter(options = {}) {
       citiesSummary: [],
       cityViewById: {},
       playerBuildQueue: [],
+      accelerators: [],
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
+      targetSimTimeMs: 0,
+      catchUpPending: false,
       clockPaused: false,
       events: [],
       lastError: null,
@@ -84,9 +88,12 @@ export function createRemoteClientAdapter(options = {}) {
       citiesSummary: store.citiesSummary.slice(),
       cityViewById: Object.assign({}, store.cityViewById),
       playerBuildQueue: store.playerBuildQueue.slice(),
+      accelerators: store.accelerators.slice(),
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
+      targetSimTimeMs: store.targetSimTimeMs,
+      catchUpPending: store.catchUpPending,
       clockPaused: store.clockPaused,
       events: store.events.slice(),
       lastError: store.lastError ? Object.assign({}, store.lastError) : null,
@@ -220,6 +227,7 @@ export function createRemoteClientAdapter(options = {}) {
       store.citiesSummary = [];
       store.cityViewById = {};
       store.playerBuildQueue = [];
+      store.accelerators = [];
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.events = [];
@@ -240,12 +248,17 @@ export function createRemoteClientAdapter(options = {}) {
     if (typeof payload.simTimeMs === 'number' && (force || payload.simTimeMs >= store.simTimeMs)) {
       store.simTimeMs = payload.simTimeMs;
     }
+    if (typeof payload.targetSimTimeMs === 'number') store.targetSimTimeMs = payload.targetSimTimeMs;
+    if (typeof payload.catchUpPending === 'boolean') store.catchUpPending = payload.catchUpPending;
     if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
     if (typeof payload.lastEventSeq === 'number' && payload.lastEventSeq > store.lastEventSeq) {
       store.lastEventSeq = payload.lastEventSeq;
     }
     if (Array.isArray(payload.playerBuildQueue)) {
       store.playerBuildQueue = payload.playerBuildQueue;
+    }
+    if (Array.isArray(payload.accelerators)) {
+      store.accelerators = payload.accelerators;
     }
     if (Array.isArray(payload.cities)) {
       store.citiesSummary = payload.cities;
@@ -259,11 +272,25 @@ export function createRemoteClientAdapter(options = {}) {
     return true;
   }
 
+  async function _requestWithCatchupRetry(method, path) {
+    for (let i = 0; i < 10; i++) {
+      const res = await _request(method, path);
+      if (!res.ok && res.httpStatus === 409 && res.data && res.data.code === 'CATCHUP_IN_PROGRESS') {
+        store.catchUpPending = true;
+        _emit();
+        continue;
+      }
+      store.catchUpPending = false;
+      return res;
+    }
+    return await _request(method, path);
+  }
+
   async function loadCities(campaignId) {
     const cid = campaignId || store.activeCampaignId;
     if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
     const reqEpoch = cacheEpoch;
-    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities`);
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities`);
     if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
     if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
@@ -278,9 +305,10 @@ export function createRemoteClientAdapter(options = {}) {
     const cty = cityId || store.activeCityId;
     if (!cid || !cty) return { ok: false, error: { code: 'NO_CITY', reason: 'Campaign and city required.' } };
     const reqEpoch = cacheEpoch;
-    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities/${encodeURIComponent(cty)}`);
+    const reqSeq = ++cityViewSeq;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/cities/${encodeURIComponent(cty)}`);
     if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
-    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+    if (reqEpoch !== cacheEpoch || reqSeq !== cityViewSeq || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
     }
     store.activeCityId = cty;
@@ -314,7 +342,8 @@ export function createRemoteClientAdapter(options = {}) {
         simTimeMs: d.simTimeMs,
         cities: d.projection.cities,
         city: d.projection.city,
-        playerBuildQueue: d.projection.playerBuildQueue
+        playerBuildQueue: d.projection.playerBuildQueue,
+        accelerators: d.projection.accelerators
       });
     }
     _emit();
@@ -347,6 +376,20 @@ export function createRemoteClientAdapter(options = {}) {
     return { ok: true, events: newEvents, nextCursor: d.nextCursor, hasMore: Boolean(d.hasMore) };
   }
 
+  async function loadInventory(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/inventory`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
   return {
     baseUrl,
     subscribe,
@@ -358,6 +401,7 @@ export function createRemoteClientAdapter(options = {}) {
     selectCampaign,
     loadCities,
     loadCityView,
+    loadInventory,
     dispatchCommand,
     pollEvents
   };

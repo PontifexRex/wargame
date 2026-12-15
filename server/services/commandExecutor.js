@@ -12,16 +12,23 @@ import {
   createTrustedExecutionContext
 } from '../../src/core/commandContract.js';
 import { createAppCommandRouter } from '../../src/core/appCommandRouter.js';
-import { projectCityView, projectOwnedCitiesSummary } from '../../src/core/stateProjection.js';
+import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory } from '../../src/core/stateProjection.js';
 import { dispatchWargameCommand } from '../../src/wargame/engine/commandBus.js';
-import { resolveBuildingCompleteJob, resolveBuildingDemolishJob, resolveBuildingMoveJob } from '../../src/wargame/engine/queues.js';
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
 import { hydrateScopedUnitOfWork, diffScheduledJobs } from './hydration.js';
+import {
+  reconcilePlayerEconomyAndJobs,
+  computeHasBlockedConstructionHead
+} from './economyReconciler.js';
 
 export const REMOTE_HTTP_CONSTRUCTION_ALLOWLIST = new Set([
   COMMAND_TYPES.QUEUE_BUILDING,
   COMMAND_TYPES.CANCEL_BUILDING,
-  COMMAND_TYPES.REORDER_BUILDING_QUEUE
+  COMMAND_TYPES.REORDER_BUILDING_QUEUE,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.USE_ACCELERATOR
 ]);
 
 const FORBIDDEN_AUTHORITY_KEYS = new Set([
@@ -36,7 +43,11 @@ const ALLOWED_SCOPE_KEYS = new Set(['cityId']);
 const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.QUEUE_BUILDING]: new Set(['plotIndex', 'buildingId', 'cityId']),
   [COMMAND_TYPES.CANCEL_BUILDING]: new Set(['queueItemId', 'cityId']),
-  [COMMAND_TYPES.REORDER_BUILDING_QUEUE]: new Set(['queueItemId', 'direction', 'targetIndex'])
+  [COMMAND_TYPES.REORDER_BUILDING_QUEUE]: new Set(['queueItemId', 'direction', 'targetIndex']),
+  [COMMAND_TYPES.DEMOLISH_BUILDING]: new Set(['plotIndex', 'cityId', 'confirmDemolition', 'confirmedSnapshot']),
+  [COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION]: new Set(['queueItemId', 'plotIndex', 'cityId', 'confirmedSnapshot']),
+  [COMMAND_TYPES.MOVE_BUILDING]: new Set(['fromPlotIndex', 'toPlotIndex', 'cityId']),
+  [COMMAND_TYPES.USE_ACCELERATOR]: new Set(['targetType', 'targetJobId', 'items', 'allowExcess', 'cityId'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -136,42 +147,49 @@ export function validateRemoteCommandEnvelope(rawBody) {
       return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.queueItemId is required for CMD_REORDER_BUILDING_QUEUE.' };
     }
   }
+  if (type === COMMAND_TYPES.DEMOLISH_BUILDING) {
+    if (!scope.cityId) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'scope.cityId is required for CMD_DEMOLISH_BUILDING.' };
+    }
+    if (typeof payload.plotIndex !== 'number' || !Number.isInteger(payload.plotIndex) || payload.plotIndex < 0 || payload.plotIndex >= 64) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.plotIndex must be an integer in [0, 63].' };
+    }
+  }
+  if (type === COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION) {
+    if (!scope.cityId) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'scope.cityId is required for CMD_CONFIRM_DEMOLISH_COMPLETION.' };
+    }
+  }
+  if (type === COMMAND_TYPES.MOVE_BUILDING) {
+    if (!scope.cityId) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_SCOPE, reason: 'scope.cityId is required for CMD_MOVE_BUILDING.' };
+    }
+    if (typeof payload.fromPlotIndex !== 'number' || !Number.isInteger(payload.fromPlotIndex) || payload.fromPlotIndex < 0 || payload.fromPlotIndex >= 64 ||
+        typeof payload.toPlotIndex !== 'number' || !Number.isInteger(payload.toPlotIndex) || payload.toPlotIndex < 0 || payload.toPlotIndex >= 64) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'fromPlotIndex and toPlotIndex must be integers in [0, 63].' };
+    }
+  }
+  if (type === COMMAND_TYPES.USE_ACCELERATOR) {
+    if (typeof payload.targetType !== 'string' || !payload.targetType.trim()) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.targetType is required for CMD_USE_ACCELERATOR.' };
+    }
+    if (typeof payload.targetJobId !== 'string' || !payload.targetJobId.trim()) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.targetJobId is required for CMD_USE_ACCELERATOR.' };
+    }
+    if (!Array.isArray(payload.items) || payload.items.length === 0 || payload.items.length > 32) {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.items must be a non-empty array (max 32).' };
+    }
+    if (payload.allowExcess !== undefined && typeof payload.allowExcess !== 'boolean') {
+      return { ok: false, httpStatus: 400, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'payload.allowExcess must be a boolean.' };
+    }
+  }
   return { ok: true, idempotencyKey, type, scope, payload };
 }
 
-// Reconcile any overdue pending BUILD_COMPLETE jobs for the already-locked player & cities
-// inside the current transaction at their true effective due_sim_time_ms (deterministic order).
-export function reconcileOverduePlayerJobsInUnitOfWork(uow, currentSimTimeMs) {
-  let completedCount = 0;
-  const completedJobIds = [];
-  const savedSim = uow.state.world.clock.simTimeMs;
-
-  while (true) {
-    const nextJob = uow.scheduler.peekNextJob();
-    if (!nextJob || nextJob.dueSimTimeMs > currentSimTimeMs) break;
-    const dueJob = uow.scheduler.popNextDueJob(currentSimTimeMs);
-    if (!dueJob) break;
-    if (dueJob.jobType === 'CITY_BUILDING_COMPLETE' || dueJob.jobType === 'BUILD_COMPLETE') {
-      uow.state.world.clock.simTimeMs = Number(dueJob.dueSimTimeMs);
-      resolveBuildingCompleteJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
-      completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
-      completedCount += 1;
-    } else if (dueJob.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
-      uow.state.world.clock.simTimeMs = Number(dueJob.dueSimTimeMs);
-      resolveBuildingDemolishJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
-      completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
-      completedCount += 1;
-    } else if (dueJob.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
-      uow.state.world.clock.simTimeMs = Number(dueJob.dueSimTimeMs);
-      resolveBuildingMoveJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
-      completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
-      completedCount += 1;
-    }
-  }
-
-  uow.state.world.clock.simTimeMs = Math.max(savedSim, currentSimTimeMs);
-  syncAllCityBuildQueueMirrors(uow.state);
-  return { completedCount, completedJobIds };
+// Reconcile overdue economy ticks + scheduled jobs for the already-locked player & cities
+// inside the current transaction at their true effective timestamps (deterministic order).
+export function reconcileOverduePlayerJobsInUnitOfWork(uow, currentSimTimeMs, options = {}) {
+  return reconcilePlayerEconomyAndJobs(uow, currentSimTimeMs, options);
 }
 
 // Persist all mutated aggregates, scheduled_jobs diff, and recipient-scoped player_events atomically
@@ -180,7 +198,8 @@ export async function persistUnitOfWorkChanges(client, {
   playerRow,
   cityRows,
   uow,
-  completedJobIds
+  completedJobIds,
+  preserveAccrualCursor = false
 }) {
   const playerId = playerRow.player_id;
   const events = uow.eventStream.getEventsSince(0);
@@ -227,8 +246,16 @@ export async function persistUnitOfWorkChanges(client, {
     );
   }
 
-  // Persist player aggregate (construction queue, progression, tasks, event/job seqs, version)
+  // Persist player aggregate (construction queue, progression, tasks, economy cursors, blocked-head flag, event/job seqs, version)
   const nextPlayerQueue = (uow.state.world.constructionQueues && uow.state.world.constructionQueues[playerId]) || [];
+  const nextLastAccrual = preserveAccrualCursor
+    ? Number(playerRow.last_accrual_sim_ms || 0)
+    : Math.max(Number(playerRow.last_accrual_sim_ms || 0), Number(uow.state.world.clock.simTimeMs || 0));
+  const nextResTick = preserveAccrualCursor
+    ? Number(playerRow.next_resource_tick_ms || 5000)
+    : Number(uow.state.world.clock.nextResourceTickMs || (((Math.floor(nextLastAccrual / 5000) + 1) * 5000)));
+  const hasBlockedHead = computeHasBlockedConstructionHead(uow, playerId);
+
   const pUpd = await client.query(
     `UPDATE campaign_players
      SET construction_queue = $3::jsonb,
@@ -236,6 +263,9 @@ export async function persistUnitOfWorkChanges(client, {
          tasks = $5::jsonb,
          next_event_seq = $6,
          next_job_seq = $7,
+         last_accrual_sim_ms = $8,
+         next_resource_tick_ms = $9,
+         has_blocked_construction_head = $10,
          version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
@@ -246,9 +276,28 @@ export async function persistUnitOfWorkChanges(client, {
       JSON.stringify(uow.state.world.progression || {}),
       JSON.stringify(uow.state.world.tasks || {}),
       nextEventSeq,
-      jobDiff.nextJobSeq
+      jobDiff.nextJobSeq,
+      nextLastAccrual,
+      nextResTick,
+      hasBlockedHead
     ]
   );
+
+  // Persist player_inventory_stacks changes (all-or-nothing, CHECK quantity >= 0)
+  const liveStacks = (uow.state.world.player && uow.state.world.player.inventoryStacks) || {};
+  const stackKeys = Object.keys(liveStacks);
+  for (let i = 0; i < stackKeys.length; i++) {
+    const sk = liveStacks[stackKeys[i]];
+    if (!sk || !sk.itemKey) continue;
+    await client.query(
+      `INSERT INTO player_inventory_stacks (campaign_id, player_id, item_key, item_type, category, duration_sec, quantity, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (campaign_id, player_id, item_key)
+       DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = NOW()
+       WHERE player_inventory_stacks.quantity <> EXCLUDED.quantity`,
+      [campaignId, playerId, sk.itemKey, sk.itemType || 'accelerator', sk.category, Number(sk.durationSec), Number(sk.quantity || 0)]
+    );
+  }
 
   // Persist each locked city owned by this player (only bump version for cities that actually changed)
   const updatedCityVersions = {};
@@ -262,12 +311,18 @@ export async function persistUnitOfWorkChanges(client, {
     const nextPlots = JSON.stringify(live.plots || []);
     const nextPop = JSON.stringify(live.population || {});
     const nextLog = JSON.stringify(boundedLog);
+    const nextCarry = JSON.stringify({
+      productionCarry: live.productionCarry || {},
+      sustenanceCarry: live.sustenanceCarry || {}
+    });
+    const origCarry = JSON.stringify(orig.economy_carry || { productionCarry: {}, sustenanceCarry: {} });
     const changed =
       nextStockpile !== JSON.stringify(orig.stockpile || {}) ||
       nextBuildings !== JSON.stringify(orig.buildings || {}) ||
       nextPlots !== JSON.stringify(orig.plots || []) ||
       nextPop !== JSON.stringify(orig.population || {}) ||
       nextLog !== JSON.stringify(orig.accounting_log || []) ||
+      nextCarry !== origCarry ||
       Number(live.level || 1) !== Number(orig.level || 1);
 
     if (changed) {
@@ -279,10 +334,11 @@ export async function persistUnitOfWorkChanges(client, {
              plots = $6::jsonb,
              population = $7::jsonb,
              accounting_log = $8::jsonb,
+             economy_carry = $9::jsonb,
              version = version + 1
          WHERE campaign_id = $1 AND city_id = $2
          RETURNING version`,
-        [campaignId, orig.city_id, Number(live.level || 1), nextStockpile, nextBuildings, nextPlots, nextPop, nextLog]
+        [campaignId, orig.city_id, Number(live.level || 1), nextStockpile, nextBuildings, nextPlots, nextPop, nextLog, nextCarry]
       );
       updatedCityVersions[orig.city_id] = Number(cUpd.rows[0].version);
     } else {
@@ -354,7 +410,7 @@ export async function executeAuthoritativeCommand({
         [campaignId, accountId, playerId, val.idempotencyKey]
       );
 
-      // Lock actor's owned cities in deterministic city_id ASC order (Lock Order Step 2)
+      // Lock actor's owned cities in deterministic city_id ASC order (Lock Order Step 3)
       const citiesRes = await client.query(
         `SELECT * FROM cities
          WHERE campaign_id = $1 AND owner_player_id = $2
@@ -364,7 +420,21 @@ export async function executeAuthoritativeCommand({
       );
       const cityRows = citiesRes.rows;
 
-      // Lock actor's pending scheduled_jobs in deterministic order (Lock Order Step 3)
+      // Lock actor's inventory stacks in deterministic item_key ASC order (Lock Order Step 4)
+      const invRes = await client.query(
+        `SELECT * FROM player_inventory_stacks
+         WHERE campaign_id = $1 AND player_id = $2
+         ORDER BY item_key ASC
+         FOR UPDATE`,
+        [campaignId, playerId]
+      );
+      const entRes = await client.query(
+        `SELECT * FROM player_entitlements
+         WHERE campaign_id = $1 AND player_id = $2`,
+        [campaignId, playerId]
+      );
+
+      // Lock actor's pending scheduled_jobs in deterministic order (Lock Order Step 5)
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
          WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
@@ -381,6 +451,8 @@ export async function executeAuthoritativeCommand({
         playerRow,
         cityRows,
         pendingJobRows,
+        inventoryRows: invRes.rows,
+        entitlementRows: entRes.rows,
         simTimeMs,
         wallNowMs
       });
@@ -413,6 +485,7 @@ export async function executeAuthoritativeCommand({
         }
         // Re-authorized identical replay: return stored outcome + fresh authorized projection
         const freshCitiesProj = projectOwnedCitiesSummary(uow.state, trustedCtx);
+        const freshInvProj = projectPlayerInventory(uow.state, trustedCtx);
         const targetCityId = val.scope.cityId || (existing.response_json && existing.response_json.cityId) || null;
         const freshCityProj = targetCityId ? projectCityView(uow.state, targetCityId, trustedCtx) : null;
         const freshQueue = (uow.state.world.constructionQueues && uow.state.world.constructionQueues[playerId]) || [];
@@ -433,13 +506,15 @@ export async function executeAuthoritativeCommand({
             idempotentReplay: true,
             playerVersion: Number(playerRow.version),
             cityVersions: freshCityVersions,
-            simTimeMs: simTimeMs,
+            simTimeMs: Number(uow.state.world.clock.simTimeMs || 0),
             cityProjection: (freshCityProj && freshCityProj.ok) ? freshCityProj.data : null,
             ownedCitiesProjection: (freshCitiesProj && freshCitiesProj.ok) ? freshCitiesProj.data : null,
+            inventoryProjection: (freshInvProj && freshInvProj.ok) ? freshInvProj.data : null,
             projection: {
               city: freshCityObj,
               cities: freshCitiesArr,
-              playerBuildQueue: freshQueue
+              playerBuildQueue: freshQueue,
+              accelerators: (freshInvProj && freshInvProj.ok && freshInvProj.data) ? freshInvProj.data.accelerators : []
             },
             lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
           })
@@ -461,10 +536,34 @@ export async function executeAuthoritativeCommand({
         };
       }
 
-      // 4. Reconcile overdue pending jobs for this player before applying new command (respect pause!)
+      // 4. Reconcile overdue economy ticks & pending jobs for this player before applying new command (respect pause!)
       const reconciled = campaignRow.clock_paused
-        ? { completedCount: 0, completedJobIds: [] }
+        ? { completedCount: 0, completedJobIds: [], reachedTarget: true, didMutate: false, finalSimTimeMs: simTimeMs }
         : reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
+
+      if (!reconciled.reachedTarget) {
+        // Bounded catch-up batch did not reach current simTimeMs yet: persist cursor progress and return 409 CATCHUP_IN_PROGRESS
+        // without recording a permanent receipt so client retries safely with the exact same idempotencyKey!
+        if (reconciled.didMutate) {
+          await persistUnitOfWorkChanges(client, {
+            campaignId,
+            playerRow,
+            cityRows,
+            uow,
+            completedJobIds: reconciled.completedJobIds
+          });
+        }
+        await client.query('COMMIT');
+        return {
+          httpStatus: 409,
+          body: {
+            ok: false,
+            code: 'CATCHUP_IN_PROGRESS',
+            reason: 'Campaign economy catch-up batch persisted; retry command to complete reconciliation.',
+            data: { reconciledUpToSimMs: reconciled.finalSimTimeMs, targetSimTimeMs: simTimeMs }
+          }
+        };
+      }
 
       // 5. Execute command through shared appCommandRouter + executeWargameCommand
       const simHostShim = {
@@ -487,20 +586,38 @@ export async function executeAuthoritativeCommand({
       }, trustedCtx);
 
       if (!outcome || !outcome.ok) {
-        // Rejected command: ZERO domain mutation! (If overdue jobs completed, roll back cleanly so rejection leaves zero domain mutation from this call)
+        // Rejected command: ZERO domain mutation! (Roll back cleanly so rejection leaves zero domain mutation from this call)
         await client.query('ROLLBACK');
-        const status = (outcome && (outcome.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || outcome.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED || outcome.code === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST))
-          ? 403
-          : 400;
+        const outCode = (outcome && outcome.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED;
+        const is403 = (
+          outCode === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH ||
+          outCode === COMMAND_ERROR_CODES.PRIVILEGE_DENIED ||
+          outCode === COMMAND_ERROR_CODES.FORGED_AUTHORITY_IN_REQUEST ||
+          outCode === 'UNAUTHORIZED_SCOPE'
+        );
+        const is409 = (
+          outCode === 'EXCESS_CONFIRMATION_REQUIRED' ||
+          outCode === 'CAMPAIGN_PAUSED' ||
+          outCode === 'JOB_NOT_ACTIVE' ||
+          outCode === 'CONFIRMATION_REQUIRED' ||
+          outCode === 'STALE_CONFIRMATION'
+        );
+        const status = is403 ? 403 : (is409 ? 409 : 400);
         return {
           httpStatus: status,
           body: {
             ok: false,
-            code: (outcome && outcome.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+            code: outCode,
             reason: (outcome && outcome.reason) || 'Command rejected.',
-            data: null
+            data: (outcome && outcome.data !== undefined) ? outcome.data : null
           }
         };
+      }
+
+      // If an accelerator completed an active scheduled job immediately at simTimeMs, mark it 'completed' (not 'cancelled')
+      const allCompletedJobIds = reconciled.completedJobIds.slice();
+      if (val.type === COMMAND_TYPES.USE_ACCELERATOR && outcome.data && outcome.data.completedNow && outcome.data.completedJobId) {
+        allCompletedJobIds.push({ jobId: outcome.data.completedJobId, completedAtSimMs: simTimeMs });
       }
 
       // Optional test-only failure injection right before commit to verify atomic rollback
@@ -514,12 +631,14 @@ export async function executeAuthoritativeCommand({
         playerRow,
         cityRows,
         uow,
-        completedJobIds: reconciled.completedJobIds
+        completedJobIds: allCompletedJobIds,
+        preserveAccrualCursor: Boolean(campaignRow.clock_paused)
       });
 
-      const targetCityId = val.scope.cityId || (outcome.data && outcome.data.queueItem && outcome.data.queueItem.cityId) || null;
+      const targetCityId = val.scope.cityId || (outcome.data && outcome.data.cityId) || (outcome.data && outcome.data.queueItem && outcome.data.queueItem.cityId) || null;
       const cityProj = targetCityId ? projectCityView(uow.state, targetCityId, trustedCtx) : null;
       const ownedProj = projectOwnedCitiesSummary(uow.state, trustedCtx);
+      const invProj = projectPlayerInventory(uow.state, trustedCtx);
       const liveQueue = (uow.state.world.constructionQueues && uow.state.world.constructionQueues[playerId]) || [];
       const cityObj = (cityProj && cityProj.ok && cityProj.data && cityProj.data.city)
         ? Object.assign({}, cityProj.data.city, { buildings: Object.assign({}, (uow.state.world.cities[targetCityId] && uow.state.world.cities[targetCityId].buildings) || {}) })
@@ -541,10 +660,12 @@ export async function executeAuthoritativeCommand({
         cityVersions: persisted.cityVersions,
         cityProjection: (cityProj && cityProj.ok) ? cityProj.data : null,
         ownedCitiesProjection: (ownedProj && ownedProj.ok) ? ownedProj.data : null,
+        inventoryProjection: (invProj && invProj.ok) ? invProj.data : null,
         projection: {
           city: cityObj,
           cities: citiesArr,
-          playerBuildQueue: liveQueue
+          playerBuildQueue: liveQueue,
+          accelerators: (invProj && invProj.ok && invProj.data) ? invProj.data.accelerators : []
         },
         lastEventSeq: persisted.lastEventSeq
       };

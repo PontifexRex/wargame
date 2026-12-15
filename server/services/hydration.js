@@ -19,6 +19,8 @@ export function hydrateScopedUnitOfWork({
   playerRow,
   cityRows,
   pendingJobRows,
+  inventoryRows = [],
+  entitlementRows = [],
   simTimeMs,
   wallNowMs
 }) {
@@ -85,6 +87,8 @@ export function hydrateScopedUnitOfWork({
       buildings: _clone(cr.buildings || {}),
       plots: _clone(cr.plots || []),
       population: _clone(cr.population || { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 }),
+      productionCarry: _clone((cr.economy_carry && cr.economy_carry.productionCarry) || { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 }),
+      sustenanceCarry: _clone((cr.economy_carry && cr.economy_carry.sustenanceCarry) || { food: 0, water: 0 }),
       craftingQueue: _clone(cr.crafting_queue || []),
       recruitmentQueue: _clone(cr.recruitment_queue || []),
       troopTrainingQueue: _clone(cr.troop_training_queue || []),
@@ -102,6 +106,41 @@ export function hydrateScopedUnitOfWork({
   const constructionQueues = {};
   constructionQueues[playerId] = _clone(playerRow.construction_queue || []);
 
+  const inventoryStacks = {};
+  const invArr = Array.isArray(inventoryRows) ? inventoryRows : [];
+  for (let i = 0; i < invArr.length; i++) {
+    const ir = invArr[i];
+    if (!ir || !ir.item_key) continue;
+    inventoryStacks[ir.item_key] = {
+      itemKey: ir.item_key,
+      itemType: ir.item_type || 'accelerator',
+      category: ir.category,
+      durationSec: Number(ir.duration_sec),
+      quantity: Number(ir.quantity || 0)
+    };
+  }
+  const entitlements = {};
+  const entArr = Array.isArray(entitlementRows) ? entitlementRows : [];
+  for (let i = 0; i < entArr.length; i++) {
+    const er = entArr[i];
+    if (!er || !er.entitlement_key) continue;
+    entitlements[er.entitlement_key] = {
+      entitlementKey: er.entitlement_key,
+      configVersion: er.config_version,
+      grantedAt: er.granted_at ? new Date(er.granted_at).toISOString() : null,
+      metadata: _clone(er.metadata || {})
+    };
+  }
+
+  const hasCursor = playerRow && playerRow.last_accrual_sim_ms !== undefined && playerRow.last_accrual_sim_ms !== null;
+  const cursorSimMs = hasCursor ? Number(playerRow.last_accrual_sim_ms) : Number(simTimeMs);
+  const startClockSimMs = campaignRow.clock_paused
+    ? Number(simTimeMs)
+    : Math.min(Number(simTimeMs), Math.max(0, cursorSimMs));
+  const nextTickMs = (playerRow && playerRow.next_resource_tick_ms !== undefined && playerRow.next_resource_tick_ms !== null && Number(playerRow.next_resource_tick_ms) > 0)
+    ? Number(playerRow.next_resource_tick_ms)
+    : ((Math.floor(Math.max(0, startClockSimMs) / 5000) + 1) * 5000);
+
   const state = {
     schemaVersion: campaignRow.schema_version || WARGAME_SCHEMA_VERSION,
     campaignPhase: CAMPAIGN_PHASES.CITY_ESTABLISHED,
@@ -113,10 +152,13 @@ export function hydrateScopedUnitOfWork({
       seedCode: campaignRow.seed_code,
       player: {
         id: playerId,
-        houseName: playerRow.house_name
+        houseName: playerRow.house_name,
+        inventoryStacks: inventoryStacks,
+        entitlements: entitlements
       },
       clock: {
-        simTimeMs: Number(simTimeMs),
+        simTimeMs: startClockSimMs,
+        nextResourceTickMs: nextTickMs,
         paused: Boolean(campaignRow.clock_paused),
         speedMultiplier: Number(campaignRow.clock_speed_multiplier || 1.0),
         lastRealTimestamp: Number(wallNowMs)
