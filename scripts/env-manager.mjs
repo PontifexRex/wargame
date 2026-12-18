@@ -82,9 +82,10 @@ export function resolveEnvConfig(overrides = {}) {
 
   const backendUrl = `http://${backendHost}:${backendPort}`;
   const frontendUrl = `http://${frontendHost}:${frontendPort}`;
-  const remoteGameUrl = `${frontendUrl}/wargame.html?authority=remote${backendPort !== 3001 ? '&api=' + encodeURIComponent(backendUrl) : ''}`;
-  const localPrototypeUrl = `${frontendUrl}/wargame.html`;
-  const adminConsoleUrl = `${frontendUrl}/admin.html${backendPort !== 3001 ? '?api=' + encodeURIComponent(backendUrl) : ''}`;
+  const needsApiParam = backendHost !== '127.0.0.1' || backendPort !== 3001;
+  const remoteGameUrl = `${frontendUrl}/wargame.html${needsApiParam ? '?api=' + encodeURIComponent(backendUrl) : ''}`;
+  const localPrototypeUrl = `${frontendUrl}/wargame.html?authority=local`;
+  const adminConsoleUrl = `${frontendUrl}/admin.html${needsApiParam ? '?api=' + encodeURIComponent(backendUrl) : ''}`;
 
   return {
     repoRoot: REPO_ROOT,

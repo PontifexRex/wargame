@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import { getServerConfig } from './config.js';
 import { createDbPool } from './db/pool.js';
-import { createAuthInstance } from './auth/auth.js';
+import { createAuthInstance, createAdminAuthInstance } from './auth/auth.js';
 import { createServerClock } from './services/clock.js';
 import { createDurableSchedulerWorker } from './services/schedulerWorker.js';
 import { registerApiRoutes } from './routes/api.js';
@@ -26,6 +26,7 @@ export async function createAethelgardServer(options = {}) {
   const { pool, db } = options.pool ? { pool: options.pool, db: null } : createDbPool(config.databaseUrl);
   const ownsPool = !options.pool;
   const auth = options.auth || createAuthInstance({ pool, config });
+  const adminAuth = options.adminAuth || createAdminAuthInstance({ pool, config });
   const serverClock = options.serverClock || createServerClock();
 
   const fastify = Fastify({
@@ -68,7 +69,7 @@ export async function createAethelgardServer(options = {}) {
     logger: fastify.log
   });
 
-  registerApiRoutes(fastify, { pool, auth, config, serverClock, scheduler });
+  registerApiRoutes(fastify, { pool, auth, adminAuth, config, serverClock, scheduler });
 
   async function start() {
     const address = await fastify.listen({ host: config.host, port: config.port });
@@ -91,6 +92,7 @@ export async function createAethelgardServer(options = {}) {
     pool,
     db,
     auth,
+    adminAuth,
     config,
     serverClock,
     scheduler,

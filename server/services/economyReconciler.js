@@ -9,10 +9,21 @@ import {
   resolveBuildingCompleteJob,
   resolveBuildingDemolishJob,
   resolveBuildingMoveJob,
+  resolveTroopTrainUnitJob,
+  resolveTroopUpgradeUnitJob,
   processResourceProductionTick,
-  computeCityEconomyRates
+  computeCityEconomyRates,
+  activateAllPlayerConstructionQueues
 } from '../../src/wargame/engine/queues.js';
+import {
+  CRAFTING_JOB_TYPE,
+  resolveCraftingCompleteJob,
+  retryAllCityCraftingQueues
+} from '../../src/wargame/engine/economicRules.js';
+import { advanceSimClockProgression } from '../../src/wargame/engine/commandBus.js';
+import { ensureProgressionState, getPlayerResearchQueue } from '../../src/progression/progressionState.js';
 import { computeCityStorageCaps, syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
+import { syncResearchScheduledJobs } from './hydration.js';
 
 export const DEFAULT_MAX_RECONCILE_STEPS_PER_TX = 17280; // 24 hours of 5s ticks per bounded tx
 
@@ -30,13 +41,34 @@ export function computeHasBlockedConstructionHead(uow, playerId) {
   return false;
 }
 
+export function computeHasBlockedQueueHead(uow, playerId) {
+  if (computeHasBlockedConstructionHead(uow, playerId)) return true;
+  const world = uow && uow.state && uow.state.world;
+  if (!world) return false;
+  const cities = world.cities || {};
+  const cIds = Object.keys(cities);
+  for (let i = 0; i < cIds.length; i++) {
+    const cq = cities[cIds[i]] && cities[cIds[i]].craftingQueue;
+    if (Array.isArray(cq) && cq.some((item) => item && item.status === 'blocked')) return true;
+    const tq = cities[cIds[i]] && cities[cIds[i]].troopTrainingQueue;
+    if (Array.isArray(tq) && tq.some((item) => item && item.status === 'blocked')) return true;
+  }
+  if (world.progression) {
+    const rq = getPlayerResearchQueue(world.progression, playerId, playerId);
+    if (rq && Array.isArray(rq.pendingItems) && rq.pendingItems.some((item) => item && item.status === 'blocked')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Compute the maximum number of consecutive 5s ticks that are PROVABLY algebraically
 // identical to iterating processResourceProductionTick tick-by-tick (zero nonlinear
 // transitions: no pop growth, no starvation, no storage cap crossing, no food/water
 // depletion, no pending due jobs, no blocked construction head).
 function _computeSafeSteadyStateFastForwardTicks(uow, playerId, maxAvailableTicks) {
   if (maxAvailableTicks < 20) return 0;
-  if (computeHasBlockedConstructionHead(uow, playerId)) return 0;
+  if (computeHasBlockedQueueHead(uow, playerId)) return 0;
 
   const cities = uow.state.world.cities || {};
   const cityIds = Object.keys(cities);
@@ -204,15 +236,39 @@ export function reconcilePlayerEconomyAndJobs(uow, targetSimTimeMs, options = {}
         stepsExecuted += 1;
 
         if (dueJob.jobType === 'CITY_BUILDING_COMPLETE' || dueJob.jobType === 'BUILD_COMPLETE') {
+          // Accrue Academy passive RP up to exact completion instant BEFORE new Academy level takes effect (no retroactive RP!)
+          advanceSimClockProgression(uow.state, uow.eventStream);
           resolveBuildingCompleteJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
           completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
           completedCount += 1;
         } else if (dueJob.jobType === 'CITY_BUILDING_DEMOLISH_COMPLETE') {
+          advanceSimClockProgression(uow.state, uow.eventStream);
           resolveBuildingDemolishJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
           completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
           completedCount += 1;
         } else if (dueJob.jobType === 'CITY_BUILDING_MOVE_COMPLETE') {
           resolveBuildingMoveJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
+          completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
+          completedCount += 1;
+        } else if (dueJob.jobType === CRAFTING_JOB_TYPE) {
+          resolveCraftingCompleteJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
+          completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
+          completedCount += 1;
+        } else if (dueJob.jobType === 'TROOP_TRAIN_BATCH_COMPLETE' || dueJob.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
+          resolveTroopTrainUnitJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
+          completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
+          completedCount += 1;
+        } else if (dueJob.jobType === 'TROOP_UPGRADE_BATCH_COMPLETE' || dueJob.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
+          resolveTroopUpgradeUnitJob(dueJob, uow.state, uow.scheduler, uow.eventStream);
+          completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
+          completedCount += 1;
+        } else if (dueJob.jobType === 'RESEARCH_COMPLETE') {
+          const researchCompleted = advanceSimClockProgression(uow.state, uow.eventStream);
+          if (researchCompleted) {
+            activateAllPlayerConstructionQueues(uow.state, uow.scheduler, uow.eventStream);
+            retryAllCityCraftingQueues(uow.state, uow.scheduler, uow.eventStream);
+          }
+          syncResearchScheduledJobs(uow);
           completedJobIds.push({ jobId: dueJob.jobId, completedAtSimMs: Number(dueJob.dueSimTimeMs) });
           completedCount += 1;
         }
@@ -266,9 +322,17 @@ export function reconcilePlayerEconomyAndJobs(uow, targetSimTimeMs, options = {}
     clock.simTimeMs = targetSimTimeMs;
   }
 
+  // Accrue Academy passive RP and advance research progression up to current reconciled clock instant
+  const finalResearchCompleted = advanceSimClockProgression(uow.state, uow.eventStream);
+  if (finalResearchCompleted) {
+    activateAllPlayerConstructionQueues(uow.state, uow.scheduler, uow.eventStream);
+    retryAllCityCraftingQueues(uow.state, uow.scheduler, uow.eventStream);
+  }
+  syncResearchScheduledJobs(uow);
+
   syncAllCityBuildQueueMirrors(uow.state);
   const reachedTarget = !hasDueBacklog;
-  const didMutate = completedCount > 0 || ticksProcessed > 0 || clock.simTimeMs > startSimMs;
+  const didMutate = completedCount > 0 || ticksProcessed > 0 || finalResearchCompleted || clock.simTimeMs > startSimMs || Boolean(uow.legacyMigration && uow.legacyMigration.migratedBatches > 0);
 
   return {
     completedCount,
@@ -280,6 +344,7 @@ export function reconcilePlayerEconomyAndJobs(uow, targetSimTimeMs, options = {}
     didMutate,
     finalSimTimeMs: Number(clock.simTimeMs),
     nextResourceTickMs: Number(clock.nextResourceTickMs),
-    hasBlockedHead: computeHasBlockedConstructionHead(uow, playerId)
+    hasBlockedHead: computeHasBlockedConstructionHead(uow, playerId),
+    hasBlockedQueueHead: computeHasBlockedQueueHead(uow, playerId)
   };
 }

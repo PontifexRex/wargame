@@ -21,6 +21,7 @@ import {
 } from '../wargame/engine/state.js';
 import { getCityPrimaryCivicPlot, getCityCompletedCivicLevel, detectLegacyOverCapacity } from '../wargame/engine/economicRules.js';
 import { computeCityEconomyRates } from '../wargame/engine/queues.js';
+import { getCityTroopCapacityUsage, TROOP_LOCATION_TYPES } from '../wargame/data/troops.js';
 import { listPlayerAcceleratorStacks, ensurePlayerInventoryState } from '../wargame/data/accelerators.js';
 import { ensureDungeonFloorHydrated } from '../engine/state.js';
 import { hasLineOfSight } from '../engine/combat.js';
@@ -409,6 +410,47 @@ export function projectCityView(simHostState, cityId, trustedContext) {
       }
     : { current: 5, max: econRates.maxPop, growthProgress: 0, starving: false, starveTicks: 0 };
 
+  const troopQueueOut = (Array.isArray(c.troopTrainingQueue) ? c.troopTrainingQueue : []).map(function(tq) {
+    const dueMs = typeof tq.dueSimTimeMs === 'number' ? tq.dueSimTimeMs : null;
+    const isAct = tq.status === 'training' || tq.status === 'upgrading';
+    const qty = Math.max(1, Math.floor(Number(tq.quantity || 1)));
+    const totalDur = Math.max(1, Number(tq.totalDurationMs || ((tq.durationMsPerUnit || 8000) * qty)));
+    const remMs = (isAct && dueMs !== null) ? Math.max(0, dueMs - simNow) : totalDur;
+    const progRatio = isAct ? Math.max(0, Math.min(1, 1 - (remMs / totalDur))) : 0;
+    return {
+      queueItemId: tq.queueItemId || null,
+      cityId: tq.cityId || c.id,
+      jobKind: tq.jobKind || 'recruit',
+      troopDefId: tq.troopDefId || null,
+      troopName: tq.troopName || tq.troopDefId || null,
+      level: tq.level || null,
+      fromLevel: tq.fromLevel || null,
+      toLevel: tq.toLevel || null,
+      quantity: qty,
+      completedCount: Number(tq.completedCount || 0),
+      status: tq.status || 'queued',
+      blockedReason: tq.blockedReason || null,
+      totalDurationMs: totalDur,
+      dueSimTimeMs: dueMs,
+      remainingMs: remMs,
+      progressRatio: progRatio,
+      canAccelerate: isAct
+    };
+  });
+  const garrisonGroupsOut = (Array.isArray(world.troopGroups) ? world.troopGroups : [])
+    .filter(function(g) {
+      return g && g.locationType === TROOP_LOCATION_TYPES.BARRACKS && g.locationId === c.id && (g.count || 0) > 0;
+    })
+    .map(function(g) {
+      return {
+        id: g.id,
+        troopDefId: g.troopDefId,
+        level: g.level || 1,
+        count: g.count || 0
+      };
+    });
+  const troopCapOut = getCityTroopCapacityUsage(world, c);
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -437,6 +479,9 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         plots: plotsOut,
         buildQueue: queueOut,
         craftingQueue: craftingQueueOut,
+        troopTrainingQueue: troopQueueOut,
+        troopGroups: garrisonGroupsOut,
+        troopCapacity: troopCapOut,
         accountingLog: recentAccounting,
         legacyOverCapacityReport: c._legacyOverCapacityReport ? JSON.parse(JSON.stringify(c._legacyOverCapacityReport)) : null
       }
@@ -751,7 +796,7 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
   function mapResearchEntry(e) {
     const fId = e.fundingCityId || null;
     return {
-      queueEntryId: e.queueEntryId || null,
+      queueEntryId: e.queueEntryId || e.researchItemId || null,
       researchItemId: e.researchItemId,
       targetLevel: e.targetLevel || 1,
       status: e.status || 'pending',
@@ -759,6 +804,8 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
       fundingCityName: fId ? (ownedCityNameById[fId] || null) : null,
       elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
       effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      remainingMs: Math.max(0, (typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0) - (typeof e.elapsedMs === 'number' ? e.elapsedMs : 0)),
+      canAccelerate: e.status === 'active',
       blockedCode: e.blockedCode || null,
       blockedReason: e.blockedReason || null
     };
@@ -768,7 +815,7 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
     const fId = e.fundingCityId || null;
     const sId = e.serviceCityId || fId;
     return {
-      queueEntryId: e.queueEntryId || null,
+      queueEntryId: e.queueEntryId || e.researchItemId || null,
       trainingDefinitionId: e.trainingDefinitionId,
       courseName: e.courseName || e.trainingDefinitionId,
       subjectType: e.subjectType || 'hero',
@@ -780,6 +827,8 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
       cityName: sId ? (ownedCityNameById[sId] || null) : null,
       elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
       effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      remainingMs: Math.max(0, (typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0) - (typeof e.elapsedMs === 'number' ? e.elapsedMs : 0)),
+      canAccelerate: e.status === 'active',
       blockedCode: e.blockedCode || null,
       blockedReason: e.blockedReason || null
     };

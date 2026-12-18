@@ -156,7 +156,7 @@ export function stepOverworldEdgeScroll(dtSec, state) {
   if (!owViewport || !owPointerScreenPos || owPointerDragging) return false;
   if (!state || state.activeView !== 'overworld') return false;
   // Never edge-scroll while interacting with modals or overlays
-  if (state._deployArmyModalOpen || state._openFacilityId || state._researchHubOpen || state._trainingHubOpen || state._devPortalOpen) {
+  if (state._deployArmyModalOpen || state._openFacilityId || state._researchHubOpen || state._trainingHubOpen) {
     return false;
   }
   const dt = Math.max(0, Math.min(0.1, Number(dtSec || 0)));

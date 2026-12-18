@@ -2,7 +2,7 @@ import { test, expect } from './helpers/fixtures.js';
 
 test.describe('Entrypoint Smoke, Local Assets & Non-Exposure Guards', () => {
   test('wargame.html boots with local Tailwind CSS, local Fontsource fonts, and zero external requests', async ({ page }) => {
-    await page.goto('/wargame.html');
+    await page.goto('/wargame.html?authority=local');
     await expect(page.locator('#wgTitleScreenOverlay')).toBeVisible();
 
     const styleCheck = await page.evaluate(async () => {

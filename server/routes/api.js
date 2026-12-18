@@ -9,7 +9,9 @@ import {
   persistUnitOfWorkChanges
 } from '../services/commandExecutor.js';
 import { hydrateScopedUnitOfWork } from '../services/hydration.js';
-import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory } from '../../src/core/stateProjection.js';
+import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory, projectPlayerProgressionSummary } from '../../src/core/stateProjection.js';
+import { computePlayerAcademyRpPerSec } from '../../src/wargame/data/buildings.js';
+import { PROTOTYPE_RESEARCH_ITEMS } from '../../src/progression/researchCatalog.js';
 import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
 import { registerAdminRoutes } from './adminApi.js';
 
@@ -170,10 +172,28 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
   }
 }
 
-export function registerApiRoutes(fastify, { pool, auth, config, serverClock, scheduler }) {
+export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serverClock, scheduler }) {
   const allowedOriginSet = new Set(config.allowedOrigins || []);
   const checkCommandRate = _createSimpleRateLimiter(60_000, config.commandRateLimitPerMin || 240);
   const checkAuthRate = _createSimpleRateLimiter(60_000, config.authRateLimitPerMin || 60);
+
+  // Optimistic stale-tab / account-switch guard (AT-F04.2D.2):
+  // Server ALWAYS resolves identity from the verified session cookie; optional expected headers
+  // only reject stale tabs whose active session has changed in another tab.
+  function _checkExpectedAccountHeader(req, reply, authRes) {
+    const expAcc = typeof req.headers['x-aethelgard-expected-account'] === 'string'
+      ? req.headers['x-aethelgard-expected-account'].trim()
+      : '';
+    if (expAcc && expAcc !== authRes.accountId) {
+      reply.code(409).send({
+        ok: false,
+        code: 'ACCOUNT_SESSION_MISMATCH',
+        reason: 'Active browser account changed in another tab or window. Reload or re-sync before continuing.'
+      });
+      return false;
+    }
+    return true;
+  }
 
   // Strict CORS header handling (no wildcard with credentials)
   fastify.addHook('onRequest', async (req, reply) => {
@@ -182,7 +202,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
       reply.header('Access-Control-Allow-Origin', origin);
       reply.header('Access-Control-Allow-Credentials', 'true');
       reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-Aethelgard-CSRF, X-Idempotency-Key, X-Correlation-Id');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-Aethelgard-CSRF, X-Idempotency-Key, X-Correlation-Id, X-Aethelgard-Expected-Account, X-Aethelgard-Expected-Player');
       reply.header('Vary', 'Origin');
     }
     if (req.method === 'OPTIONS') {
@@ -401,6 +421,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
     const campaignId = String(req.params.campaignId || '').trim();
     const snap = await _loadAndReconcilePlayerSnapshot({
       pool,
@@ -447,6 +468,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
     const campaignId = String(req.params.campaignId || '').trim();
     const snap = await _loadAndReconcilePlayerSnapshot({
       pool,
@@ -480,12 +502,67 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     };
   });
 
+  // Player-scoped Academy RP & Civilization Research projection (AT-F04.2B)
+  fastify.get('/api/campaigns/:campaignId/progression', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
+    const campaignId = String(req.params.campaignId || '').trim();
+    const snap = await _loadAndReconcilePlayerSnapshot({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId
+    });
+    if (!snap.ok) {
+      return reply.code(snap.httpStatus).send({ ok: false, code: snap.code, reason: snap.reason, data: snap.data || null });
+    }
+    const trustedCtx = createTrustedExecutionContext({
+      accountId: authRes.accountId,
+      playerId: snap.playerId,
+      campaignId: campaignId,
+      role: ACTOR_ROLES.PLAYER,
+      memberships: [snap.playerId],
+      allowPrivilegedCommands: false,
+      remoteHost: true
+    });
+    const progRes = projectPlayerProgressionSummary(snap.uow.state, trustedCtx);
+    const rpPerSec = computePlayerAcademyRpPerSec(snap.uow.state, snap.playerId);
+    const catalog = Object.values(PROTOTYPE_RESEARCH_ITEMS || {})
+      .filter((it) => it && it.deprecated !== true)
+      .map((it) => ({
+        id: it.researchItemId || it.id,
+        name: it.name,
+        category: it.domainId || it.category || 'general',
+        maxLevel: Array.isArray(it.levelDefinitions) ? it.levelDefinitions.length : 1,
+        levelDefinitions: (it.levelDefinitions || []).map((l) => ({
+          level: l.level,
+          durationSec: l.durationSec,
+          costs: l.costs || []
+        }))
+      }));
+    return {
+      ok: true,
+      campaignId,
+      playerId: snap.playerId,
+      playerVersion: snap.playerVersion,
+      simTimeMs: snap.simTimeMs,
+      clockPaused: snap.clockPaused,
+      academyRpPerHour: Math.round(rpPerSec * 3600 * 100000) / 100000,
+      progression: (progRes && progRes.ok) ? progRes.data : null,
+      researchCatalog: catalog
+    };
+  });
+
   // Single owned city detailed projection
   fastify.get('/api/campaigns/:campaignId/cities/:cityId', async (req, reply) => {
     const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
     const campaignId = String(req.params.campaignId || '').trim();
     const cityId = String(req.params.cityId || '').trim();
     const snap = await _loadAndReconcilePlayerSnapshot({
@@ -542,10 +619,27 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
     if (!checkCommandRate('cmd:' + authRes.accountId)) {
       return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Command rate limit exceeded.' });
     }
     const campaignId = String(req.params.campaignId || '').trim();
+    const expPlayer = typeof req.headers['x-aethelgard-expected-player'] === 'string'
+      ? req.headers['x-aethelgard-expected-player'].trim()
+      : '';
+    if (expPlayer) {
+      const mRes = await pool.query(
+        `SELECT player_id FROM campaign_players WHERE campaign_id = $1 AND account_id = $2 AND status = 'active' LIMIT 1`,
+        [campaignId, authRes.accountId]
+      );
+      if (mRes.rowCount > 0 && mRes.rows[0].player_id !== expPlayer) {
+        return reply.code(409).send({
+          ok: false,
+          code: 'ACCOUNT_SESSION_MISMATCH',
+          reason: 'Active campaign player identity no longer matches this tab. Reload or switch campaign.'
+        });
+      }
+    }
     const result = await executeAuthoritativeCommand({
       pool,
       serverClock,
@@ -562,6 +656,7 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     if (!authRes) {
       return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
     }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
     const campaignId = String(req.params.campaignId || '').trim();
     const sinceRaw = Number(req.query && req.query.since !== undefined ? req.query.since : 0);
     const since = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? Math.floor(sinceRaw) : 0;
@@ -608,8 +703,11 @@ export function registerApiRoutes(fastify, { pool, auth, config, serverClock, sc
     };
   });
 
-  // Mount ADM-01B / ADM-01C Administration API routes (/api/admin/*)
-  registerAdminRoutes(fastify, { pool, auth, config, serverClock, scheduler });
+  // Mount ADM-01B / ADM-01C Administration API routes (/api/admin/*) with strictly isolated adminAuth channel
+  if (!adminAuth) {
+    throw new Error('Isolated adminAuth instance is required for registerApiRoutes.');
+  }
+  registerAdminRoutes(fastify, { pool, auth: adminAuth, playerAuth: auth, config, serverClock, scheduler });
 
   // Default-deny unknown routes
   fastify.setNotFoundHandler((_req, reply) => {

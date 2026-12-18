@@ -85,7 +85,6 @@ import { getOverworldAbilitiesForUnit } from '../engine/strategicAbilities.js';
 import { renderHeroSpellbookHtml } from '../../ui/shared/spellbook.js';
 import { getHeroQuickSlots } from '../../core/abilityEngine.js';
 import { renderProgressionModals } from './progressionUi.js';
-import { renderDevPortalModal } from './devPortal.js';
 import {
   normalizeSharedHeroProfile,
   renderSharedPaperDollMannequin,
@@ -314,7 +313,6 @@ export function syncWargameUI(simHost) {
   renderWargameCharacterSheetModal(simHost);
   renderWargameFacilityModal(simHost);
   renderProgressionModals(simHost);
-  renderDevPortalModal(simHost);
   renderDeployArmyModal(simHost);
   renderBattleFeedbackOverlays(simHost);
   renderScreenInfoModal(simHost);
@@ -1557,17 +1555,19 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
             ? ((item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
             : ((item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
           const isActive = (item.status === 'training' || item.status === 'upgrading');
+          const totalDur = Math.max(1, Number(item.totalDurationMs || ((item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0)) || ((item.durationMsPerUnit || 8000) * total)));
           if (isActive) {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
             const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const pct = Math.min(100, Math.round(((totalDur - rem) / totalDur) * 100));
             const barColor = isUpg ? '#c084fc' : '#f87171';
+            const safeLabel = descLabel.replace(/'/g, '');
             return `
-              <div class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} (${done}/${total})</span>
-                  <div class="flex items-center gap-2">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+              <div data-testid="wg-mil-batch-${item.queueItemId}" class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} ×${total}</span>
+                  <div class="flex items-center gap-1.5">
+                    <span data-testid="wg-mil-batch-meta-${item.queueItemId}" class="text-[#34d399]">Total ${formatSimDuration(totalDur)} • Rem ${formatSimDuration(rem)} (${pct}% — Atomic)</span>
+                    <button type="button" data-testid="btn-accel-military-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('military_training', '${item.queueItemId}', '${city.id}', '${safeLabel} x${total}', ${rem})" class="px-1.5 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Atomic Batch">⚡ Accel</button>
                     <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#450a0a] hover:bg-[#7f1d1d] text-[#fecaca] text-[10px] cursor-pointer">Cancel</button>
                   </div>
                 </div>
@@ -2182,6 +2182,9 @@ export function renderLeftCommandSidebar(simHost) {
                 <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${cityBadge}${label}</span>
                 <div class="flex items-center gap-1.5">
                   <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                  ${(!isMove && !isDemolish && !isCleanup) ? `
+                    <button type="button" data-testid="btn-accel-construction-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('construction', '${item.queueItemId}', '${item.cityId || ''}', '${String(item.buildingName || item.buildingId || 'Building').replace(/'/g, '')}', ${rem})" class="px-1.5 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Construction">⚡</button>
+                  ` : ''}
                   ${!isCleanup ? `
                     <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" data-city-id="${item.cityId || ''}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}', '${item.cityId || ''}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
                   ` : ''}
@@ -2283,16 +2286,18 @@ export function renderLeftCommandSidebar(simHost) {
             ? ('⬆️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
             : ('🛡️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
           if (item.status === 'training' || item.status === 'upgrading') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const totalDur = Math.max(1, Number(item.totalDurationMs || ((item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0)) || ((item.durationMsPerUnit || 8000) * total)));
             const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const pct = Math.min(100, Math.round(((totalDur - rem) / totalDur) * 100));
             const accent = isUpg ? '#c084fc' : '#f87171';
+            const safeLbl = label.replace(/'/g, '');
             troopItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
+              <div data-testid="wg-sidebar-mil-${item.queueItemId}" class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
                 <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span style="color:${accent}" class="font-bold">${label} (${done}/${total})</span>
+                  <span style="color:${accent}" class="font-bold">${label} ×${total}</span>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    <span class="text-[#34d399]">${formatSimDuration(rem)} / ${formatSimDuration(totalDur)}</span>
+                    <button type="button" data-testid="btn-accel-military-sb-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('military_training', '${item.queueItemId}', '${city.id}', '${safeLbl} x${total}', ${rem})" class="px-1 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Atomic Batch">⚡</button>
                     <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
                   </div>
                 </div>

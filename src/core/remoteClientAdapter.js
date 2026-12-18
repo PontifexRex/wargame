@@ -12,34 +12,53 @@ export function generateClientIdempotencyKey(prefix = 'cmd') {
 
 export function detectRemoteAuthorityMode(searchString) {
   try {
-    const raw = typeof searchString === 'string'
+    const hasExplicitSearch = typeof searchString === 'string';
+    const raw = hasExplicitSearch
       ? searchString
       : (typeof window !== 'undefined' && window.location ? window.location.search : '');
     const params = new URLSearchParams(raw || '');
     const mode = (params.get('authority') || '').trim().toLowerCase();
     const apiParam = (params.get('api') || '').trim();
-    const enabled = mode === 'remote';
+    const isHttpBrowser = hasExplicitSearch || Boolean(
+      typeof window !== 'undefined' &&
+      window.location &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      window.location.hostname
+    );
+    // AT-F04.2D.2: Over HTTP(S) in a browser, authoritative server mode is the default entry
+    // unless ?authority=local is explicitly passed. In headless CLI/Chakra/file:// harnesses,
+    // stay local unless ?authority=remote is explicitly passed.
+    const explicitLocal = mode === 'local';
+    const enabled = mode === 'remote' ? true : (explicitLocal ? false : isHttpBrowser);
     let apiBaseUrl = 'http://127.0.0.1:3001';
     if (apiParam) {
       const parsed = new URL(apiParam);
-      if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
         apiBaseUrl = parsed.origin;
       }
     }
-    return { enabled, apiBaseUrl };
+    return { enabled, explicitLocal, mode: enabled ? 'remote' : 'local', apiBaseUrl };
   } catch (_err) {
-    return { enabled: false, apiBaseUrl: 'http://127.0.0.1:3001' };
+    return { enabled: false, explicitLocal: false, mode: 'local', apiBaseUrl: 'http://127.0.0.1:3001' };
   }
 }
 
 export function createRemoteClientAdapter(options = {}) {
-  const baseUrl = String(options.baseUrl || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+  const baseUrl = String(options.baseUrl || options.apiBaseUrl || 'http://127.0.0.1:3001').replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
   const listeners = new Set();
 
   let store = _createEmptyProjectionStore();
   let cacheEpoch = 1;
   let cityViewSeq = 0;
+  let activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+
+  function _abortPendingRequests() {
+    if (activeAbortController) {
+      try { activeAbortController.abort(); } catch (_e) {}
+    }
+    activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+  }
 
   function _createEmptyProjectionStore() {
     return {
@@ -53,6 +72,9 @@ export function createRemoteClientAdapter(options = {}) {
       cityViewById: {},
       playerBuildQueue: [],
       accelerators: [],
+      progression: null,
+      academyRpPerHour: 0,
+      researchCatalog: [],
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
@@ -89,6 +111,9 @@ export function createRemoteClientAdapter(options = {}) {
       cityViewById: Object.assign({}, store.cityViewById),
       playerBuildQueue: store.playerBuildQueue.slice(),
       accelerators: store.accelerators.slice(),
+      progression: store.progression ? JSON.parse(JSON.stringify(store.progression)) : null,
+      academyRpPerHour: store.academyRpPerHour,
+      researchCatalog: store.researchCatalog.slice(),
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
@@ -103,6 +128,7 @@ export function createRemoteClientAdapter(options = {}) {
 
   function resetCache(keepError = false) {
     cacheEpoch += 1;
+    _abortPendingRequests();
     const prevErr = keepError ? store.lastError : null;
     const prevUnreach = keepError ? store.serverUnreachable : false;
     store = _createEmptyProjectionStore();
@@ -111,7 +137,7 @@ export function createRemoteClientAdapter(options = {}) {
     _emit();
   }
 
-  async function _request(method, path, body) {
+  async function _request(method, path, body, opts) {
     if (!fetchImpl) {
       throw new Error('Fetch API is unavailable in this environment.');
     }
@@ -119,11 +145,23 @@ export function createRemoteClientAdapter(options = {}) {
     const headers = {
       'Accept': 'application/json'
     };
+    // Stale-tab optimistic guard: attach expected account/player headers on campaign-scoped routes
+    if (path && path.indexOf('/api/campaigns/') === 0) {
+      if (store.user && store.user.id) {
+        headers['X-Aethelgard-Expected-Account'] = String(store.user.id);
+      }
+      if (store.activePlayerId) {
+        headers['X-Aethelgard-Expected-Player'] = String(store.activePlayerId);
+      }
+    }
     const init = {
       method,
       credentials: 'include',
       headers
     };
+    if (activeAbortController && (!opts || opts.abortable !== false) && path && path.indexOf('/api/campaigns/') === 0) {
+      init.signal = activeAbortController.signal;
+    }
     if (method !== 'GET' && method !== 'HEAD') {
       headers['Content-Type'] = 'application/json';
       headers['X-Aethelgard-CSRF'] = '1';
@@ -134,6 +172,9 @@ export function createRemoteClientAdapter(options = {}) {
     try {
       res = await fetchImpl(url, init);
     } catch (networkErr) {
+      if (networkErr && networkErr.name === 'AbortError') {
+        return { ok: false, httpStatus: 0, aborted: true, data: { ok: false, code: 'REQUEST_ABORTED', reason: 'Stale request aborted on session/campaign switch.' } };
+      }
       const errObj = {
         code: 'SERVER_UNREACHABLE',
         httpStatus: 0,
@@ -160,7 +201,7 @@ export function createRemoteClientAdapter(options = {}) {
         httpStatus: res.status,
         reason: (parsed && (parsed.reason || parsed.message)) || ('Request failed with HTTP ' + res.status)
       };
-      if (res.status === 401) {
+      if (res.status === 401 || (res.status === 409 && errObj.code === 'ACCOUNT_SESSION_MISMATCH')) {
         store.lastError = errObj;
         resetCache(true);
         return { ok: false, httpStatus: res.status, data: parsed || errObj };
@@ -220,6 +261,7 @@ export function createRemoteClientAdapter(options = {}) {
   function selectCampaign(campaignId) {
     if (store.activeCampaignId !== campaignId) {
       cacheEpoch += 1;
+      _abortPendingRequests();
       const match = store.campaigns.find((c) => c.campaignId === campaignId) || null;
       store.activeCampaignId = campaignId;
       store.activePlayerId = match ? match.playerId : null;
@@ -228,6 +270,9 @@ export function createRemoteClientAdapter(options = {}) {
       store.cityViewById = {};
       store.playerBuildQueue = [];
       store.accelerators = [];
+      store.progression = null;
+      store.academyRpPerHour = 0;
+      store.researchCatalog = [];
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.events = [];
@@ -259,6 +304,15 @@ export function createRemoteClientAdapter(options = {}) {
     }
     if (Array.isArray(payload.accelerators)) {
       store.accelerators = payload.accelerators;
+    }
+    if (payload.progression !== undefined) {
+      store.progression = payload.progression;
+    }
+    if (typeof payload.academyRpPerHour === 'number') {
+      store.academyRpPerHour = payload.academyRpPerHour;
+    }
+    if (Array.isArray(payload.researchCatalog)) {
+      store.researchCatalog = payload.researchCatalog;
     }
     if (Array.isArray(payload.cities)) {
       store.citiesSummary = payload.cities;
@@ -330,7 +384,15 @@ export function createRemoteClientAdapter(options = {}) {
     };
     const res = await _request('POST', `/api/campaigns/${encodeURIComponent(cid)}/commands`, body);
     if (!res.ok) {
-      return { ok: false, httpStatus: res.httpStatus, error: store.lastError, data: res.data };
+      const errObj = store.lastError || { code: 'REQUEST_FAILED', reason: 'Request failed.' };
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        code: errObj.code || 'REQUEST_FAILED',
+        reason: errObj.reason || 'Request failed.',
+        error: errObj,
+        data: (res.data && res.data.data !== undefined) ? res.data.data : res.data
+      };
     }
     if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
@@ -390,18 +452,55 @@ export function createRemoteClientAdapter(options = {}) {
     return { ok: true, data: res.data };
   }
 
+  async function loadProgression(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/progression`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
+  function clearActiveCampaign() {
+    cacheEpoch += 1;
+    _abortPendingRequests();
+    store.activeCampaignId = null;
+    store.activePlayerId = null;
+    store.activeCityId = null;
+    store.citiesSummary = [];
+    store.cityViewById = {};
+    store.playerBuildQueue = [];
+    store.accelerators = [];
+    store.progression = null;
+    store.academyRpPerHour = 0;
+    store.researchCatalog = [];
+    store.playerVersion = 0;
+    store.lastEventSeq = 0;
+    store.events = [];
+    _emit();
+  }
+
   return {
     baseUrl,
+    getApiBaseUrl: function() { return baseUrl; },
     subscribe,
     getSnapshot,
     resetCache,
+    clearActiveCampaign,
     signIn,
     signOut,
     refreshSessionAndCampaigns,
     selectCampaign,
+    setActiveCampaign: selectCampaign,
     loadCities,
     loadCityView,
     loadInventory,
+    loadProgression,
     dispatchCommand,
     pollEvents
   };

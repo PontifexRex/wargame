@@ -17,6 +17,8 @@
     "test:server": "node server/test/backendAuthority.test.mjs",
     "test:admin": "node server/test/adminAuthority.test.mjs",
     "test:economy": "node server/test/economyAuthority.test.mjs",
+    "test:progression": "node server/test/progressionMilitaryAuthority.test.mjs",
+    "test:devtools": "node server/test/devToolsAuthority.test.mjs",
     "benchmark:economy": "node scripts/benchmark-economy-a.mjs",
     "admin:bootstrap": "node server/cli/adminBootstrap.js",
     "admin:bootstrap:test": "node server/cli/adminBootstrap.js --test",

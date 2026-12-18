@@ -276,11 +276,6 @@ import {
   handleReturnFromPrerequisiteAction
 } from '../ui/progressionUi.js';
 import { DEV_CONFIG_REGISTRY, getConfigValue } from '../../progression/configRegistry.js';
-import {
-  renderDevPortalModal,
-  handleDevSetCurrencyAction,
-  handleDevSetConfigAction
-} from '../ui/devPortal.js';
 import { createHostRuntime, createMemoryStorage } from '../../core/hostRuntime.js';
 import { createFeatureFlagStore, FEATURE_FLAG_REGISTRY } from '../../core/featureFlags.js';
 import { projectOverworldView, projectCityView, projectOwnedCitiesSummary, projectDungeonView, projectPlayerProgressionSummary } from '../../core/stateProjection.js';
@@ -2065,15 +2060,14 @@ export function evaluateWargameSelfTests() {
   const haveNeedColorsOk = greenCostHtml.indexOf('7000/500') !== -1 && greenCostHtml.indexOf('#34d399') !== -1 &&
     redCostHtml.indexOf('100/500') !== -1 && redCostHtml.indexOf('#f87171') !== -1;
 
-  // 3. Developer Portal Currency Editor & Auto-Surfaced Config Registry
-  const devSetCurrRes = handleDevSetCurrencyAction(host23, 'rp_adventurer', 42.5);
-  const devSetCfgRes = handleDevSetConfigAction(host23, 'research_queue_capacity', 2);
-  host23.state._devPortalOpen = true;
-  renderDevPortalModal(host23);
-  host23.state._devPortalOpen = false;
-  renderDevPortalModal(host23);
+  // 3. Consolidated Developer Console Currency Editor & Auto-Surfaced Config Registry (migrated from retired Dev Portal)
+  const devRouter23 = createAppCommandRouter({ simHost: host23, allowPrivilegedCommands: true });
+  const devCon23 = createDevConsoleController({ simHost: host23, commandRouter: devRouter23 });
+  const devSetCurrRes = devCon23.devSetCurrency('rp_adventurer', 42.5);
+  const devSetCfgRes = devCon23.devSetConfigOverride('research_queue_capacity', 2);
   const devPortalOk = Boolean(
     DEV_CONFIG_REGISTRY.length >= 9 &&
+    devCon23.getConfigRegistrySnapshot().length >= 9 &&
     devSetCurrRes.ok &&
     getCurrencyBalance(prog23.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_adventurer').available === 42.5 &&
     devSetCfgRes.ok &&
@@ -3196,49 +3190,45 @@ export function evaluateWargameSelfTests() {
     getCityTroopCapacityUsage(host30.state.world, city30).queuedRecruit === 5
   );
 
-  // Advance 6400ms (with Fighter Camp Lv 1) -> 1st Basic Infantry completes into Barracks inventory
+  // Advance 6400ms (with Fighter Camp Lv 1) -> GD09-11 atomic batch: 0 troops delivered mid-batch!
   host30.stepClock(6400);
   const gAfterOne = getCityBarracksTroopGroups(host30.state.world, city30.id);
   const invMid30 = getCityTroopInventorySummary(host30.state.world, city30);
   const perUnitCompleteOk30 = Boolean(
-    gAfterOne.length === 1 &&
-    gAfterOne[0].troopDefId === 'infantry' &&
-    gAfterOne[0].level === 1 &&
-    gAfterOne[0].count === 1 &&
-    gAfterOne[0].ownerPlayerId === CANONICAL_PLAYER_ID &&
-    gAfterOne[0].locationType === TROOP_LOCATION_TYPES.BARRACKS &&
-    city30.troopTrainingQueue[0].completedCount === 1 &&
-    invMid30.totals.trained === 1 &&
-    invMid30.totals.training === 4 &&
+    gAfterOne.length === 0 &&
+    city30.troopTrainingQueue[0].completedCount === 0 &&
+    city30.troopTrainingQueue[0].batchModelVersion === 2 &&
+    invMid30.totals.trained === 0 &&
+    invMid30.totals.training === 5 &&
     invMid30.totals.projectedTotal === 5
   );
 
-  // Mid-batch cancel of 1st batch -> keeps completed infantry, refunds remaining, activates archer batch
+  // Mid-batch cancel of 1st batch (GD09-11 whole-batch cancel) -> delivers 0 infantry, refunds prorated remaining, activates archer batch
   const activeBatchId = city30.troopTrainingQueue[0].queueItemId;
   const goldBeforeCancel30 = city30.stockpile.gold;
   const cancelRes30 = host30.dispatch({ type: COMMAND_TYPES.CANCEL_TROOP_TRAINING, payload: { queueItemId: activeBatchId } });
   const midCancelOk30 = Boolean(
     cancelRes30.ok &&
-    gAfterOne[0].count === 1 &&
+    getCityTroopCountAtLevel(host30.state.world, city30.id, 'infantry', 1) === 0 &&
     city30.stockpile.gold > goldBeforeCancel30 &&
     city30.troopTrainingQueue.length === 1 &&
     city30.troopTrainingQueue[0].troopDefId === 'archer' &&
     city30.troopTrainingQueue[0].status === 'training'
   );
 
-  // Complete archer batch
+  // Complete archer batch atomically (2 archers delivered together at batch completion)
   host30.stepClock(25000);
   const groupsAfterArcher = getCityBarracksTroopGroups(host30.state.world, city30.id);
   const archerGroup = groupsAfterArcher.find(function(g) { return g.troopDefId === 'archer'; });
-  const queuedPromoOk30 = Boolean(archerGroup && archerGroup.count === 2 && city30.troopTrainingQueue.length === 0);
+  const queuedPromoOk30 = Boolean(archerGroup && archerGroup.count === 2 && archerGroup.ownerPlayerId === CANONICAL_PLAYER_ID && archerGroup.locationType === TROOP_LOCATION_TYPES.BARRACKS && city30.troopTrainingQueue.length === 0);
 
-  // Disband 1 Basic Infantry Lv 1 by (troopDefId, level, quantity)
-  const disbandRes30 = host30.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, payload: { troopDefId: 'infantry', level: 1, quantity: 1 } });
+  // Disband 1 Archer Lv 1 by (troopDefId, level, quantity)
+  const disbandRes30 = host30.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, payload: { troopDefId: 'archer', level: 1, quantity: 1 } });
   const invAfterDisband30 = getCityTroopInventorySummary(host30.state.world, city30);
   const disbandOk30 = Boolean(
     disbandRes30.ok &&
-    getCityTroopCountAtLevel(host30.state.world, city30.id, 'infantry', 1) === 0 &&
-    invAfterDisband30.totals.trained === 2 &&
+    getCityTroopCountAtLevel(host30.state.world, city30.id, 'archer', 1) === 1 &&
+    invAfterDisband30.totals.trained === 1 &&
     invAfterDisband30.totals.training === 0
   );
 
@@ -3290,10 +3280,11 @@ export function evaluateWargameSelfTests() {
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31ac, buildingId: 'archer_camp' } });
     host31.stepClock(20000);
 
-    // Enqueue 3 Basic Infantry Lv 1 (let 1 finish) + 2 Archers Lv 1, then upgrade Fighter Camp to Lv 2 and queue 1 Upgrade behind them
-    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 3, level: 1 } });
+    // Train 1 Basic Infantry Lv 1 to completion (atomic batch), then enqueue 2 more Infantry Lv 1 + 2 Archers Lv 1 + 1 Upgrade Lv 1->2
+    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 1, level: 1 } });
+    host31.stepClock(6400); // 1-unit atomic batch finishes
+    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 2, level: 1 } });
     host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'archer', quantity: 2, level: 1 } });
-    host31.stepClock(6400); // 1 infantry Lv 1 finishes
     city31.buildings.meeting_hall = 2;
     city31.plots[pIdx31fc].level = 2;
     city31.buildings.fighter_camp = 2;
@@ -3373,12 +3364,57 @@ export function evaluateWargameSelfTests() {
       city31d.troopTrainingQueue.length === 0
     );
 
+    // Legacy partial-batch migration (GD09-11): completedCount=1 of quantity=3 converts losslessly to remaining atomic batch of 2
+    const legBatch31 = JSON.parse(midRaw31);
+    const legNow31 = legBatch31.world.clock.simTimeMs;
+    legBatch31.world.troopGroups = []; // simulate delivered troop already disbanded/gone
+    legBatch31.world.cities[cKey31].troopTrainingQueue = [{
+      queueItemId: 'tq_legacy_partial',
+      jobKind: 'recruit',
+      troopDefId: 'infantry',
+      level: 1,
+      quantity: 3,
+      completedCount: 1,
+      durationMsPerUnit: 6000,
+      startedAtSimMs: legNow31 - 8000,
+      dueSimTimeMs: legNow31 + 4000,
+      jobId: 'job_legacy_u1',
+      status: 'training',
+      totalCost: { food: 30, wood: 15, gold: 15 }
+    }];
+    legBatch31.world.scheduledJobs = [{
+      jobId: 'job_legacy_u1',
+      jobType: 'TROOP_TRAIN_UNIT_COMPLETE',
+      dueSimTimeMs: legNow31 + 4000,
+      payload: { cityId: cKey31, queueItemId: 'tq_legacy_partial', troopDefId: 'infantry' }
+    }];
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(legBatch31));
+    const host31e = createWargameSimHost();
+    const legBatchLoadOk = host31e.load();
+    const city31e = getPrimaryCity(host31e.state);
+    const migratedItem31 = city31e.troopTrainingQueue[0];
+    const legBatchShapeOk = Boolean(
+      legBatchLoadOk &&
+      migratedItem31 &&
+      migratedItem31.quantity === 2 &&
+      migratedItem31.completedCount === 0 &&
+      migratedItem31.batchModelVersion === 2 &&
+      migratedItem31.dueSimTimeMs === legNow31 + 10000 // 4000ms left on current unit + 6000ms for 3rd unit
+    );
+    host31e.stepClock(10500);
+    const legBatchCompleteOk = Boolean(
+      legBatchShapeOk &&
+      city31e.troopTrainingQueue.length === 0 &&
+      getCityTroopCountAtLevel(host31e.state.world, city31e.id, 'infantry', 1) === 2
+    );
+
     t31Checks = {
       midRestoreOk: midRestoreOk31,
       postLoadCompleteOk: postLoadCompleteOk31,
       idempotentOk: idempotentOk31,
       legacyBackfillOk: legacyBackfillOk31,
-      orphanRecoveredOk: orphanRecoveredOk31
+      orphanRecoveredOk: orphanRecoveredOk31,
+      legacyPartialBatchMigrationOk: legBatchCompleteOk
     };
   } finally {
     if (typeof localStorage !== 'undefined') {
@@ -3483,7 +3519,8 @@ export function evaluateWargameSelfTests() {
     host32c.load();
     const staleGuildNormalizedOk32 = host32c.state.activeView === WARGAME_VIEWS.CITY;
 
-    host32b.stepClock(10000);
+    // GD09-11 atomic batch: 2 Basic Infantry take ~12000ms total; step 15000ms to complete the batch atomically
+    host32b.stepClock(15000);
     const city32b = getPrimaryCity(host32b.state);
     const garrisonTaskOk32 = Boolean(
       host32b.state.world.tasks.task_complete_first_garrison.status === 'completed' &&
@@ -3624,37 +3661,43 @@ export function evaluateWargameSelfTests() {
     doubleUseBlocked33
   );
 
-  // Completion idempotency: replay the active upgrade job directly twice -> must NOT duplicate troops!
+  // GD09-11 Atomic Upgrade Batch: halfway through 2-unit upgrade delivers 0 Lv 3 troops; cancel returns all 2 to Lv 1!
   const activeUpgItem33 = city33.troopTrainingQueue[0];
-  const fakeDupJob33 = {
-    jobId: activeUpgItem33.jobId,
-    jobType: 'TROOP_UPGRADE_UNIT_COMPLETE',
-    dueSimTimeMs: activeUpgItem33.dueSimTimeMs,
-    payload: { cityId: city33.id, queueItemId: activeUpgItem33.queueItemId, troopDefId: 'infantry' }
-  };
-  // Advance to complete 1st upgrade unit normally
   host33.stepClock(activeUpgItem33.durationMsPerUnit);
-  const lv3AfterFirstUpg = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
-  // Replay stale job -> idempotency guard ignores it
-  resolveTroopUpgradeUnitJob(fakeDupJob33, host33.state, host33.scheduler, host33.eventStream);
-  const idempotentUpgOk33 = Boolean(
-    lv3AfterFirstUpg === 2 &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2
-  );
-
-  // Cancel remaining 1 upgrade -> 1 stays at Lv 3, 1 returns to Lv 1 (strict conservation!), queued Recruit activates!
+  const lv3MidUpg33 = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
   const cancelUpg33 = host33.dispatch({ type: COMMAND_TYPES.CANCEL_TROOP_UPGRADE, payload: { queueItemId: activeUpgItem33.queueItemId } });
   const conservationOnCancelOk33 = Boolean(
+    lv3MidUpg33 === 1 &&
     cancelUpg33.ok &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 1 &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 1 &&
     city33.troopTrainingQueue.length === 1 &&
     city33.troopTrainingQueue[0].jobKind === 'recruit' &&
     city33.troopTrainingQueue[0].status === 'training'
   );
 
-  // Multi-group aggregation at same (type, level): split Lv 2 into two separate underlying group IDs -> operations aggregate cleanly
+  // Completion idempotency: complete queued Lv 2 recruit, then upgrade 1x Lv 1 -> Lv 3 atomically and replay stale job!
   host33.stepClock(30000); // finish queued Lv 2 recruit -> total Lv 2 = 3
+  const upgIdempRes33 = host33.dispatch({ type: COMMAND_TYPES.UPGRADE_TROOPS, payload: { troopDefId: 'infantry', fromLevel: 1, toLevel: 3, quantity: 1 } });
+  const activeUpgItem33b = city33.troopTrainingQueue[0];
+  const fakeDupJob33 = {
+    jobId: activeUpgItem33b.jobId,
+    jobType: 'TROOP_UPGRADE_BATCH_COMPLETE',
+    dueSimTimeMs: activeUpgItem33b.dueSimTimeMs,
+    payload: { cityId: city33.id, queueItemId: activeUpgItem33b.queueItemId, troopDefId: 'infantry' }
+  };
+  host33.stepClock(activeUpgItem33b.totalDurationMs + 50);
+  const lv3AfterFirstUpg = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
+  // Replay stale job -> idempotency guard ignores it
+  resolveTroopUpgradeUnitJob(fakeDupJob33, host33.state, host33.scheduler, host33.eventStream);
+  const idempotentUpgOk33 = Boolean(
+    upgIdempRes33.ok &&
+    lv3AfterFirstUpg === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 1
+  );
+
+  // Multi-group aggregation at same (type, level): split Lv 2 into two separate underlying group IDs -> operations aggregate cleanly
   host33.state.world.troopGroups.push({
     id: 'tg_extra_lv2_split',
     ownerPlayerId: CANONICAL_PLAYER_ID,
@@ -9926,7 +9969,7 @@ export function evaluateWargameSelfTests() {
   const rForgedAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, accountId: 'acct_p1', memberships: ['player_1'], scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rForgedAuth78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, _auth: { actorPlayerId: 'player_1' }, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rUnsafeRemoteOp78 = router78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'SneakCity' } }, p2RemoteCtx78);
-  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c2_78.id }, payload: { researchItemId: 'res_placeholder' } }, p2RemoteCtx78);
+  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, scope: { cityId: c2_78.id }, payload: { heroId: 'hero_placeholder', nodeId: 'trn_placeholder' } }, p2RemoteCtx78);
   const rUnsafeRemoteView78 = router78.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, p2RemoteCtx78);
   const zeroMut78 = JSON.stringify(host78.state) === snap78;
 

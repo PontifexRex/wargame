@@ -65,7 +65,7 @@ export async function startNewCampaign(page, opts = {}) {
   const worldName = opts.worldName || 'Starfall Frontier';
   const seedCode = opts.seedCode || 'STAR-7777';
 
-  await page.goto('/wargame.html');
+  await page.goto('/wargame.html?authority=local');
   await expect(page.locator('#wgTitleScreenOverlay')).toBeVisible();
   await page.fill('#wgInputHouseName', houseName);
   await page.fill('#wgInputWorldName', worldName);

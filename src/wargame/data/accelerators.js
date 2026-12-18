@@ -19,10 +19,16 @@ export const VALID_ACCELERATOR_CATEGORIES = [
   ACCELERATOR_CATEGORIES.UNIVERSAL
 ];
 
-// Increment A enables active construction build/upgrade jobs only.
-// Research and atomic military_training targets activate in Increment B on this exact same model.
+// Increment A enabled active construction build/upgrade jobs only.
+// Increment B enables construction, civilization research, and atomic military_training targets on this exact same model.
 export const ACCELERATOR_SUPPORTED_TARGETS_INC_A = [
   ACCELERATOR_CATEGORIES.CONSTRUCTION
+];
+
+export const ACCELERATOR_SUPPORTED_TARGETS_INC_B = [
+  ACCELERATOR_CATEGORIES.CONSTRUCTION,
+  ACCELERATOR_CATEGORIES.RESEARCH,
+  ACCELERATOR_CATEGORIES.MILITARY_TRAINING
 ];
 
 // Stable lifetime entitlement key (independent of package configVersion and stack balances)
@@ -248,7 +254,7 @@ export function grantInitialAcceleratorPackageIfEligible(world, options) {
 
 export function aggregateAndValidateAcceleratorUse(world, targetCategory, rawItems, options) {
   const opts = options || {};
-  const supportedTargets = Array.isArray(opts.supportedTargets) ? opts.supportedTargets : ACCELERATOR_SUPPORTED_TARGETS_INC_A;
+  const supportedTargets = Array.isArray(opts.supportedTargets) ? opts.supportedTargets : ACCELERATOR_SUPPORTED_TARGETS_INC_B;
   if (supportedTargets.indexOf(targetCategory) === -1) {
     return {
       ok: false,

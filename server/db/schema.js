@@ -99,6 +99,7 @@ export const campaignPlayers = pgTable('campaign_players', {
   lastAccrualSimMs: bigint('last_accrual_sim_ms', { mode: 'number' }).notNull().default(0),
   nextResourceTickMs: bigint('next_resource_tick_ms', { mode: 'number' }).notNull().default(5000),
   hasBlockedConstructionHead: boolean('has_blocked_construction_head').notNull().default(false),
+  hasBlockedQueueHead: boolean('has_blocked_queue_head').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
@@ -123,6 +124,7 @@ export const cities = pgTable('cities', {
   craftingQueue: jsonb('crafting_queue').notNull().default([]),
   recruitmentQueue: jsonb('recruitment_queue').notNull().default([]),
   troopTrainingQueue: jsonb('troop_training_queue').notNull().default([]),
+  troopGroups: jsonb('troop_groups').notNull().default([]),
   accountingLog: jsonb('accounting_log').notNull().default([]),
   storageMeta: jsonb('storage_meta').notNull().default({}),
   economyCarry: jsonb('economy_carry').notNull().default({ productionCarry: {}, sustenanceCarry: {} }),

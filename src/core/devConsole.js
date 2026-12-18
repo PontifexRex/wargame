@@ -56,12 +56,15 @@ import { spawnEntity, setHeroLevel, fullHeal, gotoFloor, revealMap, toggleGodMod
 import { PRIVILEGED_COMMAND_TYPES } from './commandContract.js';
 import { createAppCommandRouter } from './appCommandRouter.js';
 import { listScenarioPresets } from './scenarioService.js';
+import { DEV_CONFIG_REGISTRY } from '../progression/configRegistry.js';
+import { MILITARY_TARGET_ARCHETYPES } from '../wargame/data/troops.js';
 
 const MAX_CONSOLE_OUTPUT_LINES = 80;
 const MAX_CONSOLE_HISTORY = 40;
 
 export const DEV_CONSOLE_TABS = [
   { id: 'overview', label: 'Overview', icon: '📊' },
+  { id: 'server', label: 'Server / ACC', icon: '🌐' },
   { id: 'heroes', label: 'Heroes', icon: '🛡️' },
   { id: 'progression', label: 'Progression', icon: '✨' },
   { id: 'research', label: 'Research', icon: '📘' },
@@ -70,6 +73,7 @@ export const DEV_CONSOLE_TABS = [
   { id: 'dungeon', label: 'Dungeon', icon: '🏰' },
   { id: 'items', label: 'Items', icon: '🎒' },
   { id: 'world', label: 'World', icon: '🌍' },
+  { id: 'config', label: 'Config & Audit', icon: '⚙️' },
   { id: 'commands', label: 'Commands', icon: '💻' },
   { id: 'help', label: 'Help', icon: '❓' }
 ];
@@ -2243,10 +2247,134 @@ export function createDevConsoleController(options) {
     return historyCursor < commandHistory.length ? commandHistory[historyCursor] : '';
   }
 
+  function setFeedback(ok, text) {
+    lastFeedback = { ok: Boolean(ok), text: String(text || '') };
+    pushOutput(String(text || ''), ok ? 'ok' : 'err');
+    return { ok: Boolean(ok), message: String(text || '') };
+  }
+
+  function dispatchPrivileged(type, payload) {
+    return getCommandRouter().dispatchAsDevOperator({ type: type, payload: payload || {} });
+  }
+
+  function devSetCurrency(currencyId, value) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local currency set is disabled in Online Server Mode. Use Server / ACC tab.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SET_CURRENCY, { currencyId: currencyId, value: Number(value) });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Set ' + currencyId + ' = ' + Number(value));
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to set currency.');
+  }
+
+  function devSetConfigOverride(key, value) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local config overrides are disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, { key: key, value: value });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Config "' + key + '" updated to ' + String(value));
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to set config override.');
+  }
+
+  function devResetConfigOverrides() {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local config reset is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES, {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'All live configuration overrides reset to defaults.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to reset configs.');
+  }
+
+  function devTimeJump(seconds) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local offline time jump is disabled in Online Server Mode.');
+    }
+    const sec = Number(seconds || 600);
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.TIME_JUMP, { seconds: sec });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Offline wall-clock jumped +' + sec + 's.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to jump clock.');
+  }
+
+  function devCompleteAllQueues() {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local queue completion is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES, {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Completed active Research & Training queues.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to complete queues.');
+  }
+
+  function devSpawnCombatSite(siteOpts) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local combat site spawning is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE, siteOpts || {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Spawned military combat site.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to spawn combat site.');
+  }
+
+  function getConfigRegistrySnapshot() {
+    const prog = (opts && opts.simHost && opts.simHost.state && opts.simHost.state.world && opts.simHost.state.world.progression) || null;
+    const keys = Object.keys(DEV_CONFIG_REGISTRY || {});
+    return keys.map(function(k) {
+      const def = DEV_CONFIG_REGISTRY[k];
+      return {
+        key: k,
+        label: def.label || k,
+        category: def.category || 'General',
+        type: def.type || 'number',
+        min: def.min,
+        max: def.max,
+        step: def.step,
+        defaultValue: def.defaultValue,
+        currentValue: prog ? getConfigValue(prog, k) : def.defaultValue
+      };
+    });
+  }
+
+  function getCombatSiteArchetypes() {
+    return Object.keys(MILITARY_TARGET_ARCHETYPES || {}).map(function(k) {
+      const a = MILITARY_TARGET_ARCHETYPES[k];
+      return { id: k, name: (a && a.name) || k };
+    });
+  }
+
+  function getPrivilegedAuditLog() {
+    const r = getCommandRouter();
+    return (r && typeof r.getPrivilegedAuditLog === 'function') ? r.getPrivilegedAuditLog() : [];
+  }
+
   pushOutput('Aethelgard Developer Console ready. Use visual tabs above or type a command.', 'info');
 
   return {
-    execute: execute,
+    execute: function(rawInput) {
+      const trimmed = String(rawInput || '').trim();
+      if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+        const lower = trimmed.toLowerCase();
+        if (lower !== 'help' && lower !== 'clear' && lower !== '') {
+          pushOutput('[REMOTE MODE] Local CLI mutations are disabled in Online Server Mode. Use the Server / ACC tab.', 'err');
+          return setFeedback(false, 'Local CLI mutations are disabled in Online Server Mode.');
+        }
+      }
+      return execute(rawInput);
+    },
     toggle: toggle,
     setOpen: setOpen,
     isOpen: function() { return isOpen; },
@@ -2287,6 +2415,15 @@ export function createDevConsoleController(options) {
     devSetCampaignPhase: devSetCampaignPhase,
     devCompleteQualification: devCompleteQualification,
     devGrantResearchPoints: devGrantResearchPoints,
+    devSetCurrency: devSetCurrency,
+    devSetConfigOverride: devSetConfigOverride,
+    devResetConfigOverrides: devResetConfigOverrides,
+    devTimeJump: devTimeJump,
+    devCompleteAllQueues: devCompleteAllQueues,
+    devSpawnCombatSite: devSpawnCombatSite,
+    getConfigRegistrySnapshot: getConfigRegistrySnapshot,
+    getCombatSiteArchetypes: getCombatSiteArchetypes,
+    getPrivilegedAuditLog: getPrivilegedAuditLog,
     devRunScenario: devRunScenario,
     devEnterPracticeHall: devEnterPracticeHall,
     devResetPracticeHall: devResetPracticeHall,

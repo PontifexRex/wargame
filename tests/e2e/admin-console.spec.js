@@ -66,9 +66,10 @@ test.describe('ADM-01B Secure Administration Console Browser E2E', () => {
     await expect(page.getByTestId('admin-user-badge')).toContainText(E2E_ADMIN_USERNAME);
     await expect(page.getByTestId('admin-overview-section')).toBeVisible();
 
-    // 3. Navigate to Accounts -> create disposable account
+    // 3. Navigate to Accounts -> wait for accounts table load -> create disposable account
     await page.getByTestId('admin-tab-accounts').click();
     await expect(page.getByTestId('admin-accounts-section')).toBeVisible();
+    await expect(page.getByTestId('admin-accounts-section')).toContainText(E2E_ADMIN_USERNAME);
     const dispEmail = `e2e_disp_${Date.now()}@aethelgard.local`;
     await page.getByTestId('admin-create-name').fill('E2E Disposable');
     await page.getByTestId('admin-create-email').fill(dispEmail);

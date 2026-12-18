@@ -334,13 +334,13 @@ async function main() {
       assert.equal(adm.status, 200);
       assert.equal(pA.status, 200);
 
-      // Non-admin denied (403)
+      // Non-admin player cookie rejected at isolated /api/admin channel boundary (401 UNAUTHENTICATED)
       const plrGrant = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/players/player_a/accelerators/grant`, {
         cookie: pA.cookie,
         headers: { 'X-Idempotency-Key': uid('unauth_g') },
         body: { mode: 'starting_package' }
       });
-      assert.equal(plrGrant.status, 403);
+      assert.equal(plrGrant.status, 401);
 
       // Production environment fail-closed (403 ENVIRONMENT_FORBIDDEN)
       const prodGrant = await grantPlayerAccelerators({
@@ -405,14 +405,14 @@ async function main() {
       assert.equal(rejCat.status, 400);
       assert.equal(rejCat.json.code, 'INCOMPATIBLE_ACCELERATOR');
 
-      // Reject Increment B target (research) -> 400 UNSUPPORTED_TARGET
+      // Reject unsupported target (crafting — never accelerable, even with universal) -> 400 UNSUPPORTED_TARGET
       const rejB = await httpReq(baseUrl, 'POST', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/commands`, {
         cookie: pA.cookie,
         body: {
           idempotencyKey: uid('rejb'),
           type: COMMAND_TYPES.USE_ACCELERATOR,
           scope: { cityId: 'city_a1' },
-          payload: { targetType: 'research', targetJobId: activeQi, items: [{ category: 'research', durationSec: 300, quantity: 1 }], allowExcess: false }
+          payload: { targetType: 'crafting', targetJobId: activeQi, items: [{ category: 'universal', durationSec: 3600, quantity: 1 }], allowExcess: false }
         }
       });
       assert.equal(rejB.status, 400);

@@ -85,7 +85,7 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
              FROM campaign_players
              WHERE campaign_id = $1
                AND status = 'active'
-               AND has_blocked_construction_head = TRUE
+               AND (has_blocked_construction_head = TRUE OR has_blocked_queue_head = TRUE)
                AND next_resource_tick_ms <= $2
            ) candidates
            GROUP BY owner_player_id
@@ -143,7 +143,7 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
 
             // Revalidate: if another worker/command already processed all due jobs and no blocked head needs wakeup, skip cleanly!
             const hasDue = jobsRes.rows.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
-            const needsBlockedWakeup = Boolean(playerRow.has_blocked_construction_head && Number(playerRow.next_resource_tick_ms || 0) <= freshSimMs);
+            const needsBlockedWakeup = Boolean((playerRow.has_blocked_construction_head || playerRow.has_blocked_queue_head) && Number(playerRow.next_resource_tick_ms || 0) <= freshSimMs);
             if (!hasDue && !needsBlockedWakeup) {
               await client.query('ROLLBACK');
               continue;

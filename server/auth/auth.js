@@ -3,7 +3,18 @@
 // ("user", "session", "account", "verification") with HttpOnly cookies and CSRF/Origin protection.
 // No homemade password hashing or custom token cryptography.
 
+import crypto from 'node:crypto';
 import { betterAuth } from 'better-auth';
+
+export const PLAYER_COOKIE_PREFIX = 'better-auth';
+export const ADMIN_COOKIE_PREFIX = 'aethelgard-admin';
+
+function _deriveAdminAuthSecret(baseSecret) {
+  return crypto
+    .createHmac('sha256', String(baseSecret || ''))
+    .update('aethelgard:admin-session-channel:v1')
+    .digest('hex');
+}
 
 export function createAuthInstance({ pool, config }) {
   if (!pool) throw new Error('PostgreSQL pool is required for Better Auth.');
@@ -29,12 +40,53 @@ export function createAuthInstance({ pool, config }) {
       updateAge: 60 * 60 * 24      // 1 day sliding refresh
     },
     advanced: {
+      cookiePrefix: PLAYER_COOKIE_PREFIX,
       useSecureCookies: Boolean(config.isProduction),
       defaultCookieAttributes: {
         httpOnly: true,
         sameSite: 'lax',
         secure: Boolean(config.isProduction),
         path: '/'
+      }
+    }
+  });
+}
+
+// Isolated Administrator Session Channel (AT-F04.2D.2):
+// Distinct cookie prefix ("aethelgard-admin"), distinct cookie path ("/api/admin"),
+// and domain-separated HMAC signing secret so player and admin cookies can NEVER collide
+// or be substituted across channels, while sharing the same PostgreSQL user/session/account_controls
+// tables for unified revocation, disable, and audit enforcement.
+export function createAdminAuthInstance({ pool, config }) {
+  if (!pool) throw new Error('PostgreSQL pool is required for Admin Better Auth.');
+  if (!config || !config.betterAuthSecret || config.betterAuthSecret.length < 32) {
+    throw new Error('BETTER_AUTH_SECRET (>= 32 chars) is required.');
+  }
+
+  return betterAuth({
+    database: pool,
+    secret: _deriveAdminAuthSecret(config.betterAuthSecret),
+    baseURL: config.betterAuthUrl,
+    basePath: '/api/auth',
+    trustedOrigins: config.allowedOrigins,
+    emailAndPassword: {
+      enabled: true,
+      autoSignIn: true,
+      minPasswordLength: 1,
+      maxPasswordLength: 128
+    },
+    session: {
+      expiresIn: 60 * 60 * 24 * 7,
+      updateAge: 60 * 60 * 24
+    },
+    advanced: {
+      cookiePrefix: ADMIN_COOKIE_PREFIX,
+      useSecureCookies: Boolean(config.isProduction),
+      defaultCookieAttributes: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: Boolean(config.isProduction),
+        path: '/api/admin'
       }
     }
   });

@@ -1,20 +1,23 @@
 # Aethelgard Administration Guide
 
-**Version 0.5 — 2026-12-14 — Validated Local Operations, Administration Console, Campaign Monitoring & ACC-01 Grants Guide (`AT-F04.1` + `ADM-01A/B/C` + `AT-F04.2A/ACC-01`)**
+**Version 0.8 — 2026-12-16 — Validated Local Operations, Authoritative-First Entry, Independent Player/Admin Session Channels, Administration Console & Single Developer Console Guide (`AT-F04.1` + `ADM-01A/B/C` + `AT-F04.2A/B/D/D.1/D.2` + `ACC-01`)**
 
 ---
 
 ## Quick Start (Daily Local Play & Administration)
 
 1. Open `G:\Projects\wargame` in Windows Explorer and **double-click `Aethelgard-Manager.cmd`** (no Administrator privileges required).
-2. Press **`1` (Start Environment & Open Remote Game)** to start PostgreSQL (`5432`) → Authoritative Backend (`3001`) → Vite Frontend (`5173`) and open `http://127.0.0.1:5173/wargame.html?authority=remote`.
-3. To open the **Administration Console**, press **`9` (Open Administration Console)** in `Aethelgard-Manager.cmd` (or run `npm.cmd run game:open-admin`, or visit `http://127.0.0.1:5173/admin.html`).
-4. First-time administrator setup (CLI only — never over HTTP):
+2. Press **`1` (Start Environment & Open Game (Authoritative))** to start PostgreSQL (`5432`) → Authoritative Backend (`3001`) → Vite Frontend (`5173`) and open `http://127.0.0.1:5173/wargame.html` (authoritative server sign-in is now the default entry; `?authority=remote` remains a backwards-compatible alias).
+3. To open the temporary **Legacy Offline Prototype** (for unconverted local-only features and legacy browser saves), press **`6` (Open Legacy Offline Prototype (Temporary))** or visit `http://127.0.0.1:5173/wargame.html?authority=local`.
+4. To open the **Administration Console**, press **`9` (Open Administration Console)** in `Aethelgard-Manager.cmd` (or run `npm.cmd run game:open-admin`, or visit `http://127.0.0.1:5173/admin.html`).
+5. **Independent Player vs. Administrator Sessions (`AT-F04.2D.2`):** Player sessions use cookie `better-auth.session_token` (`Path=/`), while Administrator sessions use an isolated cookie `aethelgard-admin.session_token` (`Path=/api/admin`) signed with a domain-separated HMAC secret. Signing in or out as Admin Operator inside the Developer Console or `/admin.html` **never overwrites or disrupts** your active player session (and vice versa). *(Note: Administrators with pre-v0.8 cookies must sign in once to mint the new `/api/admin` cookie.)*
+6. **Concurrent Two-Player Testing:** Browser tabs in the same browser profile share one player session cookie (`127.0.0.1:3001`). Switching accounts in one tab invalidates stale tabs via `409 ACCOUNT_SESSION_MISMATCH`. To play two accounts simultaneously on one machine, open a second browser profile or an Incognito/InPrivate window.
+7. First-time administrator setup (CLI only — never over HTTP):
    ```powershell
    npm.cmd run server:migrate
    npm.cmd run admin:bootstrap
    ```
-5. Press **`8` (Exit Manager)** to close the menu window **without stopping** running game services. Press **`2` (Stop Environment)** for clean shutdown when finished.
+8. Press **`8` (Exit Manager)** to close the menu window **without stopping** running game services. Press **`2` (Stop Environment)** for clean shutdown when finished.
 
 **CLI equivalents from repo root (`G:\Projects\wargame`):**
 ```powershell
@@ -34,8 +37,13 @@ npm.cmd run game:stop
   - Unified local environment manager (`scripts/env-manager.mjs`), Windows Explorer launcher (`Aethelgard-Manager.cmd` + `scripts/launcher-menu.ps1`), and `npm.cmd run game:*` commands (`829d160`).
   - Separate browser Administration Console (`admin.html`), `/api/admin/*` governance endpoints, independent server-side `admin_grants` capability boundary, CLI first-admin bootstrap & recovery (`server/cli/adminBootstrap.js`), username-based admin login with fail-closed credential policy, account lifecycle management, session revocation, campaign membership access management, and role-enforced append-only `admin_audit_log` (`7920b32`).
   - Campaign administration & operational monitoring (`ADM-01C`): paginated/searchable campaign overview & detail, authoritative campaign clock **Pause** / **Resume** controls with restart-persisted pause state, read-only scheduled-job backlog inspection, and sanitized service health / scheduler diagnostics (`Campaigns` & `Monitoring` tabs in `admin.html`).
+  - Authoritative City Economy, Construction Lifecycle & `ACC-01` Construction Accelerators (`AT-F04.2A`, `e93190d`).
+  - Authoritative Academy Passive RP & Active Study, Player Research Queue, Smeltery Crafting, `GD09-11` Atomic Ordinary Military Batches (recruitment, upgrade, disband, lossless legacy partial-batch migration), and `ACC-01` extension to `research` & `military_training` (`AT-F04.2B`).
+  - Normal Game Online Integration, Authoritative-First Entry, Independent Player/Admin Session Channels & Single Consolidated Developer Console (`AT-F04.2D` + `AT-F04.2D.1` + `AT-F04.2D.2`): Bare `/wargame.html` opens authoritative server sign-in by default (temporary Legacy Offline Prototype via `?authority=local`); fresh sign-in always presents account/campaign confirmation; persistent identity header + `Switch Account` / `Switch Campaign` / `Sign Out` with full cache/request invalidation and `409 ACCOUNT_SESSION_MISMATCH` stale-tab protection; cryptographically isolated `/api/admin` session channel (`aethelgard-admin` cookie); normal ACC-01 inventory/pickers, `REORDER_RESEARCH_QUEUE` UI, GD09-11 atomic batch display, single authority-aware Developer Console (`>_ Console` / `` ` ``), retirement of `devPortal.js` & `remoteCityMode.js`, and additive migrations `0008` + `0009`.
+  - **Applied-Migration Immutability & Backup Restore Note:** Never edit already-applied SQL migrations (`0001`–`0009`); add repeat-safe additive migrations verified via fresh install, upgrade, and actual `psql` restore. When restoring a `--no-owner --no-privileges` `pg_dump` backup into a clean `public` schema, run `GRANT USAGE ON SCHEMA public TO aethelgard_app;` (followed by `npm.cmd run server:migrate` if needed) so the non-superuser app role can resolve tables.
 - **Planned / Deferred (Not Yet Implemented):**
-  - `AT-F04.2+`: Expanded authoritative domain actions (combat, research, smeltery, movement/settlers) and live push transport.
+  - `AT-F04.2C`: Multi-day simulation optimization and 100-player scale hardening.
+  - Later increments: Field armies, combat resolution, heroes, dungeons, market trading, overworld movement, and live push transport.
   - Campaign creation/reset/deletion, simulation speed modification, and scheduled-job edit/cancel/retry/execute-now controls (explicitly deferred beyond `ADM-01C`).
   - `ADM-TD-01`: Graceful Windows SIGTERM handler drain for Fastify (currently Windows `process.kill` uses `TerminateProcess`; PostgreSQL still stops cleanly via `pg_ctl stop -m fast` and all mutations are ACID transactions).
   - `ADM-TD-02`: Dedicated owner-facing validated backup/restore CLI workflow and retention schedule.
@@ -51,7 +59,7 @@ npm.cmd run game:stop
 | **Repository** | `G:\Projects\wargame` | Tracked code, launcher, scripts, docs |
 | **PostgreSQL 17.12 (User-Space)** | Binaries: `G:\aethelgard-pg\pgsql\bin`<br>Cluster: `G:\aethelgard-pg\data`<br>Port: `127.0.0.1:5432` | Portable ZIP install; zero Windows service, zero admin elevation, zero global `PATH` changes |
 | **Authoritative Backend (Fastify)** | `http://127.0.0.1:3001`<br>Health: `/api/health`, Readiness: `/api/ready`<br>Admin API: `/api/admin/*` | Loopback-only; uses `aethelgard_dev` by default |
-| **Frontend (Vite)** | `http://127.0.0.1:5173`<br>Remote Mode: `/wargame.html?authority=remote`<br>Local Prototype: `/wargame.html`<br>Admin Console: `/admin.html` | Admin console is completely separate from player UI and local prototype |
+| **Frontend (Vite)** | `http://127.0.0.1:5173`<br>Authoritative Game (Default): `/wargame.html` (or `?authority=remote`)<br>Legacy Offline Prototype: `/wargame.html?authority=local`<br>Admin Console: `/admin.html` | Authoritative server mode is default; admin console uses isolated `/api/admin` session cookie |
 | **Databases & Roles** | `aethelgard_dev`, `aethelgard_test`<br>Roles: `aethelgard_migrator` (DDL), `aethelgard_app` (DML) | Credentials stored exclusively in gitignored `.env.local` (template: `.env.example`) |
 | **Runtime Metadata & Logs** | `G:\Projects\wargame\.aethelgard-runtime\` | Gitignored (`state.json`, `lifecycle.lock`, `logs/*.log`); never committed |
 
@@ -86,7 +94,7 @@ npm.cmd run game:stop
 
 ## 5. Initial Provisioning, Migrations, Admin Bootstrap & Recovery
 
-### Database Migrations (`0001_initial.sql` .. `0006_backfill_blocked_construction_head.sql`)
+### Database Migrations (`0001_initial.sql` .. `0008_reconcile_progression_cutover.sql`)
 ```powershell
 npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard_dev
 ```
@@ -96,6 +104,8 @@ npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard
 - `0004_campaign_monitoring_indexes.sql` adds the composite index `idx_scheduled_jobs_campaign_status_due` on `scheduled_jobs(campaign_id, status, due_sim_time_ms ASC, seq ASC)` for efficient read-only scheduled-job backlog queries.
 - `0005_economy_and_accelerators.sql` adds durable economy accrual cursors (`campaign_players.last_accrual_sim_ms`, `next_resource_tick_ms`, `has_blocked_construction_head`), per-city fractional carry (`cities.economy_carry`), player-scoped accelerator inventory (`player_inventory_stacks`), and lifetime entitlement markers (`player_entitlements`). Anchors existing `campaign_players` rows to their campaign's current simulation instant without retroactive windfalls or silent entitlements.
 - `0006_backfill_blocked_construction_head.sql` backfills `has_blocked_construction_head = TRUE` for any pre-existing active `campaign_players` rows whose `construction_queue` already contained a `blocked` entry, ensuring zero-client scheduler wakeups immediately after upgrade.
+- `0007_progression_crafting_military.sql` adds `cities.troop_groups` (persisted ordinary Barracks garrisons), `campaign_players.has_blocked_queue_head` + partial index `idx_campaign_players_blocked_queue` (zero-client scheduler wakeups across construction, crafting, and research blocked heads), and safely anchors existing `progression.lastAccrualAtMsByPlayer` timestamps to the campaign's current simulation instant without retroactive RP windfalls.
+- `0008_reconcile_progression_cutover.sql` repeat-safely reconciles `progression.lastAccrualAtMsByPlayer` / `lastAccrualAtMs` guards and blocked-queue-head flags on databases that applied earlier `0007`, without regressing valid advanced cursors or replaying credited intervals.
 
 ### First-Administrator CLI Bootstrap (Username-Based, No Email Required, No Default Password)
 ```powershell
@@ -121,11 +131,13 @@ node server/cli/adminBootstrap.js --recover
 
 All automated suites run against `aethelgard_test` (never `aethelgard_dev` or owner browser `localStorage`):
 ```powershell
-npm.cmd run server:migrate:test   # Apply 0001..0006 migrations to aethelgard_test
+npm.cmd run server:migrate:test   # Apply 0001..0008 migrations to aethelgard_test
 npm.cmd run server:seed:test      # Reset & seed disposable player fixtures in aethelgard_test
 npm.cmd run test:server           # 12 AT-F04.1 real-PostgreSQL backend authority suites
 npm.cmd run test:admin            # 14 ADM-01B + ADM-01C real-PostgreSQL admin & monitoring suites
 npm.cmd run test:economy          # 6 AT-F04.2A + ACC-01 real-PostgreSQL economy & accelerator suites
+npm.cmd run test:progression      # 8 AT-F04.2B + D1 real-PostgreSQL research, crafting, GD09-11 military, refund & 0008 suites
+npm.cmd run test:devtools         # 2 AT-F04.2D bounded local-dev-only Developer Console authority & fail-closed suites
 npm.cmd run benchmark:economy     # AT-F04.2A early economy reconciliation & PG burst benchmark
 npm.cmd run test:adm              # 9 ADM-01A environment manager & launcher menu suites
 npm.cmd run verify:fast           # 146 Node rules tests (44 Roguelike + 102 Wargame)
@@ -186,14 +198,25 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 - **Supported Modes (in `admin.html` → `Memberships` tab):**
   - **Configured Starting Package:** Grants the provisional 88-item / 1,000-minute package (`construction` 60s×20, 300s×20, 900s×10, 3600s×5; `research` 300s×10, 900s×5; `military_training` 300s×10, 900s×5; `universal` 3600s×3).
   - **Custom Single Stack:** Grants any positive integer `durationSec` and `quantity` for `construction`, `research`, `military_training`, or `universal`.
+- **Applicability Scope (`AT-F04.2B`):** Accelerators apply strictly to active, unpaused `construction`, `research`, and `military_training` (whole `GD09-11` atomic batch — partial acceleration releases 0 troops; zero remaining completes the full batch once with zero spillover). Smeltery crafting is **never** accelerable (even with `universal`).
 - **Pause & Audit Semantics:** Grants are allowed while a campaign is paused and never advance simulation time or economy. Every grant is recorded atomically in `admin_audit_log` (`admin.accelerator.grant`). No public/player grant endpoint exists.
+
+### Bounded Local-Dev Developer Console Operations (`AT-F04.2D` / `D-02`)
+- **Single Consolidated Console:** Open via **`>_ Console`** (`#wgBtnDevConsole`) or hotkey `` ` `` in `wargame.html`. Legacy `devPortal.js` (`#wgBtnDevPortal`) and full-screen `remoteCityMode.js` overlay (`#remote-authority-root`) are retired.
+- **Authority Separation:** In Online Server Mode (`SERVER`), local `simHost` mutations and CLI commands are disabled. Remote developer actions in the **`Server / ACC`** tab require separate `system_admin` sign-in (`admin.dev.tools` capability), `X-Idempotency-Key`, CSRF, and loopback local-dev environment enforcement (`403 ENVIRONMENT_FORBIDDEN` in production):
+  - `POST /api/admin/campaigns/:campaignId/dev/resources` (bounded `0..100000`)
+  - `POST /api/admin/campaigns/:campaignId/dev/rp` (bounded `0..10000`)
+  - `POST /api/admin/campaigns/:campaignId/dev/building` (catalog-validated `1..10`)
+  - `POST /api/admin/campaigns/:campaignId/dev/troops` (catalog & Barracks capacity validated `1..50`)
+  - `POST /api/admin/campaigns/:campaignId/dev/scenario` (`remote_acc_ready`, `remote_research_ready`, `remote_smeltery_ready`, `remote_military_ready`)
+- Every operation is recorded atomically in append-only `admin_audit_log` (`admin.dev.*`).
 
 ---
 
 ## 8. Backup, Recovery and Maintenance
 
 - **Current Validation Status:** A disposable `pg_dump.exe` + `psql.exe` backup/restore smoke test is verified in `npm.cmd run test:server`. A dedicated owner-facing backup/restore CLI workflow remains tracked under **`ADM-TD-02`**.
-- **Pre-Migration Backup & Binary Rollback Guidance (`AT-F04.2A`):** Back up `aethelgard_dev` with `G:\aethelgard-pg\pgsql\bin\pg_dump.exe --no-owner --no-acl` before applying new migrations, and test restores into a disposable database first. Keep `.env.local` backed up separately from SQL dumps. **Do not hot-downgrade an active `AT-F04.2A` database to an older `AT-F04.1` backend binary:** while older binaries ignore the additive `0005`/`0006` columns and tables on read, they do not advance `last_accrual_sim_ms`/`next_resource_tick_ms`/`economy_carry` or serve accelerator/move/demolish endpoints—leaving economy cursors stale and risking catch-up drift if re-upgraded later. Recover via **forward fix** or **validated pre-cutover `pg_dump` restore**; never drop populated tables or columns to revert behavior.
+- **Pre-Migration Backup & Binary Rollback Guidance (`AT-F04.2A` / `AT-F04.2B`):** Back up `aethelgard_dev` with `G:\aethelgard-pg\pgsql\bin\pg_dump.exe --no-owner --no-acl` before applying new migrations, and test restores into a disposable database first. Keep `.env.local` backed up separately from SQL dumps. **Do not hot-downgrade an active `AT-F04.2B` database to an older `AT-F04.2A` or `AT-F04.1` backend binary:** older binaries do not advance Academy RP, `RESEARCH_COMPLETE`, `CRAFTING_COMPLETE`, or `GD09-11` `TROOP_TRAIN_BATCH_COMPLETE`/`TROOP_UPGRADE_BATCH_COMPLETE` jobs, nor persist `cities.troop_groups` or `has_blocked_queue_head`—leaving progression/military state stale or orphaned. Recover via **forward fix** or **validated pre-cutover `pg_dump` restore**; never drop populated tables or columns to revert behavior.
 - **Log Retention & Cleanup:** `.aethelgard-runtime/logs/*.log` rotates at 2 MB (keeping 1 `.log.1` backup) and redacts credentials, connection strings, and tokens.
 
 ---
@@ -212,6 +235,8 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 
 ## 10. Documentation Maintenance & Changelog
 
+- **Version 0.7 (2026-12-16, `AT-F04.2D`):** Integrated online server login/campaign selection and ACC-01 Accelerator Inventory/Pickers into normal `wargame.html` (`#wgCampaignWorkspace`), consolidated into a single authority-aware Developer Console (`#wgBtnDevConsole`) with bounded audited local-dev `/api/admin/campaigns/:id/dev/*` endpoints (`test:devtools`), retired `devPortal.js` and `remoteCityMode.js`, and added `0008_reconcile_progression_cutover.sql`.
+- **Version 0.6 (2026-12-16, `AT-F04.2B` / `GD09-11` / `ACC-01`):** Added `0007_progression_crafting_military.sql` additive migration (`cities.troop_groups`, `campaign_players.has_blocked_queue_head`, Academy RP accrual cutover), authoritative Academy RP/Study/Research, Smeltery Crafting, `GD09-11` atomic ordinary military batches with lossless legacy partial-batch migration, `ACC-01` extension to `research` and `military_training`, `npm.cmd run test:progression`, and updated no-hot-downgrade rollback guidance.
 - **Version 0.5 (2026-12-14, `AT-F04.2A` / `ACC-01`):** Added `0005_economy_and_accelerators.sql` additive migration, `admin.accelerators.grant` capability, fail-closed `POST /api/admin/campaigns/:id/players/:pid/accelerators/grant` endpoint, and **Grant Progression Accelerators** UI in `admin.html` (`Memberships` tab).
 - **Version 0.4 (2026-12-14, `ADM-01C`):** Added `Campaigns` and `Monitoring` tabs in `admin.html`, authoritative campaign Pause/Resume controls with restart-persisted pause state, read-only scheduled-job backlog inspection, sanitized service health and process-local scheduler diagnostics, `0004_campaign_monitoring_indexes.sql`, and new admin capabilities (`admin.campaigns.read`, `admin.campaigns.clock`, `admin.jobs.read`, `admin.diagnostics.read`).
 - **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` + `0003_admin_usernames.sql` migrations, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).

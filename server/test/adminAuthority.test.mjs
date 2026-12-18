@@ -171,12 +171,12 @@ async function main() {
       const anon = await httpReq(baseUrl, 'GET', '/api/admin/overview');
       assert.equal(anon.status, 401);
 
-      // Normal player -> 403 ADMIN_FORBIDDEN (+ denied audit entry)
+      // Normal player cookie rejected at channel boundary (401 UNAUTHENTICATED — player cookie never accepted on /api/admin/*)
       const playerLogin = await signIn(baseUrl, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
       assert.equal(playerLogin.status, 200);
       const playerAdmin = await httpReq(baseUrl, 'GET', '/api/admin/accounts', { cookie: playerLogin.cookie });
-      assert.equal(playerAdmin.status, 403);
-      assert.equal(playerAdmin.json.code, 'ADMIN_FORBIDDEN');
+      assert.equal(playerAdmin.status, 401);
+      assert.equal(playerAdmin.json.code, 'UNAUTHENTICATED');
 
       // Disabled public auth routes -> 403 AUTH_ROUTE_DISABLED
       for (const p of ['/api/auth/sign-up/email', '/api/auth/update-user', '/api/auth/delete-user', '/api/auth/change-password']) {
@@ -523,7 +523,7 @@ async function main() {
       assert.equal(loginRes.json.admin.username, 'admin');
       assert.equal(loginRes.json.admin.email, null, 'Synthetic internal email must never be exposed');
       const adminCookie = cookieFrom(loginRes.setCookies);
-      assert.ok(adminCookie.includes('better-auth.session_token='), 'Must mint real Better Auth HttpOnly session cookie');
+      assert.ok(adminCookie.includes('aethelgard-admin.session_token='), 'Must mint isolated aethelgard-admin HttpOnly session cookie');
 
       // Persistent session works on /api/admin/me
       const meRes = await httpReq(baseUrl, 'GET', '/api/admin/me', { cookie: adminCookie });
@@ -611,7 +611,7 @@ async function main() {
         const anon = await httpReq(baseUrl, 'GET', ep);
         assert.equal(anon.status, 401, `Anonymous must get 401 on ${ep}`);
         const plr = await httpReq(baseUrl, 'GET', ep, { cookie: playerA.cookie });
-        assert.equal(plr.status, 403, `Player must get 403 on ${ep}`);
+        assert.equal(plr.status, 401, `Player cookie must be rejected at channel boundary (401) on ${ep}`);
       }
 
       // Unknown campaign -> 404
@@ -919,6 +919,53 @@ async function main() {
       } finally {
         scheduler.stop();
       }
+    });
+
+    // 15. AT-F04.2D.2: Independent Player vs Admin Session Channels, Token Substitution Denial & Stale-Tab Guard
+    await runTest('15. AT-F04.2D.2: independent player/admin cookie channels, cross-channel token substitution rejected, logout isolation & 409 stale-tab guard', async () => {
+      const pA = await signIn(baseUrl, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
+      assert.equal(pA.status, 200);
+      assert.ok(pA.cookie.includes('better-auth.session_token='), 'Player login must set better-auth.session_token');
+
+      const adm = await signInAdmin(baseUrl, ADMIN1_USER, ADMIN1_PASS);
+      assert.equal(adm.status, 200);
+      assert.ok(adm.cookie.includes('aethelgard-admin.session_token='), 'Admin login must set isolated aethelgard-admin.session_token');
+
+      // Cross-channel token substitution (renaming player cookie to admin cookie name or vice versa) MUST FAIL (401)!
+      const renamedPlayerToAdmin = pA.cookie.replace('better-auth.session_token=', 'aethelgard-admin.session_token=');
+      const sub1 = await httpReq(baseUrl, 'GET', '/api/admin/me', { cookie: renamedPlayerToAdmin });
+      assert.equal(sub1.status, 401, 'Renamed player token must fail HMAC verification on admin channel');
+
+      const renamedAdminToPlayer = adm.cookie.replace('aethelgard-admin.session_token=', 'better-auth.session_token=');
+      const sub2 = await httpReq(baseUrl, 'GET', '/api/me/campaigns', { cookie: renamedAdminToPlayer });
+      assert.equal(sub2.status, 401, 'Renamed admin token must fail HMAC verification on player channel');
+
+      // Admin cookie alone cannot access player routes
+      assert.equal((await httpReq(baseUrl, 'GET', '/api/me/campaigns', { cookie: adm.cookie })).status, 401);
+
+      // Both cookies present concurrently in same browser jar -> both channels resolve their own distinct identities!
+      const combinedJar = `${pA.cookie}; ${adm.cookie}`;
+      const meBoth = await httpReq(baseUrl, 'GET', '/api/me/campaigns', { cookie: combinedJar });
+      assert.equal(meBoth.status, 200);
+      assert.equal(meBoth.json.user.email, SEED_FIXTURE_ACCOUNTS.accountA.email);
+      const admBoth = await httpReq(baseUrl, 'GET', '/api/admin/me', { cookie: combinedJar });
+      assert.equal(admBoth.status, 200);
+      assert.equal(admBoth.json.admin.username, ADMIN1_USER);
+
+      // Admin logout clears ONLY admin session; player session remains 200 OK!
+      const admOut = await httpReq(baseUrl, 'POST', '/api/admin/auth/logout', { cookie: combinedJar, body: {} });
+      assert.equal(admOut.status, 200);
+      assert.equal((await httpReq(baseUrl, 'GET', '/api/admin/me', { cookie: adm.cookie })).status, 401, 'Revoked admin session must be 401');
+      assert.equal((await httpReq(baseUrl, 'GET', '/api/me/campaigns', { cookie: pA.cookie })).status, 200, 'Player session must survive admin logout');
+
+      // Stale-tab optimistic guard: wrong X-Aethelgard-Expected-Account -> 409 ACCOUNT_SESSION_MISMATCH
+      const staleCmd = await httpReq(baseUrl, 'POST', `/api/campaigns/${SEED_CAMPAIGNS.alpha}/commands`, {
+        cookie: pA.cookie,
+        headers: { 'X-Aethelgard-Expected-Account': 'stale_other_account_id' },
+        body: { idempotencyKey: 'stale_tab_k1', type: COMMAND_TYPES.QUEUE_BUILDING, scope: { cityId: 'city_a1' }, payload: { cityId: 'city_a1', plotIndex: 1, buildingId: 'hut' } }
+      });
+      assert.equal(staleCmd.status, 409, `Expected 409 ACCOUNT_SESSION_MISMATCH, got ${staleCmd.status}`);
+      assert.equal(staleCmd.json.code, 'ACCOUNT_SESSION_MISMATCH');
     });
 
   } finally {

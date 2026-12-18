@@ -28,7 +28,7 @@ import {
 } from '../data/terrain.js';
 import {
   ACCELERATOR_CATEGORIES,
-  ACCELERATOR_SUPPORTED_TARGETS_INC_A,
+  ACCELERATOR_SUPPORTED_TARGETS_INC_B,
   grantInitialAcceleratorPackageIfEligible,
   aggregateAndValidateAcceleratorUse,
   decrementPlayerAcceleratorStacks
@@ -1012,7 +1012,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return { ok: false, code: 'INVALID_PAYLOAD', reason: 'targetJobId is required.' };
     }
     const agg = aggregateAndValidateAcceleratorUse(world, targetType, payload.items, {
-      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_A
+      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_B
     });
     if (!agg.ok) {
       return { ok: false, code: agg.code, reason: agg.reason };
@@ -1137,6 +1137,238 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
         targetType: targetType,
         targetJobId: qEntry.queueItemId,
         cityId: qEntry.cityId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    // Increment B target 1: Active Civilization Research entry owned by execPlayerId
+    if (targetType === ACCELERATOR_CATEGORIES.RESEARCH) {
+      const prog = ensureProgressionState(world);
+      const primaryPid = getCanonicalPlayerId(state);
+      const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, primaryPid);
+      const activeItems = (playerResearchQ && Array.isArray(playerResearchQ.activeItems)) ? playerResearchQ.activeItems : [];
+      const rEntry = activeItems.find(function(a) {
+        return a && (a.queueEntryId === targetJobId || a.researchItemId === targetJobId);
+      }) || null;
+
+      if (!rEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target research project is not active or already completed.' };
+      }
+      if (rEntry.status !== 'active') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active unpaused research projects can be accelerated (current status: ' + String(rEntry.status || 'unknown') + ').'
+        };
+      }
+
+      const elapsedNow = Number(rEntry.elapsedMs || 0) + Math.max(0, simTimeMs - Number(rEntry.lastTickAt || simTimeMs));
+      const remainingMs = Math.max(0, Number(rEntry.effectiveDurationMs || 0) - elapsedNow);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target research project is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining research time; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: rEntry.queueEntryId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      const appliedReductionMs = Math.min(remainingMs, totalReductionMs);
+      rEntry.elapsedMs = elapsedNow + appliedReductionMs;
+      rEntry.lastTickAt = simTimeMs;
+
+      let completedNow = false;
+      let completedJobId = null;
+      if (newRemainingMs <= 0) {
+        // Complete via ordinary research progression path (exact unlocks + normal next-head promotion, zero spillover!)
+        rEntry.elapsedMs = rEntry.effectiveDurationMs;
+        advanceSimClockProgression(state, eventStream);
+        if (scheduler) {
+          activateAllPlayerConstructionQueues(state, scheduler, eventStream);
+          activateAllCityRecruitQueues(state, scheduler, eventStream);
+        }
+        completedNow = true;
+        completedJobId = 'research_' + execPlayerId + '_' + rEntry.queueEntryId;
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: rEntry.queueEntryId,
+          researchItemId: rEntry.researchItemId,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: rEntry.queueEntryId,
+        researchItemId: rEntry.researchItemId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    // Increment B target 2: Active Atomic Military Training/Upgrade Batch (GD09-11 / ACC-R09)
+    if (targetType === ACCELERATOR_CATEGORIES.MILITARY_TRAINING) {
+      const cRes = resolveExecCityResult();
+      if (!cRes.ok) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: cRes.reason };
+      }
+      const targetCity = cRes.city;
+      if (!targetCity || getCityOwnerPlayerId(targetCity, state) !== execPlayerId) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'Target military batch belongs to an inaccessible city.' };
+      }
+      const mQueue = Array.isArray(targetCity.troopTrainingQueue) ? targetCity.troopTrainingQueue : [];
+      const mEntry = mQueue.find(function(q) {
+        return q && (q.queueItemId === targetJobId || q.jobId === targetJobId);
+      }) || null;
+
+      if (!mEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target military batch not found or already completed.' };
+      }
+      if (mEntry.status !== 'training' && mEntry.status !== 'upgrading') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active in-progress military batches can be accelerated (current status: ' + String(mEntry.status || 'unknown') + ').'
+        };
+      }
+      const mTroopDef = getTroopDefinition(mEntry.troopDefId) || null;
+      if (mTroopDef) {
+        const missingPrereqs = getMissingTroopPrerequisites(targetCity, mTroopDef);
+        if (missingPrereqs && missingPrereqs.length > 0) {
+          return {
+            ok: false,
+            code: 'JOB_NOT_ACTIVE',
+            reason: 'Required military facility is unavailable or being demolished: ' + missingPrereqs.join(', ')
+          };
+        }
+      }
+      if (!scheduler) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Simulation scheduler unavailable.' };
+      }
+      const allJobs = scheduler.serializeJobs();
+      const activeJob = allJobs.find(function(j) {
+        return j &&
+          (j.jobType === 'TROOP_TRAIN_BATCH_COMPLETE' || j.jobType === 'TROOP_UPGRADE_BATCH_COMPLETE' ||
+           j.jobType === 'TROOP_TRAIN_UNIT_COMPLETE' || j.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') &&
+          (j.jobId === mEntry.jobId || (j.payload && j.payload.queueItemId === mEntry.queueItemId));
+      }) || null;
+      if (!activeJob) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'No active scheduled military batch job found.' };
+      }
+
+      const remainingMs = Math.max(0, Number(activeJob.dueSimTimeMs) - simTimeMs);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target military batch is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining batch duration; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: mEntry.queueItemId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      let completedNow = false;
+      let completedJobId = null;
+
+      if (newRemainingMs <= 0) {
+        // Atomic whole-batch completion at simTimeMs (zero spillover to next batch!)
+        const popped = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        popped.dueSimTimeMs = simTimeMs;
+        mEntry.dueSimTimeMs = simTimeMs;
+        if (mEntry.jobKind === 'upgrade') {
+          resolveTroopUpgradeUnitJob(popped, state, scheduler, eventStream);
+        } else {
+          resolveTroopTrainUnitJob(popped, state, scheduler, eventStream);
+        }
+        completedNow = true;
+        completedJobId = popped.jobId;
+      } else {
+        // Partial reduction: zero troops released early!
+        const nextDueMs = simTimeMs + newRemainingMs;
+        const removed = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        scheduler.scheduleJob({
+          jobId: removed.jobId,
+          jobType: removed.jobType,
+          ownerId: removed.ownerId,
+          startSimTimeMs: removed.startSimTimeMs,
+          dueSimTimeMs: nextDueMs,
+          payload: removed.payload
+        });
+        mEntry.dueSimTimeMs = nextDueMs;
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: mEntry.queueItemId,
+          cityId: targetCity.id,
+          troopDefId: mEntry.troopDefId,
+          quantity: mEntry.quantity,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: mEntry.queueItemId,
+        cityId: targetCity.id,
         consumed: decRes.consumed,
         previousRemainingMs: remainingMs,
         totalReductionMs: totalReductionMs,
@@ -1860,6 +2092,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     const durPerUnit = computeTroopTrainingDurationMs(city, troopDef, targetLevel);
+    const totalDur = durPerUnit * quantity;
     const queueItem = {
       queueItemId: 'ttrain_' + city.id + '_' + troopDef.id + '_lv' + targetLevel + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
       cityId: city.id,
@@ -1871,6 +2104,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       completedCount: 0,
       costPerUnit: costPerUnit,
       durationMsPerUnit: durPerUnit,
+      totalDurationMs: totalDur,
+      batchModelVersion: 2,
       status: 'queued',
       jobId: null,
       startSimTimeMs: null,
@@ -1976,6 +2211,7 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     }
 
     const durPerUnit = computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel);
+    const totalDur = durPerUnit * quantity;
     const queueItem = {
       queueItemId: 'tupg_' + city.id + '_' + troopDef.id + '_' + fromLevel + 'to' + toLevel + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
       cityId: city.id,
@@ -1988,6 +2224,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       completedCount: 0,
       costPerUnit: costPerUnit,
       durationMsPerUnit: durPerUnit,
+      totalDurationMs: totalDur,
+      batchModelVersion: 2,
       status: 'queued',
       jobId: null,
       startSimTimeMs: null,
@@ -2034,25 +2272,26 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const isUpgrade = removed.jobKind === 'upgrade';
     const remainingTotal = Math.max(0, (removed.quantity || 0) - (removed.completedCount || 0));
 
-    let unstartedUnits = remainingTotal;
-    let activeRefundRatio = 0;
+    let refundFactor = remainingTotal;
     const isActive = (removed.status === 'training' || removed.status === 'upgrading');
     if (isActive && remainingTotal > 0) {
       if (removed.jobId && scheduler) {
         scheduler.cancelJob(removed.jobId);
       }
-      unstartedUnits = Math.max(0, remainingTotal - 1);
-      const elapsed = Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs));
-      const totalDur = Math.max(1, removed.durationMsPerUnit || 8000);
-      activeRefundRatio = Math.max(0, Math.min(1, 1.0 - (elapsed / totalDur)));
+      // GD09-11 / D-01: Whole-batch cancellation refund prorated by remaining authoritative time
+      const totalDur = Math.max(1, removed.totalDurationMs || ((removed.durationMsPerUnit || 8000) * remainingTotal));
+      const remMs = (typeof removed.dueSimTimeMs === 'number' && isFinite(removed.dueSimTimeMs))
+        ? Math.max(0, removed.dueSimTimeMs - simTimeMs)
+        : Math.max(0, totalDur - Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs)));
+      const remRatio = Math.max(0, Math.min(1, remMs / totalDur));
+      refundFactor = remainingTotal * remRatio;
     }
 
-    // Conservation rule: if cancelling an upgrade, return remaining un-upgraded troops to fromLevel
+    // Conservation rule: if cancelling an upgrade, return all remaining un-upgraded source troops to fromLevel
     if (isUpgrade && remainingTotal > 0) {
-      addBarracksTroopsAtLevel(world, getCanonicalPlayerId(state), city.id, removed.troopDefId, removed.fromLevel || 1, remainingTotal, simTimeMs);
+      const ownerIdForReturn = getCityOwnerPlayerId(city, state) || execPlayerId;
+      addBarracksTroopsAtLevel(world, ownerIdForReturn, city.id, removed.troopDefId, removed.fromLevel || 1, remainingTotal, simTimeMs);
     }
-
-    const refundFactor = unstartedUnits + activeRefundRatio;
     const refunded = {};
     const costKeys = Object.keys(removed.costPerUnit || {});
     for (let ck = 0; ck < costKeys.length; ck++) {
@@ -5127,7 +5366,7 @@ function _cbRetryBlockedProgressionHeads(state, eventStream) {
   }
 }
 
-function advanceSimClockProgression(state, eventStream) {
+export function advanceSimClockProgression(state, eventStream) {
   if (!state || !state.world || !state.world.progression || !state.world.clock) return false;
   const world = state.world;
   const prog = ensureProgressionState(world);
@@ -5449,9 +5688,9 @@ export function advanceSimulationClock(deltaRealMs, state, scheduler, eventStrea
         resolveSettlerRecruitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === CITY_ESTABLISHMENT_JOB_TYPE) {
         resolveCityEstablishmentJob(job, state, scheduler, eventStream, opts && opts.runtime ? opts.runtime : null);
-      } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
+      } else if (job.jobType === 'TROOP_TRAIN_BATCH_COMPLETE' || job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
         resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
-      } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
+      } else if (job.jobType === 'TROOP_UPGRADE_BATCH_COMPLETE' || job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
         resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
         resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);

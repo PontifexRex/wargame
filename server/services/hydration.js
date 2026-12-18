@@ -8,6 +8,8 @@ import { createHostRuntime, createMemoryStorage } from '../../src/core/hostRunti
 import { createSimulationScheduler } from '../../src/wargame/engine/scheduler.js';
 import { createWorldEventStream } from '../../src/wargame/engine/eventStream.js';
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
+import { migrateLegacyTroopBatches } from '../../src/wargame/engine/queues.js';
+import { ensureProgressionState, getPlayerResearchQueue } from '../../src/progression/progressionState.js';
 import { CAMPAIGN_PHASES, WARGAME_VIEWS, WARGAME_SCHEMA_VERSION } from '../../src/wargame/constants.js';
 
 function _clone(val) {
@@ -71,9 +73,18 @@ export function hydrateScopedUnitOfWork({
 
   const eventStream = createWorldEventStream(500, { clockNow: () => wallNowMs });
   const citiesMap = {};
+  const troopGroups = [];
   const sortedCities = Array.isArray(cityRows) ? cityRows : [];
   for (let i = 0; i < sortedCities.length; i++) {
     const cr = sortedCities[i];
+    const cityTroops = _clone(cr.troop_groups || []);
+    if (Array.isArray(cityTroops)) {
+      for (let ti = 0; ti < cityTroops.length; ti++) {
+        if (cityTroops[ti] && (cityTroops[ti].count || 0) > 0) {
+          troopGroups.push(cityTroops[ti]);
+        }
+      }
+    }
     citiesMap[cr.city_id] = {
       id: cr.city_id,
       ownerPlayerId: cr.owner_player_id,
@@ -172,7 +183,7 @@ export function hydrateScopedUnitOfWork({
       tasks: _clone(playerRow.tasks || {}),
       heroes: [],
       parties: [],
-      troopGroups: [],
+      troopGroups: troopGroups,
       overworld: {
         width: 56,
         height: 40,
@@ -188,15 +199,83 @@ export function hydrateScopedUnitOfWork({
     }
   };
 
+  ensureProgressionState(state.world);
+  if (state.world.progression && typeof state.world.progression === 'object') {
+    const prog = state.world.progression;
+    if (!prog.lastAccrualAtMsByPlayer || typeof prog.lastAccrualAtMsByPlayer !== 'object' || Array.isArray(prog.lastAccrualAtMsByPlayer)) {
+      prog.lastAccrualAtMsByPlayer = {};
+    }
+    const anchorMs = Number(playerRow.last_accrual_sim_ms || 0);
+    if (typeof prog.lastAccrualAtMsByPlayer[playerId] !== 'number' || !isFinite(prog.lastAccrualAtMsByPlayer[playerId])) {
+      prog.lastAccrualAtMsByPlayer[playerId] = anchorMs;
+    }
+    if (typeof prog.lastAccrualAtMs !== 'number' || !isFinite(prog.lastAccrualAtMs) || prog.lastAccrualAtMs < prog.lastAccrualAtMsByPlayer[playerId]) {
+      prog.lastAccrualAtMs = prog.lastAccrualAtMsByPlayer[playerId];
+    }
+  }
   syncAllCityBuildQueueMirrors(state);
+  // GD09-11: Lossless idempotent migration of any legacy partial per-unit military batches on hydration
+  const legacyMigration = migrateLegacyTroopBatches(state, scheduler);
 
   return {
     state,
     runtime,
     scheduler,
     eventStream,
-    initialJobIds
+    initialJobIds,
+    legacyMigration
   };
+}
+
+// Keep durable RESEARCH_COMPLETE scheduled_jobs strictly synchronized with active unpaused research
+// so zero-client scheduler discovery completes research on time without double advancement.
+export function syncResearchScheduledJobs(uow) {
+  if (!uow || !uow.state || !uow.state.world || !uow.scheduler) return;
+  const world = uow.state.world;
+  const playerId = world.player && world.player.id;
+  if (!playerId) return;
+  const prog = ensureProgressionState(world);
+  const rq = getPlayerResearchQueue(prog, playerId, playerId);
+  const activeItems = (rq && Array.isArray(rq.activeItems)) ? rq.activeItems : [];
+
+  const desiredJobIds = new Set();
+  for (let i = 0; i < activeItems.length; i++) {
+    const entry = activeItems[i];
+    if (!entry || entry.status !== 'active') continue;
+    const jobId = 'research_' + playerId + '_' + entry.queueEntryId;
+    desiredJobIds.add(jobId);
+    const remMs = Math.max(0, Number(entry.effectiveDurationMs || 0) - Number(entry.elapsedMs || 0));
+    const tickAnchor = (typeof entry.lastTickAt === 'number' && isFinite(entry.lastTickAt))
+      ? entry.lastTickAt
+      : Number(world.clock.simTimeMs || 0);
+    const dueMs = Math.ceil(tickAnchor + remMs);
+    // Replace existing entry in min-heap if dueSimTimeMs changed (e.g. after accelerator use or resume)
+    const existing = uow.scheduler.serializeJobs().find((j) => j && j.jobId === jobId) || null;
+    if (!existing || Number(existing.dueSimTimeMs) !== dueMs) {
+      if (existing) uow.scheduler.cancelJob(jobId);
+      uow.scheduler.scheduleJob({
+        jobId: jobId,
+        jobType: 'RESEARCH_COMPLETE',
+        ownerId: playerId,
+        startSimTimeMs: Number(entry.startedAt || 0),
+        dueSimTimeMs: dueMs,
+        payload: {
+          cityId: entry.fundingCityId || '',
+          queueItemId: entry.queueEntryId,
+          researchItemId: entry.researchItemId
+        }
+      });
+    }
+  }
+
+  // Cancel any stale RESEARCH_COMPLETE jobs whose entry is now paused, cancelled, or completed
+  const currentJobs = uow.scheduler.serializeJobs();
+  for (let i = 0; i < currentJobs.length; i++) {
+    const j = currentJobs[i];
+    if (j && j.jobType === 'RESEARCH_COMPLETE' && !desiredJobIds.has(j.jobId)) {
+      uow.scheduler.cancelJob(j.jobId);
+    }
+  }
 }
 
 // Compute scheduler job diff (created/updated pending jobs vs cancelled/removed jobs)

@@ -218,12 +218,17 @@ function _puiRenderResearchQueueBoxHtml(rq, citiesMap, selectedCity) {
         const toggleBtn = e.status === 'paused'
           ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
           : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
+        const remMs = Math.max(0, (e.effectiveDurationMs || 0) - (e.elapsedMs || 0));
+        const accBtn = e.status === 'active'
+          ? `<button type="button" data-testid="btn-accel-research-${e.queueEntryId || e.researchItemId}" onclick="window.WargameApp.handleOpenAccelPicker('research', '${e.queueEntryId || e.researchItemId}', '${e.fundingCityId || ''}', '${String(itemDef ? itemDef.name : e.researchItemId).replace(/'/g, '')}', ${remMs})" class="px-2 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] font-mono cursor-pointer">⚡ Accel</button>`
+          : '';
         return `
           <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span class="font-bold text-[#fbbf24] flex flex-wrap items-center gap-1.5">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span> ${cityBadge}</span>
               <div class="flex items-center gap-1.5 font-mono">
                 <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
+                ${accBtn}
                 ${toggleBtn}
                 <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer" title="Cancel Research">✕</button>
               </div>
@@ -240,7 +245,13 @@ function _puiRenderResearchQueueBoxHtml(rq, citiesMap, selectedCity) {
         const fCityName = (p.fundingCityId && cMap[p.fundingCityId]) ? cMap[p.fundingCityId].name : (p.fundingCityId || null);
         const cityTag = fCityName ? ` [${fCityName}]` : '';
         const isBlk = p.status === 'blocked';
-        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${cityTag}${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
+        const upBtn = idx > 0
+          ? `<button type="button" data-testid="btn-reorder-research-up-${idx}" onclick="window.WargameApp.handleReorderResearchQueue(${idx}, ${idx - 1})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer" title="Move Up">↑</button>`
+          : '';
+        const downBtn = idx < rq.pendingItems.length - 1
+          ? `<button type="button" data-testid="btn-reorder-research-down-${idx}" onclick="window.WargameApp.handleReorderResearchQueue(${idx}, ${idx + 1})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer" title="Move Down">↓</button>`
+          : '';
+        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${cityTag}${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><div class="flex items-center gap-1">${upBtn}${downBtn}<button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div></div>`;
       }).join('')}</div>`
     : '';
 

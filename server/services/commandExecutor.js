@@ -9,27 +9,21 @@ import {
   COMMAND_DOMAINS,
   ACTOR_ROLES,
   COMMAND_ERROR_CODES,
+  REMOTE_HTTP_AUTHORITATIVE_COMMANDS,
   createTrustedExecutionContext
 } from '../../src/core/commandContract.js';
 import { createAppCommandRouter } from '../../src/core/appCommandRouter.js';
 import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory } from '../../src/core/stateProjection.js';
 import { dispatchWargameCommand } from '../../src/wargame/engine/commandBus.js';
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
-import { hydrateScopedUnitOfWork, diffScheduledJobs } from './hydration.js';
+import { hydrateScopedUnitOfWork, diffScheduledJobs, syncResearchScheduledJobs } from './hydration.js';
 import {
   reconcilePlayerEconomyAndJobs,
-  computeHasBlockedConstructionHead
+  computeHasBlockedConstructionHead,
+  computeHasBlockedQueueHead
 } from './economyReconciler.js';
 
-export const REMOTE_HTTP_CONSTRUCTION_ALLOWLIST = new Set([
-  COMMAND_TYPES.QUEUE_BUILDING,
-  COMMAND_TYPES.CANCEL_BUILDING,
-  COMMAND_TYPES.REORDER_BUILDING_QUEUE,
-  COMMAND_TYPES.DEMOLISH_BUILDING,
-  COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
-  COMMAND_TYPES.MOVE_BUILDING,
-  COMMAND_TYPES.USE_ACCELERATOR
-]);
+export const REMOTE_HTTP_CONSTRUCTION_ALLOWLIST = REMOTE_HTTP_AUTHORITATIVE_COMMANDS;
 
 const FORBIDDEN_AUTHORITY_KEYS = new Set([
   'actor', 'accountId', 'memberships', '_auth', 'role', 'actorRole',
@@ -47,7 +41,21 @@ const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.DEMOLISH_BUILDING]: new Set(['plotIndex', 'cityId', 'confirmDemolition', 'confirmedSnapshot']),
   [COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION]: new Set(['queueItemId', 'plotIndex', 'cityId', 'confirmedSnapshot']),
   [COMMAND_TYPES.MOVE_BUILDING]: new Set(['fromPlotIndex', 'toPlotIndex', 'cityId']),
-  [COMMAND_TYPES.USE_ACCELERATOR]: new Set(['targetType', 'targetJobId', 'items', 'allowExcess', 'cityId'])
+  [COMMAND_TYPES.USE_ACCELERATOR]: new Set(['targetType', 'targetJobId', 'items', 'allowExcess', 'cityId']),
+  [COMMAND_TYPES.ACADEMY_STUDY_SESSION]: new Set(['cityId']),
+  [COMMAND_TYPES.START_RESEARCH]: new Set(['researchItemId', 'cityId']),
+  [COMMAND_TYPES.PAUSE_RESEARCH]: new Set(['researchItemId']),
+  [COMMAND_TYPES.RESUME_RESEARCH]: new Set(['researchItemId']),
+  [COMMAND_TYPES.CANCEL_RESEARCH]: new Set(['researchItemId']),
+  [COMMAND_TYPES.REORDER_RESEARCH_QUEUE]: new Set(['fromIdx', 'toIdx']),
+  [COMMAND_TYPES.QUEUE_CRAFTING]: new Set(['recipeId', 'batches', 'quantity', 'cityId']),
+  [COMMAND_TYPES.CANCEL_CRAFTING]: new Set(['queueItemId', 'cityId']),
+  [COMMAND_TYPES.REORDER_CRAFTING_QUEUE]: new Set(['queueItemId', 'direction', 'targetIndex', 'cityId']),
+  [COMMAND_TYPES.TRAIN_TROOPS]: new Set(['troopDefId', 'quantity', 'level', 'cityId']),
+  [COMMAND_TYPES.CANCEL_TROOP_TRAINING]: new Set(['queueItemId', 'cityId']),
+  [COMMAND_TYPES.UPGRADE_TROOPS]: new Set(['troopDefId', 'fromLevel', 'toLevel', 'quantity', 'cityId']),
+  [COMMAND_TYPES.CANCEL_TROOP_UPGRADE]: new Set(['queueItemId', 'cityId']),
+  [COMMAND_TYPES.DISBAND_TROOPS]: new Set(['troopDefId', 'level', 'quantity', 'troopGroupId', 'cityId'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -241,7 +249,12 @@ export async function persistUnitOfWorkChanges(client, {
     await client.query(
       `INSERT INTO scheduled_jobs (job_id, campaign_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, seq, status, payload)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb)
-       ON CONFLICT (job_id) DO UPDATE SET due_sim_time_ms = EXCLUDED.due_sim_time_ms, payload = EXCLUDED.payload`,
+       ON CONFLICT (job_id) DO UPDATE
+         SET status = 'pending',
+             seq = EXCLUDED.seq,
+             completed_at_sim_ms = NULL,
+             due_sim_time_ms = EXCLUDED.due_sim_time_ms,
+             payload = EXCLUDED.payload`,
       [uj.jobId, uj.campaignId, uj.ownerPlayerId, uj.cityId, uj.jobType, uj.queueItemId, uj.dueSimTimeMs, uj.seq, JSON.stringify(uj.payload)]
     );
   }
@@ -255,6 +268,7 @@ export async function persistUnitOfWorkChanges(client, {
     ? Number(playerRow.next_resource_tick_ms || 5000)
     : Number(uow.state.world.clock.nextResourceTickMs || (((Math.floor(nextLastAccrual / 5000) + 1) * 5000)));
   const hasBlockedHead = computeHasBlockedConstructionHead(uow, playerId);
+  const hasBlockedQueueHead = computeHasBlockedQueueHead(uow, playerId);
 
   const pUpd = await client.query(
     `UPDATE campaign_players
@@ -266,6 +280,7 @@ export async function persistUnitOfWorkChanges(client, {
          last_accrual_sim_ms = $8,
          next_resource_tick_ms = $9,
          has_blocked_construction_head = $10,
+         has_blocked_queue_head = $11,
          version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
@@ -279,7 +294,8 @@ export async function persistUnitOfWorkChanges(client, {
       jobDiff.nextJobSeq,
       nextLastAccrual,
       nextResTick,
-      hasBlockedHead
+      hasBlockedHead,
+      hasBlockedQueueHead
     ]
   );
 
@@ -300,6 +316,7 @@ export async function persistUnitOfWorkChanges(client, {
   }
 
   // Persist each locked city owned by this player (only bump version for cities that actually changed)
+  const allLiveTroopGroups = Array.isArray(uow.state.world.troopGroups) ? uow.state.world.troopGroups : [];
   const updatedCityVersions = {};
   for (let i = 0; i < cityRows.length; i++) {
     const orig = cityRows[i];
@@ -310,6 +327,10 @@ export async function persistUnitOfWorkChanges(client, {
     const nextBuildings = JSON.stringify(live.buildings || {});
     const nextPlots = JSON.stringify(live.plots || []);
     const nextPop = JSON.stringify(live.population || {});
+    const nextCraftQ = JSON.stringify(Array.isArray(live.craftingQueue) ? live.craftingQueue : []);
+    const nextTroopQ = JSON.stringify(Array.isArray(live.troopTrainingQueue) ? live.troopTrainingQueue : []);
+    const cityTroops = allLiveTroopGroups.filter((g) => g && g.locationId === orig.city_id && (!g.locationType || g.locationType === 'barracks') && (g.count || 0) > 0);
+    const nextTroopGroups = JSON.stringify(cityTroops);
     const nextLog = JSON.stringify(boundedLog);
     const nextCarry = JSON.stringify({
       productionCarry: live.productionCarry || {},
@@ -321,6 +342,9 @@ export async function persistUnitOfWorkChanges(client, {
       nextBuildings !== JSON.stringify(orig.buildings || {}) ||
       nextPlots !== JSON.stringify(orig.plots || []) ||
       nextPop !== JSON.stringify(orig.population || {}) ||
+      nextCraftQ !== JSON.stringify(orig.crafting_queue || []) ||
+      nextTroopQ !== JSON.stringify(orig.troop_training_queue || []) ||
+      nextTroopGroups !== JSON.stringify(orig.troop_groups || []) ||
       nextLog !== JSON.stringify(orig.accounting_log || []) ||
       nextCarry !== origCarry ||
       Number(live.level || 1) !== Number(orig.level || 1);
@@ -333,12 +357,28 @@ export async function persistUnitOfWorkChanges(client, {
              buildings = $5::jsonb,
              plots = $6::jsonb,
              population = $7::jsonb,
-             accounting_log = $8::jsonb,
-             economy_carry = $9::jsonb,
+             crafting_queue = $8::jsonb,
+             troop_training_queue = $9::jsonb,
+             troop_groups = $10::jsonb,
+             accounting_log = $11::jsonb,
+             economy_carry = $12::jsonb,
              version = version + 1
          WHERE campaign_id = $1 AND city_id = $2
          RETURNING version`,
-        [campaignId, orig.city_id, Number(live.level || 1), nextStockpile, nextBuildings, nextPlots, nextPop, nextLog, nextCarry]
+        [
+          campaignId,
+          orig.city_id,
+          Number(live.level || 1),
+          nextStockpile,
+          nextBuildings,
+          nextPlots,
+          nextPop,
+          nextCraftQ,
+          nextTroopQ,
+          nextTroopGroups,
+          nextLog,
+          nextCarry
+        ]
       );
       updatedCityVersions[orig.city_id] = Number(cUpd.rows[0].version);
     } else {
@@ -613,6 +653,9 @@ export async function executeAuthoritativeCommand({
           }
         };
       }
+
+      // Keep durable RESEARCH_COMPLETE scheduled_jobs in sync after research/accelerator commands
+      syncResearchScheduledJobs(uow);
 
       // If an accelerator completed an active scheduled job immediately at simTimeMs, mark it 'completed' (not 'cancelled')
       const allCompletedJobIds = reconciled.completedJobIds.slice();

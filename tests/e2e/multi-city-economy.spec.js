@@ -10,13 +10,10 @@ test.describe('Workflow 12: MCF-02A.1 Visible Console, Equipment Market, Layout 
     await foundCity(page);
     await expect(page.locator('#wgPanelCity')).toBeVisible();
 
-    // 1. D01: Verify legacy Dev Portal guides directly to Developer Console, and visible Console exposes scenarios
-    await page.click('#wgBtnDevPortal');
-    await expect(page.locator('#wgDevPortalModal')).toBeVisible();
-    const switchBtn = page.locator('#wgDevPortalBody button[data-action="switch-to-dev-console"]');
-    await expect(switchBtn).toBeVisible();
-    await switchBtn.click();
-    await expect(page.locator('#wgDevPortalModal')).toBeHidden();
+    // 1. Verify legacy Dev Portal is retired and single consolidated Developer Console exposes scenarios directly
+    await expect(page.locator('#wgBtnDevPortal')).toHaveCount(0);
+    await expect(page.locator('#wgDevPortalModal')).toHaveCount(0);
+    await page.click('#wgBtnDevConsole');
     await expect(page.locator('#wgDevConsoleDrawer')).toBeVisible();
 
     // Check World tab lists setup_multi_city_economy & setup_multi_city_foundation visibly

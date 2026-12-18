@@ -3,6 +3,21 @@
 // secondary command terminal, and searchable categorized help inside #wgDevConsoleDrawer.
 
 import { DEV_CONSOLE_TABS } from '../../core/devConsole.js';
+import {
+  renderServerAndAccTabHtml,
+  handleRemoteDevConsoleAction,
+  grantLocalAcceleratorPackage,
+  checkAdminOperatorSession
+} from './remoteDevConsoleTab.js';
+
+let dcpRemoteControllerRef = null;
+let dcpSimHostRef = null;
+let dcpAdminSessionCheckedOpen = false;
+
+export function setDevConsolePanelRuntime(deps) {
+  if (deps && deps.remoteController) dcpRemoteControllerRef = deps.remoteController;
+  if (deps && deps.simHost) dcpSimHostRef = deps.simHost;
+}
 
 let dcpRetireArmedHeroId = null;
 let dcpListenersWired = false;
@@ -792,6 +807,80 @@ function dcpRenderHelpTab(devConsole) {
   );
 }
 
+function dcpRenderConfigAndAuditTab(snap, devConsole) {
+  const cfgs = (devConsole && typeof devConsole.getConfigRegistrySnapshot === 'function')
+    ? devConsole.getConfigRegistrySnapshot()
+    : [];
+  const sites = (devConsole && typeof devConsole.getCombatSiteArchetypes === 'function')
+    ? devConsole.getCombatSiteArchetypes()
+    : [];
+  const audit = (devConsole && typeof devConsole.getPrivilegedAuditLog === 'function')
+    ? devConsole.getPrivilegedAuditLog().slice(-10).reverse()
+    : [];
+  const rpPools = (snap && snap.research && Array.isArray(snap.research.rpPools)) ? snap.research.rpPools : [];
+
+  const siteOpts = sites.map(function(s) {
+    return '<option value="' + dcpEscapeHtml(s.id) + '">' + dcpEscapeHtml(s.name) + '</option>';
+  }).join('');
+
+  const rpSetRows = rpPools.map(function(p) {
+    return (
+      '<div class="flex items-center justify-between gap-2 py-1 border-b border-[#1e293b]/60">' +
+        '<span class="text-[#cbd5e1]">' + dcpEscapeHtml(p.name || p.id) + ' (' + Number(p.available || 0).toFixed(2) + ')</span>' +
+        '<div class="flex items-center gap-1">' +
+          '<input data-dev-curr-input="' + dcpEscapeHtml(p.id) + '" type="number" step="0.1" value="' + Number(p.available || 0).toFixed(2) + '" class="w-20 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc] text-right" />' +
+          '<button type="button" data-dev-action="set-currency" data-curr-id="' + dcpEscapeHtml(p.id) + '" class="px-2 py-0.5 rounded bg-[#0369a1] text-white cursor-pointer">Set</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const cfgRows = cfgs.map(function(c) {
+    return (
+      '<div class="flex items-center justify-between gap-2 py-1 border-b border-[#1e293b]/60">' +
+        '<span class="text-[#cbd5e1] truncate" title="' + dcpEscapeHtml(c.key) + '">' + dcpEscapeHtml(c.label) + '</span>' +
+        '<div class="flex items-center gap-1">' +
+          '<input data-dev-cfg-input="' + dcpEscapeHtml(c.key) + '" type="text" value="' + dcpEscapeHtml(String(c.currentValue)) + '" class="w-20 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc] text-right" />' +
+          '<button type="button" data-dev-action="set-config" data-cfg-key="' + dcpEscapeHtml(c.key) + '" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Apply</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const auditRows = audit.length === 0
+    ? '<div class="text-[#64748b]">No local privileged commands recorded yet.</div>'
+    : audit.map(function(a) {
+        return '<div class="text-[10px] text-[#94a3b8]">[' + dcpEscapeHtml(a.ok ? 'OK' : 'DENY') + '] ' + dcpEscapeHtml(a.commandType || a.type) + '</div>';
+      }).join('');
+
+  return (
+    '<div class="space-y-3 font-mono text-[11px]">' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#38bdf8]/40 space-y-2">' +
+        '<div class="text-[#38bdf8] font-bold uppercase text-[10px]">⏩ Offline Time Jump, Queue Finish &amp; Reset (Migrated from Legacy Portal)</div>' +
+        '<div class="flex flex-wrap gap-1.5">' +
+          '<button type="button" data-dev-action="time-jump" data-sec="600" class="px-2.5 py-1 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">⏩ +10m Offline</button>' +
+          '<button type="button" data-dev-action="time-jump" data-sec="3600" class="px-2.5 py-1 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">⏩ +1h Offline</button>' +
+          '<button type="button" data-dev-action="complete-all-queues" class="px-2.5 py-1 rounded bg-[#065f46] text-[#a7f3d0] cursor-pointer">✓ Finish All Active Queues</button>' +
+          '<button type="button" data-dev-action="reset-configs" class="px-2.5 py-1 rounded bg-[#450a0a] text-[#fecaca] cursor-pointer">↺ Reset All Configs</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#f87171]/40 space-y-2">' +
+        '<div class="text-[#f87171] font-bold uppercase text-[10px]">⚔️ DC-01 Military Combat Site Spawner</div>' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<select data-dev-field="combatSiteType" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + siteOpts + '</select>' +
+          '<select data-dev-field="combatSitePower" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]"><option value="60">Low (60)</option><option value="100" selected>Med (100)</option><option value="180">High (180)</option></select>' +
+          '<button type="button" data-dev-action="spawn-combat-site" class="px-2.5 py-1 rounded bg-[#991b1b] text-white font-bold cursor-pointer">+ Spawn Combat Site</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' +
+        '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#c084fc] font-bold uppercase text-[10px]">Exact RP / Currency Set</div>' + rpSetRows + '</div>' +
+        '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1 max-h-56 overflow-y-auto"><div class="text-[#fbbf24] font-bold uppercase text-[10px]">Live Config Registry (' + cfgs.length + ' keys)</div>' + cfgRows + '</div>' +
+      '</div>' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#94a3b8] font-bold uppercase text-[10px]">Local Privileged Audit Log (Recent)</div>' + auditRows + '</div>' +
+    '</div>'
+  );
+}
+
 export function renderDevConsolePanel(devConsole) {
   if (typeof document === 'undefined' || !devConsole) return;
   const drawer = document.getElementById('wgDevConsoleDrawer');
@@ -800,6 +889,7 @@ export function renderDevConsolePanel(devConsole) {
   if (!devConsole.isOpen()) {
     drawer.classList.add('hidden');
     dcpRetireArmedHeroId = null;
+    dcpAdminSessionCheckedOpen = false;
     return;
   }
   drawer.classList.remove('hidden');
@@ -812,10 +902,24 @@ export function renderDevConsolePanel(devConsole) {
     badge.textContent = snap.viewLabel;
   }
 
+  const isRemote = Boolean(dcpRemoteControllerRef && dcpRemoteControllerRef.isRemoteMode && dcpRemoteControllerRef.isRemoteMode());
+  if (isRemote && tabId !== 'server' && tabId !== 'commands' && tabId !== 'help') {
+    devConsole.setTab('server');
+  }
+  if (isRemote && !dcpAdminSessionCheckedOpen) {
+    dcpAdminSessionCheckedOpen = true;
+    checkAdminOperatorSession(dcpRemoteControllerRef, function() {
+      renderDevConsolePanel(devConsole);
+    });
+  }
+  const effectiveTab = devConsole.getTab();
   const tabsEl = document.getElementById('wgDevConsoleTabs');
   if (tabsEl) {
-    tabsEl.innerHTML = DEV_CONSOLE_TABS.map(function(t) {
-      const active = t.id === tabId;
+    const visibleTabs = isRemote
+      ? DEV_CONSOLE_TABS.filter(function(t) { return t.id === 'server' || t.id === 'commands' || t.id === 'help'; })
+      : DEV_CONSOLE_TABS;
+    tabsEl.innerHTML = visibleTabs.map(function(t) {
+      const active = t.id === effectiveTab;
       return (
         '<button type="button" data-dev-tab="' + t.id + '" class="px-2.5 py-1 rounded-t text-[11px] font-mono whitespace-nowrap cursor-pointer border-b-2 ' +
         (active
@@ -829,7 +933,7 @@ export function renderDevConsolePanel(devConsole) {
   const bodyEl = document.getElementById('wgDevConsolePanelBody');
   const termSec = document.getElementById('wgDevConsoleTerminalSection');
 
-  if (tabId === 'commands') {
+  if (effectiveTab === 'commands') {
     if (bodyEl) bodyEl.classList.add('hidden');
     if (termSec) termSec.classList.remove('hidden');
     const outEl = document.getElementById('wgDevConsoleOutput');
@@ -845,16 +949,18 @@ export function renderDevConsolePanel(devConsole) {
     if (termSec) termSec.classList.add('hidden');
     if (bodyEl) {
       bodyEl.classList.remove('hidden');
-      if (tabId === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
-      else if (tabId === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
-      else if (tabId === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
-      else if (tabId === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
-      else if (tabId === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
-      else if (tabId === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
-      else if (tabId === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
-      else if (tabId === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
-      else if (tabId === 'world') bodyEl.innerHTML = dcpRenderWorldTab(snap);
-      else if (tabId === 'help') bodyEl.innerHTML = dcpRenderHelpTab(devConsole);
+      if (effectiveTab === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
+      else if (effectiveTab === 'server') bodyEl.innerHTML = renderServerAndAccTabHtml(snap, devConsole, dcpRemoteControllerRef);
+      else if (effectiveTab === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
+      else if (effectiveTab === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
+      else if (effectiveTab === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
+      else if (effectiveTab === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
+      else if (effectiveTab === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
+      else if (effectiveTab === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
+      else if (effectiveTab === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
+      else if (effectiveTab === 'world') bodyEl.innerHTML = dcpRenderWorldTab(snap);
+      else if (effectiveTab === 'config') bodyEl.innerHTML = dcpRenderConfigAndAuditTab(snap, devConsole);
+      else if (effectiveTab === 'help') bodyEl.innerHTML = dcpRenderHelpTab(devConsole);
     }
   }
 
@@ -918,9 +1024,21 @@ export function attachDevConsolePanelListeners(devConsole, onRender) {
       return;
     }
 
-    const actBtn = e.target.closest('button[data-dev-act]');
+    const remActBtn = e.target.closest('[data-dev-remote-action]');
+    if (remActBtn) {
+      const rAct = remActBtn.getAttribute('data-dev-remote-action');
+      handleRemoteDevConsoleAction(rAct, remActBtn, dcpRemoteControllerRef, function() {
+        if (typeof onRender === 'function') onRender();
+      });
+      return;
+    }
+
+    const actBtn = e.target.closest('button[data-dev-act], button[data-dev-action]');
     if (!actBtn) return;
-    const act = actBtn.getAttribute('data-dev-act');
+    if (dcpRemoteControllerRef && dcpRemoteControllerRef.isRemoteMode && dcpRemoteControllerRef.isRemoteMode()) {
+      return;
+    }
+    const act = actBtn.getAttribute('data-dev-act') || actBtn.getAttribute('data-dev-action');
 
     if (act === 'xp-add') {
       devConsole.adjustHeroXp(Number(actBtn.getAttribute('data-val')), null);
@@ -1036,6 +1154,34 @@ export function attachDevConsolePanelListeners(devConsole, onRender) {
       devConsole.setHeroSubject(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(fieldVal('trSubjectLevel')));
     } else if (act === 'tr-add-credit') {
       devConsole.addHeroSubjectCredit(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(actBtn.getAttribute('data-val') || 25));
+    } else if (act === 'time-jump') {
+      devConsole.devTimeJump(Number(actBtn.getAttribute('data-sec') || 600));
+    } else if (act === 'complete-all-queues') {
+      devConsole.devCompleteAllQueues();
+    } else if (act === 'reset-configs') {
+      devConsole.devResetConfigOverrides();
+    } else if (act === 'spawn-combat-site') {
+      const sType = drawer.querySelector('[data-dev-field="combatSiteType"]');
+      const sPow = drawer.querySelector('[data-dev-field="combatSitePower"]');
+      devConsole.devSpawnCombatSite({
+        archetypeId: sType ? sType.value : undefined,
+        targetPower: sPow ? Number(sPow.value || 100) : 100
+      });
+    } else if (act === 'set-currency') {
+      const cid = actBtn.getAttribute('data-curr-id');
+      const inp = drawer.querySelector('[data-dev-curr-input="' + cid + '"]');
+      if (cid && inp) devConsole.devSetCurrency(cid, Number(inp.value));
+    } else if (act === 'set-config') {
+      const cKey = actBtn.getAttribute('data-cfg-key');
+      const inp = drawer.querySelector('[data-dev-cfg-input="' + cKey + '"]');
+      if (cKey && inp) devConsole.devSetConfigOverride(cKey, inp.value);
+    } else if (act === 'grant-local-accel-pkg') {
+      if (dcpSimHostRef) {
+        grantLocalAcceleratorPackage(dcpSimHostRef);
+        if (dcpRemoteControllerRef && dcpRemoteControllerRef.syncAuthorityHeaderAndModals) {
+          dcpRemoteControllerRef.syncAuthorityHeaderAndModals();
+        }
+      }
     } else if (act === 'run-example') {
       const cmd = actBtn.getAttribute('data-cmd') || '';
       devConsole.setTab('commands');

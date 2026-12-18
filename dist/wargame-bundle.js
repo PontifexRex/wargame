@@ -19778,10 +19778,16 @@ const VALID_ACCELERATOR_CATEGORIES = [
   ACCELERATOR_CATEGORIES.UNIVERSAL
 ];
 
-// Increment A enables active construction build/upgrade jobs only.
-// Research and atomic military_training targets activate in Increment B on this exact same model.
+// Increment A enabled active construction build/upgrade jobs only.
+// Increment B enables construction, civilization research, and atomic military_training targets on this exact same model.
 const ACCELERATOR_SUPPORTED_TARGETS_INC_A = [
   ACCELERATOR_CATEGORIES.CONSTRUCTION
+];
+
+const ACCELERATOR_SUPPORTED_TARGETS_INC_B = [
+  ACCELERATOR_CATEGORIES.CONSTRUCTION,
+  ACCELERATOR_CATEGORIES.RESEARCH,
+  ACCELERATOR_CATEGORIES.MILITARY_TRAINING
 ];
 
 // Stable lifetime entitlement key (independent of package configVersion and stack balances)
@@ -20007,7 +20013,7 @@ function grantInitialAcceleratorPackageIfEligible(world, options) {
 
 function aggregateAndValidateAcceleratorUse(world, targetCategory, rawItems, options) {
   const opts = options || {};
-  const supportedTargets = Array.isArray(opts.supportedTargets) ? opts.supportedTargets : ACCELERATOR_SUPPORTED_TARGETS_INC_A;
+  const supportedTargets = Array.isArray(opts.supportedTargets) ? opts.supportedTargets : ACCELERATOR_SUPPORTED_TARGETS_INC_B;
   if (supportedTargets.indexOf(targetCategory) === -1) {
     return {
       ok: false,
@@ -21083,7 +21089,7 @@ function resumeResearchItem(progression, researchItemId, nowMs, queueOverride) {
 function reorderPendingQueue(progression, fromIdx, toIdx, queueOverride) {
   const queue = queueOverride || progression.researchQueue;
   const list = queue.pendingItems;
-  if (fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) {
+  if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) {
     return { ok: false, reason: 'index_out_of_bounds' };
   }
   const moved = list.splice(fromIdx, 1)[0];
@@ -26515,30 +26521,133 @@ function activateNextCityTroopQueueItem(city, state, scheduler) {
   front.blockedReason = null;
   const simTimeMs = state.world.clock.simTimeMs;
   const isUpgrade = front.jobKind === 'upgrade';
-  const dur = isUpgrade
+  const qty = Math.max(1, Math.floor(Number(front.quantity || 1)));
+  const durPerUnit = isUpgrade
     ? Math.max(1500, front.durationMsPerUnit || computeTroopUpgradeDurationMs(city, troopDef, front.fromLevel || 1, front.toLevel || 2))
     : Math.max(1500, front.durationMsPerUnit || computeTroopTrainingDurationMs(city, troopDef, front.level || 1));
+  // GD09-11: Single atomic whole-batch duration & single scheduled completion event
+  const totalDur = Math.max(1500, Number(front.totalDurationMs || (durPerUnit * qty)));
 
   const job = scheduler.scheduleJob({
-    jobId: (isUpgrade ? 'troop_upg_' : 'troop_') + city.id + '_' + front.troopDefId + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
-    jobType: isUpgrade ? 'TROOP_UPGRADE_UNIT_COMPLETE' : 'TROOP_TRAIN_UNIT_COMPLETE',
+    jobId: (isUpgrade ? 'troop_upg_batch_' : 'troop_batch_') + city.id + '_' + String(front.queueItemId || front.troopDefId) + '_' + simTimeMs,
+    jobType: isUpgrade ? 'TROOP_UPGRADE_BATCH_COMPLETE' : 'TROOP_TRAIN_BATCH_COMPLETE',
     ownerId: city.id,
     startSimTimeMs: simTimeMs,
-    dueSimTimeMs: simTimeMs + dur,
+    dueSimTimeMs: simTimeMs + totalDur,
     payload: {
       cityId: city.id,
       queueItemId: front.queueItemId,
-      troopDefId: front.troopDefId
+      troopDefId: front.troopDefId,
+      quantity: qty
     }
   });
 
   front.status = isUpgrade ? 'upgrading' : 'training';
   front.jobId = job.jobId;
-  front.durationMsPerUnit = dur;
+  front.durationMsPerUnit = durPerUnit;
+  front.totalDurationMs = totalDur;
+  front.batchModelVersion = 2;
   front.startSimTimeMs = simTimeMs;
-  front.dueSimTimeMs = simTimeMs + dur;
+  front.dueSimTimeMs = simTimeMs + totalDur;
 
   return front;
+}
+
+// GD09-11 Mandatory Lossless Legacy Partial-Batch Migration (idempotent, both local saves & DB hydration)
+// Preserves already-delivered troops untouched (never infers from garrison counts) and converts
+// only the unfinished remainder into a single atomic whole-batch entry with one scheduled job.
+function migrateLegacyTroopBatches(state, scheduler) {
+  const report = { migratedBatches: 0, prunedCompleted: 0, replacedJobs: 0 };
+  if (!state || !state.world || !state.world.cities) return report;
+  const simNow = (state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
+  const cityIds = Object.keys(state.world.cities);
+
+  for (let ci = 0; ci < cityIds.length; ci++) {
+    const city = state.world.cities[cityIds[ci]];
+    if (!city || !Array.isArray(city.troopTrainingQueue) || city.troopTrainingQueue.length === 0) continue;
+
+    for (let qi = city.troopTrainingQueue.length - 1; qi >= 0; qi--) {
+      const item = city.troopTrainingQueue[qi];
+      if (!item || typeof item !== 'object') {
+        city.troopTrainingQueue.splice(qi, 1);
+        continue;
+      }
+      if (item.batchModelVersion >= 2) continue;
+
+      const origQty = Math.max(0, Math.floor(Number(item.quantity || 0)));
+      const doneQty = Math.max(0, Math.floor(Number(item.completedCount || 0)));
+      const remainingQty = Math.max(0, origQty - doneQty);
+
+      // Cancel any obsolete legacy per-unit job
+      if (item.jobId && scheduler && typeof scheduler.cancelJob === 'function') {
+        const cancelled = scheduler.cancelJob(item.jobId);
+        if (cancelled) report.replacedJobs += 1;
+      }
+
+      if (remainingQty <= 0) {
+        city.troopTrainingQueue.splice(qi, 1);
+        report.prunedCompleted += 1;
+        continue;
+      }
+
+      const isUpgrade = item.jobKind === 'upgrade';
+      const unitDur = Math.max(1500, Math.floor(Number(item.durationMsPerUnit || 8000)));
+      const isActive = (item.status === 'training' || item.status === 'upgrading');
+
+      item.quantity = remainingQty;
+      item.completedCount = 0;
+      item.durationMsPerUnit = unitDur;
+      item.batchModelVersion = 2;
+      if ((!item.costPerUnit || typeof item.costPerUnit !== 'object') && item.totalCost && typeof item.totalCost === 'object' && origQty > 0) {
+        const inferred = {};
+        const cKeys = Object.keys(item.totalCost);
+        for (let ck = 0; ck < cKeys.length; ck++) {
+          const val = Number(item.totalCost[cKeys[ck]] || 0);
+          if (val > 0) inferred[cKeys[ck]] = Math.floor(val / origQty);
+        }
+        item.costPerUnit = inferred;
+      }
+      if (doneQty > 0) {
+        item.migratedFromLegacyPartial = true;
+        item.legacyDeliveredCount = doneQty;
+      }
+
+      if (isActive) {
+        const startMs = (typeof item.startSimTimeMs === 'number' && isFinite(item.startSimTimeMs)) ? item.startSimTimeMs : simNow;
+        const unitDueMs = (typeof item.dueSimTimeMs === 'number' && isFinite(item.dueSimTimeMs)) ? item.dueSimTimeMs : (startMs + unitDur);
+        const batchDueMs = unitDueMs + ((remainingQty - 1) * unitDur);
+        const batchTotalDur = Math.max(1500, batchDueMs - startMs);
+        item.startSimTimeMs = startMs;
+        item.dueSimTimeMs = batchDueMs;
+        item.totalDurationMs = batchTotalDur;
+
+        if (scheduler && typeof scheduler.scheduleJob === 'function') {
+          const newJob = scheduler.scheduleJob({
+            jobId: (isUpgrade ? 'troop_upg_batch_' : 'troop_batch_') + city.id + '_' + String(item.queueItemId || item.troopDefId) + '_mig_' + qi,
+            jobType: isUpgrade ? 'TROOP_UPGRADE_BATCH_COMPLETE' : 'TROOP_TRAIN_BATCH_COMPLETE',
+            ownerId: city.id,
+            startSimTimeMs: startMs,
+            dueSimTimeMs: batchDueMs,
+            payload: {
+              cityId: city.id,
+              queueItemId: item.queueItemId,
+              troopDefId: item.troopDefId,
+              quantity: remainingQty
+            }
+          });
+          item.jobId = newJob.jobId;
+        }
+      } else {
+        item.totalDurationMs = unitDur * remainingQty;
+        item.jobId = null;
+        item.startSimTimeMs = null;
+        item.dueSimTimeMs = null;
+      }
+
+      report.migratedBatches += 1;
+    }
+  }
+  return report;
 }
 
 function addBarracksTroopsAtLevel(world, ownerId, cityId, troopDefId, level, count, simTimeMs) {
@@ -26576,6 +26685,7 @@ function addBarracksTroopsAtLevel(world, ownerId, cityId, troopDefId, level, cou
   return targetGroup;
 }
 
+// GD09-11: Atomic Whole-Batch Troop Recruitment Completion (zero intermediate delivery)
 function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
   if (!state || !state.world) return;
   const p = job.payload || {};
@@ -26589,8 +26699,9 @@ function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
   if (idx === -1) return;
 
   const item = city.troopTrainingQueue[idx];
+  const remainingQty = Math.max(0, Math.floor(Number(item.quantity || 0)) - Math.floor(Number(item.completedCount || 0)));
   // Idempotency guard: prevent duplicate completion if job is replayed
-  if ((item.completedCount || 0) >= (item.quantity || 0)) return;
+  if (remainingQty <= 0) return;
   if (item.jobId && job.jobId && item.jobId !== job.jobId) return;
 
   const troopDef = getTroopDefinition(item.troopDefId);
@@ -26600,56 +26711,50 @@ function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
     return;
   }
 
-  const targetLevel = Math.max(1, Math.floor(item.level || 1));
-  const ownerId = getCanonicalPlayerId(state);
-  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, targetLevel, 1, job.dueSimTimeMs);
+  // Continuous facility eligibility guard
+  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+  if (Array.isArray(missingPrereqs) && missingPrereqs.length > 0) {
+    item.status = 'blocked';
+    item.jobId = null;
+    item.blockedReason = 'Missing required military facility in ' + city.name;
+    return;
+  }
 
-  item.completedCount = (item.completedCount || 0) + 1;
+  const targetLevel = Math.max(1, Math.floor(item.level || 1));
+  const ownerId = getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, targetLevel, remainingQty, job.dueSimTimeMs);
+
+  item.completedCount = item.quantity;
   if (!world.stats) world.stats = {};
-  world.stats.troopsTrained = (world.stats.troopsTrained || 0) + 1;
+  world.stats.troopsTrained = (world.stats.troopsTrained || 0) + remainingQty;
 
   if (eventStream) {
     eventStream.publish(STREAM_TOPICS.TROOP_TRAINED, {
       cityId: city.id,
+      queueItemId: item.queueItemId,
       troopGroupId: targetGroup ? targetGroup.id : null,
       troopDefId: troopDef.id,
       troopName: troopDef.name,
       level: targetLevel,
-      completedCount: item.completedCount,
+      completedCount: item.quantity,
       quantity: item.quantity,
-      groupCount: targetGroup ? targetGroup.count : 1
+      groupCount: targetGroup ? targetGroup.count : remainingQty
     }, job.dueSimTimeMs);
   }
 
-  if (item.completedCount < item.quantity) {
-    const nextDur = computeTroopTrainingDurationMs(city, troopDef, targetLevel);
-    const nextJob = scheduler.scheduleJob({
-      jobId: 'troop_' + city.id + '_' + troopDef.id + '_' + job.dueSimTimeMs + '_' + Math.floor(Math.random() * 10000),
-      jobType: 'TROOP_TRAIN_UNIT_COMPLETE',
-      ownerId: city.id,
-      startSimTimeMs: job.dueSimTimeMs,
-      dueSimTimeMs: job.dueSimTimeMs + nextDur,
-      payload: {
-        cityId: city.id,
-        queueItemId: item.queueItemId,
-        troopDefId: troopDef.id
-      }
-    });
-    item.status = 'training';
-    item.jobId = nextJob.jobId;
-    item.durationMsPerUnit = nextDur;
-    item.startSimTimeMs = job.dueSimTimeMs;
-    item.dueSimTimeMs = job.dueSimTimeMs + nextDur;
-  } else {
-    city.troopTrainingQueue.splice(idx, 1);
-    activateNextCityTroopQueueItem(city, state, scheduler);
-  }
+  city.troopTrainingQueue.splice(idx, 1);
+  activateNextCityTroopQueueItem(city, state, scheduler);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
+function resolveTroopTrainBatchJob(job, state, scheduler, eventStream) {
+  return resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
+}
+
+// GD09-11: Atomic Whole-Batch Troop Upgrade Completion (zero intermediate delivery)
 function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
   if (!state || !state.world) return;
   const p = job.payload || {};
@@ -26663,8 +26768,9 @@ function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
   if (idx === -1) return;
 
   const item = city.troopTrainingQueue[idx];
+  const remainingQty = Math.max(0, Math.floor(Number(item.quantity || 0)) - Math.floor(Number(item.completedCount || 0)));
   // Idempotency guard: prevent duplicate troop creation if job fires more than once
-  if ((item.completedCount || 0) >= (item.quantity || 0)) return;
+  if (remainingQty <= 0) return;
   if (item.jobId && job.jobId && item.jobId !== job.jobId) return;
 
   const troopDef = getTroopDefinition(item.troopDefId);
@@ -26674,54 +26780,47 @@ function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
     return;
   }
 
+  // Continuous facility eligibility guard
+  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+  if (Array.isArray(missingPrereqs) && missingPrereqs.length > 0) {
+    item.status = 'blocked';
+    item.jobId = null;
+    item.blockedReason = 'Missing required military facility in ' + city.name;
+    return;
+  }
+
   const fromLevel = Math.max(1, Math.floor(item.fromLevel || 1));
   const toLevel = Math.max(fromLevel + 1, Math.floor(item.toLevel || (fromLevel + 1)));
-  const ownerId = getCanonicalPlayerId(state);
-  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, toLevel, 1, job.dueSimTimeMs);
+  const ownerId = getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, toLevel, remainingQty, job.dueSimTimeMs);
 
-  item.completedCount = (item.completedCount || 0) + 1;
+  item.completedCount = item.quantity;
 
   if (eventStream) {
     eventStream.publish(STREAM_TOPICS.TROOP_UPGRADE_COMPLETED, {
       cityId: city.id,
+      queueItemId: item.queueItemId,
       troopGroupId: targetGroup ? targetGroup.id : null,
       troopDefId: troopDef.id,
       troopName: troopDef.name,
       fromLevel: fromLevel,
       toLevel: toLevel,
-      completedCount: item.completedCount,
+      completedCount: item.quantity,
       quantity: item.quantity,
-      groupCount: targetGroup ? targetGroup.count : 1
+      groupCount: targetGroup ? targetGroup.count : remainingQty
     }, job.dueSimTimeMs);
   }
 
-  if (item.completedCount < item.quantity) {
-    const nextDur = computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel);
-    const nextJob = scheduler.scheduleJob({
-      jobId: 'troop_upg_' + city.id + '_' + troopDef.id + '_' + job.dueSimTimeMs + '_' + Math.floor(Math.random() * 10000),
-      jobType: 'TROOP_UPGRADE_UNIT_COMPLETE',
-      ownerId: city.id,
-      startSimTimeMs: job.dueSimTimeMs,
-      dueSimTimeMs: job.dueSimTimeMs + nextDur,
-      payload: {
-        cityId: city.id,
-        queueItemId: item.queueItemId,
-        troopDefId: troopDef.id
-      }
-    });
-    item.status = 'upgrading';
-    item.jobId = nextJob.jobId;
-    item.durationMsPerUnit = nextDur;
-    item.startSimTimeMs = job.dueSimTimeMs;
-    item.dueSimTimeMs = job.dueSimTimeMs + nextDur;
-  } else {
-    city.troopTrainingQueue.splice(idx, 1);
-    activateNextCityTroopQueueItem(city, state, scheduler);
-  }
+  city.troopTrainingQueue.splice(idx, 1);
+  activateNextCityTroopQueueItem(city, state, scheduler);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
+}
+
+function resolveTroopUpgradeBatchJob(job, state, scheduler, eventStream) {
+  return resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
 }
 
 // ---------------------------------------------------------------------------
@@ -28638,7 +28737,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       return { ok: false, code: 'INVALID_PAYLOAD', reason: 'targetJobId is required.' };
     }
     const agg = aggregateAndValidateAcceleratorUse(world, targetType, payload.items, {
-      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_A
+      supportedTargets: ACCELERATOR_SUPPORTED_TARGETS_INC_B
     });
     if (!agg.ok) {
       return { ok: false, code: agg.code, reason: agg.reason };
@@ -28763,6 +28862,238 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
         targetType: targetType,
         targetJobId: qEntry.queueItemId,
         cityId: qEntry.cityId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    // Increment B target 1: Active Civilization Research entry owned by execPlayerId
+    if (targetType === ACCELERATOR_CATEGORIES.RESEARCH) {
+      const prog = ensureProgressionState(world);
+      const primaryPid = getCanonicalPlayerId(state);
+      const playerResearchQ = getPlayerResearchQueue(prog, execPlayerId, primaryPid);
+      const activeItems = (playerResearchQ && Array.isArray(playerResearchQ.activeItems)) ? playerResearchQ.activeItems : [];
+      const rEntry = activeItems.find(function(a) {
+        return a && (a.queueEntryId === targetJobId || a.researchItemId === targetJobId);
+      }) || null;
+
+      if (!rEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target research project is not active or already completed.' };
+      }
+      if (rEntry.status !== 'active') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active unpaused research projects can be accelerated (current status: ' + String(rEntry.status || 'unknown') + ').'
+        };
+      }
+
+      const elapsedNow = Number(rEntry.elapsedMs || 0) + Math.max(0, simTimeMs - Number(rEntry.lastTickAt || simTimeMs));
+      const remainingMs = Math.max(0, Number(rEntry.effectiveDurationMs || 0) - elapsedNow);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target research project is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining research time; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: rEntry.queueEntryId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      const appliedReductionMs = Math.min(remainingMs, totalReductionMs);
+      rEntry.elapsedMs = elapsedNow + appliedReductionMs;
+      rEntry.lastTickAt = simTimeMs;
+
+      let completedNow = false;
+      let completedJobId = null;
+      if (newRemainingMs <= 0) {
+        // Complete via ordinary research progression path (exact unlocks + normal next-head promotion, zero spillover!)
+        rEntry.elapsedMs = rEntry.effectiveDurationMs;
+        advanceSimClockProgression(state, eventStream);
+        if (scheduler) {
+          activateAllPlayerConstructionQueues(state, scheduler, eventStream);
+          activateAllCityRecruitQueues(state, scheduler, eventStream);
+        }
+        completedNow = true;
+        completedJobId = 'research_' + execPlayerId + '_' + rEntry.queueEntryId;
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: rEntry.queueEntryId,
+          researchItemId: rEntry.researchItemId,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: rEntry.queueEntryId,
+        researchItemId: rEntry.researchItemId,
+        consumed: decRes.consumed,
+        previousRemainingMs: remainingMs,
+        totalReductionMs: totalReductionMs,
+        resultingRemainingMs: newRemainingMs,
+        excessDiscardedMs: excessDiscardedMs,
+        completedNow: completedNow,
+        completedJobId: completedJobId
+      });
+    }
+
+    // Increment B target 2: Active Atomic Military Training/Upgrade Batch (GD09-11 / ACC-R09)
+    if (targetType === ACCELERATOR_CATEGORIES.MILITARY_TRAINING) {
+      const cRes = resolveExecCityResult();
+      if (!cRes.ok) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: cRes.reason };
+      }
+      const targetCity = cRes.city;
+      if (!targetCity || getCityOwnerPlayerId(targetCity, state) !== execPlayerId) {
+        return { ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'Target military batch belongs to an inaccessible city.' };
+      }
+      const mQueue = Array.isArray(targetCity.troopTrainingQueue) ? targetCity.troopTrainingQueue : [];
+      const mEntry = mQueue.find(function(q) {
+        return q && (q.queueItemId === targetJobId || q.jobId === targetJobId);
+      }) || null;
+
+      if (!mEntry) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target military batch not found or already completed.' };
+      }
+      if (mEntry.status !== 'training' && mEntry.status !== 'upgrading') {
+        return {
+          ok: false,
+          code: 'JOB_NOT_ACTIVE',
+          reason: 'Only active in-progress military batches can be accelerated (current status: ' + String(mEntry.status || 'unknown') + ').'
+        };
+      }
+      const mTroopDef = getTroopDefinition(mEntry.troopDefId) || null;
+      if (mTroopDef) {
+        const missingPrereqs = getMissingTroopPrerequisites(targetCity, mTroopDef);
+        if (missingPrereqs && missingPrereqs.length > 0) {
+          return {
+            ok: false,
+            code: 'JOB_NOT_ACTIVE',
+            reason: 'Required military facility is unavailable or being demolished: ' + missingPrereqs.join(', ')
+          };
+        }
+      }
+      if (!scheduler) {
+        return { ok: false, code: 'PRECONDITION_FAILED', reason: 'Simulation scheduler unavailable.' };
+      }
+      const allJobs = scheduler.serializeJobs();
+      const activeJob = allJobs.find(function(j) {
+        return j &&
+          (j.jobType === 'TROOP_TRAIN_BATCH_COMPLETE' || j.jobType === 'TROOP_UPGRADE_BATCH_COMPLETE' ||
+           j.jobType === 'TROOP_TRAIN_UNIT_COMPLETE' || j.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') &&
+          (j.jobId === mEntry.jobId || (j.payload && j.payload.queueItemId === mEntry.queueItemId));
+      }) || null;
+      if (!activeJob) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'No active scheduled military batch job found.' };
+      }
+
+      const remainingMs = Math.max(0, Number(activeJob.dueSimTimeMs) - simTimeMs);
+      if (remainingMs <= 0) {
+        return { ok: false, code: 'JOB_NOT_ACTIVE', reason: 'Target military batch is already due for completion.' };
+      }
+
+      const totalReductionMs = agg.totalReductionMs;
+      if (totalReductionMs > remainingMs && !allowExcess) {
+        return {
+          ok: false,
+          code: 'EXCESS_CONFIRMATION_REQUIRED',
+          reason: 'Selected accelerators exceed remaining batch duration; explicit confirmation is required because excess time is discarded.',
+          data: {
+            targetJobId: mEntry.queueItemId,
+            remainingMs: remainingMs,
+            totalReductionMs: totalReductionMs,
+            excessMs: totalReductionMs - remainingMs
+          }
+        };
+      }
+
+      const decRes = decrementPlayerAcceleratorStacks(world, agg.aggregatedItems);
+      if (!decRes.ok) {
+        return { ok: false, code: decRes.code, reason: decRes.reason };
+      }
+
+      const newRemainingMs = Math.max(0, remainingMs - totalReductionMs);
+      const excessDiscardedMs = Math.max(0, totalReductionMs - remainingMs);
+      let completedNow = false;
+      let completedJobId = null;
+
+      if (newRemainingMs <= 0) {
+        // Atomic whole-batch completion at simTimeMs (zero spillover to next batch!)
+        const popped = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        popped.dueSimTimeMs = simTimeMs;
+        mEntry.dueSimTimeMs = simTimeMs;
+        if (mEntry.jobKind === 'upgrade') {
+          resolveTroopUpgradeUnitJob(popped, state, scheduler, eventStream);
+        } else {
+          resolveTroopTrainUnitJob(popped, state, scheduler, eventStream);
+        }
+        completedNow = true;
+        completedJobId = popped.jobId;
+      } else {
+        // Partial reduction: zero troops released early!
+        const nextDueMs = simTimeMs + newRemainingMs;
+        const removed = scheduler.cancelJob(activeJob.jobId) || activeJob;
+        scheduler.scheduleJob({
+          jobId: removed.jobId,
+          jobType: removed.jobType,
+          ownerId: removed.ownerId,
+          startSimTimeMs: removed.startSimTimeMs,
+          dueSimTimeMs: nextDueMs,
+          payload: removed.payload
+        });
+        mEntry.dueSimTimeMs = nextDueMs;
+      }
+
+      if (eventStream) {
+        eventStream.publish(STREAM_TOPICS.ACCELERATOR_APPLIED, {
+          targetType: targetType,
+          targetJobId: mEntry.queueItemId,
+          cityId: targetCity.id,
+          troopDefId: mEntry.troopDefId,
+          quantity: mEntry.quantity,
+          consumed: decRes.consumed,
+          previousRemainingMs: remainingMs,
+          totalReductionMs: totalReductionMs,
+          resultingRemainingMs: newRemainingMs,
+          excessDiscardedMs: excessDiscardedMs,
+          completedNow: completedNow
+        }, simTimeMs);
+      }
+
+      return accept({
+        targetType: targetType,
+        targetJobId: mEntry.queueItemId,
+        cityId: targetCity.id,
         consumed: decRes.consumed,
         previousRemainingMs: remainingMs,
         totalReductionMs: totalReductionMs,
@@ -29486,6 +29817,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     }
 
     const durPerUnit = computeTroopTrainingDurationMs(city, troopDef, targetLevel);
+    const totalDur = durPerUnit * quantity;
     const queueItem = {
       queueItemId: 'ttrain_' + city.id + '_' + troopDef.id + '_lv' + targetLevel + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
       cityId: city.id,
@@ -29497,6 +29829,8 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       completedCount: 0,
       costPerUnit: costPerUnit,
       durationMsPerUnit: durPerUnit,
+      totalDurationMs: totalDur,
+      batchModelVersion: 2,
       status: 'queued',
       jobId: null,
       startSimTimeMs: null,
@@ -29602,6 +29936,7 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     }
 
     const durPerUnit = computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel);
+    const totalDur = durPerUnit * quantity;
     const queueItem = {
       queueItemId: 'tupg_' + city.id + '_' + troopDef.id + '_' + fromLevel + 'to' + toLevel + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
       cityId: city.id,
@@ -29614,6 +29949,8 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
       completedCount: 0,
       costPerUnit: costPerUnit,
       durationMsPerUnit: durPerUnit,
+      totalDurationMs: totalDur,
+      batchModelVersion: 2,
       status: 'queued',
       jobId: null,
       startSimTimeMs: null,
@@ -29660,25 +29997,26 @@ function dispatchWargameCommand(commandEnvelope, state, scheduler, eventStream, 
     const isUpgrade = removed.jobKind === 'upgrade';
     const remainingTotal = Math.max(0, (removed.quantity || 0) - (removed.completedCount || 0));
 
-    let unstartedUnits = remainingTotal;
-    let activeRefundRatio = 0;
+    let refundFactor = remainingTotal;
     const isActive = (removed.status === 'training' || removed.status === 'upgrading');
     if (isActive && remainingTotal > 0) {
       if (removed.jobId && scheduler) {
         scheduler.cancelJob(removed.jobId);
       }
-      unstartedUnits = Math.max(0, remainingTotal - 1);
-      const elapsed = Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs));
-      const totalDur = Math.max(1, removed.durationMsPerUnit || 8000);
-      activeRefundRatio = Math.max(0, Math.min(1, 1.0 - (elapsed / totalDur)));
+      // GD09-11 / D-01: Whole-batch cancellation refund prorated by remaining authoritative time
+      const totalDur = Math.max(1, removed.totalDurationMs || ((removed.durationMsPerUnit || 8000) * remainingTotal));
+      const remMs = (typeof removed.dueSimTimeMs === 'number' && isFinite(removed.dueSimTimeMs))
+        ? Math.max(0, removed.dueSimTimeMs - simTimeMs)
+        : Math.max(0, totalDur - Math.max(0, simTimeMs - (removed.startSimTimeMs || simTimeMs)));
+      const remRatio = Math.max(0, Math.min(1, remMs / totalDur));
+      refundFactor = remainingTotal * remRatio;
     }
 
-    // Conservation rule: if cancelling an upgrade, return remaining un-upgraded troops to fromLevel
+    // Conservation rule: if cancelling an upgrade, return all remaining un-upgraded source troops to fromLevel
     if (isUpgrade && remainingTotal > 0) {
-      addBarracksTroopsAtLevel(world, getCanonicalPlayerId(state), city.id, removed.troopDefId, removed.fromLevel || 1, remainingTotal, simTimeMs);
+      const ownerIdForReturn = getCityOwnerPlayerId(city, state) || execPlayerId;
+      addBarracksTroopsAtLevel(world, ownerIdForReturn, city.id, removed.troopDefId, removed.fromLevel || 1, remainingTotal, simTimeMs);
     }
-
-    const refundFactor = unstartedUnits + activeRefundRatio;
     const refunded = {};
     const costKeys = Object.keys(removed.costPerUnit || {});
     for (let ck = 0; ck < costKeys.length; ck++) {
@@ -33075,9 +33413,9 @@ function advanceSimulationClock(deltaRealMs, state, scheduler, eventStream, opts
         resolveSettlerRecruitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === CITY_ESTABLISHMENT_JOB_TYPE) {
         resolveCityEstablishmentJob(job, state, scheduler, eventStream, opts && opts.runtime ? opts.runtime : null);
-      } else if (job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
+      } else if (job.jobType === 'TROOP_TRAIN_BATCH_COMPLETE' || job.jobType === 'TROOP_TRAIN_UNIT_COMPLETE') {
         resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
-      } else if (job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
+      } else if (job.jobType === 'TROOP_UPGRADE_BATCH_COMPLETE' || job.jobType === 'TROOP_UPGRADE_UNIT_COMPLETE') {
         resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
       } else if (job.jobType === 'ARMY_OBJECTIVE_COMPLETE') {
         resolveArmyObjectiveCompleteJob(job, state, scheduler, eventStream);
@@ -33245,6 +33583,7 @@ function createHostRuntime(options) {
 
 
 
+
 function createWargameSimHost(initialState = null, options = null) {
   const opts = options || {};
   const runtime = opts.runtime || createHostRuntime(opts);
@@ -33353,6 +33692,9 @@ function createWargameSimHost(initialState = null, options = null) {
         ? loaded.world.scheduledJobs
         : [];
       scheduler.hydrateJobs(stagedJobs);
+
+      // GD09-11: Lossless idempotent migration of any legacy partial per-unit military batches before catch-up
+      migrateLegacyTroopBatches(state, scheduler);
 
       if (attachedDungeonState && stagedDungeon) {
         Object.keys(attachedDungeonState).forEach(function(k) { delete attachedDungeonState[k]; });
@@ -33819,7 +34161,7 @@ function stepOverworldEdgeScroll(dtSec, state) {
   if (!owViewport || !owPointerScreenPos || owPointerDragging) return false;
   if (!state || state.activeView !== 'overworld') return false;
   // Never edge-scroll while interacting with modals or overlays
-  if (state._deployArmyModalOpen || state._openFacilityId || state._researchHubOpen || state._trainingHubOpen || state._devPortalOpen) {
+  if (state._deployArmyModalOpen || state._openFacilityId || state._researchHubOpen || state._trainingHubOpen) {
     return false;
   }
   const dt = Math.max(0, Math.min(0.1, Number(dtSec || 0)));
@@ -35620,7 +35962,9 @@ const CITY_SCOPED_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.RECRUIT_SETTLER,
   COMMAND_TYPES.CANCEL_RECRUITMENT,
   COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_TRAINING,
   COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_UPGRADE,
   COMMAND_TYPES.DISBAND_TROOPS,
   COMMAND_TYPES.DEPLOY_ARMY,
   COMMAND_TYPES.SMELT_INGOTS,
@@ -35647,6 +35991,32 @@ const CITY_SCOPED_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.ENTER_PRACTICE_HALL
 ]);
 
+// Exact server-authoritative HTTP allowlist (AT-F04.2A / AT-F04.2B / AT-F04.2D)
+// Single source of truth imported by both server/services/commandExecutor.js and client remoteDisplayBridge.js.
+const REMOTE_HTTP_AUTHORITATIVE_COMMANDS = new Set([
+  COMMAND_TYPES.QUEUE_BUILDING,
+  COMMAND_TYPES.CANCEL_BUILDING,
+  COMMAND_TYPES.REORDER_BUILDING_QUEUE,
+  COMMAND_TYPES.DEMOLISH_BUILDING,
+  COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION,
+  COMMAND_TYPES.MOVE_BUILDING,
+  COMMAND_TYPES.USE_ACCELERATOR,
+  COMMAND_TYPES.ACADEMY_STUDY_SESSION,
+  COMMAND_TYPES.START_RESEARCH,
+  COMMAND_TYPES.PAUSE_RESEARCH,
+  COMMAND_TYPES.RESUME_RESEARCH,
+  COMMAND_TYPES.CANCEL_RESEARCH,
+  COMMAND_TYPES.REORDER_RESEARCH_QUEUE,
+  COMMAND_TYPES.QUEUE_CRAFTING,
+  COMMAND_TYPES.CANCEL_CRAFTING,
+  COMMAND_TYPES.REORDER_CRAFTING_QUEUE,
+  COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_TRAINING,
+  COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_UPGRADE,
+  COMMAND_TYPES.DISBAND_TROOPS
+]);
+
 // Allowlist of strategic commands verified safe for remote multi-player/multi-city execution (AT-F02.2).
 // Shared-queue research/training commands & global SWITCH_VIEW remain local-only until per-player progression queues land in AT-F04.
 const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
@@ -35659,12 +36029,23 @@ const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.MOVE_BUILDING,
   COMMAND_TYPES.USE_ACCELERATOR,
   COMMAND_TYPES.SMELT_INGOTS,
+  COMMAND_TYPES.QUEUE_CRAFTING,
+  COMMAND_TYPES.CANCEL_CRAFTING,
+  COMMAND_TYPES.REORDER_CRAFTING_QUEUE,
+  COMMAND_TYPES.ACADEMY_STUDY_SESSION,
+  COMMAND_TYPES.START_RESEARCH,
+  COMMAND_TYPES.PAUSE_RESEARCH,
+  COMMAND_TYPES.RESUME_RESEARCH,
+  COMMAND_TYPES.CANCEL_RESEARCH,
+  COMMAND_TYPES.REORDER_RESEARCH_QUEUE,
   COMMAND_TYPES.BREW_PROVISION,
   COMMAND_TYPES.TRANSFER_CITY_PROVISION,
   COMMAND_TYPES.FORGE_EQUIPMENT,
   COMMAND_TYPES.TEMPER_EQUIPMENT,
   COMMAND_TYPES.TRAIN_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_TRAINING,
   COMMAND_TYPES.UPGRADE_TROOPS,
+  COMMAND_TYPES.CANCEL_TROOP_UPGRADE,
   COMMAND_TYPES.DISBAND_TROOPS,
   COMMAND_TYPES.EQUIP_HERO_ITEM,
   COMMAND_TYPES.UNEQUIP_HERO_ITEM,
@@ -44641,12 +45022,17 @@ function _puiRenderResearchQueueBoxHtml(rq, citiesMap, selectedCity) {
         const toggleBtn = e.status === 'paused'
           ? `<button onclick="window.WargameApp.handleResumeResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#34d399]/20 text-[#34d399] text-[10px] font-mono cursor-pointer">▶ Resume</button>`
           : `<button onclick="window.WargameApp.handlePauseResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-[#fbbf24]/20 text-[#fbbf24] text-[10px] font-mono cursor-pointer">⏸ Pause</button>`;
+        const remMs = Math.max(0, (e.effectiveDurationMs || 0) - (e.elapsedMs || 0));
+        const accBtn = e.status === 'active'
+          ? `<button type="button" data-testid="btn-accel-research-${e.queueEntryId || e.researchItemId}" onclick="window.WargameApp.handleOpenAccelPicker('research', '${e.queueEntryId || e.researchItemId}', '${e.fundingCityId || ''}', '${String(itemDef ? itemDef.name : e.researchItemId).replace(/'/g, '')}', ${remMs})" class="px-2 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] font-mono cursor-pointer">⚡ Accel</button>`
+          : '';
         return `
           <div class="p-2.5 rounded-lg bg-[#0a0f18] border border-[#fbbf24]/50 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span class="font-bold text-[#fbbf24] flex flex-wrap items-center gap-1.5">✨ ${itemDef ? itemDef.name : e.researchItemId} <span class="text-[10px] font-mono text-[#94a3b8]">Lv ${e.targetLevel} (${pct}%)</span> ${cityBadge}</span>
               <div class="flex items-center gap-1.5 font-mono">
                 <span class="text-[11px] text-[#38bdf8]">${e.status === 'paused' ? 'PAUSED' : _puiFormatDurationShort(remSec)}</span>
+                ${accBtn}
                 ${toggleBtn}
                 <button onclick="window.WargameApp.handleCancelResearch('${e.researchItemId}')" class="px-2 py-0.5 rounded bg-red-950/60 text-red-300 text-[10px] cursor-pointer" title="Cancel Research">✕</button>
               </div>
@@ -44663,7 +45049,13 @@ function _puiRenderResearchQueueBoxHtml(rq, citiesMap, selectedCity) {
         const fCityName = (p.fundingCityId && cMap[p.fundingCityId]) ? cMap[p.fundingCityId].name : (p.fundingCityId || null);
         const cityTag = fCityName ? ` [${fCityName}]` : '';
         const isBlk = p.status === 'blocked';
-        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${cityTag}${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div>`;
+        const upBtn = idx > 0
+          ? `<button type="button" data-testid="btn-reorder-research-up-${idx}" onclick="window.WargameApp.handleReorderResearchQueue(${idx}, ${idx - 1})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer" title="Move Up">↑</button>`
+          : '';
+        const downBtn = idx < rq.pendingItems.length - 1
+          ? `<button type="button" data-testid="btn-reorder-research-down-${idx}" onclick="window.WargameApp.handleReorderResearchQueue(${idx}, ${idx + 1})" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer" title="Move Down">↓</button>`
+          : '';
+        return `<div class="px-2 py-1 rounded border text-[10px] font-mono flex items-center justify-between gap-2 ${isBlk ? 'bg-amber-950/35 border-[#f59e0b]/60 text-[#fbbf24]' : 'bg-[#0b101b] border-[#1e293b] text-[#cbd5e1]'}"><span>#${idx + 1} ${pDef ? pDef.name : p.researchItemId} (Lv ${p.targetLevel})${cityTag}${isBlk ? (' — ⚠ BLOCKED: ' + (p.blockedReason || 'check reqs')) : ''}</span><div class="flex items-center gap-1">${upBtn}${downBtn}<button onclick="window.WargameApp.handleCancelResearch('${p.researchItemId}')" class="px-1.5 py-0.5 rounded bg-red-950/60 text-red-300 cursor-pointer">✕</button></div></div>`;
       }).join('')}</div>`
     : '';
 
@@ -45846,418 +46238,6 @@ function handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, commandRo
   });
   if (res && res.ok) simHost.save();
   renderTrainingModal(simHost);
-  return res;
-}
-
-  // --- Module: src/wargame/ui/devPortal.js ---
-// =============================================================================
-// WARGAME DEVELOPER PORTAL (Live Currency Editor & Auto-Surfaced Key Configs)
-// Automatically renders every entry registered in src/progression/configRegistry.js
-// plus live currency/stockpile editors and offline time-jump testing tools.
-// =============================================================================
-
-
-
-
-
-
-
-
-
-
-
-
-
-function _dpDispatchPrivileged(simHost, commandRouter, request) {
-  const router = commandRouter || createAppCommandRouter({
-    simHost: simHost,
-    allowPrivilegedCommands: true
-  });
-  return router.dispatchAsDevOperator(request);
-}
-
-function renderDevPortalModal(simHost, forceRender) {
-  const modal = document.getElementById('wgDevPortalModal');
-  if (!modal) return;
-  const state = simHost ? simHost.state : null;
-  if (!state || !state.world || !state._devPortalOpen) {
-    modal.classList.add('hidden');
-    return;
-  }
-
-  modal.classList.remove('hidden');
-  // Prevent background 400ms UI sync from wiping out live user input values!
-  if (!forceRender && !state._devPortalNeedsRender) {
-    return;
-  }
-  state._devPortalNeedsRender = false;
-  const bodyEl = document.getElementById('wgDevPortalBody');
-  if (!bodyEl) return;
-
-  const world = state.world;
-  const prog = ensureProgressionState(world);
-  const pid = getCanonicalPlayerId(state);
-  const city = getPrimaryCity(state);
-
-  // 1. Progression Currencies Editor (gold is managed in City Stockpile below — single gold treasury!)
-  const currIds = Object.keys(DEFAULT_CURRENCY_DEFINITIONS).filter(function(cid) { return cid !== 'gold'; });
-  const currRows = currIds.map(function(cid) {
-    const def = DEFAULT_CURRENCY_DEFINITIONS[cid];
-    const bal = getCurrencyBalance(prog.currencyLedger, pid, OWNER_TYPES.PLAYER, cid).available;
-    return `
-      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-        <div class="min-w-0">
-          <div class="font-bold text-[#e6edf3]">${def.icon || '💎'} ${def.name}</div>
-          <div class="text-[10px] text-[#64748b]">${cid} • Current: <span class="text-[#fbbf24]">${Number(bal).toFixed(5)}</span></div>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <input id="wgDevCurrInput_${cid}" type="number" step="any" value="${bal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs font-mono" />
-          <button onclick="window.WargameApp.handleDevSetCurrency('${cid}')" class="px-2.5 py-1 rounded bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] font-bold text-[10px] uppercase cursor-pointer">Set</button>
-          <button onclick="window.WargameApp.handleDevAddCurrency('${cid}', ${cid === 'gold' ? 500 : 10})" class="px-2 py-1 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 font-bold text-[10px] cursor-pointer">+${cid === 'gold' ? 500 : 10}</button>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  // 2. City Stockpiles Editor
-  const stockKeys = ['wood', 'stone', 'food', 'water', 'ore', 'ingots', 'gold'];
-  const stockHtml = city ? stockKeys.map(function(sk) {
-    const val = (city.stockpile && city.stockpile[sk]) || 0;
-    return `
-      <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex items-center justify-between gap-2 text-xs font-mono">
-        <span class="uppercase text-[#94a3b8] font-bold">${sk}: <strong class="text-[#e6edf3]">${val}</strong></span>
-        <div class="flex items-center gap-1">
-          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 100)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#34d399] border border-[#34d399]/40 text-[10px] font-bold cursor-pointer">+100</button>
-          <button onclick="window.WargameApp.handleDevAddStockpile('${sk}', 1000)" class="px-2 py-0.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-bold cursor-pointer">+1000</button>
-        </div>
-      </div>
-    `;
-  }).join('') : '<div class="text-xs text-[#64748b] italic">Found a city to edit city stockpiles.</div>';
-
-  // 3. Auto-Surfaced Key Configurations grouped by category
-  const byCat = {};
-  for (let i = 0; i < DEV_CONFIG_REGISTRY.length; i++) {
-    const cfg = DEV_CONFIG_REGISTRY[i];
-    if (!byCat[cfg.category]) byCat[cfg.category] = [];
-    byCat[cfg.category].push(cfg);
-  }
-
-  const configSections = Object.keys(byCat).map(function(cat) {
-    const rows = byCat[cat].map(function(cfg) {
-      const curVal = getConfigValue(prog, cfg.key);
-      return `
-        <div class="p-2 rounded bg-[#0a0f18] border border-[#1e293b] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="min-w-0 flex-1">
-            <div class="font-bold text-[#e6edf3]">${cfg.label}</div>
-            <div class="text-[10px] text-[#64748b]">${cfg.desc} <span class="font-mono text-[#94a3b8]">(default: ${cfg.defaultValue})</span></div>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <input id="wgDevCfgInput_${cfg.key}" type="number" step="${cfg.step}" min="${cfg.min}" max="${cfg.max}" value="${curVal}" class="w-24 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#38bdf8] text-xs font-mono" />
-            <button onclick="window.WargameApp.handleDevSetConfig('${cfg.key}')" class="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#080b11] font-bold text-[10px] font-mono uppercase cursor-pointer">Apply</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-    return `
-      <div class="space-y-1.5">
-        <div class="text-[10px] font-mono uppercase tracking-wider text-[#38bdf8] font-bold">${cat}</div>
-        ${rows}
-      </div>
-    `;
-  }).join('');
-
-  // 3b. DC-01: Developer Combat Site Spawner
-  const archIds = Object.keys(MILITARY_TARGET_ARCHETYPES || {});
-  const archOptsHtml = archIds.map(function(aid) {
-    const a = MILITARY_TARGET_ARCHETYPES[aid];
-    return '<option value="' + aid + '">' + (a.icon || '⚔️') + ' ' + a.name + '</option>';
-  }).join('');
-  const devSpawnFeedback = state._devCombatSiteFeedback || '';
-  const defSpawnX = city ? Math.max(1, city.x - 2) : (world.overworld ? Math.max(1, world.overworld.spawnX - 2) : 26);
-  const defSpawnY = city ? Math.max(1, city.y + 1) : (world.overworld ? Math.max(1, world.overworld.spawnY + 1) : 21);
-
-  bodyEl.innerHTML = `
-    <div class="space-y-4">
-      <div class="p-3 rounded-lg bg-[#0b111e] border border-[#a855f7]/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="min-w-0">
-          <div class="font-bold text-[#c084fc]">Need Multi-City Scenarios (setup_multi_city_economy) or Command Terminal?</div>
-          <div class="text-[10px] font-mono text-[#94a3b8]">This modal is the legacy Config/Currency Portal. Open the Developer Console (&gt;_ Console / [\`]) for Commands, World Scenarios, and Hero/Training tools.</div>
-        </div>
-        <button type="button" data-action="switch-to-dev-console" onclick="window.WargameApp.handleCloseDevPortal(); window.WargameApp.handleToggleDevConsole(true);" class="px-3 py-1.5 rounded bg-[#a855f7] hover:bg-[#9333ea] text-white text-[10px] font-mono font-bold uppercase cursor-pointer shrink-0">&gt;_ Open Developer Console</button>
-      </div>
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#ef4444]/50 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div class="text-xs font-bold text-[#f87171] uppercase">⚔️ Spawn Military Combat Site (DC-01)</div>
-            <div class="text-[10px] text-[#94a3b8]">Spawn a valid military target for repeated combat testing without resetting progress.</div>
-          </div>
-          <button data-action="dev-spawn-combat-site" onclick="window.WargameApp.handleDevSpawnCombatSite()" class="px-3 py-1.5 rounded bg-[#ef4444] hover:bg-[#dc2626] text-[#080b11] text-[10px] font-mono font-bold uppercase cursor-pointer">⚔️ Spawn Combat Site</button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
-          <label class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Combat Site Type</span>
-            <select id="wgDevCombatSiteType" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">${archOptsHtml}</select>
-          </label>
-          <label class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Threat Power</span>
-            <select id="wgDevCombatSitePower" class="w-full px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs">
-              <option value="60">60 — Weak (1-Round Test)</option>
-              <option value="100" selected>100 — Standard (Default)</option>
-              <option value="180">180 — Strong (Multi-Round)</option>
-            </select>
-          </label>
-          <div class="space-y-1">
-            <span class="text-[10px] text-[#94a3b8] block">Location (blank = Near City)</span>
-            <div class="flex items-center gap-1">
-              <input id="wgDevCombatSiteX" type="number" placeholder="X (${defSpawnX})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
-              <input id="wgDevCombatSiteY" type="number" placeholder="Y (${defSpawnY})" class="w-1/2 px-2 py-1 rounded bg-[#111722] border border-[#334155] text-[#e6edf3] text-xs" />
-            </div>
-          </div>
-        </div>
-        ${devSpawnFeedback ? `<div class="text-[11px] font-mono px-2 py-1 rounded bg-[#111722] border border-[#283347] text-[#fbbf24]">${devSpawnFeedback}</div>` : ''}
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#fbbf24]/40 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div class="text-xs font-bold text-[#fbbf24] uppercase">⚡ Live Simulation &amp; Offline Testing Tools</div>
-          <div class="text-[10px] text-[#94a3b8]">Simulate offline time passage for General RP accrual &amp; active queue completion.</div>
-        </div>
-        <div class="flex flex-wrap gap-1.5">
-          <button onclick="window.WargameApp.handleDevTimeJump(600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#38bdf8] border border-[#38bdf8]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +10m Offline</button>
-          <button onclick="window.WargameApp.handleDevTimeJump(3600)" class="px-2.5 py-1.5 rounded bg-[#161e2e] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 text-[10px] font-mono font-bold cursor-pointer">⏩ +1h Sim Clock</button>
-          <button onclick="window.WargameApp.handleDevCompleteQueues()" class="px-2.5 py-1.5 rounded bg-[#34d399] hover:bg-[#10b981] text-[#080b11] text-[10px] font-mono font-bold cursor-pointer">✓ Finish Active Queues</button>
-          <button onclick="window.WargameApp.handleOpenDevTrainingTab()" class="px-2.5 py-1.5 rounded bg-[#a855f7]/25 hover:bg-[#a855f7]/40 text-[#e9d5ff] border border-[#a855f7]/50 text-[10px] font-mono font-bold cursor-pointer">🎯 Training Dev Console</button>
-          <button onclick="window.WargameApp.handleDevResetConfigs()" class="px-2.5 py-1.5 rounded bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-500/40 text-[10px] font-mono font-bold cursor-pointer">↺ Reset Configs</button>
-        </div>
-        <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1e293b] text-[10px] font-mono">
-          <span class="text-[#94a3b8] uppercase">Campaign Phase Cap:</span>
-          ${['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'].map(function(ph) {
-            const curPh = (world.campaignPhaseOverride || '');
-            const activeCls = curPh === ph ? 'bg-[#34d399] text-[#080b11] font-bold' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347]';
-            return `<button onclick="window.WargameApp.handleDevSetCampaignPhase('${ph}')" class="px-2 py-0.5 rounded ${activeCls} cursor-pointer">${ph}</button>`;
-          }).join('')}
-          <button onclick="window.WargameApp.handleDevSetCampaignPhase('')" class="px-2 py-0.5 rounded bg-[#1a2232] text-[#94a3b8] border border-[#283347] cursor-pointer">Auto</button>
-        </div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
-        <div class="text-xs font-bold text-[#fbbf24] uppercase">💰 Progression Currencies (Ledger)</div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${currRows}</div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#283347] space-y-2">
-        <div class="text-xs font-bold text-[#34d399] uppercase">📦 Primary City Stockpiles</div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${stockHtml}</div>
-      </div>
-
-      <div class="p-3 rounded-lg bg-[#080b11] border border-[#38bdf8]/40 space-y-3">
-        <div class="flex items-center justify-between">
-          <div class="text-xs font-bold text-[#38bdf8] uppercase">⚙️ Registered Key Configurations (Auto-Surfaced)</div>
-          <span class="text-[10px] font-mono text-[#64748b]">${DEV_CONFIG_REGISTRY.length} live settings</span>
-        </div>
-        ${configSections}
-      </div>
-    </div>
-  `;
-}
-
-function handleOpenDevPortal(simHost) {
-  if (!simHost || !simHost.state || !simHost.state.world) return;
-  simHost.state._devPortalOpen = true;
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-}
-
-function handleCloseDevPortal(simHost) {
-  if (!simHost || !simHost.state) return;
-  simHost.state._devPortalOpen = false;
-  simHost.state._devPortalNeedsRender = false;
-  renderDevPortalModal(simHost);
-}
-
-function handleDevSetCurrencyAction(simHost, currencyId, explicitValue, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  let targetVal = explicitValue;
-  if (typeof targetVal !== 'number' && typeof document !== 'undefined') {
-    const inp = document.getElementById('wgDevCurrInput_' + currencyId);
-    targetVal = inp ? parseFloat(inp.value) : NaN;
-  }
-  if (!isFinite(targetVal) || targetVal < 0) return { ok: false, reason: 'invalid_amount' };
-
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.SET_CURRENCY,
-    payload: { currencyId: currencyId, value: targetVal, source: 'dev_portal_set' }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : targetVal };
-}
-
-function handleDevAddCurrencyAction(simHost, currencyId, delta, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  if (currencyId === 'gold') {
-    return handleDevAddStockpileAction(simHost, 'gold', delta, commandRouter);
-  }
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY,
-    payload: { currencyId: currencyId, delta: Number(delta || 0), source: 'dev_portal_add' }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, currencyId: currencyId, balance: out.data ? out.data.balance : 0 };
-}
-
-function handleDevAddStockpileAction(simHost, resourceId, delta, commandRouter) {
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE,
-    payload: { resourceId: resourceId, delta: Number(delta || 0) }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, resourceId: resourceId, value: out.data ? out.data.value : 0 };
-}
-
-function handleDevSetConfigAction(simHost, key, explicitValue, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  let val = explicitValue;
-  if (typeof val !== 'number' && typeof document !== 'undefined') {
-    const inp = document.getElementById('wgDevCfgInput_' + key);
-    val = inp ? parseFloat(inp.value) : NaN;
-  }
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE,
-    payload: { key: key, value: val }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return out.data || { ok: true };
-}
-
-function handleDevResetConfigsAction(simHost, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES,
-    payload: {}
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true };
-}
-
-function handleDevTimeJumpAction(simHost, seconds, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.TIME_JUMP,
-    payload: { seconds: Number(seconds || 600) }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, jumpedSec: seconds, simTimeMs: out.data ? out.data.simTimeMs : 0 };
-}
-
-function handleDevCompleteQueuesAction(simHost, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES,
-    payload: {}
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, advancedMs: out.data ? out.data.advancedMs : 0 };
-}
-
-function handleDevSetCampaignPhaseAction(simHost, phaseId, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const validPhases = ['settler_pioneer', 'city_founded', 'frontier_expansion', 'endgame'];
-  const clean = (phaseId && validPhases.indexOf(String(phaseId)) !== -1) ? String(phaseId) : 'auto';
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.SET_PHASE,
-    payload: { phase: clean }
-  });
-  if (!out || !out.ok) {
-    return { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'rejected' };
-  }
-  simHost.save();
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
-  return { ok: true, campaignPhaseOverride: clean === 'auto' ? null : clean };
-}
-
-function handleDevSpawnCombatSiteAction(simHost, explicitOptions, commandRouter) {
-  if (!simHost || !simHost.state || !simHost.state.world) {
-    return { ok: false, reason: 'No active campaign world' };
-  }
-  const opts = Object.assign({}, explicitOptions || {});
-  if (typeof document !== 'undefined') {
-    const portalBody = document.getElementById('wgDevPortalBody');
-    if (portalBody && typeof portalBody.querySelector === 'function') {
-      if (!opts.archetypeId) {
-        const typeEl = portalBody.querySelector('#wgDevCombatSiteType');
-        if (typeEl && typeEl.value) opts.archetypeId = typeEl.value;
-      }
-      if (typeof opts.enemyPower !== 'number') {
-        const pwrEl = portalBody.querySelector('#wgDevCombatSitePower');
-        if (pwrEl && pwrEl.value) opts.enemyPower = parseInt(pwrEl.value, 10);
-      }
-      if (typeof opts.x !== 'number' && typeof opts.y !== 'number') {
-        const xEl = portalBody.querySelector('#wgDevCombatSiteX');
-        const yEl = portalBody.querySelector('#wgDevCombatSiteY');
-        if (xEl && yEl && xEl.value !== '' && yEl.value !== '') {
-          const px = parseInt(xEl.value, 10);
-          const py = parseInt(yEl.value, 10);
-          if (isFinite(px) && isFinite(py)) {
-            opts.x = px;
-            opts.y = py;
-          }
-        }
-      }
-    }
-  }
-
-  const out = _dpDispatchPrivileged(simHost, commandRouter, {
-    type: PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE,
-    payload: opts
-  });
-  const res = (out && out.ok && out.data) ? out.data : { ok: false, code: out ? out.code : 'EXECUTION_REJECTED', reason: (out && out.reason) || 'Invalid location' };
-  if (res.ok && res.target) {
-    const t = res.target;
-    simHost.state._devCombatSiteFeedback = '✓ Spawned ' + t.name + ' (Power ' + t.enemyPower + ') at (' + t.x + ', ' + t.y + ')' +
-      (t.discovered ? ' [Discovered]' : ' [Unexplored — scout to discover]') +
-      (res.usedFallbackLocation ? ' (used nearest valid hex)' : '');
-    simHost.save();
-  } else {
-    simHost.state._devCombatSiteFeedback = '✕ Spawn failed: ' + ((res && res.reason) || 'Invalid location');
-  }
-  simHost.state._devPortalNeedsRender = true;
-  renderDevPortalModal(simHost, true);
   return res;
 }
 
@@ -48014,7 +47994,6 @@ function renderMerchantPanelHtml(simHost, city, merchantIdOrConfig, facilityLeve
 
 
 
-
 function setHtmlIfChanged(el, newHtml) {
   if (!el) return;
   if (!el.dataset) el.dataset = {};
@@ -48213,7 +48192,6 @@ function syncWargameUI(simHost) {
   renderWargameCharacterSheetModal(simHost);
   renderWargameFacilityModal(simHost);
   renderProgressionModals(simHost);
-  renderDevPortalModal(simHost);
   renderDeployArmyModal(simHost);
   renderBattleFeedbackOverlays(simHost);
   renderScreenInfoModal(simHost);
@@ -49456,17 +49434,19 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
             ? ((item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
             : ((item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
           const isActive = (item.status === 'training' || item.status === 'upgrading');
+          const totalDur = Math.max(1, Number(item.totalDurationMs || ((item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0)) || ((item.durationMsPerUnit || 8000) * total)));
           if (isActive) {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
             const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const pct = Math.min(100, Math.round(((totalDur - rem) / totalDur) * 100));
             const barColor = isUpg ? '#c084fc' : '#f87171';
+            const safeLabel = descLabel.replace(/'/g, '');
             return `
-              <div class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} (${done}/${total})</span>
-                  <div class="flex items-center gap-2">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+              <div data-testid="wg-mil-batch-${item.queueItemId}" class="p-2 rounded bg-[#111722] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1 text-[11px] font-mono">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-[#e6edf3] font-bold">#${qIdx + 1} ${badge} ${descLabel} ×${total}</span>
+                  <div class="flex items-center gap-1.5">
+                    <span data-testid="wg-mil-batch-meta-${item.queueItemId}" class="text-[#34d399]">Total ${formatSimDuration(totalDur)} • Rem ${formatSimDuration(rem)} (${pct}% — Atomic)</span>
+                    <button type="button" data-testid="btn-accel-military-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('military_training', '${item.queueItemId}', '${city.id}', '${safeLabel} x${total}', ${rem})" class="px-1.5 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Atomic Batch">⚡ Accel</button>
                     <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="px-1.5 py-0.5 rounded bg-[#450a0a] hover:bg-[#7f1d1d] text-[#fecaca] text-[10px] cursor-pointer">Cancel</button>
                   </div>
                 </div>
@@ -50081,6 +50061,9 @@ function renderLeftCommandSidebar(simHost) {
                 <span class="${isMove ? 'text-[#38bdf8]' : (isDemolish ? 'text-[#f87171]' : 'text-[#fbbf24]')} font-bold">${cityBadge}${label}</span>
                 <div class="flex items-center gap-1.5">
                   <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                  ${(!isMove && !isDemolish && !isCleanup) ? `
+                    <button type="button" data-testid="btn-accel-construction-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('construction', '${item.queueItemId}', '${item.cityId || ''}', '${String(item.buildingName || item.buildingId || 'Building').replace(/'/g, '')}', ${rem})" class="px-1.5 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Construction">⚡</button>
+                  ` : ''}
                   ${!isCleanup ? `
                     <button data-action="cancel-building" data-queue-item-id="${item.queueItemId}" data-city-id="${item.cityId || ''}" onclick="window.WargameApp.handleCancelBuilding('${item.queueItemId}', '${item.cityId || ''}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
                   ` : ''}
@@ -50182,16 +50165,18 @@ function renderLeftCommandSidebar(simHost) {
             ? ('⬆️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.fromLevel || 1) + '→' + (item.toLevel || 2))
             : ('🛡️ ' + (item.troopName || item.troopDefId) + ' Lv ' + (item.level || 1));
           if (item.status === 'training' || item.status === 'upgrading') {
-            const dur = Math.max(1, (item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0));
+            const totalDur = Math.max(1, Number(item.totalDurationMs || ((item.dueSimTimeMs || 0) - (item.startSimTimeMs || 0)) || ((item.durationMsPerUnit || 8000) * total)));
             const rem = Math.max(0, (item.dueSimTimeMs || 0) - simTimeMs);
-            const pct = Math.min(100, Math.round(((dur - rem) / dur) * 100));
+            const pct = Math.min(100, Math.round(((totalDur - rem) / totalDur) * 100));
             const accent = isUpg ? '#c084fc' : '#f87171';
+            const safeLbl = label.replace(/'/g, '');
             troopItems.push(`
-              <div class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
+              <div data-testid="wg-sidebar-mil-${item.queueItemId}" class="p-2 rounded bg-[#080b11] border ${isUpg ? 'border-[#c084fc]/50' : 'border-[#f87171]/50'} space-y-1">
                 <div class="flex justify-between items-center text-[11px] font-mono">
-                  <span style="color:${accent}" class="font-bold">${label} (${done}/${total})</span>
+                  <span style="color:${accent}" class="font-bold">${label} ×${total}</span>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#34d399]">${formatSimDuration(rem)}</span>
+                    <span class="text-[#34d399]">${formatSimDuration(rem)} / ${formatSimDuration(totalDur)}</span>
+                    <button type="button" data-testid="btn-accel-military-sb-${item.queueItemId}" onclick="window.WargameApp.handleOpenAccelPicker('military_training', '${item.queueItemId}', '${city.id}', '${safeLbl} x${total}', ${rem})" class="px-1 py-0.5 rounded bg-[#0369a1] hover:bg-[#0284c7] text-[#e0f2fe] text-[10px] cursor-pointer" title="Accelerate Atomic Batch">⚡</button>
                     <button data-action="cancel-troop-training" data-queue-item-id="${item.queueItemId}" onclick="window.WargameApp.handleCancelTroopTraining('${item.queueItemId}')" class="text-[#f87171] hover:underline text-[10px] ml-1 cursor-pointer">✕</button>
                   </div>
                 </div>
@@ -55441,6 +55426,7 @@ function runCorridor(dx, dy, state = gameState) {
 
 
 
+
 function _spFail(code, reason) {
   return { ok: false, code: code, reason: reason, data: null };
 }
@@ -55818,6 +55804,47 @@ function projectCityView(simHostState, cityId, trustedContext) {
       }
     : { current: 5, max: econRates.maxPop, growthProgress: 0, starving: false, starveTicks: 0 };
 
+  const troopQueueOut = (Array.isArray(c.troopTrainingQueue) ? c.troopTrainingQueue : []).map(function(tq) {
+    const dueMs = typeof tq.dueSimTimeMs === 'number' ? tq.dueSimTimeMs : null;
+    const isAct = tq.status === 'training' || tq.status === 'upgrading';
+    const qty = Math.max(1, Math.floor(Number(tq.quantity || 1)));
+    const totalDur = Math.max(1, Number(tq.totalDurationMs || ((tq.durationMsPerUnit || 8000) * qty)));
+    const remMs = (isAct && dueMs !== null) ? Math.max(0, dueMs - simNow) : totalDur;
+    const progRatio = isAct ? Math.max(0, Math.min(1, 1 - (remMs / totalDur))) : 0;
+    return {
+      queueItemId: tq.queueItemId || null,
+      cityId: tq.cityId || c.id,
+      jobKind: tq.jobKind || 'recruit',
+      troopDefId: tq.troopDefId || null,
+      troopName: tq.troopName || tq.troopDefId || null,
+      level: tq.level || null,
+      fromLevel: tq.fromLevel || null,
+      toLevel: tq.toLevel || null,
+      quantity: qty,
+      completedCount: Number(tq.completedCount || 0),
+      status: tq.status || 'queued',
+      blockedReason: tq.blockedReason || null,
+      totalDurationMs: totalDur,
+      dueSimTimeMs: dueMs,
+      remainingMs: remMs,
+      progressRatio: progRatio,
+      canAccelerate: isAct
+    };
+  });
+  const garrisonGroupsOut = (Array.isArray(world.troopGroups) ? world.troopGroups : [])
+    .filter(function(g) {
+      return g && g.locationType === TROOP_LOCATION_TYPES.BARRACKS && g.locationId === c.id && (g.count || 0) > 0;
+    })
+    .map(function(g) {
+      return {
+        id: g.id,
+        troopDefId: g.troopDefId,
+        level: g.level || 1,
+        count: g.count || 0
+      };
+    });
+  const troopCapOut = getCityTroopCapacityUsage(world, c);
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -55846,6 +55873,9 @@ function projectCityView(simHostState, cityId, trustedContext) {
         plots: plotsOut,
         buildQueue: queueOut,
         craftingQueue: craftingQueueOut,
+        troopTrainingQueue: troopQueueOut,
+        troopGroups: garrisonGroupsOut,
+        troopCapacity: troopCapOut,
         accountingLog: recentAccounting,
         legacyOverCapacityReport: c._legacyOverCapacityReport ? JSON.parse(JSON.stringify(c._legacyOverCapacityReport)) : null
       }
@@ -56160,7 +56190,7 @@ function projectPlayerProgressionSummary(simHostState, trustedContext) {
   function mapResearchEntry(e) {
     const fId = e.fundingCityId || null;
     return {
-      queueEntryId: e.queueEntryId || null,
+      queueEntryId: e.queueEntryId || e.researchItemId || null,
       researchItemId: e.researchItemId,
       targetLevel: e.targetLevel || 1,
       status: e.status || 'pending',
@@ -56168,6 +56198,8 @@ function projectPlayerProgressionSummary(simHostState, trustedContext) {
       fundingCityName: fId ? (ownedCityNameById[fId] || null) : null,
       elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
       effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      remainingMs: Math.max(0, (typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0) - (typeof e.elapsedMs === 'number' ? e.elapsedMs : 0)),
+      canAccelerate: e.status === 'active',
       blockedCode: e.blockedCode || null,
       blockedReason: e.blockedReason || null
     };
@@ -56177,7 +56209,7 @@ function projectPlayerProgressionSummary(simHostState, trustedContext) {
     const fId = e.fundingCityId || null;
     const sId = e.serviceCityId || fId;
     return {
-      queueEntryId: e.queueEntryId || null,
+      queueEntryId: e.queueEntryId || e.researchItemId || null,
       trainingDefinitionId: e.trainingDefinitionId,
       courseName: e.courseName || e.trainingDefinitionId,
       subjectType: e.subjectType || 'hero',
@@ -56189,6 +56221,8 @@ function projectPlayerProgressionSummary(simHostState, trustedContext) {
       cityName: sId ? (ownedCityNameById[sId] || null) : null,
       elapsedMs: typeof e.elapsedMs === 'number' ? e.elapsedMs : 0,
       effectiveDurationMs: typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0,
+      remainingMs: Math.max(0, (typeof e.effectiveDurationMs === 'number' ? e.effectiveDurationMs : 0) - (typeof e.elapsedMs === 'number' ? e.elapsedMs : 0)),
+      canAccelerate: e.status === 'active',
       blockedCode: e.blockedCode || null,
       blockedReason: e.blockedReason || null
     };
@@ -57376,11 +57410,14 @@ function spawnEntity(type, subId = null, x = null, y = null, state = gameState, 
 
 
 
+
+
 const MAX_CONSOLE_OUTPUT_LINES = 80;
 const MAX_CONSOLE_HISTORY = 40;
 
 const DEV_CONSOLE_TABS = [
   { id: 'overview', label: 'Overview', icon: '📊' },
+  { id: 'server', label: 'Server / ACC', icon: '🌐' },
   { id: 'heroes', label: 'Heroes', icon: '🛡️' },
   { id: 'progression', label: 'Progression', icon: '✨' },
   { id: 'research', label: 'Research', icon: '📘' },
@@ -57389,6 +57426,7 @@ const DEV_CONSOLE_TABS = [
   { id: 'dungeon', label: 'Dungeon', icon: '🏰' },
   { id: 'items', label: 'Items', icon: '🎒' },
   { id: 'world', label: 'World', icon: '🌍' },
+  { id: 'config', label: 'Config & Audit', icon: '⚙️' },
   { id: 'commands', label: 'Commands', icon: '💻' },
   { id: 'help', label: 'Help', icon: '❓' }
 ];
@@ -59562,10 +59600,134 @@ function createDevConsoleController(options) {
     return historyCursor < commandHistory.length ? commandHistory[historyCursor] : '';
   }
 
+  function setFeedback(ok, text) {
+    lastFeedback = { ok: Boolean(ok), text: String(text || '') };
+    pushOutput(String(text || ''), ok ? 'ok' : 'err');
+    return { ok: Boolean(ok), message: String(text || '') };
+  }
+
+  function dispatchPrivileged(type, payload) {
+    return getCommandRouter().dispatchAsDevOperator({ type: type, payload: payload || {} });
+  }
+
+  function devSetCurrency(currencyId, value) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local currency set is disabled in Online Server Mode. Use Server / ACC tab.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SET_CURRENCY, { currencyId: currencyId, value: Number(value) });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Set ' + currencyId + ' = ' + Number(value));
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to set currency.');
+  }
+
+  function devSetConfigOverride(key, value) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local config overrides are disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE, { key: key, value: value });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Config "' + key + '" updated to ' + String(value));
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to set config override.');
+  }
+
+  function devResetConfigOverrides() {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local config reset is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES, {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'All live configuration overrides reset to defaults.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to reset configs.');
+  }
+
+  function devTimeJump(seconds) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local offline time jump is disabled in Online Server Mode.');
+    }
+    const sec = Number(seconds || 600);
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.TIME_JUMP, { seconds: sec });
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Offline wall-clock jumped +' + sec + 's.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to jump clock.');
+  }
+
+  function devCompleteAllQueues() {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local queue completion is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES, {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Completed active Research & Training queues.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to complete queues.');
+  }
+
+  function devSpawnCombatSite(siteOpts) {
+    if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+      return setFeedback(false, 'Local combat site spawning is disabled in Online Server Mode.');
+    }
+    const res = dispatchPrivileged(PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE, siteOpts || {});
+    if (res && res.ok) {
+      if (opts && opts.simHost && opts.simHost.state) opts.simHost.state._dirty = true;
+      return setFeedback(true, 'Spawned military combat site.');
+    }
+    return setFeedback(false, (res && res.reason) || 'Failed to spawn combat site.');
+  }
+
+  function getConfigRegistrySnapshot() {
+    const prog = (opts && opts.simHost && opts.simHost.state && opts.simHost.state.world && opts.simHost.state.world.progression) || null;
+    const keys = Object.keys(DEV_CONFIG_REGISTRY || {});
+    return keys.map(function(k) {
+      const def = DEV_CONFIG_REGISTRY[k];
+      return {
+        key: k,
+        label: def.label || k,
+        category: def.category || 'General',
+        type: def.type || 'number',
+        min: def.min,
+        max: def.max,
+        step: def.step,
+        defaultValue: def.defaultValue,
+        currentValue: prog ? getConfigValue(prog, k) : def.defaultValue
+      };
+    });
+  }
+
+  function getCombatSiteArchetypes() {
+    return Object.keys(MILITARY_TARGET_ARCHETYPES || {}).map(function(k) {
+      const a = MILITARY_TARGET_ARCHETYPES[k];
+      return { id: k, name: (a && a.name) || k };
+    });
+  }
+
+  function getPrivilegedAuditLog() {
+    const r = getCommandRouter();
+    return (r && typeof r.getPrivilegedAuditLog === 'function') ? r.getPrivilegedAuditLog() : [];
+  }
+
   pushOutput('Aethelgard Developer Console ready. Use visual tabs above or type a command.', 'info');
 
   return {
-    execute: execute,
+    execute: function(rawInput) {
+      const trimmed = String(rawInput || '').trim();
+      if (opts && typeof opts.isRemoteMode === 'function' && opts.isRemoteMode()) {
+        const lower = trimmed.toLowerCase();
+        if (lower !== 'help' && lower !== 'clear' && lower !== '') {
+          pushOutput('[REMOTE MODE] Local CLI mutations are disabled in Online Server Mode. Use the Server / ACC tab.', 'err');
+          return setFeedback(false, 'Local CLI mutations are disabled in Online Server Mode.');
+        }
+      }
+      return execute(rawInput);
+    },
     toggle: toggle,
     setOpen: setOpen,
     isOpen: function() { return isOpen; },
@@ -59606,6 +59768,15 @@ function createDevConsoleController(options) {
     devSetCampaignPhase: devSetCampaignPhase,
     devCompleteQualification: devCompleteQualification,
     devGrantResearchPoints: devGrantResearchPoints,
+    devSetCurrency: devSetCurrency,
+    devSetConfigOverride: devSetConfigOverride,
+    devResetConfigOverrides: devResetConfigOverrides,
+    devTimeJump: devTimeJump,
+    devCompleteAllQueues: devCompleteAllQueues,
+    devSpawnCombatSite: devSpawnCombatSite,
+    getConfigRegistrySnapshot: getConfigRegistrySnapshot,
+    getCombatSiteArchetypes: getCombatSiteArchetypes,
+    getPrivilegedAuditLog: getPrivilegedAuditLog,
     devRunScenario: devRunScenario,
     devEnterPracticeHall: devEnterPracticeHall,
     devResetPracticeHall: devResetPracticeHall,
@@ -62369,7 +62540,6 @@ function renderDungeonCanvas() {
 
 
 
-
 function evaluateWargameSelfTests() {
   const results = [];
   function grantTestResearch(hostOrState, researchId, level) {
@@ -64104,15 +64274,14 @@ function evaluateWargameSelfTests() {
   const haveNeedColorsOk = greenCostHtml.indexOf('7000/500') !== -1 && greenCostHtml.indexOf('#34d399') !== -1 &&
     redCostHtml.indexOf('100/500') !== -1 && redCostHtml.indexOf('#f87171') !== -1;
 
-  // 3. Developer Portal Currency Editor & Auto-Surfaced Config Registry
-  const devSetCurrRes = handleDevSetCurrencyAction(host23, 'rp_adventurer', 42.5);
-  const devSetCfgRes = handleDevSetConfigAction(host23, 'research_queue_capacity', 2);
-  host23.state._devPortalOpen = true;
-  renderDevPortalModal(host23);
-  host23.state._devPortalOpen = false;
-  renderDevPortalModal(host23);
+  // 3. Consolidated Developer Console Currency Editor & Auto-Surfaced Config Registry (migrated from retired Dev Portal)
+  const devRouter23 = createAppCommandRouter({ simHost: host23, allowPrivilegedCommands: true });
+  const devCon23 = createDevConsoleController({ simHost: host23, commandRouter: devRouter23 });
+  const devSetCurrRes = devCon23.devSetCurrency('rp_adventurer', 42.5);
+  const devSetCfgRes = devCon23.devSetConfigOverride('research_queue_capacity', 2);
   const devPortalOk = Boolean(
     DEV_CONFIG_REGISTRY.length >= 9 &&
+    devCon23.getConfigRegistrySnapshot().length >= 9 &&
     devSetCurrRes.ok &&
     getCurrencyBalance(prog23.currencyLedger, 'player_1', OWNER_TYPES.PLAYER, 'rp_adventurer').available === 42.5 &&
     devSetCfgRes.ok &&
@@ -65235,49 +65404,45 @@ function evaluateWargameSelfTests() {
     getCityTroopCapacityUsage(host30.state.world, city30).queuedRecruit === 5
   );
 
-  // Advance 6400ms (with Fighter Camp Lv 1) -> 1st Basic Infantry completes into Barracks inventory
+  // Advance 6400ms (with Fighter Camp Lv 1) -> GD09-11 atomic batch: 0 troops delivered mid-batch!
   host30.stepClock(6400);
   const gAfterOne = getCityBarracksTroopGroups(host30.state.world, city30.id);
   const invMid30 = getCityTroopInventorySummary(host30.state.world, city30);
   const perUnitCompleteOk30 = Boolean(
-    gAfterOne.length === 1 &&
-    gAfterOne[0].troopDefId === 'infantry' &&
-    gAfterOne[0].level === 1 &&
-    gAfterOne[0].count === 1 &&
-    gAfterOne[0].ownerPlayerId === CANONICAL_PLAYER_ID &&
-    gAfterOne[0].locationType === TROOP_LOCATION_TYPES.BARRACKS &&
-    city30.troopTrainingQueue[0].completedCount === 1 &&
-    invMid30.totals.trained === 1 &&
-    invMid30.totals.training === 4 &&
+    gAfterOne.length === 0 &&
+    city30.troopTrainingQueue[0].completedCount === 0 &&
+    city30.troopTrainingQueue[0].batchModelVersion === 2 &&
+    invMid30.totals.trained === 0 &&
+    invMid30.totals.training === 5 &&
     invMid30.totals.projectedTotal === 5
   );
 
-  // Mid-batch cancel of 1st batch -> keeps completed infantry, refunds remaining, activates archer batch
+  // Mid-batch cancel of 1st batch (GD09-11 whole-batch cancel) -> delivers 0 infantry, refunds prorated remaining, activates archer batch
   const activeBatchId = city30.troopTrainingQueue[0].queueItemId;
   const goldBeforeCancel30 = city30.stockpile.gold;
   const cancelRes30 = host30.dispatch({ type: COMMAND_TYPES.CANCEL_TROOP_TRAINING, payload: { queueItemId: activeBatchId } });
   const midCancelOk30 = Boolean(
     cancelRes30.ok &&
-    gAfterOne[0].count === 1 &&
+    getCityTroopCountAtLevel(host30.state.world, city30.id, 'infantry', 1) === 0 &&
     city30.stockpile.gold > goldBeforeCancel30 &&
     city30.troopTrainingQueue.length === 1 &&
     city30.troopTrainingQueue[0].troopDefId === 'archer' &&
     city30.troopTrainingQueue[0].status === 'training'
   );
 
-  // Complete archer batch
+  // Complete archer batch atomically (2 archers delivered together at batch completion)
   host30.stepClock(25000);
   const groupsAfterArcher = getCityBarracksTroopGroups(host30.state.world, city30.id);
   const archerGroup = groupsAfterArcher.find(function(g) { return g.troopDefId === 'archer'; });
-  const queuedPromoOk30 = Boolean(archerGroup && archerGroup.count === 2 && city30.troopTrainingQueue.length === 0);
+  const queuedPromoOk30 = Boolean(archerGroup && archerGroup.count === 2 && archerGroup.ownerPlayerId === CANONICAL_PLAYER_ID && archerGroup.locationType === TROOP_LOCATION_TYPES.BARRACKS && city30.troopTrainingQueue.length === 0);
 
-  // Disband 1 Basic Infantry Lv 1 by (troopDefId, level, quantity)
-  const disbandRes30 = host30.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, payload: { troopDefId: 'infantry', level: 1, quantity: 1 } });
+  // Disband 1 Archer Lv 1 by (troopDefId, level, quantity)
+  const disbandRes30 = host30.dispatch({ type: COMMAND_TYPES.DISBAND_TROOPS, payload: { troopDefId: 'archer', level: 1, quantity: 1 } });
   const invAfterDisband30 = getCityTroopInventorySummary(host30.state.world, city30);
   const disbandOk30 = Boolean(
     disbandRes30.ok &&
-    getCityTroopCountAtLevel(host30.state.world, city30.id, 'infantry', 1) === 0 &&
-    invAfterDisband30.totals.trained === 2 &&
+    getCityTroopCountAtLevel(host30.state.world, city30.id, 'archer', 1) === 1 &&
+    invAfterDisband30.totals.trained === 1 &&
     invAfterDisband30.totals.training === 0
   );
 
@@ -65329,10 +65494,11 @@ function evaluateWargameSelfTests() {
     host31.dispatch({ type: COMMAND_TYPES.QUEUE_BUILDING, payload: { plotIndex: pIdx31ac, buildingId: 'archer_camp' } });
     host31.stepClock(20000);
 
-    // Enqueue 3 Basic Infantry Lv 1 (let 1 finish) + 2 Archers Lv 1, then upgrade Fighter Camp to Lv 2 and queue 1 Upgrade behind them
-    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 3, level: 1 } });
+    // Train 1 Basic Infantry Lv 1 to completion (atomic batch), then enqueue 2 more Infantry Lv 1 + 2 Archers Lv 1 + 1 Upgrade Lv 1->2
+    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 1, level: 1 } });
+    host31.stepClock(6400); // 1-unit atomic batch finishes
+    host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'infantry', quantity: 2, level: 1 } });
     host31.dispatch({ type: COMMAND_TYPES.TRAIN_TROOPS, payload: { troopDefId: 'archer', quantity: 2, level: 1 } });
-    host31.stepClock(6400); // 1 infantry Lv 1 finishes
     city31.buildings.meeting_hall = 2;
     city31.plots[pIdx31fc].level = 2;
     city31.buildings.fighter_camp = 2;
@@ -65412,12 +65578,57 @@ function evaluateWargameSelfTests() {
       city31d.troopTrainingQueue.length === 0
     );
 
+    // Legacy partial-batch migration (GD09-11): completedCount=1 of quantity=3 converts losslessly to remaining atomic batch of 2
+    const legBatch31 = JSON.parse(midRaw31);
+    const legNow31 = legBatch31.world.clock.simTimeMs;
+    legBatch31.world.troopGroups = []; // simulate delivered troop already disbanded/gone
+    legBatch31.world.cities[cKey31].troopTrainingQueue = [{
+      queueItemId: 'tq_legacy_partial',
+      jobKind: 'recruit',
+      troopDefId: 'infantry',
+      level: 1,
+      quantity: 3,
+      completedCount: 1,
+      durationMsPerUnit: 6000,
+      startedAtSimMs: legNow31 - 8000,
+      dueSimTimeMs: legNow31 + 4000,
+      jobId: 'job_legacy_u1',
+      status: 'training',
+      totalCost: { food: 30, wood: 15, gold: 15 }
+    }];
+    legBatch31.world.scheduledJobs = [{
+      jobId: 'job_legacy_u1',
+      jobType: 'TROOP_TRAIN_UNIT_COMPLETE',
+      dueSimTimeMs: legNow31 + 4000,
+      payload: { cityId: cKey31, queueItemId: 'tq_legacy_partial', troopDefId: 'infantry' }
+    }];
+    localStorage.setItem(WARGAME_STORAGE_KEY, JSON.stringify(legBatch31));
+    const host31e = createWargameSimHost();
+    const legBatchLoadOk = host31e.load();
+    const city31e = getPrimaryCity(host31e.state);
+    const migratedItem31 = city31e.troopTrainingQueue[0];
+    const legBatchShapeOk = Boolean(
+      legBatchLoadOk &&
+      migratedItem31 &&
+      migratedItem31.quantity === 2 &&
+      migratedItem31.completedCount === 0 &&
+      migratedItem31.batchModelVersion === 2 &&
+      migratedItem31.dueSimTimeMs === legNow31 + 10000 // 4000ms left on current unit + 6000ms for 3rd unit
+    );
+    host31e.stepClock(10500);
+    const legBatchCompleteOk = Boolean(
+      legBatchShapeOk &&
+      city31e.troopTrainingQueue.length === 0 &&
+      getCityTroopCountAtLevel(host31e.state.world, city31e.id, 'infantry', 1) === 2
+    );
+
     t31Checks = {
       midRestoreOk: midRestoreOk31,
       postLoadCompleteOk: postLoadCompleteOk31,
       idempotentOk: idempotentOk31,
       legacyBackfillOk: legacyBackfillOk31,
-      orphanRecoveredOk: orphanRecoveredOk31
+      orphanRecoveredOk: orphanRecoveredOk31,
+      legacyPartialBatchMigrationOk: legBatchCompleteOk
     };
   } finally {
     if (typeof localStorage !== 'undefined') {
@@ -65522,7 +65733,8 @@ function evaluateWargameSelfTests() {
     host32c.load();
     const staleGuildNormalizedOk32 = host32c.state.activeView === WARGAME_VIEWS.CITY;
 
-    host32b.stepClock(10000);
+    // GD09-11 atomic batch: 2 Basic Infantry take ~12000ms total; step 15000ms to complete the batch atomically
+    host32b.stepClock(15000);
     const city32b = getPrimaryCity(host32b.state);
     const garrisonTaskOk32 = Boolean(
       host32b.state.world.tasks.task_complete_first_garrison.status === 'completed' &&
@@ -65663,37 +65875,43 @@ function evaluateWargameSelfTests() {
     doubleUseBlocked33
   );
 
-  // Completion idempotency: replay the active upgrade job directly twice -> must NOT duplicate troops!
+  // GD09-11 Atomic Upgrade Batch: halfway through 2-unit upgrade delivers 0 Lv 3 troops; cancel returns all 2 to Lv 1!
   const activeUpgItem33 = city33.troopTrainingQueue[0];
-  const fakeDupJob33 = {
-    jobId: activeUpgItem33.jobId,
-    jobType: 'TROOP_UPGRADE_UNIT_COMPLETE',
-    dueSimTimeMs: activeUpgItem33.dueSimTimeMs,
-    payload: { cityId: city33.id, queueItemId: activeUpgItem33.queueItemId, troopDefId: 'infantry' }
-  };
-  // Advance to complete 1st upgrade unit normally
   host33.stepClock(activeUpgItem33.durationMsPerUnit);
-  const lv3AfterFirstUpg = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
-  // Replay stale job -> idempotency guard ignores it
-  resolveTroopUpgradeUnitJob(fakeDupJob33, host33.state, host33.scheduler, host33.eventStream);
-  const idempotentUpgOk33 = Boolean(
-    lv3AfterFirstUpg === 2 &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2
-  );
-
-  // Cancel remaining 1 upgrade -> 1 stays at Lv 3, 1 returns to Lv 1 (strict conservation!), queued Recruit activates!
+  const lv3MidUpg33 = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
   const cancelUpg33 = host33.dispatch({ type: COMMAND_TYPES.CANCEL_TROOP_UPGRADE, payload: { queueItemId: activeUpgItem33.queueItemId } });
   const conservationOnCancelOk33 = Boolean(
+    lv3MidUpg33 === 1 &&
     cancelUpg33.ok &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 1 &&
-    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 1 &&
     city33.troopTrainingQueue.length === 1 &&
     city33.troopTrainingQueue[0].jobKind === 'recruit' &&
     city33.troopTrainingQueue[0].status === 'training'
   );
 
-  // Multi-group aggregation at same (type, level): split Lv 2 into two separate underlying group IDs -> operations aggregate cleanly
+  // Completion idempotency: complete queued Lv 2 recruit, then upgrade 1x Lv 1 -> Lv 3 atomically and replay stale job!
   host33.stepClock(30000); // finish queued Lv 2 recruit -> total Lv 2 = 3
+  const upgIdempRes33 = host33.dispatch({ type: COMMAND_TYPES.UPGRADE_TROOPS, payload: { troopDefId: 'infantry', fromLevel: 1, toLevel: 3, quantity: 1 } });
+  const activeUpgItem33b = city33.troopTrainingQueue[0];
+  const fakeDupJob33 = {
+    jobId: activeUpgItem33b.jobId,
+    jobType: 'TROOP_UPGRADE_BATCH_COMPLETE',
+    dueSimTimeMs: activeUpgItem33b.dueSimTimeMs,
+    payload: { cityId: city33.id, queueItemId: activeUpgItem33b.queueItemId, troopDefId: 'infantry' }
+  };
+  host33.stepClock(activeUpgItem33b.totalDurationMs + 50);
+  const lv3AfterFirstUpg = getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3);
+  // Replay stale job -> idempotency guard ignores it
+  resolveTroopUpgradeUnitJob(fakeDupJob33, host33.state, host33.scheduler, host33.eventStream);
+  const idempotentUpgOk33 = Boolean(
+    upgIdempRes33.ok &&
+    lv3AfterFirstUpg === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 3) === 2 &&
+    getCityTroopCountAtLevel(host33.state.world, city33.id, 'infantry', 1) === 1
+  );
+
+  // Multi-group aggregation at same (type, level): split Lv 2 into two separate underlying group IDs -> operations aggregate cleanly
   host33.state.world.troopGroups.push({
     id: 'tg_extra_lv2_split',
     ownerPlayerId: CANONICAL_PLAYER_ID,
@@ -71965,7 +72183,7 @@ function evaluateWargameSelfTests() {
   const rForgedAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, accountId: 'acct_p1', memberships: ['player_1'], scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rForgedAuth78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, _auth: { actorPlayerId: 'player_1' }, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rUnsafeRemoteOp78 = router78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'SneakCity' } }, p2RemoteCtx78);
-  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_RESEARCH, scope: { cityId: c2_78.id }, payload: { researchItemId: 'res_placeholder' } }, p2RemoteCtx78);
+  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, scope: { cityId: c2_78.id }, payload: { heroId: 'hero_placeholder', nodeId: 'trn_placeholder' } }, p2RemoteCtx78);
   const rUnsafeRemoteView78 = router78.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, p2RemoteCtx78);
   const zeroMut78 = JSON.stringify(host78.state) === snap78;
 
@@ -74183,11 +74401,585 @@ function evaluateWargameSelfTests() {
   return results;
 }
 
+  // --- Module: src/wargame/ui/acceleratorUi.js ---
+// Player-Facing ACC-01 Accelerator Inventory & Contextual Acceleration Picker UI (AT-F04.2D)
+// Shared across BOTH Local Prototype Mode and Remote Authoritative Server Mode.
+// Strictly supports only active unpaused construction, research, and military_training targets.
+// Never renders on crafting, hero, travel, combat, move, or demolish operations.
+
+
+function _accEsc(str) {
+  return String(str === undefined || str === null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function _fmtDurMs(ms) {
+  const sec = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  if (sec < 60) return sec + 's';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
+  return m + 'm ' + String(s).padStart(2, '0') + 's';
+}
+
+const _CATEGORY_META = {
+  construction: { label: 'Construction', color: '#38bdf8', icon: '🏗️' },
+  research: { label: 'Research', color: '#c084fc', icon: '📚' },
+  military_training: { label: 'Military Training', color: '#f87171', icon: '⚔️' },
+  universal: { label: 'Universal', color: '#fbbf24', icon: '✨' }
+};
+
+function getPlayerAcceleratorStacks(state) {
+  if (!state || !state.world) return [];
+  const canonical = listPlayerAcceleratorStacks(state.world);
+  if (canonical && canonical.length > 0) return canonical;
+  const pid = state.world.canonicalPlayerId || 'player_1';
+  const map = state.world.acceleratorsByPlayer;
+  if (map && Array.isArray(map[pid])) {
+    return map[pid].filter(function(s) { return s && Number(s.quantity || 0) > 0; });
+  }
+  return [];
+}
+
+function getPlayerAcceleratorTotalCount(state) {
+  const stacks = getPlayerAcceleratorStacks(state);
+  let total = 0;
+  for (let i = 0; i < stacks.length; i++) {
+    total += Math.max(0, Number(stacks[i].quantity || 0));
+  }
+  return total;
+}
+
+function renderAcceleratorInventoryModalHtml(state, isRemote) {
+  const stacks = getPlayerAcceleratorStacks(state);
+  const grouped = { construction: [], research: [], military_training: [], universal: [] };
+  for (let i = 0; i < stacks.length; i++) {
+    const st = stacks[i];
+    if (grouped[st.category]) grouped[st.category].push(st);
+  }
+
+  const cats = ['construction', 'research', 'military_training', 'universal'];
+  let totalItems = 0;
+  let totalMinutes = 0;
+  for (let i = 0; i < stacks.length; i++) {
+    totalItems += Number(stacks[i].quantity || 0);
+    totalMinutes += (Number(stacks[i].quantity || 0) * Number(stacks[i].durationSec || 0)) / 60;
+  }
+
+  const sectionsHtml = cats.map(function(cat) {
+    const meta = _CATEGORY_META[cat];
+    const list = grouped[cat];
+    const itemsHtml = list.length === 0
+      ? '<div class="text-[11px] text-[#64748b] italic">No stacks in this category.</div>'
+      : list.map(function(s) {
+          return `
+            <div data-testid="acc-inv-stack-${_accEsc(s.itemKey)}" class="flex items-center justify-between px-3 py-2 rounded bg-[#080b11] border border-[#283347] text-xs font-mono">
+              <span class="text-[#e2e8f0]">${_accEsc(s.label || (meta.label + ' ' + _fmtDurMs((s.durationSec || 0) * 1000)))}</span>
+              <span class="px-2 py-0.5 rounded bg-[#1e293b] font-bold" style="color:${meta.color}">x${Number(s.quantity || 0)}</span>
+            </div>
+          `;
+        }).join('');
+    return `
+      <div class="space-y-1.5">
+        <div class="text-[11px] font-mono uppercase font-bold tracking-wider" style="color:${meta.color}">${meta.icon} ${meta.label} Accelerators</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${itemsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-[#080b11] border border-[#283347] text-xs font-mono">
+        <span class="text-[#cbd5e1]">Authority: <strong class="${isRemote ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isRemote ? 'AUTHORITATIVE SERVER' : 'LOCAL PROTOTYPE'}</strong></span>
+        <span class="text-[#cbd5e1]">Total Stacks: <strong data-testid="acc-inv-total-items" class="text-[#38bdf8]">${totalItems}</strong> items (${Math.round(totalMinutes)} min)</span>
+      </div>
+      <div class="text-[11px] text-[#94a3b8]">
+        Player-scoped inventory shared across all owned cities. Use the <strong>⚡ Accelerate</strong> button on any active construction build/upgrade, active unpaused research project, or active ordinary military batch. Crafting (Smeltery) and hero training cannot be accelerated.
+      </div>
+      <div class="space-y-3" data-testid="acc-inv-sections">${sectionsHtml}</div>
+    </div>
+  `;
+}
+
+function renderAcceleratePickerModalHtml(state, pickerCtx) {
+  const ctx = pickerCtx || {};
+  const targetType = ctx.targetType || ACCELERATOR_CATEGORIES.CONSTRUCTION;
+  const targetJobId = ctx.targetJobId || '';
+  const targetLabel = ctx.targetLabel || targetJobId;
+  const remainingMs = Math.max(0, Number(ctx.remainingMs || 0));
+  const selectedQty = ctx.selectedQty || {};
+  const allowExcess = Boolean(ctx.allowExcess);
+  const errorMsg = ctx.errorMsg || '';
+  const isPaused = Boolean(state && state.world && state.world.clock && state.world.clock.paused);
+
+  const stacks = getPlayerAcceleratorStacks(state);
+  const compat = stacks.filter(function(s) {
+    return isAcceleratorCompatibleWithTarget(s.category, targetType);
+  });
+
+  let totalRedMs = 0;
+  const rowsHtml = compat.length === 0
+    ? '<div data-testid="acc-picker-empty" class="p-3 rounded bg-[#080b11] border border-[#283347] text-xs text-[#94a3b8]">No compatible accelerators available for this target.</div>'
+    : compat.map(function(s) {
+        const qVal = Math.max(0, Math.min(Number(s.quantity || 0), Math.floor(Number(selectedQty[s.itemKey] || 0))));
+        totalRedMs += qVal * Number(s.durationSec || 0) * 1000;
+        const meta = _CATEGORY_META[s.category] || { color: '#38bdf8', icon: '⚡' };
+        return `
+          <div class="flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#080b11] border border-[#283347] text-xs font-mono">
+            <div>
+              <span style="color:${meta.color}">${meta.icon}</span>
+              <span class="text-[#e2e8f0] font-semibold">${_accEsc(s.label || s.itemKey)}</span>
+              <span class="text-[#64748b] ml-1">(avail: ${Number(s.quantity || 0)})</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="window.WargameApp.handleAdjustAccelQty('${_accEsc(s.itemKey)}', -1)" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">-</button>
+              <input data-testid="acc-qty-${_accEsc(s.itemKey)}" type="number" min="0" max="${Number(s.quantity || 0)}" value="${qVal}"
+                oninput="window.WargameApp.handleSetAccelQty('${_accEsc(s.itemKey)}', this.value)"
+                class="w-16 px-2 py-0.5 rounded bg-[#111722] border border-[#334155] text-center text-[#f8fafc]" />
+              <button type="button" onclick="window.WargameApp.handleAdjustAccelQty('${_accEsc(s.itemKey)}', 1)" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] cursor-pointer">+</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+  const resultingRemMs = Math.max(0, remainingMs - totalRedMs);
+  const excessMs = Math.max(0, totalRedMs - remainingMs);
+  const isExcess = excessMs > 0;
+  const applyDisabled = totalRedMs <= 0 || isPaused || (isExcess && !allowExcess);
+
+  return `
+    <div data-testid="acc-picker-body" class="space-y-3">
+      <div class="p-3 rounded-lg bg-[#080b11] border border-[#38bdf8]/40 text-xs font-mono space-y-1">
+        <div class="text-[#7dd3fc] font-bold">Target (${_accEsc(targetType)}): ${_accEsc(targetLabel)}</div>
+        <div data-testid="acc-picker-preview" class="text-[#cbd5e1]">
+          Remaining: <strong>${_fmtDurMs(remainingMs)}</strong> •
+          Selected Reduction: <strong class="text-[#38bdf8]">${_fmtDurMs(totalRedMs)}</strong> •
+          Resulting Remaining: <strong class="text-[#34d399]">${_fmtDurMs(resultingRemMs)}</strong>
+        </div>
+        ${targetType === ACCELERATOR_CATEGORIES.MILITARY_TRAINING ? '<div class="text-[11px] text-[#fca5a5]">GD09-11 Atomic Batch: partial acceleration releases 0 troops; completing to 0s delivers the full batch once with zero spillover.</div>' : ''}
+      </div>
+
+      ${errorMsg ? `<div data-testid="acc-picker-error" class="p-2.5 rounded bg-[#450a0a] border border-[#ef4444] text-xs text-[#fecaca] font-mono">${_accEsc(errorMsg)}</div>` : ''}
+      ${isPaused ? '<div class="p-2.5 rounded bg-[#451a03] border border-[#f59e0b] text-xs text-[#fde68a] font-mono">Campaign clock is PAUSED. Accelerators cannot be applied while paused.</div>' : ''}
+
+      <div class="space-y-1.5 max-h-60 overflow-y-auto">${rowsHtml}</div>
+
+      ${isExcess ? `
+        <div data-testid="acc-excess-warning" class="p-3 rounded bg-[#451a03] border border-[#f59e0b] text-xs text-[#fde68a] space-y-2">
+          <div><strong>Excess Time Warning:</strong> ${_fmtDurMs(excessMs)} exceeds remaining time and will be discarded (no spillover to next queued item).</div>
+          <label class="flex items-center gap-2 cursor-pointer font-mono">
+            <input data-testid="acc-allow-excess" type="checkbox" ${allowExcess ? 'checked' : ''} onchange="window.WargameApp.handleToggleAccelAllowExcess(this.checked)" />
+            <span>I confirm discarding excess time to complete this item immediately</span>
+          </label>
+        </div>
+      ` : ''}
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[#283347]">
+        <button type="button" data-testid="acc-cancel-btn" onclick="window.WargameApp.handleCloseAccelPicker()" class="px-3 py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-xs text-[#cbd5e1] cursor-pointer">Cancel</button>
+        <button type="button" data-testid="acc-apply-btn" onclick="window.WargameApp.handleApplyAccelerators()" ${applyDisabled ? 'disabled' : ''}
+          class="px-4 py-1.5 rounded text-xs font-bold ${applyDisabled ? 'bg-[#1e293b] text-[#64748b] cursor-not-allowed' : 'bg-[#0284c7] hover:bg-[#0369a1] text-white cursor-pointer'}">
+          ⚡ Apply Accelerators
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+  // --- Module: src/wargame/ui/remoteDevConsoleTab.js ---
+// Authority-Aware Server / ACC-01 / Military / Crafting / Diagnostics Tab for Consolidated Developer Console (AT-F04.2D)
+// Separate Admin Operator Authentication (never shares player credentials or localStorage).
+// Strictly invokes audited local-dev-only /api/admin/* endpoints in remote mode, or local privileged tools in local mode.
+
+
+
+function _rdcEsc(str) {
+  return String(str === undefined || str === null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function _idemKey(prefix) {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return prefix + '_' + crypto.randomUUID();
+  }
+  return prefix + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000000000);
+}
+
+let adminAuthState = {
+  checked: false,
+  checking: false,
+  authenticated: false,
+  username: '',
+  notice: '',
+  error: '',
+  diagnostics: null,
+  jobs: [],
+  audit: [],
+  boundTargetKey: ''
+};
+
+// Clear stale diagnostics/target feedback whenever active player/campaign changes (AT-F04.2D.2)
+// Never clears the independent admin operator session cookie itself.
+function resetRemoteDevConsoleTargetState() {
+  adminAuthState.notice = '';
+  adminAuthState.error = '';
+  adminAuthState.diagnostics = null;
+  adminAuthState.jobs = [];
+  adminAuthState.audit = [];
+  adminAuthState.boundTargetKey = '';
+}
+
+function checkAdminOperatorSession(remoteController, onRender) {
+  if (adminAuthState.checking) return Promise.resolve();
+  adminAuthState.checking = true;
+  return _adminFetch(remoteController, 'GET', '/api/admin/me').then(function(res) {
+    adminAuthState.checked = true;
+    adminAuthState.checking = false;
+    if (res.ok && res.json && res.json.ok && res.json.admin) {
+      adminAuthState.authenticated = true;
+      adminAuthState.username = res.json.admin.username || res.json.admin.actorIdentifier || res.json.admin.email || 'admin';
+    } else {
+      adminAuthState.authenticated = false;
+      adminAuthState.username = '';
+    }
+    if (typeof onRender === 'function') onRender();
+  });
+}
+
+function _apiBase(remoteController) {
+  const adapter = remoteController && remoteController.getRemoteAdapter ? remoteController.getRemoteAdapter() : null;
+  if (adapter && typeof adapter.getApiBaseUrl === 'function') return adapter.getApiBaseUrl();
+  if (typeof window !== 'undefined' && window.location) {
+    const params = new URLSearchParams(window.location.search || '');
+    const api = params.get('api');
+    if (api) return api.replace(/\/+$/, '');
+  }
+  return 'http://127.0.0.1:3001';
+}
+
+function _adminFetch(remoteController, method, path, body, extraHeaders) {
+  const base = _apiBase(remoteController);
+  const headers = Object.assign({ Accept: 'application/json' }, extraHeaders || {});
+  const init = { method: method, credentials: 'include', headers: headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    headers['X-Aethelgard-CSRF'] = '1';
+    init.body = JSON.stringify(body);
+  }
+  return fetch(base + path, init).then(function(res) {
+    return res.text().then(function(txt) {
+      let json = null;
+      try { json = txt ? JSON.parse(txt) : null; } catch (_e) {}
+      return { ok: res.ok, status: res.status, json: json };
+    });
+  }).catch(function(err) {
+    return { ok: false, status: 0, json: { ok: false, code: 'SERVER_UNREACHABLE', reason: String(err && err.message ? err.message : err) } };
+  });
+}
+
+function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
+  const isRemote = Boolean(remoteController && remoteController.isRemoteWorkspaceActive && remoteController.isRemoteWorkspaceActive());
+  const activeHost = remoteController && remoteController.getActiveHost ? remoteController.getActiveHost() : null;
+  const st = activeHost ? activeHost.state : null;
+  const world = st && st.world ? st.world : null;
+  const cities = world && world.cities ? Object.values(world.cities) : [];
+  const activeCity = (world && world.activeCityId && world.cities && world.cities[world.activeCityId]) || cities[0] || null;
+  const accStacks = st ? getPlayerAcceleratorStacks(st) : [];
+  const garrison = (world && Array.isArray(world.troopGroups)) ? world.troopGroups.filter(function(g) {
+    return g && (!activeCity || g.locationId === activeCity.id) && Number(g.count || 0) > 0;
+  }) : [];
+  const milQueue = (activeCity && Array.isArray(activeCity.troopTrainingQueue)) ? activeCity.troopTrainingQueue : [];
+  const craftQueue = (activeCity && Array.isArray(activeCity.craftingQueue)) ? activeCity.craftingQueue : [];
+  const rMeta = (st && st._remoteAuthority) || null;
+
+  const accSummaryHtml = accStacks.length === 0
+    ? '<span class="text-[#64748b]">No accelerator stacks held.</span>'
+    : accStacks.map(function(s) {
+        return '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[10px] text-[#7dd3fc]">' + _rdcEsc(s.label || s.itemKey) + ' x' + Number(s.quantity || 0) + '</span>';
+      }).join(' ');
+
+  const garrHtml = garrison.length === 0
+    ? '<span class="text-[#64748b]">Empty Barracks garrison.</span>'
+    : garrison.map(function(g) {
+        return '<span class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#f87171]/40 text-[10px] text-[#fecaca]">' + _rdcEsc(g.troopDefId) + ' Lv.' + Number(g.level || 1) + ' x' + Number(g.count || 0) + '</span>';
+      }).join(' ');
+
+  const milHtml = milQueue.length === 0
+    ? '<span class="text-[#64748b]">No active military batches.</span>'
+    : milQueue.map(function(q) {
+        return '<div class="text-[10px] text-[#fca5a5]">[' + _rdcEsc(q.status) + '] ' + _rdcEsc(q.jobKind) + ' ' + _rdcEsc(q.troopDefId) + ' x' + Number(q.quantity || 1) + ' (Total ' + Math.round(Number(q.totalDurationMs || 0) / 1000) + 's)</div>';
+      }).join('');
+
+  const craftHtml = craftQueue.length === 0
+    ? '<span class="text-[#64748b]">Smeltery queue idle.</span>'
+    : craftQueue.map(function(c) {
+        return '<div class="text-[10px] text-[#fdba74]">[' + _rdcEsc(c.status) + '] ' + _rdcEsc(c.recipeId) + ' x' + Number(c.batches || 1) + '</div>';
+      }).join('');
+
+  // Local mode panel
+  if (!isRemote) {
+    return (
+      '<div class="space-y-3 font-mono text-[11px]">' +
+        '<div class="p-2.5 rounded bg-[#0b111e] border border-[#fbbf24]/40 flex flex-wrap items-center justify-between gap-2">' +
+          '<div><span class="px-1.5 py-0.5 rounded bg-[#451a03] text-[#fbbf24] font-bold">LOCAL PROTOTYPE MODE</span> ' +
+          '<span class="text-[#cbd5e1] ml-1">Active City: <strong>' + _rdcEsc(activeCity ? activeCity.name : 'None') + '</strong></span></div>' +
+          '<button type="button" data-dev-action="grant-local-accel-pkg" class="px-2.5 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold cursor-pointer">⚡ Grant Local ACC-01 Package (88 items)</button>' +
+        '</div>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' +
+          '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1.5"><div class="text-[#7dd3fc] font-bold uppercase text-[10px]">⚡ ACC-01 Inventory</div><div class="flex flex-wrap gap-1">' + accSummaryHtml + '</div></div>' +
+          '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1.5"><div class="text-[#f87171] font-bold uppercase text-[10px]">⚔️ Barracks Garrison &amp; Atomic Batches</div><div class="flex flex-wrap gap-1">' + garrHtml + '</div>' + milHtml + '</div>' +
+          '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1.5"><div class="text-[#fb923c] font-bold uppercase text-[10px]">🔥 Smeltery Crafting Queue</div>' + craftHtml + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // Remote Authoritative Mode panel (with separate Admin Operator Auth!)
+  const targetKey = (rMeta ? (String(rMeta.campaignId || '') + ':' + String(rMeta.playerId || '')) : '');
+  if (targetKey && adminAuthState.boundTargetKey && adminAuthState.boundTargetKey !== targetKey) {
+    resetRemoteDevConsoleTargetState();
+  }
+  adminAuthState.boundTargetKey = targetKey;
+
+  const cityOpts = cities.map(function(c) {
+    const sel = activeCity && c.id === activeCity.id ? ' selected' : '';
+    return '<option value="' + _rdcEsc(c.id) + '"' + sel + '>' + _rdcEsc(c.name) + ' (' + _rdcEsc(c.id) + ')</option>';
+  }).join('');
+
+  const adminSection = !adminAuthState.authenticated
+    ? (
+      '<div data-testid="dev-admin-auth-box" class="p-3 rounded bg-[#0b111e] border border-[#f59e0b]/50 space-y-2">' +
+        '<div class="text-[#fbbf24] font-bold">🔐 Separate Admin Operator Authentication (Local Dev Only)</div>' +
+        '<div class="text-[10px] text-[#94a3b8]">Remote developer mutations require an independent system_admin session (separate from your player account). Denied in production.</div>' +
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<input data-testid="dev-admin-username" data-dev-field="adminUser" type="text" placeholder="admin username" autocomplete="username" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
+          '<input data-testid="dev-admin-password" data-dev-field="adminPass" type="password" placeholder="password" autocomplete="current-password" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
+          '<button type="button" data-testid="dev-admin-login-btn" data-dev-remote-action="admin-login" class="px-3 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold cursor-pointer">Sign In as Admin Operator</button>' +
+          '<a href="/admin.html" target="_blank" class="px-2 py-1 rounded bg-[#1e293b] text-[#7dd3fc] border border-[#38bdf8]/40">Open Admin Console ↗</a>' +
+        '</div>' +
+      '</div>'
+    )
+    : (
+      '<div data-testid="dev-remote-tools-box" class="p-3 rounded bg-[#0b111e] border border-[#34d399]/50 space-y-2.5">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)</span>' +
+          '<div class="flex items-center gap-1.5">' +
+            '<button type="button" data-dev-remote-action="load-diagnostics" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Load Jobs &amp; Diagnostics</button>' +
+            '<button type="button" data-dev-remote-action="admin-logout" class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af] cursor-pointer">Admin Sign Out</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<span class="text-[#94a3b8]">Target City:</span>' +
+          '<select data-dev-field="remoteCitySel" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + cityOpts + '</select>' +
+          '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg" class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold cursor-pointer">⚡ Grant ACC-01 Package (88)</button>' +
+          '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources" class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white cursor-pointer">+1000 All Resources</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp" class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white cursor-pointer">+200 General RP</button>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
+          '<span class="text-[#94a3b8]">Repeatable Remote Scenarios:</span>' +
+          '<button type="button" data-testid="dev-remote-scen-acc" data-dev-remote-action="scenario" data-preset="remote_acc_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#7dd3fc] border border-[#38bdf8]/40 cursor-pointer">ACC-01 + All Facilities Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_research_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#c084fc] border border-[#a855f7]/40 cursor-pointer">Research Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_smeltery_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fb923c] border border-[#f97316]/40 cursor-pointer">Smeltery Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_military_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fca5a5] border border-[#ef4444]/40 cursor-pointer">Military Ready</button>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
+          '<span class="text-[#94a3b8]">Quick Setup:</span>' +
+          '<select data-dev-field="remoteBldSel" class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' +
+            '<option value="arcane_academy">Arcane Academy</option><option value="smeltery">Smeltery</option><option value="barracks">Barracks</option><option value="fighter_camp">Fighter Camp</option><option value="archer_camp">Archer Camp</option><option value="warehouse">Warehouse</option>' +
+          '</select>' +
+          '<button type="button" data-dev-remote-action="setup-building" class="px-2 py-0.5 rounded bg-[#334155] text-white cursor-pointer">Place Lv.1</button>' +
+          '<button type="button" data-dev-remote-action="grant-troops" class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca] cursor-pointer">+3 Infantry Lv.1</button>' +
+        '</div>' +
+        (adminAuthState.diagnostics ? '<div class="text-[10px] text-[#94a3b8] pt-1 border-t border-[#1e293b]">Diagnostics: DB=' + _rdcEsc(adminAuthState.diagnostics.status) + ' • Pending Jobs=' + Number((adminAuthState.jobs || []).length) + ' • Audit=' + Number((adminAuthState.audit || []).length) + '</div>' : '') +
+      '</div>'
+    );
+
+  return (
+    '<div class="space-y-3 font-mono text-[11px]">' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#34d399]/50 flex flex-wrap items-center justify-between gap-2">' +
+        '<div><span class="px-1.5 py-0.5 rounded bg-[#065f46] text-[#a7f3d0] font-bold">SERVER AUTHORITATIVE</span> ' +
+        '<span class="text-[#cbd5e1] ml-1">Account: <strong>' + _rdcEsc(rMeta ? (rMeta.userEmail || rMeta.userName || '') : '') + '</strong> • Campaign: <strong>' + _rdcEsc(rMeta ? rMeta.campaignId : '') + '</strong> • Player: <strong>' + _rdcEsc(rMeta ? rMeta.playerId : '') + '</strong> • City: <strong>' + _rdcEsc(activeCity ? activeCity.name : '') + '</strong></span></div>' +
+        '<span class="text-[#94a3b8]">Local simHost mutations disabled</span>' +
+      '</div>' +
+      (adminAuthState.notice ? '<div data-testid="dev-remote-notice" class="p-2 rounded bg-[#0f2942] border border-[#38bdf8] text-[#e0f2fe]">' + _rdcEsc(adminAuthState.notice) + '</div>' : '') +
+      (adminAuthState.error ? '<div data-testid="dev-remote-error" class="p-2 rounded bg-[#450a0a] border border-[#ef4444] text-[#fecaca]">' + _rdcEsc(adminAuthState.error) + '</div>' : '') +
+      adminSection +
+      '<div class="grid grid-cols-1 md:grid-cols-3 gap-2">' +
+        '<div class="p-2 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#7dd3fc] font-bold text-[10px] uppercase">⚡ ACC-01 Stacks</div><div class="flex flex-wrap gap-1">' + accSummaryHtml + '</div></div>' +
+        '<div class="p-2 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#f87171] font-bold text-[10px] uppercase">⚔️ Garrison &amp; Batches</div><div class="flex flex-wrap gap-1">' + garrHtml + '</div>' + milHtml + '</div>' +
+        '<div class="p-2 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#fb923c] font-bold text-[10px] uppercase">🔥 Smeltery Queue</div>' + craftHtml + '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
+  adminAuthState.notice = '';
+  adminAuthState.error = '';
+  const activeHost = remoteController && remoteController.getActiveHost ? remoteController.getActiveHost() : null;
+  const st = activeHost ? activeHost.state : null;
+  const rMeta = (st && st._remoteAuthority) || {};
+  const campId = rMeta.campaignId || '';
+  const playerId = rMeta.playerId || '';
+  const citySel = typeof document !== 'undefined' ? document.querySelector('[data-dev-field="remoteCitySel"]') : null;
+  const cityId = (citySel && citySel.value) || (st && st.world && st.world.activeCityId) || '';
+
+  function finish(res, okMsg) {
+    if (res && res.ok) {
+      adminAuthState.notice = okMsg;
+      if (remoteController && remoteController.handleRemoteRefresh) {
+        return remoteController.handleRemoteRefresh().then(function() { onRender(); });
+      }
+    } else {
+      if (res && (res.status === 401 || (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN'))) {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        resetRemoteDevConsoleTargetState();
+      }
+      adminAuthState.error = (res && res.json && (res.json.reason || res.json.code)) || 'Operation failed.';
+    }
+    onRender();
+    return Promise.resolve();
+  }
+
+  if (action === 'admin-login') {
+    const uEl = document.querySelector('[data-dev-field="adminUser"]');
+    const pEl = document.querySelector('[data-dev-field="adminPass"]');
+    const username = uEl ? uEl.value.trim() : '';
+    const password = pEl ? pEl.value : '';
+    return _adminFetch(remoteController, 'POST', '/api/admin/auth/login', { username: username, password: password }).then(function(res) {
+      if (res.ok && res.json && res.json.ok) {
+        adminAuthState.authenticated = true;
+        adminAuthState.username = (res.json.admin && (res.json.admin.username || res.json.admin.email)) || username;
+        adminAuthState.notice = 'Signed in as authorized admin operator.';
+        if (pEl) pEl.value = '';
+      } else {
+        adminAuthState.error = (res.json && (res.json.reason || res.json.code)) || 'Admin login failed.';
+      }
+      onRender();
+    });
+  }
+
+  if (action === 'admin-logout') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/auth/logout', {}).then(function() {
+      adminAuthState.authenticated = false;
+      adminAuthState.username = '';
+      resetRemoteDevConsoleTargetState();
+      adminAuthState.notice = 'Signed out of admin operator session.';
+      onRender();
+    });
+  }
+
+  if (action === 'grant-acc-pkg') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/players/' + encodeURIComponent(playerId) + '/accelerators/grant', {
+      mode: 'starting_package',
+      reason: 'Dev Console playtest grant'
+    }, { 'X-Idempotency-Key': _idemKey('dev_acc') }).then(function(r) { return finish(r, 'Granted ACC-01 starting package (88 items).'); });
+  }
+
+  if (action === 'grant-resources') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/resources', {
+      playerId: playerId, cityId: cityId, mode: 'add',
+      resources: { food: 1000, water: 1000, wood: 1000, stone: 1000, gold: 1000, ore: 200 },
+      reason: 'Dev Console resource grant'
+    }, { 'X-Idempotency-Key': _idemKey('dev_res') }).then(function(r) { return finish(r, 'Granted +1000 resources & +200 ore to ' + cityId + '.'); });
+  }
+
+  if (action === 'grant-rp') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/rp', {
+      playerId: playerId, currencyId: 'rp_general', mode: 'add', amount: 200,
+      reason: 'Dev Console RP grant'
+    }, { 'X-Idempotency-Key': _idemKey('dev_rp') }).then(function(r) { return finish(r, 'Granted +200 General RP.'); });
+  }
+
+  if (action === 'scenario') {
+    const preset = btn ? btn.getAttribute('data-preset') : 'remote_acc_ready';
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/scenario', {
+      playerId: playerId, cityId: cityId, preset: preset,
+      reason: 'Dev Console scenario ' + preset
+    }, { 'X-Idempotency-Key': _idemKey('dev_scen') }).then(function(r) { return finish(r, 'Applied remote scenario "' + preset + '" to ' + cityId + '.'); });
+  }
+
+  if (action === 'setup-building') {
+    const bEl = document.querySelector('[data-dev-field="remoteBldSel"]');
+    const bId = bEl ? bEl.value : 'arcane_academy';
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/building', {
+      playerId: playerId, cityId: cityId, buildingId: bId, level: 1,
+      reason: 'Dev Console building setup'
+    }, { 'X-Idempotency-Key': _idemKey('dev_bld') }).then(function(r) { return finish(r, 'Placed ' + bId + ' Lv.1 in ' + cityId + '.'); });
+  }
+
+  if (action === 'grant-troops') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/troops', {
+      playerId: playerId, cityId: cityId, troopDefId: 'infantry', level: 1, quantity: 3,
+      reason: 'Dev Console garrison grant'
+    }, { 'X-Idempotency-Key': _idemKey('dev_trp') }).then(function(r) { return finish(r, 'Granted +3 Infantry Lv.1 to ' + cityId + ' Barracks.'); });
+  }
+
+  if (action === 'load-diagnostics') {
+    return Promise.all([
+      _adminFetch(remoteController, 'GET', '/api/admin/diagnostics'),
+      _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/jobs?limit=20'),
+      _adminFetch(remoteController, 'GET', '/api/admin/audit?limit=10')
+    ]).then(function(all) {
+      const authFailed = all.find(function(r) {
+        return r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'));
+      });
+      if (authFailed) {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        resetRemoteDevConsoleTargetState();
+        adminAuthState.error = (authFailed.json && (authFailed.json.reason || authFailed.json.code)) || 'Admin session expired.';
+        onRender();
+        return;
+      }
+      adminAuthState.diagnostics = all[0].ok ? all[0].json : null;
+      adminAuthState.jobs = (all[1].ok && all[1].json && Array.isArray(all[1].json.jobs)) ? all[1].json.jobs : [];
+      adminAuthState.audit = (all[2].ok && all[2].json && Array.isArray(all[2].json.entries)) ? all[2].json.entries : [];
+      const anyErr = all.find(function(r) { return !r || !r.ok; });
+      if (anyErr) {
+        adminAuthState.error = (anyErr.json && (anyErr.json.reason || anyErr.json.code)) || 'Some diagnostic endpoints failed.';
+      } else {
+        adminAuthState.notice = 'Refreshed server diagnostics, jobs, and audit log.';
+      }
+      onRender();
+    });
+  }
+
+  return Promise.resolve();
+}
+
+function grantLocalAcceleratorPackage(simHost) {
+  if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'No active local world.' };
+  const pkgItems = Array.isArray(DEFAULT_ACCELERATOR_STARTING_PACKAGE)
+    ? DEFAULT_ACCELERATOR_STARTING_PACKAGE
+    : (DEFAULT_ACCELERATOR_STARTING_PACKAGE && Array.isArray(DEFAULT_ACCELERATOR_STARTING_PACKAGE.items) ? DEFAULT_ACCELERATOR_STARTING_PACKAGE.items : []);
+  addAcceleratorStacksToPlayer(simHost.state.world, pkgItems);
+  simHost.state._dirty = true;
+  return { ok: true, totalItems: 88 };
+}
+
   // --- Module: src/wargame/ui/devConsolePanel.js ---
 // Visual Developer Control Panel & Structured Help UI (HR-15 Usability Correction)
 // Renders tabbed inspection, direct value controls, common activity presets,
 // secondary command terminal, and searchable categorized help inside #wgDevConsoleDrawer.
 
+
+
+let dcpRemoteControllerRef = null;
+let dcpSimHostRef = null;
+let dcpAdminSessionCheckedOpen = false;
+
+function setDevConsolePanelRuntime(deps) {
+  if (deps && deps.remoteController) dcpRemoteControllerRef = deps.remoteController;
+  if (deps && deps.simHost) dcpSimHostRef = deps.simHost;
+}
 
 let dcpRetireArmedHeroId = null;
 let dcpListenersWired = false;
@@ -74977,6 +75769,80 @@ function dcpRenderHelpTab(devConsole) {
   );
 }
 
+function dcpRenderConfigAndAuditTab(snap, devConsole) {
+  const cfgs = (devConsole && typeof devConsole.getConfigRegistrySnapshot === 'function')
+    ? devConsole.getConfigRegistrySnapshot()
+    : [];
+  const sites = (devConsole && typeof devConsole.getCombatSiteArchetypes === 'function')
+    ? devConsole.getCombatSiteArchetypes()
+    : [];
+  const audit = (devConsole && typeof devConsole.getPrivilegedAuditLog === 'function')
+    ? devConsole.getPrivilegedAuditLog().slice(-10).reverse()
+    : [];
+  const rpPools = (snap && snap.research && Array.isArray(snap.research.rpPools)) ? snap.research.rpPools : [];
+
+  const siteOpts = sites.map(function(s) {
+    return '<option value="' + dcpEscapeHtml(s.id) + '">' + dcpEscapeHtml(s.name) + '</option>';
+  }).join('');
+
+  const rpSetRows = rpPools.map(function(p) {
+    return (
+      '<div class="flex items-center justify-between gap-2 py-1 border-b border-[#1e293b]/60">' +
+        '<span class="text-[#cbd5e1]">' + dcpEscapeHtml(p.name || p.id) + ' (' + Number(p.available || 0).toFixed(2) + ')</span>' +
+        '<div class="flex items-center gap-1">' +
+          '<input data-dev-curr-input="' + dcpEscapeHtml(p.id) + '" type="number" step="0.1" value="' + Number(p.available || 0).toFixed(2) + '" class="w-20 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc] text-right" />' +
+          '<button type="button" data-dev-action="set-currency" data-curr-id="' + dcpEscapeHtml(p.id) + '" class="px-2 py-0.5 rounded bg-[#0369a1] text-white cursor-pointer">Set</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const cfgRows = cfgs.map(function(c) {
+    return (
+      '<div class="flex items-center justify-between gap-2 py-1 border-b border-[#1e293b]/60">' +
+        '<span class="text-[#cbd5e1] truncate" title="' + dcpEscapeHtml(c.key) + '">' + dcpEscapeHtml(c.label) + '</span>' +
+        '<div class="flex items-center gap-1">' +
+          '<input data-dev-cfg-input="' + dcpEscapeHtml(c.key) + '" type="text" value="' + dcpEscapeHtml(String(c.currentValue)) + '" class="w-20 px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc] text-right" />' +
+          '<button type="button" data-dev-action="set-config" data-cfg-key="' + dcpEscapeHtml(c.key) + '" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Apply</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const auditRows = audit.length === 0
+    ? '<div class="text-[#64748b]">No local privileged commands recorded yet.</div>'
+    : audit.map(function(a) {
+        return '<div class="text-[10px] text-[#94a3b8]">[' + dcpEscapeHtml(a.ok ? 'OK' : 'DENY') + '] ' + dcpEscapeHtml(a.commandType || a.type) + '</div>';
+      }).join('');
+
+  return (
+    '<div class="space-y-3 font-mono text-[11px]">' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#38bdf8]/40 space-y-2">' +
+        '<div class="text-[#38bdf8] font-bold uppercase text-[10px]">⏩ Offline Time Jump, Queue Finish &amp; Reset (Migrated from Legacy Portal)</div>' +
+        '<div class="flex flex-wrap gap-1.5">' +
+          '<button type="button" data-dev-action="time-jump" data-sec="600" class="px-2.5 py-1 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">⏩ +10m Offline</button>' +
+          '<button type="button" data-dev-action="time-jump" data-sec="3600" class="px-2.5 py-1 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">⏩ +1h Offline</button>' +
+          '<button type="button" data-dev-action="complete-all-queues" class="px-2.5 py-1 rounded bg-[#065f46] text-[#a7f3d0] cursor-pointer">✓ Finish All Active Queues</button>' +
+          '<button type="button" data-dev-action="reset-configs" class="px-2.5 py-1 rounded bg-[#450a0a] text-[#fecaca] cursor-pointer">↺ Reset All Configs</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#f87171]/40 space-y-2">' +
+        '<div class="text-[#f87171] font-bold uppercase text-[10px]">⚔️ DC-01 Military Combat Site Spawner</div>' +
+        '<div class="flex flex-wrap items-center gap-1.5">' +
+          '<select data-dev-field="combatSiteType" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + siteOpts + '</select>' +
+          '<select data-dev-field="combatSitePower" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]"><option value="60">Low (60)</option><option value="100" selected>Med (100)</option><option value="180">High (180)</option></select>' +
+          '<button type="button" data-dev-action="spawn-combat-site" class="px-2.5 py-1 rounded bg-[#991b1b] text-white font-bold cursor-pointer">+ Spawn Combat Site</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' +
+        '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#c084fc] font-bold uppercase text-[10px]">Exact RP / Currency Set</div>' + rpSetRows + '</div>' +
+        '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1 max-h-56 overflow-y-auto"><div class="text-[#fbbf24] font-bold uppercase text-[10px]">Live Config Registry (' + cfgs.length + ' keys)</div>' + cfgRows + '</div>' +
+      '</div>' +
+      '<div class="p-2.5 rounded bg-[#0b111e] border border-[#283347] space-y-1"><div class="text-[#94a3b8] font-bold uppercase text-[10px]">Local Privileged Audit Log (Recent)</div>' + auditRows + '</div>' +
+    '</div>'
+  );
+}
+
 function renderDevConsolePanel(devConsole) {
   if (typeof document === 'undefined' || !devConsole) return;
   const drawer = document.getElementById('wgDevConsoleDrawer');
@@ -74985,6 +75851,7 @@ function renderDevConsolePanel(devConsole) {
   if (!devConsole.isOpen()) {
     drawer.classList.add('hidden');
     dcpRetireArmedHeroId = null;
+    dcpAdminSessionCheckedOpen = false;
     return;
   }
   drawer.classList.remove('hidden');
@@ -74997,10 +75864,24 @@ function renderDevConsolePanel(devConsole) {
     badge.textContent = snap.viewLabel;
   }
 
+  const isRemote = Boolean(dcpRemoteControllerRef && dcpRemoteControllerRef.isRemoteMode && dcpRemoteControllerRef.isRemoteMode());
+  if (isRemote && tabId !== 'server' && tabId !== 'commands' && tabId !== 'help') {
+    devConsole.setTab('server');
+  }
+  if (isRemote && !dcpAdminSessionCheckedOpen) {
+    dcpAdminSessionCheckedOpen = true;
+    checkAdminOperatorSession(dcpRemoteControllerRef, function() {
+      renderDevConsolePanel(devConsole);
+    });
+  }
+  const effectiveTab = devConsole.getTab();
   const tabsEl = document.getElementById('wgDevConsoleTabs');
   if (tabsEl) {
-    tabsEl.innerHTML = DEV_CONSOLE_TABS.map(function(t) {
-      const active = t.id === tabId;
+    const visibleTabs = isRemote
+      ? DEV_CONSOLE_TABS.filter(function(t) { return t.id === 'server' || t.id === 'commands' || t.id === 'help'; })
+      : DEV_CONSOLE_TABS;
+    tabsEl.innerHTML = visibleTabs.map(function(t) {
+      const active = t.id === effectiveTab;
       return (
         '<button type="button" data-dev-tab="' + t.id + '" class="px-2.5 py-1 rounded-t text-[11px] font-mono whitespace-nowrap cursor-pointer border-b-2 ' +
         (active
@@ -75014,7 +75895,7 @@ function renderDevConsolePanel(devConsole) {
   const bodyEl = document.getElementById('wgDevConsolePanelBody');
   const termSec = document.getElementById('wgDevConsoleTerminalSection');
 
-  if (tabId === 'commands') {
+  if (effectiveTab === 'commands') {
     if (bodyEl) bodyEl.classList.add('hidden');
     if (termSec) termSec.classList.remove('hidden');
     const outEl = document.getElementById('wgDevConsoleOutput');
@@ -75030,16 +75911,18 @@ function renderDevConsolePanel(devConsole) {
     if (termSec) termSec.classList.add('hidden');
     if (bodyEl) {
       bodyEl.classList.remove('hidden');
-      if (tabId === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
-      else if (tabId === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
-      else if (tabId === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
-      else if (tabId === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
-      else if (tabId === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
-      else if (tabId === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
-      else if (tabId === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
-      else if (tabId === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
-      else if (tabId === 'world') bodyEl.innerHTML = dcpRenderWorldTab(snap);
-      else if (tabId === 'help') bodyEl.innerHTML = dcpRenderHelpTab(devConsole);
+      if (effectiveTab === 'overview') bodyEl.innerHTML = dcpRenderOverviewTab(snap);
+      else if (effectiveTab === 'server') bodyEl.innerHTML = renderServerAndAccTabHtml(snap, devConsole, dcpRemoteControllerRef);
+      else if (effectiveTab === 'heroes') bodyEl.innerHTML = dcpRenderHeroesTab(snap);
+      else if (effectiveTab === 'progression') bodyEl.innerHTML = dcpRenderProgressionTab(snap);
+      else if (effectiveTab === 'research') bodyEl.innerHTML = dcpRenderResearchTab(snap);
+      else if (effectiveTab === 'training') bodyEl.innerHTML = dcpRenderTrainingTab(snap);
+      else if (effectiveTab === 'combat') bodyEl.innerHTML = dcpRenderCombatTab(snap);
+      else if (effectiveTab === 'dungeon') bodyEl.innerHTML = dcpRenderDungeonTab(snap);
+      else if (effectiveTab === 'items') bodyEl.innerHTML = dcpRenderItemsTab(snap);
+      else if (effectiveTab === 'world') bodyEl.innerHTML = dcpRenderWorldTab(snap);
+      else if (effectiveTab === 'config') bodyEl.innerHTML = dcpRenderConfigAndAuditTab(snap, devConsole);
+      else if (effectiveTab === 'help') bodyEl.innerHTML = dcpRenderHelpTab(devConsole);
     }
   }
 
@@ -75103,9 +75986,21 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
       return;
     }
 
-    const actBtn = e.target.closest('button[data-dev-act]');
+    const remActBtn = e.target.closest('[data-dev-remote-action]');
+    if (remActBtn) {
+      const rAct = remActBtn.getAttribute('data-dev-remote-action');
+      handleRemoteDevConsoleAction(rAct, remActBtn, dcpRemoteControllerRef, function() {
+        if (typeof onRender === 'function') onRender();
+      });
+      return;
+    }
+
+    const actBtn = e.target.closest('button[data-dev-act], button[data-dev-action]');
     if (!actBtn) return;
-    const act = actBtn.getAttribute('data-dev-act');
+    if (dcpRemoteControllerRef && dcpRemoteControllerRef.isRemoteMode && dcpRemoteControllerRef.isRemoteMode()) {
+      return;
+    }
+    const act = actBtn.getAttribute('data-dev-act') || actBtn.getAttribute('data-dev-action');
 
     if (act === 'xp-add') {
       devConsole.adjustHeroXp(Number(actBtn.getAttribute('data-val')), null);
@@ -75221,6 +76116,34 @@ function attachDevConsolePanelListeners(devConsole, onRender) {
       devConsole.setHeroSubject(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(fieldVal('trSubjectLevel')));
     } else if (act === 'tr-add-credit') {
       devConsole.addHeroSubjectCredit(fieldVal('heroSelect') || null, fieldVal('trSubjectSelect'), Number(actBtn.getAttribute('data-val') || 25));
+    } else if (act === 'time-jump') {
+      devConsole.devTimeJump(Number(actBtn.getAttribute('data-sec') || 600));
+    } else if (act === 'complete-all-queues') {
+      devConsole.devCompleteAllQueues();
+    } else if (act === 'reset-configs') {
+      devConsole.devResetConfigOverrides();
+    } else if (act === 'spawn-combat-site') {
+      const sType = drawer.querySelector('[data-dev-field="combatSiteType"]');
+      const sPow = drawer.querySelector('[data-dev-field="combatSitePower"]');
+      devConsole.devSpawnCombatSite({
+        archetypeId: sType ? sType.value : undefined,
+        targetPower: sPow ? Number(sPow.value || 100) : 100
+      });
+    } else if (act === 'set-currency') {
+      const cid = actBtn.getAttribute('data-curr-id');
+      const inp = drawer.querySelector('[data-dev-curr-input="' + cid + '"]');
+      if (cid && inp) devConsole.devSetCurrency(cid, Number(inp.value));
+    } else if (act === 'set-config') {
+      const cKey = actBtn.getAttribute('data-cfg-key');
+      const inp = drawer.querySelector('[data-dev-cfg-input="' + cKey + '"]');
+      if (cKey && inp) devConsole.devSetConfigOverride(cKey, inp.value);
+    } else if (act === 'grant-local-accel-pkg') {
+      if (dcpSimHostRef) {
+        grantLocalAcceleratorPackage(dcpSimHostRef);
+        if (dcpRemoteControllerRef && dcpRemoteControllerRef.syncAuthorityHeaderAndModals) {
+          dcpRemoteControllerRef.syncAuthorityHeaderAndModals();
+        }
+      }
     } else if (act === 'run-example') {
       const cmd = actBtn.getAttribute('data-cmd') || '';
       devConsole.setTab('commands');
@@ -75252,34 +76175,53 @@ function generateClientIdempotencyKey(prefix = 'cmd') {
 
 function detectRemoteAuthorityMode(searchString) {
   try {
-    const raw = typeof searchString === 'string'
+    const hasExplicitSearch = typeof searchString === 'string';
+    const raw = hasExplicitSearch
       ? searchString
       : (typeof window !== 'undefined' && window.location ? window.location.search : '');
     const params = new URLSearchParams(raw || '');
     const mode = (params.get('authority') || '').trim().toLowerCase();
     const apiParam = (params.get('api') || '').trim();
-    const enabled = mode === 'remote';
+    const isHttpBrowser = hasExplicitSearch || Boolean(
+      typeof window !== 'undefined' &&
+      window.location &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      window.location.hostname
+    );
+    // AT-F04.2D.2: Over HTTP(S) in a browser, authoritative server mode is the default entry
+    // unless ?authority=local is explicitly passed. In headless CLI/Chakra/file:// harnesses,
+    // stay local unless ?authority=remote is explicitly passed.
+    const explicitLocal = mode === 'local';
+    const enabled = mode === 'remote' ? true : (explicitLocal ? false : isHttpBrowser);
     let apiBaseUrl = 'http://127.0.0.1:3001';
     if (apiParam) {
       const parsed = new URL(apiParam);
-      if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
         apiBaseUrl = parsed.origin;
       }
     }
-    return { enabled, apiBaseUrl };
+    return { enabled, explicitLocal, mode: enabled ? 'remote' : 'local', apiBaseUrl };
   } catch (_err) {
-    return { enabled: false, apiBaseUrl: 'http://127.0.0.1:3001' };
+    return { enabled: false, explicitLocal: false, mode: 'local', apiBaseUrl: 'http://127.0.0.1:3001' };
   }
 }
 
 function createRemoteClientAdapter(options = {}) {
-  const baseUrl = String(options.baseUrl || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+  const baseUrl = String(options.baseUrl || options.apiBaseUrl || 'http://127.0.0.1:3001').replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
   const listeners = new Set();
 
   let store = _createEmptyProjectionStore();
   let cacheEpoch = 1;
   let cityViewSeq = 0;
+  let activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+
+  function _abortPendingRequests() {
+    if (activeAbortController) {
+      try { activeAbortController.abort(); } catch (_e) {}
+    }
+    activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+  }
 
   function _createEmptyProjectionStore() {
     return {
@@ -75293,6 +76235,9 @@ function createRemoteClientAdapter(options = {}) {
       cityViewById: {},
       playerBuildQueue: [],
       accelerators: [],
+      progression: null,
+      academyRpPerHour: 0,
+      researchCatalog: [],
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
@@ -75329,6 +76274,9 @@ function createRemoteClientAdapter(options = {}) {
       cityViewById: Object.assign({}, store.cityViewById),
       playerBuildQueue: store.playerBuildQueue.slice(),
       accelerators: store.accelerators.slice(),
+      progression: store.progression ? JSON.parse(JSON.stringify(store.progression)) : null,
+      academyRpPerHour: store.academyRpPerHour,
+      researchCatalog: store.researchCatalog.slice(),
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
@@ -75343,6 +76291,7 @@ function createRemoteClientAdapter(options = {}) {
 
   function resetCache(keepError = false) {
     cacheEpoch += 1;
+    _abortPendingRequests();
     const prevErr = keepError ? store.lastError : null;
     const prevUnreach = keepError ? store.serverUnreachable : false;
     store = _createEmptyProjectionStore();
@@ -75351,7 +76300,7 @@ function createRemoteClientAdapter(options = {}) {
     _emit();
   }
 
-  async function _request(method, path, body) {
+  async function _request(method, path, body, opts) {
     if (!fetchImpl) {
       throw new Error('Fetch API is unavailable in this environment.');
     }
@@ -75359,11 +76308,23 @@ function createRemoteClientAdapter(options = {}) {
     const headers = {
       'Accept': 'application/json'
     };
+    // Stale-tab optimistic guard: attach expected account/player headers on campaign-scoped routes
+    if (path && path.indexOf('/api/campaigns/') === 0) {
+      if (store.user && store.user.id) {
+        headers['X-Aethelgard-Expected-Account'] = String(store.user.id);
+      }
+      if (store.activePlayerId) {
+        headers['X-Aethelgard-Expected-Player'] = String(store.activePlayerId);
+      }
+    }
     const init = {
       method,
       credentials: 'include',
       headers
     };
+    if (activeAbortController && (!opts || opts.abortable !== false) && path && path.indexOf('/api/campaigns/') === 0) {
+      init.signal = activeAbortController.signal;
+    }
     if (method !== 'GET' && method !== 'HEAD') {
       headers['Content-Type'] = 'application/json';
       headers['X-Aethelgard-CSRF'] = '1';
@@ -75374,6 +76335,9 @@ function createRemoteClientAdapter(options = {}) {
     try {
       res = await fetchImpl(url, init);
     } catch (networkErr) {
+      if (networkErr && networkErr.name === 'AbortError') {
+        return { ok: false, httpStatus: 0, aborted: true, data: { ok: false, code: 'REQUEST_ABORTED', reason: 'Stale request aborted on session/campaign switch.' } };
+      }
       const errObj = {
         code: 'SERVER_UNREACHABLE',
         httpStatus: 0,
@@ -75400,7 +76364,7 @@ function createRemoteClientAdapter(options = {}) {
         httpStatus: res.status,
         reason: (parsed && (parsed.reason || parsed.message)) || ('Request failed with HTTP ' + res.status)
       };
-      if (res.status === 401) {
+      if (res.status === 401 || (res.status === 409 && errObj.code === 'ACCOUNT_SESSION_MISMATCH')) {
         store.lastError = errObj;
         resetCache(true);
         return { ok: false, httpStatus: res.status, data: parsed || errObj };
@@ -75460,6 +76424,7 @@ function createRemoteClientAdapter(options = {}) {
   function selectCampaign(campaignId) {
     if (store.activeCampaignId !== campaignId) {
       cacheEpoch += 1;
+      _abortPendingRequests();
       const match = store.campaigns.find((c) => c.campaignId === campaignId) || null;
       store.activeCampaignId = campaignId;
       store.activePlayerId = match ? match.playerId : null;
@@ -75468,6 +76433,9 @@ function createRemoteClientAdapter(options = {}) {
       store.cityViewById = {};
       store.playerBuildQueue = [];
       store.accelerators = [];
+      store.progression = null;
+      store.academyRpPerHour = 0;
+      store.researchCatalog = [];
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.events = [];
@@ -75499,6 +76467,15 @@ function createRemoteClientAdapter(options = {}) {
     }
     if (Array.isArray(payload.accelerators)) {
       store.accelerators = payload.accelerators;
+    }
+    if (payload.progression !== undefined) {
+      store.progression = payload.progression;
+    }
+    if (typeof payload.academyRpPerHour === 'number') {
+      store.academyRpPerHour = payload.academyRpPerHour;
+    }
+    if (Array.isArray(payload.researchCatalog)) {
+      store.researchCatalog = payload.researchCatalog;
     }
     if (Array.isArray(payload.cities)) {
       store.citiesSummary = payload.cities;
@@ -75570,7 +76547,15 @@ function createRemoteClientAdapter(options = {}) {
     };
     const res = await _request('POST', `/api/campaigns/${encodeURIComponent(cid)}/commands`, body);
     if (!res.ok) {
-      return { ok: false, httpStatus: res.httpStatus, error: store.lastError, data: res.data };
+      const errObj = store.lastError || { code: 'REQUEST_FAILED', reason: 'Request failed.' };
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        code: errObj.code || 'REQUEST_FAILED',
+        reason: errObj.reason || 'Request failed.',
+        error: errObj,
+        data: (res.data && res.data.data !== undefined) ? res.data.data : res.data
+      };
     }
     if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
       return { ok: true, staleIgnored: true, data: res.data };
@@ -75630,903 +76615,1117 @@ function createRemoteClientAdapter(options = {}) {
     return { ok: true, data: res.data };
   }
 
+  async function loadProgression(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/progression`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data);
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
+  function clearActiveCampaign() {
+    cacheEpoch += 1;
+    _abortPendingRequests();
+    store.activeCampaignId = null;
+    store.activePlayerId = null;
+    store.activeCityId = null;
+    store.citiesSummary = [];
+    store.cityViewById = {};
+    store.playerBuildQueue = [];
+    store.accelerators = [];
+    store.progression = null;
+    store.academyRpPerHour = 0;
+    store.researchCatalog = [];
+    store.playerVersion = 0;
+    store.lastEventSeq = 0;
+    store.events = [];
+    _emit();
+  }
+
   return {
     baseUrl,
+    getApiBaseUrl: function() { return baseUrl; },
     subscribe,
     getSnapshot,
     resetCache,
+    clearActiveCampaign,
     signIn,
     signOut,
     refreshSessionAndCampaigns,
     selectCampaign,
+    setActiveCampaign: selectCampaign,
     loadCities,
     loadCityView,
     loadInventory,
+    loadProgression,
     dispatchCommand,
     pollEvents
   };
 }
 
-  // --- Module: src/wargame/ui/remoteCityMode.js ---
-// Explicit Opt-In Remote Authoritative Backend UI Mode (MCF-03 / AT-F04.1)
-// Provides real browser login, campaign & owned-city selection, construction queue/cancel/reorder,
-// live event polling & server-side completion reflection, and explicit server-down error handling
-// with ZERO silent fallback to local simHost or LocalStorage.
+  // --- Module: src/core/remoteDisplayBridge.js ---
+// Non-Authoritative Remote Display Projection Bridge (AT-F04.2D)
+// Adapts remoteClientAdapter.getSnapshot() into a read-only display state compatible with
+// normal wargame.html UI renderers (cityIsoCanvas, wargameUiSync, progressionUi, acceleratorUi).
+// NEVER advances local clocks, NEVER persists to localStorage, and NEVER executes local mutations.
 
 
 
 
 
-const BUILDABLE_IDS = [
-  'hut',
-  'lumber_camp',
-  'quarry',
-  'garden',
-  'well',
-  'silo',
-  'warehouse',
-  'mine',
-  'smeltery',
-  'guild_hall'
-];
+function _cloneObj(val, fallback) {
+  if (!val || typeof val !== 'object') return fallback;
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch (_e) {
+    return fallback;
+  }
+}
 
-function _esc(str) {
+function isRemoteAuthoritativeCommand(cmdType) {
+  return Boolean(cmdType && REMOTE_HTTP_AUTHORITATIVE_COMMANDS.has(cmdType));
+}
+
+function buildRemoteDisplayState(snap, uiState) {
+  const s = snap || {};
+  const ui = uiState || {};
+  const simTimeMs = Number(s.simTimeMs || 0);
+  const playerId = s.activePlayerId || 'player_1';
+  const campaignId = s.activeCampaignId || 'remote_campaign';
+  const activeCamp = (Array.isArray(s.campaigns) ? s.campaigns : []).find(function(c) {
+    return c && c.campaignId === campaignId;
+  }) || null;
+
+  const citiesMap = {};
+  const allTroopGroups = [];
+  const summaryCities = Array.isArray(s.citiesSummary) ? s.citiesSummary : (Array.isArray(s.cities) ? s.cities : []);
+  const activeCityId = s.activeCityId || (summaryCities[0] && summaryCities[0].id) || null;
+  const activeCityDetail = (s.cityViewById && activeCityId && s.cityViewById[activeCityId]) || s.activeCity || null;
+  const buildQueue = Array.isArray(s.playerBuildQueue) ? _cloneObj(s.playerBuildQueue, []) : [];
+
+  for (let i = 0; i < summaryCities.length; i++) {
+    const sc = summaryCities[i];
+    if (!sc || !sc.id) continue;
+    const isDetailed = Boolean(activeCityDetail && activeCityDetail.id === sc.id);
+    const src = isDetailed ? activeCityDetail : sc;
+    const plots = Array.isArray(src.plots) ? _cloneObj(src.plots, []) : [];
+    const buildings = _cloneObj(src.buildings, {});
+    // Derive buildings map from plots if needed
+    if (Object.keys(buildings).length === 0 && plots.length > 0) {
+      for (let p = 0; p < plots.length; p++) {
+        const pl = plots[p];
+        if (pl && pl.buildingId && (pl.level || 0) > 0) {
+          buildings[pl.buildingId] = Math.max(buildings[pl.buildingId] || 0, pl.level || 0);
+        }
+      }
+    }
+    const cityBuildQueue = buildQueue.filter(function(q) { return q && q.cityId === sc.id; });
+    const craftQ = Array.isArray(src.craftingQueue) ? _cloneObj(src.craftingQueue, []).map(function(cq) {
+      if (cq && typeof cq.remainingMs === 'number' && typeof cq.dueSimTimeMs !== 'number') {
+        cq.dueSimTimeMs = simTimeMs + cq.remainingMs;
+      }
+      return cq;
+    }) : [];
+    const troopQ = Array.isArray(src.troopTrainingQueue) ? _cloneObj(src.troopTrainingQueue, []).map(function(tq) {
+      if (tq && typeof tq.remainingMs === 'number' && typeof tq.dueSimTimeMs !== 'number') {
+        tq.dueSimTimeMs = simTimeMs + tq.remainingMs;
+        tq.startSimTimeMs = tq.dueSimTimeMs - Math.max(1000, Number(tq.totalDurationMs || tq.remainingMs || 1000));
+      }
+      return tq;
+    }) : [];
+    const popObj = _cloneObj(src.population, { current: 5, max: 10, growthProgress: 0 });
+    const cityObj = {
+      id: sc.id,
+      name: src.name || sc.name || sc.id,
+      ownerId: playerId,
+      ownerPlayerId: playerId,
+      tileX: typeof src.tileX === 'number' ? src.tileX : 12,
+      tileY: typeof src.tileY === 'number' ? src.tileY : 10,
+      plots: plots,
+      buildings: buildings,
+      stockpile: _cloneObj(src.stockpile, { food: 0, water: 0, wood: 0, stone: 0, ore: 0, gold: 0, ingots: 0 }),
+      storageCaps: _cloneObj(src.storageCaps, {}),
+      ratesPerHour: _cloneObj(src.ratesPerHour, {}),
+      population: popObj,
+      buildQueue: cityBuildQueue,
+      craftingQueue: craftQ,
+      troopTrainingQueue: troopQ,
+      maxTroopQueueSlots: Number(src.maxTroopQueueSlots || 3),
+      troopCapacity: _cloneObj(src.troopCapacity, { stationed: 0, queuedRecruit: 0, queuedUpgrade: 0, totalUsed: 0, maxCapacity: 0 }),
+      accountingLog: Array.isArray(src.accountingLog) ? _cloneObj(src.accountingLog, []) : [],
+      legacyOverCapacityReport: src.legacyOverCapacityReport ? _cloneObj(src.legacyOverCapacityReport, null) : null
+    };
+    citiesMap[sc.id] = cityObj;
+
+    const groups = Array.isArray(src.troopGroups) ? src.troopGroups : [];
+    for (let g = 0; g < groups.length; g++) {
+      const grp = groups[g];
+      if (!grp || Number(grp.count || 0) <= 0) continue;
+      allTroopGroups.push({
+        id: grp.id || ('tg_rem_' + sc.id + '_' + grp.troopDefId + '_' + grp.level + '_' + g),
+        ownerPlayerId: playerId,
+        troopDefId: grp.troopDefId,
+        level: Number(grp.level || 1),
+        count: Number(grp.count || 0),
+        locationType: grp.locationType || 'barracks',
+        locationId: sc.id
+      });
+    }
+  }
+
+  // Hydrate display-only progression object for progressionUi.js compatibility
+  const progDisplay = createDefaultProgressionState(simTimeMs);
+  const remoteProg = s.progression || null;
+  if (remoteProg) {
+    const rpMap = remoteProg.researchPoints || {};
+    const rpKeys = Object.keys(rpMap);
+    for (let i = 0; i < rpKeys.length; i++) {
+      const cid = rpKeys[i];
+      const val = Number(rpMap[cid] || 0);
+      if (val > 0) {
+        recordCurrencyTransaction(progDisplay.currencyLedger, {
+          ownerId: playerId,
+          ownerType: OWNER_TYPES.PLAYER,
+          currencyId: cid,
+          amount: val,
+          transactionType: 'award',
+          source: 'remote_projection',
+          nowMs: simTimeMs
+        });
+      }
+    }
+    const comp = remoteProg.completedResearch || {};
+    const compKeys = Object.keys(comp);
+    for (let i = 0; i < compKeys.length; i++) {
+      const itemId = compKeys[i];
+      const info = comp[itemId];
+      if (!info) continue;
+      const pk = String(OWNER_TYPES.PLAYER) + ':' + String(playerId) + ':' + String(itemId);
+      progDisplay.researchProgress[pk] = {
+        ownerType: OWNER_TYPES.PLAYER,
+        ownerId: playerId,
+        researchItemId: itemId,
+        currentLevel: Number(info.currentLevel || 0),
+        targetLevel: Number(info.targetLevel || 0),
+        status: info.status || 'completed',
+        completedAt: info.completedAt || null
+      };
+    }
+    const rq = getPlayerResearchQueue(progDisplay, playerId, playerId);
+    const remoteRq = remoteProg.researchQueue || {};
+    rq.activeItems = Array.isArray(remoteRq.activeItems) ? _cloneObj(remoteRq.activeItems, []) : [];
+    rq.pendingItems = Array.isArray(remoteRq.pendingItems) ? _cloneObj(remoteRq.pendingItems, []) : [];
+    if (typeof remoteRq.capacity === 'number') rq.capacity = remoteRq.capacity;
+  }
+
+  const queuesByPlayer = {};
+  queuesByPlayer[playerId] = buildQueue;
+
+  const accArr = Array.isArray(s.accelerators) ? _cloneObj(s.accelerators, []) : [];
+  const accByPlayer = {};
+  accByPlayer[playerId] = accArr;
+  const invStacksMap = {};
+  for (let ai = 0; ai < accArr.length; ai++) {
+    const st = accArr[ai];
+    if (st && st.itemKey && Number(st.quantity || 0) > 0) {
+      invStacksMap[st.itemKey] = {
+        itemKey: st.itemKey,
+        itemType: st.itemType || 'accelerator',
+        category: st.category,
+        durationSec: Number(st.durationSec || 0),
+        quantity: Number(st.quantity || 0),
+        label: st.label || st.itemKey
+      };
+    }
+  }
+  const houseLabel = (s.user && (s.user.name || s.user.email)) || playerId;
+  const campName = (activeCamp && activeCamp.name) || 'Online Campaign';
+
+  return {
+    _isRemoteDisplay: true,
+    campaignPhase: CAMPAIGN_PHASES.CITY_FOUNDED,
+    _remoteAuthority: {
+      enabled: true,
+      campaignId: campaignId,
+      campaignName: campName,
+      playerId: playerId,
+      userEmail: (s.user && s.user.email) || '',
+      userName: (s.user && s.user.name) || '',
+      clockPaused: Boolean(s.clockPaused),
+      catchUpPending: Boolean(s.catchUpPending),
+      academyRpPerHour: Number(s.academyRpPerHour || 0),
+      lastEventSeq: Number(s.lastEventSeq || 0),
+      playerVersion: Number(s.playerVersion || 0),
+      loading: Boolean(s.loading),
+      error: s.lastError || s.error || null
+    },
+    activeView: ui.activeView || WARGAME_VIEWS.CITY,
+    selectedPlotIndex: typeof ui.selectedPlotIndex === 'number' ? ui.selectedPlotIndex : null,
+    _openFacilityId: ui.openFacilityId || null,
+    _researchHubOpen: Boolean(ui.researchHubOpen),
+    _researchModalOpen: Boolean(ui.researchHubOpen),
+    _researchSelectedTreeId: ui.researchSelectedTreeId || null,
+    _researchSelectedItemId: ui.researchSelectedItemId || null,
+    _researchFeedbackMsg: ui.researchFeedbackMsg || '',
+    _trainingHubOpen: false,
+    _moveBuildingSourcePlot: typeof ui.moveBuildingSourcePlot === 'number' ? ui.moveBuildingSourcePlot : null,
+    _pendingDemolishPlot: typeof ui.pendingDemolishPlot === 'number' ? ui.pendingDemolishPlot : null,
+    _selectedTroopQty: ui.selectedTroopQty || {},
+    _selectedTroopLevel: ui.selectedTroopLevel || {},
+    _selectedTroopUpgradeQty: ui.selectedTroopUpgradeQty || {},
+    _cityBuildMenuCategory: ui.cityBuildMenuCategory || 'all',
+    _dirty: false,
+    world: {
+      campaignId: campaignId,
+      name: campName,
+      worldName: campName,
+      houseName: houseLabel,
+      seedCode: campaignId,
+      canonicalPlayerId: playerId,
+      player: {
+        id: playerId,
+        playerId: playerId,
+        houseName: houseLabel,
+        inventoryStacks: invStacksMap
+      },
+      phase: CAMPAIGN_PHASES.CITY_FOUNDED,
+      clock: {
+        simTimeMs: simTimeMs,
+        speedMultiplier: 1,
+        paused: Boolean(s.clockPaused),
+        lastRealTimestamp: Date.now()
+      },
+      cities: citiesMap,
+      activeCityId: activeCityId,
+      constructionQueues: queuesByPlayer,
+      constructionQueueConfig: { maxConcurrency: 1, maxQueueSlots: 3 },
+      progression: progDisplay,
+      acceleratorsByPlayer: accByPlayer,
+      troopGroups: allTroopGroups,
+      heroes: [],
+      parties: [],
+      tasks: {},
+      overworld: {
+        width: 56,
+        height: 40,
+        tiles: [],
+        explored: [],
+        units: [],
+        pois: [],
+        hostiles: [],
+        militaryTargets: []
+      },
+      stats: { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0 }
+    }
+  };
+}
+
+function createRemoteDisplayHost(getSnapshotFn, getUiStateFn, dispatchRemoteFn) {
+  return {
+    isRemoteDisplayHost: true,
+    get state() {
+      return buildRemoteDisplayState(getSnapshotFn(), getUiStateFn());
+    },
+    scheduler: {
+      size: function() { return 0; },
+      serializeJobs: function() { return []; }
+    },
+    eventStream: {
+      subscribe: function() { return function() {}; },
+      getRecent: function() { return []; },
+      getRecentEvents: function(limit) {
+        const snap = typeof getSnapshotFn === 'function' ? getSnapshotFn() : null;
+        const evts = snap && Array.isArray(snap.recentEvents) ? snap.recentEvents : [];
+        return typeof limit === 'number' && limit > 0 ? evts.slice(-limit) : evts.slice();
+      },
+      getEvents: function() { return []; }
+    },
+    dispatch: function(cmd) {
+      if (typeof dispatchRemoteFn === 'function') {
+        return dispatchRemoteFn(cmd);
+      }
+      return {
+        ok: false,
+        code: 'REMOTE_MODE_BLOCKED',
+        reason: 'Direct local dispatch is disabled in Online Server Mode.'
+      };
+    },
+    save: function() { return false; },
+    load: function() { return false; },
+    stepClock: function() { return 0; }
+  };
+}
+
+  // --- Module: src/wargame/ui/remoteWorkspaceController.js ---
+// Integrated Online Authoritative Workspace Controller (AT-F04.2D)
+// Wires normal wargame.html (#wgTitleScreenOverlay + #wgCampaignWorkspace + cityIsoCanvas +
+// wargameUiSync + progressionUi + acceleratorUi) to remoteClientAdapter.js with ZERO full-screen
+// overlay, ZERO local clock ticking, ZERO localStorage fallback, and strict authority separation.
+
+
+
+
+
+
+const ACTIVE_TAB_CAMPAIGN_KEY = 'aethelgard_active_remote_tab_v1';
+
+function _readTabResumeHint() {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(ACTIVE_TAB_CAMPAIGN_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function _writeTabResumeHint(accountId, campaignId) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!accountId || !campaignId) {
+      sessionStorage.removeItem(ACTIVE_TAB_CAMPAIGN_KEY);
+    } else {
+      sessionStorage.setItem(ACTIVE_TAB_CAMPAIGN_KEY, JSON.stringify({ accountId: String(accountId), campaignId: String(campaignId) }));
+    }
+  } catch (_e) {}
+}
+
+function _escHtml(str) {
   return String(str === undefined || str === null ? '' : str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/"/g, '&quot;');
 }
 
-function _formatDurationSec(ms) {
-  return formatDurationDHMS(ms);
-}
+function createRemoteWorkspaceController(deps) {
+  const syncWargameUI = deps.syncWargameUI;
+  const renderCityIsoCanvas = deps.renderCityIsoCanvas;
+  const renderResearchHubModal = deps.renderResearchHubModal;
+  const getLocalSimHost = deps.getLocalSimHost;
+  const dispatchLocalCommand = deps.dispatchLocalCommand;
 
-function mountRemoteAuthorityUI({ apiBaseUrl, onExitToLocal }) {
-  const existing = document.querySelector('[data-testid="remote-authority-root"]');
-  if (existing) existing.remove();
-
-  const adapter = createRemoteClientAdapter({ baseUrl: apiBaseUrl || 'http://127.0.0.1:3001' });
+  let authorityMode = 'local'; // 'local' | 'remote'
+  let inRemoteWorkspace = false;
+  let remoteAdapter = null;
   let pollTimer = null;
   let pollInFlight = false;
-  let busyMessage = '';
-  let selectedPlotIndex = null;
-  let selectedBuildingId = 'hut';
-  let selectedBuiltPlotIndex = null;
-  let selectedMoveDestPlotIndex = null;
   let statusNotice = '';
-  let activeAccelJobId = null;
-  let accelQuantities = {};
-  let accelAllowExcess = false;
-  let accelExcessPrompt = null;
-  let pendingDemolishConfirm = null;
+  let workspaceError = '';
 
-  function _resetTransientUiState() {
-    activeAccelJobId = null;
-    accelQuantities = {};
-    accelAllowExcess = false;
-    accelExcessPrompt = null;
-    pendingDemolishConfirm = null;
+  const remoteUiState = {
+    activeView: WARGAME_VIEWS.CITY,
+    selectedPlotIndex: null,
+    openFacilityId: null,
+    researchHubOpen: false,
+    moveBuildingSourcePlot: null,
+    pendingDemolishPlot: null,
+    selectedTroopQty: {},
+    selectedTroopLevel: {},
+    selectedTroopUpgradeQty: {},
+    cityBuildMenuCategory: 'all'
+  };
+
+  let accelInventoryOpen = false;
+  let accelPickerState = null;
+
+  function _getAdapter(explicitApiBaseUrl) {
+    if (!remoteAdapter) {
+      remoteAdapter = createRemoteClientAdapter({
+        baseUrl: explicitApiBaseUrl || undefined
+      });
+    }
+    return remoteAdapter;
   }
-
-  const root = document.createElement('div');
-  root.id = 'remote-authority-root';
-  root.setAttribute('data-testid', 'remote-authority-root');
-  root.style.cssText = [
-    'position:fixed', 'inset:0', 'z-index:9999', 'overflow-y:auto',
-    'background:linear-gradient(160deg,#0b101b 0%,#131a2a 55%,#0e1420 100%)',
-    'color:#e2e8f0', 'font-family:system-ui,-apple-system,Segoe UI,sans-serif',
-    'padding:20px'
-  ].join(';');
-  document.body.appendChild(root);
 
   function _stopPolling() {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    pollInFlight = false;
+  }
+
+  function _handleRemoteSessionLost() {
+    _stopPolling();
+    _writeTabResumeHint(null, null);
+    resetRemoteDevConsoleTargetState();
+    inRemoteWorkspace = false;
+    workspaceError = '';
+    accelInventoryOpen = false;
+    accelPickerState = null;
+    _syncTitleEntryDom();
+  }
+
+  function _isSessionInvalidError(resOrErr) {
+    if (!resOrErr) return false;
+    const code = resOrErr.code || (resOrErr.error && resOrErr.error.code) || '';
+    const status = resOrErr.httpStatus || (resOrErr.error && resOrErr.error.httpStatus) || 0;
+    return status === 401 || code === 'UNAUTHENTICATED' || code === 'ACCOUNT_SESSION_MISMATCH';
   }
 
   function _startPolling() {
     _stopPolling();
-    pollTimer = setInterval(async () => {
-      if (pollInFlight) return;
-      const snap = adapter.getSnapshot();
-      if (!snap.authenticated || !snap.activeCampaignId) {
-        if (!snap.authenticated) _stopPolling();
+    pollTimer = setInterval(function() {
+      if (authorityMode !== 'remote' || !inRemoteWorkspace || pollInFlight || !remoteAdapter) return;
+      const snap = remoteAdapter.getSnapshot();
+      if (!snap.authenticated || !snap.activeCampaignId) return;
+      pollInFlight = true;
+      remoteAdapter.pollEvents(snap.activeCampaignId).then(function(evRes) {
+        if (evRes && !evRes.ok && _isSessionInvalidError(evRes)) {
+          _handleRemoteSessionLost();
+          return null;
+        }
+        if (evRes && evRes.ok && Array.isArray(evRes.events) && evRes.events.length > 0) {
+          return _refreshActiveCampaign();
+        }
+        return null;
+      }).catch(function() {
+        // Non-fatal background poll error surfaced via adapter state
+      }).then(function() {
+        pollInFlight = false;
+        if (authorityMode === 'remote' && inRemoteWorkspace) {
+          syncRemoteWorkspace();
+        }
+      });
+    }, 2000);
+  }
+
+  function _refreshActiveCampaign() {
+    if (!remoteAdapter) return Promise.resolve();
+    const snap = remoteAdapter.getSnapshot();
+    if (!snap.activeCampaignId) return Promise.resolve();
+    const campId = snap.activeCampaignId;
+    return remoteAdapter.loadCities(campId).then(function(citiesRes) {
+      if (!citiesRes || !citiesRes.ok) {
+        if (_isSessionInvalidError(citiesRes)) {
+          _handleRemoteSessionLost();
+        }
+        return null;
+      }
+      const nextSnap = remoteAdapter.getSnapshot();
+      const cList = Array.isArray(nextSnap.citiesSummary) ? nextSnap.citiesSummary : [];
+      const targetCityId = nextSnap.activeCityId || (cList[0] && cList[0].id) || null;
+      const tasks = [
+        remoteAdapter.loadInventory(campId),
+        remoteAdapter.loadProgression(campId)
+      ];
+      if (targetCityId) {
+        tasks.push(remoteAdapter.loadCityView(campId, targetCityId));
+      }
+      return Promise.all(tasks);
+    }).then(function() {
+      if (!inRemoteWorkspace) return;
+      const cur = remoteAdapter.getSnapshot();
+      const errObj = cur.lastError || cur.error || null;
+      if (_isSessionInvalidError(errObj)) {
+        _handleRemoteSessionLost();
         return;
       }
-      pollInFlight = true;
-      try {
-        const evRes = await adapter.pollEvents(snap.activeCampaignId);
-        if (evRes.ok && evRes.events.length > 0) {
-          await adapter.loadCities(snap.activeCampaignId);
-          const updated = adapter.getSnapshot();
-          if (updated.authenticated && updated.activeCityId) {
-            await adapter.loadCityView(updated.activeCampaignId, updated.activeCityId);
-          }
-        }
-      } finally {
-        pollInFlight = false;
+      workspaceError = errObj ? (errObj.reason || errObj.code || 'Server error') : '';
+    });
+  }
+
+  const remoteDisplayHost = createRemoteDisplayHost(
+    function() { return remoteAdapter ? remoteAdapter.getSnapshot() : {}; },
+    function() { return remoteUiState; },
+    function(cmd) {
+      return dispatchRemoteCommand(cmd && cmd.type, cmd && cmd.scope, cmd && cmd.payload);
+    }
+  );
+
+  function getActiveHost() {
+    return (authorityMode === 'remote' && inRemoteWorkspace) ? remoteDisplayHost : getLocalSimHost();
+  }
+
+  function isRemoteMode() {
+    return authorityMode === 'remote';
+  }
+
+  function isRemoteWorkspaceActive() {
+    return authorityMode === 'remote' && inRemoteWorkspace;
+  }
+
+  function getRemoteAdapter() {
+    return remoteAdapter;
+  }
+
+  function getRemoteUiState() {
+    return remoteUiState;
+  }
+
+  function _syncTitleEntryDom() {
+    if (typeof document === 'undefined') return;
+    const titleOverlay = document.getElementById('wgTitleScreenOverlay');
+    const workspace = document.getElementById('wgCampaignWorkspace');
+    const startForm = document.getElementById('wgStartCampaignForm');
+    const continueBox = document.getElementById('wgContinueCampaignBox');
+    const remotePanel = document.getElementById('wgRemoteEntryPanel');
+    const loginForm = document.getElementById('wgRemoteLoginForm');
+    const pickerBox = document.getElementById('wgRemoteCampaignPicker');
+    const errBox = document.getElementById('wgRemoteEntryError');
+    const errTxt = document.getElementById('wgRemoteEntryErrorText');
+    const userEl = document.getElementById('wgRemoteSignedInUser');
+    const campSel = document.getElementById('wgRemoteCampaignSelect');
+    const noCampMsg = document.getElementById('wgRemoteNoCampaignsMsg');
+    const enterBtn = document.getElementById('wgRemoteEnterCampaignBtn');
+
+    if (authorityMode !== 'remote') {
+      if (remotePanel) remotePanel.classList.add('hidden');
+      if (startForm) startForm.classList.remove('hidden');
+      return;
+    }
+
+    if (inRemoteWorkspace) {
+      if (titleOverlay) titleOverlay.classList.add('hidden');
+      if (workspace) workspace.classList.remove('hidden');
+      return;
+    }
+
+    if (titleOverlay) titleOverlay.classList.remove('hidden');
+    if (workspace) workspace.classList.add('hidden');
+    if (startForm) startForm.classList.add('hidden');
+    if (continueBox) continueBox.classList.add('hidden');
+    if (remotePanel) remotePanel.classList.remove('hidden');
+
+    const snap = remoteAdapter ? remoteAdapter.getSnapshot() : {};
+    const snapErr = snap.lastError || snap.error || null;
+    if (errBox && errTxt) {
+      if (snapErr) {
+        errTxt.textContent = (snapErr.code || 'ERROR') + ': ' + (snapErr.reason || 'Server request failed.');
+        errBox.classList.remove('hidden');
+      } else {
+        errBox.classList.add('hidden');
       }
-    }, 1500);
-  }
-
-  async function _refreshActiveCampaign() {
-    const snap = adapter.getSnapshot();
-    if (!snap.authenticated || !snap.activeCampaignId) return;
-    await adapter.loadCities(snap.activeCampaignId);
-    const afterCities = adapter.getSnapshot();
-    const targetCity = afterCities.activeCityId || (afterCities.citiesSummary[0] && afterCities.citiesSummary[0].id);
-    if (targetCity) {
-      await adapter.loadCityView(afterCities.activeCampaignId, targetCity);
-    }
-    await adapter.pollEvents(afterCities.activeCampaignId);
-  }
-
-  function _render() {
-    const snap = adapter.getSnapshot();
-    const activeCity = snap.activeCityId ? snap.cityViewById[snap.activeCityId] : null;
-    const emptyPlots = activeCity && Array.isArray(activeCity.plots)
-      ? activeCity.plots.filter((p) => p && !p.buildingId && !p.underConstruction && !p.demolishing && !p.relocating)
-      : [];
-    const builtPlots = activeCity && Array.isArray(activeCity.plots)
-      ? activeCity.plots.filter((p) => p && p.buildingId && (p.level || 0) > 0 && !p.underConstruction && !p.demolishing && !p.relocating)
-      : [];
-    if (emptyPlots.length > 0 && (selectedPlotIndex === null || !emptyPlots.some((p) => p.plotIndex === selectedPlotIndex))) {
-      selectedPlotIndex = emptyPlots[0].plotIndex;
-    }
-    if (emptyPlots.length > 0 && (selectedMoveDestPlotIndex === null || !emptyPlots.some((p) => p.plotIndex === selectedMoveDestPlotIndex))) {
-      selectedMoveDestPlotIndex = emptyPlots[0].plotIndex;
-    }
-    if (builtPlots.length > 0 && (selectedBuiltPlotIndex === null || !builtPlots.some((p) => p.plotIndex === selectedBuiltPlotIndex))) {
-      selectedBuiltPlotIndex = builtPlots[0].plotIndex;
-    } else if (builtPlots.length === 0) {
-      selectedBuiltPlotIndex = null;
     }
 
-    const errorBannerHtml = snap.lastError ? `
-      <div data-testid="remote-error-banner" style="background:#450a0a;border:1px solid #ef4444;border-radius:8px;padding:12px 16px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
-        <div>
-          <strong style="color:#fca5a5;">Authoritative Backend Error (${_esc(snap.lastError.code)})</strong>
-          <div style="font-size:13px;color:#fecaca;margin-top:2px;">${_esc(snap.lastError.reason)}</div>
-        </div>
-        <button data-testid="remote-retry-btn" style="background:#991b1b;color:#fff;border:1px solid #f87171;border-radius:6px;padding:6px 12px;cursor:pointer;">Retry</button>
-      </div>
-    ` : '';
-
-    const noticeHtml = statusNotice ? `
-      <div data-testid="remote-status-notice" style="background:#0f2942;border:1px solid #38bdf8;border-radius:8px;padding:8px 14px;margin-bottom:14px;font-size:13px;color:#bae6fd;">
-        ${_esc(statusNotice)}
-      </div>
-    ` : '';
-
-    const headerHtml = `
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #263147;padding-bottom:14px;margin-bottom:18px;">
-        <div>
-          <div style="font-size:20px;font-weight:700;color:#fbbf24;letter-spacing:0.02em;">Aethelgard — Remote Authoritative Mode (AT-F04.2A / ACC-01)</div>
-          <div style="font-size:12px;color:#94a3b8;margin-top:2px;">
-            API: <code style="color:#7dd3fc;">${_esc(adapter.baseUrl)}</code> |
-            Authority: <strong style="color:#34d399;">PostgreSQL Server-Authoritative</strong> (Zero Local Fallback)
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          ${snap.authenticated && snap.user ? `
-            <span data-testid="remote-user-badge" style="font-size:13px;background:#1e293b;border:1px solid #334155;border-radius:6px;padding:6px 10px;color:#e2e8f0;">
-              ${_esc(snap.user.name || snap.user.email)} (${_esc(snap.user.email)})
-            </span>
-            <button data-testid="remote-refresh-btn" style="background:#1e3a5f;color:#e0f2fe;border:1px solid #38bdf8;border-radius:6px;padding:6px 12px;cursor:pointer;">Refresh</button>
-            <button data-testid="remote-logout-btn" style="background:#3f1d2e;color:#fda4af;border:1px solid #fb7185;border-radius:6px;padding:6px 12px;cursor:pointer;">Sign Out</button>
-          ` : ''}
-          <button data-testid="remote-exit-local-btn" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 12px;cursor:pointer;">Exit to Local Mode</button>
-        </div>
-      </div>
-    `;
-
-    const scopeBadgesHtml = `
-      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;font-size:12px;">
-        <span style="background:#064e3b;border:1px solid #10b981;color:#a7f3d0;padding:4px 10px;border-radius:999px;">Active: City Economy, Full Construction (Queue/Cancel/Reorder/Move/Demolish) & Construction Accelerators</span>
-        <span data-testid="remote-unsupported-inc-b" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred to Inc B: Research / Crafting / Ordinary Troops</span>
-        <span data-testid="remote-unsupported-overworld" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred: Overworld / Fog</span>
-        <span data-testid="remote-unsupported-dungeon" style="background:#1e293b;border:1px solid #475569;color:#94a3b8;padding:4px 10px;border-radius:999px;">Deferred: Dungeon / Heroes / Market</span>
-      </div>
-    `;
-
-    let bodyHtml = '';
-    if (!snap.authenticated) {
-      bodyHtml = `
-        <div style="max-width:440px;margin:36px auto;background:#111827;border:1px solid #2d3a54;border-radius:12px;padding:24px;">
-          <h2 style="margin:0 0 8px 0;font-size:18px;color:#f8fafc;">Sign In to Authoritative Server</h2>
-          <p style="margin:0 0 16px 0;font-size:13px;color:#94a3b8;">
-            Authenticate with a seeded Better Auth account (e.g. <code>account_a@aethelgard.local</code> or <code>account_b@aethelgard.local</code>).
-          </p>
-          <form id="remote-login-form" data-testid="remote-login-form" style="display:flex;flex-direction:column;gap:12px;">
-            <label style="font-size:13px;color:#cbd5e1;">
-              Email
-              <input data-testid="remote-login-email" name="email" type="email" required value="account_a@aethelgard.local"
-                style="display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:8px 10px;background:#0b101b;border:1px solid #334155;border-radius:6px;color:#f8fafc;" />
-            </label>
-            <label style="font-size:13px;color:#cbd5e1;">
-              Password
-              <input data-testid="remote-login-password" name="password" type="password" required
-                style="display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:8px 10px;background:#0b101b;border:1px solid #334155;border-radius:6px;color:#f8fafc;" />
-            </label>
-            <button data-testid="remote-login-submit" type="submit"
-              style="margin-top:4px;background:#b45309;color:#fff;border:1px solid #f59e0b;border-radius:6px;padding:10px;font-weight:600;cursor:pointer;">
-              Sign In
-            </button>
-          </form>
-        </div>
-      `;
+    if (snap.authenticated) {
+      if (loginForm) loginForm.classList.add('hidden');
+      if (pickerBox) pickerBox.classList.remove('hidden');
+      if (userEl) userEl.textContent = (snap.user && (snap.user.email || snap.user.name)) || 'Player';
+      const camps = Array.isArray(snap.campaigns) ? snap.campaigns : [];
+      if (campSel) {
+        const prev = campSel.value;
+        campSel.innerHTML = camps.map(function(c) {
+          const sel = (c.campaignId === (prev || snap.activeCampaignId)) ? ' selected' : '';
+          return '<option value="' + _escHtml(c.campaignId) + '"' + sel + '>' + _escHtml(c.name || c.campaignId) + ' (' + _escHtml(c.playerId) + ')</option>';
+        }).join('');
+      }
+      if (noCampMsg) noCampMsg.classList.toggle('hidden', camps.length > 0);
+      if (enterBtn) enterBtn.disabled = camps.length === 0;
     } else {
-      const campaignOpts = snap.campaigns.map((c) => `
-        <option value="${_esc(c.campaignId)}" ${c.campaignId === snap.activeCampaignId ? 'selected' : ''}>
-          ${_esc(c.name)} (${_esc(c.campaignId)}) — ${_esc(c.houseName || c.playerId)}
-        </option>
-      `).join('');
-
-      const cityTabs = snap.citiesSummary.map((c) => {
-        const isSelected = c.id === snap.activeCityId;
-        return `
-          <button data-testid="remote-city-tab-${_esc(c.id)}" data-city-id="${_esc(c.id)}"
-            style="padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600;border:1px solid ${isSelected ? '#fbbf24' : '#334155'};background:${isSelected ? '#422006' : '#1e293b'};color:${isSelected ? '#fef08a' : '#cbd5e1'};">
-            ${_esc(c.name)} (${_esc(c.id)})
-          </button>
-        `;
-      }).join('');
-
-      const sp = (activeCity && activeCity.stockpile) || {};
-      const caps = (activeCity && activeCity.storageCaps) || {};
-      const rates = (activeCity && activeCity.hourlyRates) || {};
-      const sust = (activeCity && activeCity.hourlySustenance) || {};
-      const pop = (activeCity && activeCity.population) || { current: 5, max: 10, starving: false };
-      const overCap = (activeCity && activeCity.overCapacity && activeCity.overCapacity.hasOverCapacity) ? activeCity.overCapacity : null;
-      const buildingsObj = (activeCity && activeCity.buildings) || {};
-      const buildingsList = Object.keys(buildingsObj)
-        .filter((k) => Number(buildingsObj[k]) > 0)
-        .map((k) => {
-          const def = CITY_BUILDINGS_CATALOG[k];
-          return `<span data-testid="remote-building-${_esc(k)}" style="background:#1e293b;border:1px solid #334155;padding:4px 10px;border-radius:6px;font-size:12px;">${_esc(def ? def.name : k)} Lv.${_esc(buildingsObj[k])}</span>`;
-        }).join('') || '<span style="color:#64748b;font-size:12px;">No completed buildings</span>';
-
-      const builtPlotOptions = builtPlots.map((p) => {
-        const def = CITY_BUILDINGS_CATALOG[p.buildingId];
-        return `<option value="${p.plotIndex}" ${p.plotIndex === selectedBuiltPlotIndex ? 'selected' : ''}>Plot #${p.plotIndex}: ${_esc(def ? def.name : p.buildingId)} Lv.${p.level}</option>`;
-      }).join('');
-
-      const moveDestOptions = emptyPlots.slice(0, 20).map((p) => `
-        <option value="${p.plotIndex}" ${p.plotIndex === selectedMoveDestPlotIndex ? 'selected' : ''}>Plot #${p.plotIndex} (${p.x}, ${p.y})</option>
-      `).join('');
-
-      const plotOptions = emptyPlots.slice(0, 20).map((p) => `
-        <option value="${p.plotIndex}" ${p.plotIndex === selectedPlotIndex ? 'selected' : ''}>
-          Plot #${p.plotIndex} (${p.x}, ${p.y})
-        </option>
-      `).join('');
-
-      const buildingOptions = BUILDABLE_IDS.map((bid) => {
-        const def = CITY_BUILDINGS_CATALOG[bid];
-        const label = def ? `${def.name} (${bid})` : bid;
-        return `<option value="${_esc(bid)}" ${bid === selectedBuildingId ? 'selected' : ''}>${_esc(label)}</option>`;
-      }).join('');
-
-      const compatibleConstrStacks = (snap.accelerators || []).filter((s) => isAcceleratorCompatibleWithTarget(s.category, ACCELERATOR_CATEGORIES.CONSTRUCTION));
-      const allInvHtml = (snap.accelerators || []).map((s) => {
-        const usableInA = isAcceleratorCompatibleWithTarget(s.category, ACCELERATOR_CATEGORIES.CONSTRUCTION);
-        return `
-          <span data-testid="remote-inv-stack-${_esc(s.itemKey)}" style="background:#0f172a;border:1px solid ${usableInA ? '#38bdf8' : '#334155'};padding:4px 10px;border-radius:6px;font-size:12px;color:${usableInA ? '#e0f2fe' : '#94a3b8'};">
-            ${_esc(s.label || formatAcceleratorLabel(s.category, s.durationSec))}: <strong>x${s.quantity}</strong>${usableInA ? '' : ' (Inc B)'}
-          </span>
-        `;
-      }).join('') || '<span data-testid="remote-inv-empty" style="font-size:12px;color:#64748b;">No accelerator items in player inventory. Use Admin Console to grant test items.</span>';
-
-      const queueRows = (snap.playerBuildQueue || []).map((item, idx) => {
-        const def = CITY_BUILDINGS_CATALOG[item.buildingId];
-        const bName = def ? def.name : item.buildingId;
-        const isActive = item.status === 'building' || item.status === 'active' || item.status === 'demolishing' || item.status === 'moving';
-        const canAccelerate = item.canAccelerate !== undefined
-          ? Boolean(item.canAccelerate)
-          : ((item.status === 'building' || item.status === 'active') && (!item.type || item.type === 'build' || item.type === 'upgrade'));
-        const remMs = isActive && item.dueSimTimeMs
-          ? Math.max(0, Number(item.dueSimTimeMs) - Number(snap.simTimeMs || 0))
-          : Number(item.remainingMs || item.totalDurationMs || item.durationMs || 0);
-        const statusColor = isActive ? '#34d399' : (item.status === 'blocked' ? '#f87171' : '#fbbf24');
-        const blockedHtml = item.blockedReason ? `<div style="font-size:11px;color:#fca5a5;margin-top:3px;">Blocked: ${_esc(item.blockedReason)}</div>` : '';
-
-        let pickerHtml = '';
-        if (canAccelerate && activeAccelJobId === item.queueItemId) {
-          let totalRedMs = 0;
-          const stackInputs = compatibleConstrStacks.map((s) => {
-            const qVal = Math.max(0, Math.min(s.quantity, Number(accelQuantities[s.itemKey] || 0)));
-            totalRedMs += qVal * s.durationSec * 1000;
-            return `
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid #1e293b;font-size:12px;">
-                <span>${_esc(s.label)} (avail: ${s.quantity})</span>
-                <input data-testid="remote-acc-qty-${_esc(s.itemKey)}" data-acc-key="${_esc(s.itemKey)}" type="number" min="0" max="${s.quantity}" value="${qVal}"
-                  style="width:72px;padding:3px 6px;background:#0b101b;border:1px solid #475569;border-radius:4px;color:#f8fafc;" />
-              </div>
-            `;
-          }).join('') || '<div style="font-size:12px;color:#94a3b8;">No compatible construction/universal accelerators available.</div>';
-
-          const effectiveRem = (accelExcessPrompt && accelExcessPrompt.targetJobId === item.queueItemId)
-            ? accelExcessPrompt.remainingMs
-            : remMs;
-          const resultingRem = Math.max(0, effectiveRem - totalRedMs);
-          const excessMs = Math.max(0, totalRedMs - effectiveRem);
-          const isExcess = excessMs > 0;
-
-          pickerHtml = `
-            <div data-testid="remote-acc-picker" style="width:100%;margin-top:10px;padding:12px;background:#0b1120;border:1px solid #38bdf8;border-radius:8px;">
-              <div style="font-size:12px;font-weight:700;color:#7dd3fc;margin-bottom:6px;">Accelerate Active Construction: ${_esc(bName)}</div>
-              ${stackInputs}
-              <div data-testid="remote-acc-preview" style="margin-top:8px;font-size:12px;color:#cbd5e1;">
-                Remaining: <strong>${_formatDurationSec(effectiveRem)}</strong> |
-                Selected Reduction: <strong>${_formatDurationSec(totalRedMs)}</strong> |
-                Resulting Remaining: <strong>${_formatDurationSec(resultingRem)}</strong>
-              </div>
-              ${isExcess ? `
-                <div data-testid="remote-acc-excess-warning" style="margin-top:8px;padding:8px;background:#451a03;border:1px solid #f59e0b;border-radius:6px;font-size:12px;color:#fde68a;">
-                  <strong>Excess Time Warning:</strong> ${_formatDurationSec(excessMs)} exceeds remaining time and will be discarded (no spillover to next queue item).
-                  <label style="display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer;">
-                    <input data-testid="remote-acc-allow-excess" type="checkbox" ${accelAllowExcess ? 'checked' : ''} />
-                    I confirm discarding excess time
-                  </label>
-                </div>
-              ` : ''}
-              <div style="display:flex;gap:8px;margin-top:10px;">
-                <button data-testid="remote-acc-apply-btn" data-action="apply-accel" data-qi="${_esc(item.queueItemId)}" data-city="${_esc(item.cityId)}"
-                  ${totalRedMs <= 0 || snap.clockPaused ? 'disabled' : ''}
-                  style="background:#0284c7;color:#fff;border:1px solid #38bdf8;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;">
-                  Apply Accelerators
-                </button>
-                <button data-testid="remote-acc-close-btn" data-action="close-accel"
-                  style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;">
-                  Close
-                </button>
-              </div>
-            </div>
-          `;
-        }
-
-        return `
-          <div data-testid="remote-queue-item-${_esc(item.queueItemId)}" data-queue-index="${idx}"
-            style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;">
-            <div>
-              <strong style="color:#f8fafc;">#${idx + 1} ${_esc(bName)} ${item.type && item.type !== 'build' ? `[${_esc(item.type)}]` : ''}</strong>
-              <span style="font-size:12px;color:#94a3b8;margin-left:6px;">City: ${_esc(item.cityId)} | Plot #${_esc(item.plotIndex)}</span>
-              <span style="font-size:11px;font-weight:700;color:${statusColor};margin-left:8px;text-transform:uppercase;">${_esc(item.status || 'queued')}</span>
-              <span data-testid="remote-queue-rem-${_esc(item.queueItemId)}" style="font-size:12px;color:#cbd5e1;margin-left:8px;">(${_formatDurationSec(remMs)})</span>
-              ${blockedHtml}
-            </div>
-            <div style="display:flex;gap:6px;">
-              ${canAccelerate ? `
-                <button data-testid="remote-accelerate-open-${_esc(item.queueItemId)}" data-action="open-accel" data-qi="${_esc(item.queueItemId)}"
-                  ${snap.clockPaused ? 'disabled' : ''}
-                  style="background:#0369a1;color:#e0f2fe;border:1px solid #38bdf8;border-radius:5px;padding:4px 10px;font-size:12px;cursor:pointer;">
-                  Accelerate
-                </button>
-              ` : ''}
-              ${idx > 0 && !isActive ? `
-                <button data-testid="remote-reorder-up-${_esc(item.queueItemId)}" data-action="reorder-up" data-qi="${_esc(item.queueItemId)}"
-                  style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:4px 8px;font-size:12px;cursor:pointer;">Up</button>
-              ` : ''}
-              ${idx < snap.playerBuildQueue.length - 1 && !isActive ? `
-                <button data-testid="remote-reorder-down-${_esc(item.queueItemId)}" data-action="reorder-down" data-qi="${_esc(item.queueItemId)}"
-                  style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:4px 8px;font-size:12px;cursor:pointer;">Down</button>
-              ` : ''}
-              <button data-testid="remote-cancel-btn-${_esc(item.queueItemId)}" data-action="cancel" data-qi="${_esc(item.queueItemId)}" data-city="${_esc(item.cityId)}"
-                style="background:#450a0a;color:#fecaca;border:1px solid #ef4444;border-radius:5px;padding:4px 10px;font-size:12px;cursor:pointer;">Cancel</button>
-            </div>
-            ${pickerHtml}
-          </div>
-        `;
-      }).join('') || '<div data-testid="remote-queue-empty" style="color:#64748b;font-size:13px;">No buildings currently queued.</div>';
-
-      const eventsHtml = (snap.events || []).slice(-10).reverse().map((ev) => `
-        <div style="font-size:12px;color:#94a3b8;border-bottom:1px solid #1e293b;padding:4px 0;">
-          <code style="color:#7dd3fc;">#${_esc(ev.eventSeq)}</code>
-          <strong style="color:#e2e8f0;margin-left:6px;">${_esc(ev.topic)}</strong>
-          <span style="margin-left:6px;">${_esc(JSON.stringify(ev.payload || {}))}</span>
-        </div>
-      `).join('') || '<div style="font-size:12px;color:#64748b;">No server events received yet.</div>';
-
-      bodyHtml = `
-        <div style="display:grid;grid-template-columns:1fr;gap:16px;max-width:1100px;margin:0 auto;">
-          <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:14px 16px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-            <label style="font-size:13px;color:#cbd5e1;display:flex;align-items:center;gap:8px;">
-              <strong>Campaign:</strong>
-              <select data-testid="remote-campaign-select" style="background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
-                ${campaignOpts}
-              </select>
-            </label>
-            <div style="font-size:12px;color:#94a3b8;">
-              Player Version: <strong data-testid="remote-player-version" style="color:#38bdf8;">${snap.playerVersion}</strong> |
-              Event Cursor: <strong data-testid="remote-event-cursor" style="color:#34d399;">${snap.lastEventSeq}</strong> |
-              Clock: <strong data-testid="remote-clock-state">${snap.clockPaused ? 'PAUSED' : 'RUNNING'}</strong>
-              ${snap.catchUpPending ? ' | <strong data-testid="remote-catchup-badge" style="color:#fbbf24;">CATCHING UP...</strong>' : ''}
-            </div>
-          </div>
-
-          <div style="display:flex;flex-wrap:wrap;gap:8px;" data-testid="remote-city-tabs">
-            ${cityTabs || '<div style="color:#94a3b8;">No owned cities in this campaign.</div>'}
-          </div>
-
-          ${activeCity ? `
-            <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;">
-                <div>
-                  <h3 data-testid="remote-active-city-name" style="margin:0;font-size:17px;color:#fbbf24;">${_esc(activeCity.name)} (${_esc(activeCity.id)})</h3>
-                  <div data-testid="remote-city-pop" style="font-size:12px;color:#94a3b8;margin-top:2px;">
-                    Population: <strong style="color:#f8fafc;">${pop.current} / ${pop.max}</strong>
-                    ${pop.starving ? '<span data-testid="remote-starving-badge" style="color:#f87171;font-weight:700;margin-left:6px;">STARVING</span>' : '<span style="color:#34d399;margin-left:6px;">Fed</span>'}
-                    | Sustenance: -${Math.round(sust.food || 5)}/hr Food & Water
-                    ${overCap ? '<span data-testid="remote-overcap-badge" style="color:#fbbf24;font-weight:700;margin-left:8px;">OVER CAPACITY</span>' : ''}
-                  </div>
-                </div>
-                <div data-testid="remote-city-stockpile" style="display:flex;flex-wrap:wrap;gap:12px;font-size:13px;">
-                  <span>Wood: <strong data-testid="remote-res-wood">${Math.floor(sp.wood || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.wood || 200} (+${Math.round(rates.wood || 0)}/h)</span></span>
-                  <span>Stone: <strong data-testid="remote-res-stone">${Math.floor(sp.stone || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.stone || 200} (+${Math.round(rates.stone || 0)}/h)</span></span>
-                  <span>Food: <strong data-testid="remote-res-food">${Math.floor(sp.food || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.food || 200} (+${Math.round(rates.food || 0)}/h)</span></span>
-                  <span>Gold: <strong data-testid="remote-res-gold">${Math.floor(sp.gold || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.gold || 300} (+${Math.round(rates.gold || 0)}/h)</span></span>
-                  <span>Water: <strong data-testid="remote-res-water">${Math.floor(sp.water || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.water || 200} (+${Math.round(rates.water || 0)}/h)</span></span>
-                  <span>Ore: <strong data-testid="remote-res-ore">${Math.floor(sp.ore || 0)}</strong><span style="color:#64748b;font-size:11px;">/${caps.ore || 100} (+${Math.round(rates.ore || 0)}/h)</span></span>
-                </div>
-              </div>
-
-              <div style="margin-bottom:14px;">
-                <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;">Completed Buildings:</div>
-                <div data-testid="remote-city-buildings" style="display:flex;flex-wrap:wrap;gap:6px;">${buildingsList}</div>
-              </div>
-
-              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;border-top:1px solid #1e293b;padding-top:14px;">
-                <label style="font-size:12px;color:#cbd5e1;">
-                  Empty Plot
-                  <select data-testid="remote-plot-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
-                    ${plotOptions || '<option value="">No empty plots</option>'}
-                  </select>
-                </label>
-                <label style="font-size:12px;color:#cbd5e1;">
-                  Building
-                  <select data-testid="remote-building-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
-                    ${buildingOptions}
-                  </select>
-                </label>
-                <button data-testid="remote-queue-building-btn" ${emptyPlots.length === 0 ? 'disabled' : ''}
-                  style="background:#059669;color:#fff;border:1px solid #34d399;border-radius:6px;padding:8px 16px;font-weight:600;cursor:pointer;">
-                  Queue Building
-                </button>
-              </div>
-
-              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;border-top:1px solid #1e293b;margin-top:12px;padding-top:12px;">
-                <label style="font-size:12px;color:#cbd5e1;">
-                  Existing Plot
-                  <select data-testid="remote-built-plot-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
-                    ${builtPlotOptions || '<option value="">No built plots</option>'}
-                  </select>
-                </label>
-                <label style="font-size:12px;color:#cbd5e1;">
-                  Move Destination
-                  <select data-testid="remote-move-dest-select" style="display:block;margin-top:4px;background:#0b101b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px 10px;">
-                    ${moveDestOptions || '<option value="">No empty plots</option>'}
-                  </select>
-                </label>
-                <button data-testid="remote-move-building-btn" ${builtPlots.length === 0 || emptyPlots.length === 0 ? 'disabled' : ''}
-                  style="background:#1e3a5f;color:#e0f2fe;border:1px solid #38bdf8;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;">
-                  Move Building
-                </button>
-                <button data-testid="remote-demolish-building-btn" ${builtPlots.length === 0 ? 'disabled' : ''}
-                  style="background:#7f1d1d;color:#fecaca;border:1px solid #f87171;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;">
-                  Demolish Building
-                </button>
-              </div>
-              ${pendingDemolishConfirm ? `
-                <div data-testid="remote-demolish-confirm-box" style="margin-top:10px;padding:10px;background:#450a0a;border:1px solid #f87171;border-radius:6px;font-size:12px;color:#fecaca;">
-                  <strong>Demolition Consequences Warning:</strong> ${_esc(pendingDemolishConfirm.reason || 'Storage excess or active dependent jobs will be affected.')}
-                  <div style="display:flex;gap:8px;margin-top:8px;">
-                    <button data-testid="remote-demolish-confirm-btn" style="background:#dc2626;color:#fff;border:1px solid #fca5a5;border-radius:5px;padding:5px 12px;cursor:pointer;">Confirm Demolition</button>
-                    <button data-testid="remote-demolish-abort-btn" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:5px;padding:5px 10px;cursor:pointer;">Abort</button>
-                  </div>
-                </div>
-              ` : ''}
-            </div>
-          ` : ''}
-
-          <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
-            <h3 style="margin:0 0 8px 0;font-size:15px;color:#7dd3fc;">Player Progression Accelerators (ACC-01 — Shared Across Owned Cities)</h3>
-            <div data-testid="remote-player-inventory" style="display:flex;flex-wrap:wrap;gap:8px;">${allInvHtml}</div>
-          </div>
-
-          <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
-            <h3 style="margin:0 0 10px 0;font-size:15px;color:#f8fafc;">Player Construction Queue (Cross-City Authoritative)</h3>
-            <div data-testid="remote-construction-queue" style="display:flex;flex-direction:column;gap:8px;">
-              ${queueRows}
-            </div>
-          </div>
-
-          <div style="background:#111827;border:1px solid #263147;border-radius:10px;padding:16px;">
-            <h3 style="margin:0 0 8px 0;font-size:14px;color:#cbd5e1;">Recipient-Scoped Server Events</h3>
-            <div data-testid="remote-events-log">${eventsHtml}</div>
-          </div>
-        </div>
-      `;
-    }
-
-    root.innerHTML = `${headerHtml}${scopeBadgesHtml}${errorBannerHtml}${noticeHtml}${busyMessage ? `<div style="font-size:12px;color:#fbbf24;margin-bottom:8px;">${_esc(busyMessage)}</div>` : ''}${bodyHtml}`;
-    _bindEvents();
-  }
-
-  function _bindEvents() {
-    const exitBtn = root.querySelector('[data-testid="remote-exit-local-btn"]');
-    if (exitBtn) {
-      exitBtn.addEventListener('click', () => {
-        _stopPolling();
-        adapter.resetCache(false);
-        root.remove();
-        if (typeof onExitToLocal === 'function') onExitToLocal();
-      });
-    }
-
-    const retryBtn = root.querySelector('[data-testid="remote-retry-btn"]');
-    if (retryBtn) {
-      retryBtn.addEventListener('click', async () => {
-        statusNotice = 'Retrying connection to authoritative server...';
-        _render();
-        const sess = await adapter.refreshSessionAndCampaigns();
-        if (sess.ok) {
-          statusNotice = 'Reconnected to authoritative server.';
-          await _refreshActiveCampaign();
-        } else {
-          statusNotice = '';
-        }
-        _render();
-      });
-    }
-
-    const refreshBtn = root.querySelector('[data-testid="remote-refresh-btn"]');
-    if (refreshBtn) {
-      refreshBtn.addEventListener('click', async () => {
-        statusNotice = '';
-        await _refreshActiveCampaign();
-        _render();
-      });
-    }
-
-    const logoutBtn = root.querySelector('[data-testid="remote-logout-btn"]');
-    if (logoutBtn) {
-      logoutBtn.addEventListener('click', async () => {
-        _stopPolling();
-        _resetTransientUiState();
-        statusNotice = 'Signed out. Cleared client projection cache.';
-        await adapter.signOut();
-        _render();
-      });
-    }
-
-    const loginForm = root.querySelector('#remote-login-form');
-    if (loginForm) {
-      loginForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const emailEl = loginForm.querySelector('[data-testid="remote-login-email"]');
-        const passEl = loginForm.querySelector('[data-testid="remote-login-password"]');
-        busyMessage = 'Authenticating with server...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.signIn(emailEl.value, passEl.value);
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = 'Signed in to authoritative server.';
-          await _refreshActiveCampaign();
-          _startPolling();
-        }
-        _render();
-      });
-    }
-
-    const campSelect = root.querySelector('[data-testid="remote-campaign-select"]');
-    if (campSelect) {
-      campSelect.addEventListener('change', async () => {
-        adapter.selectCampaign(campSelect.value);
-        selectedPlotIndex = null;
-        _resetTransientUiState();
-        await _refreshActiveCampaign();
-        _render();
-      });
-    }
-
-    root.querySelectorAll('[data-city-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const cid = btn.getAttribute('data-city-id');
-        selectedPlotIndex = null;
-        _resetTransientUiState();
-        await adapter.loadCityView(adapter.getSnapshot().activeCampaignId, cid);
-        _render();
-      });
-    });
-
-    const plotSel = root.querySelector('[data-testid="remote-plot-select"]');
-    if (plotSel) {
-      plotSel.addEventListener('change', () => {
-        selectedPlotIndex = Number(plotSel.value);
-      });
-    }
-
-    const bldSel = root.querySelector('[data-testid="remote-building-select"]');
-    if (bldSel) {
-      bldSel.addEventListener('change', () => {
-        selectedBuildingId = bldSel.value;
-      });
-    }
-
-    const queueBtn = root.querySelector('[data-testid="remote-queue-building-btn"]');
-    if (queueBtn) {
-      queueBtn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        if (!snap.activeCampaignId || !snap.activeCityId || selectedPlotIndex === null) return;
-        busyMessage = 'Dispatching CMD_QUEUE_BUILDING...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.QUEUE_BUILDING,
-          scope: { cityId: snap.activeCityId },
-          payload: {
-            cityId: snap.activeCityId,
-            plotIndex: Number(selectedPlotIndex),
-            buildingId: selectedBuildingId
-          }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = `Queued ${selectedBuildingId} on plot #${selectedPlotIndex}.`;
-          await _refreshActiveCampaign();
-        }
-        _render();
-      });
-    }
-
-    root.querySelectorAll('[data-action="cancel"]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        const qi = btn.getAttribute('data-qi');
-        const cty = btn.getAttribute('data-city') || snap.activeCityId;
-        busyMessage = 'Dispatching CMD_CANCEL_BUILDING...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.CANCEL_BUILDING,
-          scope: { cityId: cty },
-          payload: { queueItemId: qi, cityId: cty }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = `Cancelled build queue item ${qi}.`;
-          await _refreshActiveCampaign();
-        }
-        _render();
-      });
-    });
-
-    root.querySelectorAll('[data-action="reorder-up"], [data-action="reorder-down"]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        const qi = btn.getAttribute('data-qi');
-        const dir = btn.getAttribute('data-action') === 'reorder-up' ? 'up' : 'down';
-        busyMessage = 'Dispatching CMD_REORDER_BUILDING_QUEUE...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.REORDER_BUILDING_QUEUE,
-          scope: {},
-          payload: { queueItemId: qi, direction: dir }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = `Moved queue item ${qi} ${dir}.`;
-          await _refreshActiveCampaign();
-        }
-        _render();
-      });
-    });
-
-    const builtSel = root.querySelector('[data-testid="remote-built-plot-select"]');
-    if (builtSel) builtSel.addEventListener('change', () => { selectedBuiltPlotIndex = Number(builtSel.value); });
-    const moveDestSel = root.querySelector('[data-testid="remote-move-dest-select"]');
-    if (moveDestSel) moveDestSel.addEventListener('change', () => { selectedMoveDestPlotIndex = Number(moveDestSel.value); });
-
-    const moveBtn = root.querySelector('[data-testid="remote-move-building-btn"]');
-    if (moveBtn) {
-      moveBtn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        if (!snap.activeCampaignId || !snap.activeCityId || selectedBuiltPlotIndex === null || selectedMoveDestPlotIndex === null) return;
-        busyMessage = 'Dispatching CMD_MOVE_BUILDING...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.MOVE_BUILDING,
-          scope: { cityId: snap.activeCityId },
-          payload: { cityId: snap.activeCityId, fromPlotIndex: Number(selectedBuiltPlotIndex), toPlotIndex: Number(selectedMoveDestPlotIndex) }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = `Queued relocation from plot #${selectedBuiltPlotIndex} to #${selectedMoveDestPlotIndex}.`;
-          await _refreshActiveCampaign();
-        }
-        _render();
-      });
-    }
-
-    const demoBtn = root.querySelector('[data-testid="remote-demolish-building-btn"]');
-    if (demoBtn) {
-      demoBtn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        if (!snap.activeCampaignId || !snap.activeCityId || selectedBuiltPlotIndex === null) return;
-        busyMessage = 'Dispatching CMD_DEMOLISH_BUILDING...';
-        statusNotice = '';
-        pendingDemolishConfirm = null;
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.DEMOLISH_BUILDING,
-          scope: { cityId: snap.activeCityId },
-          payload: { cityId: snap.activeCityId, plotIndex: Number(selectedBuiltPlotIndex) }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          statusNotice = `Queued demolition on plot #${selectedBuiltPlotIndex}.`;
-          await _refreshActiveCampaign();
-        } else if (res.data && (res.data.code === 'CONFIRMATION_REQUIRED' || res.data.code === 'STALE_CONFIRMATION')) {
-          pendingDemolishConfirm = {
-            cityId: snap.activeCityId,
-            plotIndex: Number(selectedBuiltPlotIndex),
-            reason: res.data.reason,
-            snapshot: res.data.data && res.data.data.preview ? res.data.data.preview.snapshot : null
-          };
-        }
-        _render();
-      });
-    }
-
-    const demoConfirmBtn = root.querySelector('[data-testid="remote-demolish-confirm-btn"]');
-    if (demoConfirmBtn && pendingDemolishConfirm) {
-      demoConfirmBtn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        const pend = pendingDemolishConfirm;
-        busyMessage = 'Confirming demolition...';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.DEMOLISH_BUILDING,
-          scope: { cityId: pend.cityId },
-          payload: {
-            cityId: pend.cityId,
-            plotIndex: pend.plotIndex,
-            confirmDemolition: true,
-            confirmedSnapshot: pend.snapshot
-          }
-        });
-        busyMessage = '';
-        pendingDemolishConfirm = null;
-        if (res.ok) {
-          statusNotice = `Confirmed demolition on plot #${pend.plotIndex}.`;
-          await _refreshActiveCampaign();
-        }
-        _render();
-      });
-    }
-
-    const demoAbortBtn = root.querySelector('[data-testid="remote-demolish-abort-btn"]');
-    if (demoAbortBtn) {
-      demoAbortBtn.addEventListener('click', () => {
-        pendingDemolishConfirm = null;
-        _render();
-      });
-    }
-
-    // ACC-01 Accelerator Picker handlers
-    root.querySelectorAll('[data-action="open-accel"]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeAccelJobId = btn.getAttribute('data-qi');
-        accelQuantities = {};
-        accelAllowExcess = false;
-        accelExcessPrompt = null;
-        _render();
-      });
-    });
-
-    const closeAccBtn = root.querySelector('[data-action="close-accel"]');
-    if (closeAccBtn) {
-      closeAccBtn.addEventListener('click', () => {
-        activeAccelJobId = null;
-        accelQuantities = {};
-        accelAllowExcess = false;
-        accelExcessPrompt = null;
-        _render();
-      });
-    }
-
-    root.querySelectorAll('[data-acc-key]').forEach((inp) => {
-      inp.addEventListener('input', () => {
-        const key = inp.getAttribute('data-acc-key');
-        const val = Math.max(0, Math.floor(Number(inp.value || 0)));
-        accelQuantities[key] = val;
-        accelAllowExcess = false;
-        accelExcessPrompt = null;
-        _render();
-      });
-    });
-
-    const excessChk = root.querySelector('[data-testid="remote-acc-allow-excess"]');
-    if (excessChk) {
-      excessChk.addEventListener('change', () => {
-        accelAllowExcess = Boolean(excessChk.checked);
-      });
-    }
-
-    const applyAccBtn = root.querySelector('[data-action="apply-accel"]');
-    if (applyAccBtn) {
-      applyAccBtn.addEventListener('click', async () => {
-        const snap = adapter.getSnapshot();
-        const qi = applyAccBtn.getAttribute('data-qi');
-        const cty = applyAccBtn.getAttribute('data-city') || snap.activeCityId;
-        const items = [];
-        for (const s of (snap.accelerators || [])) {
-          const qty = Math.floor(Number(accelQuantities[s.itemKey] || 0));
-          if (qty > 0) {
-            items.push({ category: s.category, durationSec: s.durationSec, quantity: qty });
-          }
-        }
-        if (items.length === 0) return;
-        busyMessage = 'Applying progression accelerators...';
-        statusNotice = '';
-        _render();
-        const res = await adapter.dispatchCommand(snap.activeCampaignId, {
-          type: COMMAND_TYPES.USE_ACCELERATOR,
-          scope: { cityId: cty },
-          payload: {
-            targetType: ACCELERATOR_CATEGORIES.CONSTRUCTION,
-            targetJobId: qi,
-            cityId: cty,
-            items: items,
-            allowExcess: accelAllowExcess
-          }
-        });
-        busyMessage = '';
-        if (res.ok) {
-          const d = res.data && res.data.data ? res.data.data : {};
-          statusNotice = d.completedNow
-            ? `Accelerated construction completed immediately! (${d.excessDiscardedMs > 0 ? formatDurationDHMS(d.excessDiscardedMs) + ' excess discarded' : 'exact finish'})`
-            : `Applied acceleration: ${formatDurationDHMS(d.resultingRemainingMs)} remaining.`;
-          activeAccelJobId = null;
-          accelQuantities = {};
-          accelAllowExcess = false;
-          accelExcessPrompt = null;
-          await _refreshActiveCampaign();
-        } else if (res.data && res.data.code === 'EXCESS_CONFIRMATION_REQUIRED' && res.data.data) {
-          accelExcessPrompt = res.data.data;
-          statusNotice = 'Remaining time changed: confirm excess time warning before applying.';
-        }
-        _render();
-      });
+      if (loginForm) loginForm.classList.remove('hidden');
+      if (pickerBox) pickerBox.classList.add('hidden');
     }
   }
 
-  adapter.subscribe(() => _render());
+  function syncAuthorityHeaderAndModals() {
+    if (typeof document === 'undefined') return;
+    const activeHost = getActiveHost();
+    const st = activeHost ? activeHost.state : null;
 
-  // Initial session check (never falls back to local state!)
-  (async () => {
-    _render();
-    const sess = await adapter.refreshSessionAndCampaigns();
-    if (sess.ok) {
-      await _refreshActiveCampaign();
+    // Update header Authority Badge, Identity Chip & Accelerator count in BOTH modes
+    const badge = document.getElementById('wgAuthorityModeBadge');
+    const idChip = document.getElementById('wgHeaderIdentityChip');
+    if (badge) {
+      if (authorityMode === 'remote') {
+        badge.textContent = 'SERVER';
+        badge.className = 'px-2 py-1 rounded text-[10px] font-mono font-bold uppercase bg-[#065f46] border border-[#34d399]/60 text-[#a7f3d0]';
+      } else {
+        badge.textContent = 'LEGACY LOCAL';
+        badge.className = 'px-2 py-1 rounded text-[10px] font-mono font-bold uppercase bg-[#451a03] border border-[#f59e0b]/60 text-[#fde68a]';
+      }
+    }
+    if (idChip) {
+      if (authorityMode === 'remote' && inRemoteWorkspace && remoteAdapter) {
+        const snapId = remoteAdapter.getSnapshot();
+        const uLabel = (snapId.user && (snapId.user.name || snapId.user.email)) || 'Account';
+        const pLabel = snapId.activePlayerId || '';
+        idChip.textContent = uLabel + (pLabel ? (' (' + pLabel + ')') : '');
+        idChip.title = 'Account: ' + ((snapId.user && snapId.user.email) || uLabel) + ' | Player ID: ' + pLabel + ' | Campaign: ' + (snapId.activeCampaignId || '');
+        idChip.className = 'hidden md:inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono bg-[#0c192c] border border-[#38bdf8]/40 text-[#bae6fd]';
+      } else {
+        idChip.textContent = 'Legacy Offline Save';
+        idChip.title = 'Temporary Offline Prototype — separate from server accounts';
+        idChip.className = 'hidden md:inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono bg-[#1a2232] border border-[#475569] text-[#94a3b8]';
+      }
+    }
+    const accCountEl = document.getElementById('wgBtnAcceleratorsCount');
+    if (accCountEl && st) {
+      accCountEl.textContent = String(getPlayerAcceleratorTotalCount(st));
+    }
+
+    // Remote workspace status/identity bar
+    const wsBar = document.getElementById('wgRemoteWorkspaceBar');
+    const noticeBar = document.getElementById('wgRemoteNoticeBar');
+    const errBar = document.getElementById('wgRemoteWorkspaceError');
+    const errTxt = document.getElementById('wgRemoteWorkspaceErrorText');
+    const trainBtn = document.getElementById('wgBtnTrainingHub');
+
+    if (authorityMode === 'remote' && inRemoteWorkspace && remoteAdapter) {
+      const snap = remoteAdapter.getSnapshot();
+      const activeCamp = (snap.campaigns || []).find(function(c) { return c.campaignId === snap.activeCampaignId; }) || null;
+      if (wsBar) wsBar.classList.remove('hidden');
+      const uEl = document.getElementById('wgRemoteBarUser');
+      const pEl = document.getElementById('wgRemoteBarPlayerId');
+      const cEl = document.getElementById('wgRemoteBarCampaign');
+      const clkEl = document.getElementById('wgRemoteBarClock');
+      const userDisplay = (snap.user && snap.user.name && snap.user.email)
+        ? (snap.user.name + ' <' + snap.user.email + '>')
+        : ((snap.user && (snap.user.email || snap.user.name)) || snap.activePlayerId || '');
+      if (uEl) uEl.textContent = userDisplay;
+      if (pEl) pEl.textContent = snap.activePlayerId || '';
+      if (cEl) cEl.textContent = (activeCamp && activeCamp.name) || snap.activeCampaignId || '';
+      if (clkEl) clkEl.textContent = snap.clockPaused ? 'PAUSED' : 'RUNNING';
+      if (trainBtn) {
+        trainBtn.disabled = true;
+        trainBtn.title = 'Hero Training is deferred in Online Authoritative Mode';
+        trainBtn.classList.add('opacity-40', 'cursor-not-allowed');
+      }
+    } else {
+      if (wsBar) wsBar.classList.add('hidden');
+      if (trainBtn) {
+        trainBtn.disabled = false;
+        trainBtn.classList.remove('opacity-40', 'cursor-not-allowed');
+      }
+    }
+
+    if (noticeBar) {
+      if (statusNotice) {
+        noticeBar.textContent = statusNotice;
+        noticeBar.classList.remove('hidden');
+      } else {
+        noticeBar.classList.add('hidden');
+      }
+    }
+    if (errBar && errTxt) {
+      if (authorityMode === 'remote' && workspaceError) {
+        errTxt.textContent = workspaceError;
+        errBar.classList.remove('hidden');
+      } else {
+        errBar.classList.add('hidden');
+      }
+    }
+
+    // Re-render Accelerator Inventory or Picker modal if open
+    if (accelInventoryOpen && st) {
+      const body = document.getElementById('wgAcceleratorModalBody');
+      if (body) body.innerHTML = renderAcceleratorInventoryModalHtml(st, authorityMode === 'remote');
+    }
+    if (accelPickerState && st) {
+      const pBody = document.getElementById('wgAcceleratePickerBody');
+      if (pBody) pBody.innerHTML = renderAcceleratePickerModalHtml(st, accelPickerState);
+    }
+  }
+
+  function syncRemoteWorkspace() {
+    if (authorityMode !== 'remote' || !inRemoteWorkspace) {
+      _syncTitleEntryDom();
+      syncAuthorityHeaderAndModals();
+      return;
+    }
+    _syncTitleEntryDom();
+    if (typeof syncWargameUI === 'function') {
+      syncWargameUI(remoteDisplayHost);
+    }
+    if (typeof renderCityIsoCanvas === 'function') {
+      renderCityIsoCanvas(remoteDisplayHost);
+    }
+    if (remoteUiState.researchHubOpen && typeof renderResearchHubModal === 'function') {
+      renderResearchHubModal(remoteDisplayHost);
+    }
+    syncAuthorityHeaderAndModals();
+  }
+
+  function enterRemoteMode(explicitApiBaseUrl) {
+    authorityMode = 'remote';
+    inRemoteWorkspace = false;
+    statusNotice = '';
+    workspaceError = '';
+    _stopPolling();
+    const adapter = _getAdapter(explicitApiBaseUrl);
+    _syncTitleEntryDom();
+    return adapter.refreshSessionAndCampaigns().then(function() {
+      const snap = adapter.getSnapshot();
+      const hint = _readTabResumeHint();
+      // Only auto-resume workspace on page reload when this exact tab previously entered
+      // the same campaign under the SAME authenticated accountId (never on fresh sign-in or account switch!).
+      if (
+        snap.authenticated &&
+        snap.user &&
+        hint &&
+        hint.accountId === String(snap.user.id) &&
+        hint.campaignId &&
+        Array.isArray(snap.campaigns) &&
+        snap.campaigns.some(function(c) { return c && c.campaignId === hint.campaignId; })
+      ) {
+        adapter.selectCampaign(hint.campaignId);
+        return handleRemoteEnterCampaign();
+      }
+      _writeTabResumeHint(null, null);
+      _syncTitleEntryDom();
+      return snap;
+    });
+  }
+
+  function handleRemoteLogin() {
+    if (typeof document === 'undefined') return Promise.resolve({ ok: false });
+    const emailEl = document.getElementById('wgRemoteLoginEmail');
+    const passEl = document.getElementById('wgRemoteLoginPassword');
+    const email = emailEl ? emailEl.value.trim() : '';
+    const password = passEl ? passEl.value : '';
+    const adapter = _getAdapter();
+    _writeTabResumeHint(null, null);
+    resetRemoteDevConsoleTargetState();
+    return adapter.signIn(email, password).then(function(res) {
+      if (res && res.ok) {
+        if (passEl) passEl.value = '';
+        // AT-F04.2D.2 Owner Decision: ALWAYS show account & campaign confirmation screen
+        // after fresh sign-in, even when only one campaign membership exists.
+      }
+      _syncTitleEntryDom();
+      return res;
+    });
+  }
+
+  function handleRemoteEnterCampaign() {
+    if (!remoteAdapter) return Promise.resolve({ ok: false });
+    const sel = typeof document !== 'undefined' ? document.getElementById('wgRemoteCampaignSelect') : null;
+    const snap = remoteAdapter.getSnapshot();
+    const chosenId = (sel && sel.value) || snap.activeCampaignId || (snap.campaigns[0] && snap.campaigns[0].campaignId) || null;
+    if (!chosenId) {
+      _syncTitleEntryDom();
+      return Promise.resolve({ ok: false, reason: 'No campaign available.' });
+    }
+    remoteAdapter.selectCampaign(chosenId);
+    resetRemoteDevConsoleTargetState();
+    remoteUiState.selectedPlotIndex = null;
+    remoteUiState.openFacilityId = null;
+    remoteUiState.researchHubOpen = false;
+    remoteUiState.moveBuildingSourcePlot = null;
+    remoteUiState.pendingDemolishPlot = null;
+    inRemoteWorkspace = true;
+    statusNotice = '';
+    workspaceError = '';
+    if (snap.user && snap.user.id) {
+      _writeTabResumeHint(snap.user.id, chosenId);
+    }
+    return _refreshActiveCampaign().then(function() {
       _startPolling();
+      syncRemoteWorkspace();
+      return { ok: true, campaignId: chosenId };
+    });
+  }
+
+  function handleRemoteSwitchCampaign() {
+    _stopPolling();
+    _writeTabResumeHint(null, null);
+    resetRemoteDevConsoleTargetState();
+    inRemoteWorkspace = false;
+    statusNotice = '';
+    workspaceError = '';
+    accelInventoryOpen = false;
+    accelPickerState = null;
+    if (remoteAdapter && typeof remoteAdapter.clearActiveCampaign === 'function') {
+      remoteAdapter.clearActiveCampaign();
     }
-    _render();
-  })();
+    _syncTitleEntryDom();
+    if (remoteAdapter) {
+      return remoteAdapter.refreshSessionAndCampaigns().then(function() {
+        _syncTitleEntryDom();
+      });
+    }
+    return Promise.resolve();
+  }
+
+  function handleRemoteLogout() {
+    _stopPolling();
+    _writeTabResumeHint(null, null);
+    resetRemoteDevConsoleTargetState();
+    inRemoteWorkspace = false;
+    statusNotice = '';
+    workspaceError = '';
+    accelInventoryOpen = false;
+    accelPickerState = null;
+    if (remoteAdapter) {
+      return remoteAdapter.signOut().then(function() {
+        _syncTitleEntryDom();
+      });
+    }
+    _syncTitleEntryDom();
+    return Promise.resolve();
+  }
+
+  function handleRemoteSwitchAccount() {
+    return handleRemoteLogout().then(function() {
+      if (typeof document !== 'undefined') {
+        const emailEl = document.getElementById('wgRemoteLoginEmail');
+        if (emailEl) {
+          emailEl.value = '';
+          emailEl.focus();
+        }
+      }
+      return { ok: true };
+    });
+  }
+
+  function handleExitRemoteToLocal() {
+    _stopPolling();
+    _writeTabResumeHint(null, null);
+    resetRemoteDevConsoleTargetState();
+    authorityMode = 'local';
+    inRemoteWorkspace = false;
+    statusNotice = '';
+    workspaceError = '';
+    accelInventoryOpen = false;
+    accelPickerState = null;
+    _syncTitleEntryDom();
+    syncAuthorityHeaderAndModals();
+    if (typeof window !== 'undefined' && window.location) {
+      const targetSearch = '?authority=local';
+      if (window.location.search !== targetSearch) {
+        window.location.href = window.location.pathname + targetSearch;
+      }
+    }
+  }
+
+  function handleRemoteRetry() {
+    if (!remoteAdapter) return Promise.resolve();
+    return remoteAdapter.refreshSessionAndCampaigns().then(function() {
+      _syncTitleEntryDom();
+    });
+  }
+
+  function handleRemoteRefresh() {
+    if (!remoteAdapter || authorityMode !== 'remote') return Promise.resolve();
+    return _refreshActiveCampaign().then(function() {
+      statusNotice = 'Synced with authoritative server.';
+      syncRemoteWorkspace();
+    });
+  }
+
+  function selectRemoteCity(cityId) {
+    if (!remoteAdapter || !cityId) return Promise.resolve();
+    const snap = remoteAdapter.getSnapshot();
+    if (!snap.activeCampaignId) return Promise.resolve();
+    remoteUiState.selectedPlotIndex = null;
+    remoteUiState.openFacilityId = null;
+    remoteUiState.moveBuildingSourcePlot = null;
+    remoteUiState.pendingDemolishPlot = null;
+    return remoteAdapter.loadCityView(snap.activeCampaignId, cityId).then(function() {
+      syncRemoteWorkspace();
+    });
+  }
+
+  function dispatchRemoteCommand(cmdType, scope, payload) {
+    if (authorityMode !== 'remote' || !remoteAdapter) {
+      return Promise.resolve({ ok: false, code: 'NOT_REMOTE_MODE', reason: 'Not in Online Server Mode.' });
+    }
+    if (!isRemoteAuthoritativeCommand(cmdType)) {
+      workspaceError = 'Action "' + String(cmdType || '') + '" is deferred in Online Authoritative Mode.';
+      syncRemoteWorkspace();
+      return Promise.resolve({ ok: false, code: 'REMOTE_DEFERRED', reason: workspaceError });
+    }
+    const snap = remoteAdapter.getSnapshot();
+    if (!snap.activeCampaignId) {
+      return Promise.resolve({ ok: false, code: 'NO_CAMPAIGN', reason: 'No active online campaign.' });
+    }
+    const cityId = (scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null;
+    const reqScope = cityId ? { cityId: cityId } : {};
+    statusNotice = '';
+    workspaceError = '';
+    return remoteAdapter.dispatchCommand(snap.activeCampaignId, {
+      type: cmdType,
+      scope: reqScope,
+      payload: payload || {}
+    }).then(function(res) {
+      if (res && res.ok) {
+        statusNotice = 'Confirmed by server: ' + String(cmdType).replace(/^CMD_/, '').replace(/_/g, ' ');
+        return _refreshActiveCampaign().then(function() {
+          syncRemoteWorkspace();
+          return res;
+        });
+      }
+      if (_isSessionInvalidError(res)) {
+        _handleRemoteSessionLost();
+        return res;
+      }
+      workspaceError = (res && (res.reason || res.code)) || 'Server rejected command.';
+      syncRemoteWorkspace();
+      return res;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // ACC-01 Accelerator Inventory & Contextual Picker (Works in BOTH Local & Remote!)
+  // -------------------------------------------------------------------------
+  function handleOpenAcceleratorInventory() {
+    accelInventoryOpen = true;
+    const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratorModal') : null;
+    if (modal) modal.classList.remove('hidden');
+    syncAuthorityHeaderAndModals();
+  }
+
+  function handleCloseAcceleratorInventory() {
+    accelInventoryOpen = false;
+    const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratorModal') : null;
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function handleOpenAccelPicker(targetType, targetJobId, cityId, targetLabel, remainingMs) {
+    accelPickerState = {
+      targetType: targetType,
+      targetJobId: targetJobId,
+      cityId: cityId || null,
+      targetLabel: targetLabel || targetJobId,
+      remainingMs: Math.max(0, Number(remainingMs || 0)),
+      selectedQty: {},
+      allowExcess: false,
+      errorMsg: ''
+    };
+    const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratePickerModal') : null;
+    if (modal) modal.classList.remove('hidden');
+    syncAuthorityHeaderAndModals();
+  }
+
+  function handleCloseAccelPicker() {
+    accelPickerState = null;
+    const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratePickerModal') : null;
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function handleSetAccelQty(itemKey, val) {
+    if (!accelPickerState) return;
+    accelPickerState.selectedQty[itemKey] = Math.max(0, Math.floor(Number(val || 0)));
+    accelPickerState.allowExcess = false;
+    accelPickerState.errorMsg = '';
+    syncAuthorityHeaderAndModals();
+  }
+
+  function handleAdjustAccelQty(itemKey, delta) {
+    if (!accelPickerState) return;
+    const cur = Math.floor(Number(accelPickerState.selectedQty[itemKey] || 0));
+    accelPickerState.selectedQty[itemKey] = Math.max(0, cur + Number(delta || 0));
+    accelPickerState.allowExcess = false;
+    accelPickerState.errorMsg = '';
+    syncAuthorityHeaderAndModals();
+  }
+
+  function handleToggleAccelAllowExcess(checked) {
+    if (!accelPickerState) return;
+    accelPickerState.allowExcess = Boolean(checked);
+    syncAuthorityHeaderAndModals();
+  }
+
+  function handleApplyAccelerators() {
+    if (!accelPickerState) return Promise.resolve({ ok: false });
+    const activeHost = getActiveHost();
+    const st = activeHost ? activeHost.state : null;
+    const stacks = st ? getPlayerAcceleratorStacks(st) : [];
+    const items = [];
+    for (let i = 0; i < stacks.length; i++) {
+      const s = stacks[i];
+      const q = Math.floor(Number(accelPickerState.selectedQty[s.itemKey] || 0));
+      if (q > 0) {
+        items.push({ category: s.category, durationSec: s.durationSec, quantity: q });
+      }
+    }
+    if (items.length === 0) {
+      accelPickerState.errorMsg = 'Select at least one accelerator item.';
+      syncAuthorityHeaderAndModals();
+      return Promise.resolve({ ok: false });
+    }
+    const payload = {
+      targetType: accelPickerState.targetType,
+      targetJobId: accelPickerState.targetJobId,
+      items: items,
+      allowExcess: Boolean(accelPickerState.allowExcess),
+      cityId: accelPickerState.cityId || (st && st.world && st.world.activeCityId) || undefined
+    };
+    const scope = payload.cityId ? { cityId: payload.cityId } : {};
+
+    if (authorityMode === 'remote') {
+      return dispatchRemoteCommand(COMMAND_TYPES.USE_ACCELERATOR, scope, payload).then(function(res) {
+        if (res && res.ok) {
+          const completed = Boolean(res.data && res.data.completedNow);
+          statusNotice = completed
+            ? 'Applied acceleration — target completed immediately!'
+            : 'Applied acceleration successfully.';
+          handleCloseAccelPicker();
+          syncRemoteWorkspace();
+          return res;
+        }
+        if (res && res.code === 'EXCESS_CONFIRMATION_REQUIRED' && res.data) {
+          accelPickerState.remainingMs = Number(res.data.remainingMs || 0);
+          accelPickerState.allowExcess = false;
+          accelPickerState.errorMsg = 'Remaining time changed on server. Confirm excess warning below to proceed.';
+          syncAuthorityHeaderAndModals();
+          return res;
+        }
+        if (accelPickerState) {
+          accelPickerState.errorMsg = (res && (res.reason || res.code)) || 'Acceleration rejected.';
+          syncAuthorityHeaderAndModals();
+        }
+        return res;
+      });
+    }
+
+    // Local Prototype Mode dispatch through shared command router
+    const localRes = dispatchLocalCommand({
+      type: COMMAND_TYPES.USE_ACCELERATOR,
+      scope: scope,
+      payload: payload
+    });
+    if (localRes && localRes.ok) {
+      handleCloseAccelPicker();
+      if (typeof syncWargameUI === 'function') syncWargameUI(getLocalSimHost());
+      syncAuthorityHeaderAndModals();
+      return Promise.resolve(localRes);
+    }
+    if (localRes && localRes.code === 'EXCESS_CONFIRMATION_REQUIRED' && localRes.data) {
+      accelPickerState.remainingMs = Number(localRes.data.remainingMs || 0);
+      accelPickerState.allowExcess = false;
+      accelPickerState.errorMsg = 'Confirm excess time discard below to complete immediately.';
+    } else if (accelPickerState) {
+      accelPickerState.errorMsg = (localRes && (localRes.reason || localRes.code)) || 'Acceleration rejected.';
+    }
+    syncAuthorityHeaderAndModals();
+    return Promise.resolve(localRes);
+  }
 
   return {
-    adapter,
-    unmount() {
-      _stopPolling();
-      root.remove();
-    }
+    isRemoteMode: isRemoteMode,
+    isRemoteWorkspaceActive: isRemoteWorkspaceActive,
+    getActiveHost: getActiveHost,
+    getRemoteAdapter: getRemoteAdapter,
+    getRemoteUiState: getRemoteUiState,
+    enterRemoteMode: enterRemoteMode,
+    syncRemoteWorkspace: syncRemoteWorkspace,
+    syncAuthorityHeaderAndModals: syncAuthorityHeaderAndModals,
+    selectRemoteCity: selectRemoteCity,
+    dispatchRemoteCommand: dispatchRemoteCommand,
+    handleRemoteLogin: handleRemoteLogin,
+    handleRemoteEnterCampaign: handleRemoteEnterCampaign,
+    handleRemoteSwitchCampaign: handleRemoteSwitchCampaign,
+    handleRemoteSwitchAccount: handleRemoteSwitchAccount,
+    handleRemoteLogout: handleRemoteLogout,
+    handleExitRemoteToLocal: handleExitRemoteToLocal,
+    handleRemoteRetry: handleRemoteRetry,
+    handleRemoteRefresh: handleRemoteRefresh,
+    handleOpenAcceleratorInventory: handleOpenAcceleratorInventory,
+    handleCloseAcceleratorInventory: handleCloseAcceleratorInventory,
+    handleOpenAccelPicker: handleOpenAccelPicker,
+    handleCloseAccelPicker: handleCloseAccelPicker,
+    handleSetAccelQty: handleSetAccelQty,
+    handleAdjustAccelQty: handleAdjustAccelQty,
+    handleToggleAccelAllowExcess: handleToggleAccelAllowExcess,
+    handleApplyAccelerators: handleApplyAccelerators
   };
 }
 
@@ -78043,6 +79242,9 @@ const devConsole = createDevConsoleController({
   dungeonState: gameState,
   appContext: appContext,
   commandRouter: appCommandRouter,
+  isRemoteMode: function() {
+    return remoteController.isRemoteMode();
+  },
   getContext: function() {
     return appContext.getActiveContext() === APP_CONTEXTS.DUNGEON ? 'dungeon' : 'strategy';
   },
@@ -78176,6 +79378,10 @@ function handleContinueCampaignClick() {
 }
 
 function handleResetToTitle() {
+  if (remoteController && remoteController.isRemoteMode && remoteController.isRemoteMode()) {
+    remoteController.handleRemoteSwitchCampaign();
+    return;
+  }
   if (simHost && simHost.state && simHost.state.world) {
     simHost.save();
   }
@@ -78345,7 +79551,16 @@ function handleSelectCityPlot(plotIndex) {
   syncExperimentalRendererView();
 }
 
+function _activeState() {
+  return remoteController.isRemoteWorkspaceActive() ? remoteController.getActiveHost().state : simHost.state;
+}
+
 function handleClosePlotPopup() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.getRemoteUiState().selectedPlotIndex = null;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state) return;
   simHost.state._plotPopupOpen = false;
   simHost.state._dirty = true;
@@ -78353,12 +79568,16 @@ function handleClosePlotPopup() {
 }
 
 function handleMoveBuilding(fromPlotIndex, toPlotIndex) {
-  const city = getPrimaryCity(simHost.state);
+  const city = getPrimaryCity(_activeState());
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.MOVE_BUILDING,
     scope: city ? { cityId: city.id } : {},
-    payload: { fromPlotIndex: fromPlotIndex, toPlotIndex: toPlotIndex }
+    payload: { fromPlotIndex: fromPlotIndex, toPlotIndex: toPlotIndex, cityId: city ? city.id : undefined }
   });
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.getRemoteUiState().moveBuildingSourcePlot = null;
+    return;
+  }
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -78366,24 +79585,35 @@ function handleMoveBuilding(fromPlotIndex, toPlotIndex) {
 }
 
 function handleStartMoveMode(plotIndex) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.getRemoteUiState().moveBuildingSourcePlot = plotIndex;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   simHost.state._moveSourcePlotIndex = plotIndex;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
 
 function handleCancelMoveMode() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.getRemoteUiState().moveBuildingSourcePlot = null;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   delete simHost.state._moveSourcePlotIndex;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
 
 function handleQueueBuilding(plotIndex, buildingId) {
-  const city = getPrimaryCity(simHost.state);
+  const city = getPrimaryCity(_activeState());
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.QUEUE_BUILDING,
     scope: city ? { cityId: city.id } : {},
-    payload: { plotIndex: plotIndex, buildingId: buildingId }
+    payload: { plotIndex: plotIndex, buildingId: buildingId, cityId: city ? city.id : undefined }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return;
   if (res && res.ok) {
     simHost.state._dirty = true;
     simHost.save();
@@ -78393,12 +79623,15 @@ function handleQueueBuilding(plotIndex, buildingId) {
 }
 
 function handleCancelBuilding(queueItemId, explicitCityId) {
-  const scope = explicitCityId ? { cityId: explicitCityId } : {};
+  const city = getPrimaryCity(_activeState());
+  const cid = explicitCityId || (city ? city.id : '');
+  const scope = cid ? { cityId: cid } : {};
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_BUILDING,
     scope: scope,
-    payload: { queueItemId: queueItemId }
+    payload: { queueItemId: queueItemId, cityId: cid || undefined }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return;
   if (res && res.ok) {
     simHost.state._dirty = true;
     simHost.save();
@@ -78408,10 +79641,23 @@ function handleCancelBuilding(queueItemId, explicitCityId) {
 }
 
 function handleDemolishBuilding(plotIndex, forceConfirmed) {
-  const city = getPrimaryCity(simHost.state);
+  const activeSt = _activeState();
+  const city = getPrimaryCity(activeSt);
   if (!city) return { ok: false, reason: 'No active city.' };
-  const pid = getCanonicalPlayerId(simHost.state);
-  const preview = previewBuildingDemolition(simHost.state, city.id, plotIndex, pid);
+  const pid = getCanonicalPlayerId(activeSt);
+  const preview = previewBuildingDemolition(activeSt, city.id, plotIndex, pid);
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return appCommandRouter.dispatchAsPlayer({
+      type: COMMAND_TYPES.DEMOLISH_BUILDING,
+      scope: { cityId: city.id },
+      payload: {
+        cityId: city.id,
+        plotIndex: plotIndex,
+        confirmDemolition: forceConfirmed === true || Boolean(preview && preview.requiresConfirmation),
+        confirmedSnapshot: preview ? preview.snapshot : undefined
+      }
+    });
+  }
   if (!preview || !preview.ok || !preview.canDemolish) {
     simHost.state._pendingDemolishPreview = null;
     syncWargameUI(simHost);
@@ -78634,22 +79880,25 @@ function handleSetTroopUpgradeQty(troopDefId, fromLevel, rawValue) {
 }
 
 function handleTrainTroops(troopDefId, quantity, level) {
-  const city = getPrimaryCity(simHost.state);
+  const activeSt = _activeState();
+  const city = getPrimaryCity(activeSt);
   const troopDef = getTroopDefinition(troopDefId);
   const maxLvl = (city && troopDef) ? getTroopMaxUnlockedLevel(city, troopDef) : 1;
   let qty = quantity;
   if (qty === undefined || qty === null) {
-    qty = (simHost.state && simHost.state._recruitQtyByTroop && simHost.state._recruitQtyByTroop[troopDefId]) || 1;
+    qty = (activeSt && activeSt._recruitQtyByTroop && activeSt._recruitQtyByTroop[troopDefId]) || 1;
   }
   let lvl = level;
   if (lvl === undefined || lvl === null) {
-    const stored = simHost.state && simHost.state._recruitLevelByTroop && simHost.state._recruitLevelByTroop[troopDefId];
+    const stored = activeSt && activeSt._recruitLevelByTroop && activeSt._recruitLevelByTroop[troopDefId];
     lvl = (typeof stored === 'number' && stored >= 1 && stored <= maxLvl) ? stored : maxLvl;
   }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.TRAIN_TROOPS,
-    payload: { troopDefId: troopDefId, quantity: qty, level: lvl }
+    scope: city ? { cityId: city.id } : {},
+    payload: { cityId: city ? city.id : undefined, troopDefId: troopDefId, quantity: qty, level: lvl }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   if (res && res.ok && simHost.state._recruitQtyByTroop && city && troopDef) {
     const nextMax = computeMaxRecruitableQuantity(simHost.state.world, city, troopDef, lvl);
     simHost.state._recruitQtyByTroop[troopDefId] = Math.max(1, Math.min(simHost.state._recruitQtyByTroop[troopDefId] || 1, Math.max(1, nextMax)));
@@ -78661,15 +79910,19 @@ function handleTrainTroops(troopDefId, quantity, level) {
 }
 
 function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
+  const activeSt = _activeState();
+  const city = getPrimaryCity(activeSt);
   const key = troopDefId + ':' + fromLevel;
   let qty = quantity;
   if (qty === undefined || qty === null) {
-    qty = (simHost.state && simHost.state._upgradeQtyByKey && simHost.state._upgradeQtyByKey[key]) || 1;
+    qty = (activeSt && activeSt._upgradeQtyByKey && activeSt._upgradeQtyByKey[key]) || 1;
   }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.UPGRADE_TROOPS,
-    payload: { troopDefId: troopDefId, fromLevel: fromLevel, toLevel: toLevel, quantity: qty }
+    scope: city ? { cityId: city.id } : {},
+    payload: { cityId: city ? city.id : undefined, troopDefId: troopDefId, fromLevel: fromLevel, toLevel: toLevel, quantity: qty }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -78677,10 +79930,13 @@ function handleUpgradeTroops(troopDefId, fromLevel, quantity, toLevel) {
 }
 
 function handleDisbandTroopsByLevel(troopDefId, level, quantity) {
+  const city = getPrimaryCity(_activeState());
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DISBAND_TROOPS,
-    payload: { troopDefId: troopDefId, level: level, quantity: quantity }
+    scope: city ? { cityId: city.id } : {},
+    payload: { cityId: city ? city.id : undefined, troopDefId: troopDefId, level: level, quantity: quantity }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -78918,10 +80174,13 @@ function handleSetArmyReturnPolicy(armyId, stayDeployed) {
 }
 
 function handleCancelTroopTraining(queueItemId) {
+  const city = getPrimaryCity(_activeState());
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_TROOP_TRAINING,
-    payload: { queueItemId: queueItemId }
+    scope: city ? { cityId: city.id } : {},
+    payload: { cityId: city ? city.id : undefined, queueItemId: queueItemId }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return;
   simHost.state._dirty = true;
   simHost.save();
   syncWargameUI(simHost);
@@ -79081,7 +80340,58 @@ function handleDismissHero(heroId) {
   syncWargameUI(simHost);
 }
 
+const _rawDispatchAsPlayer = appCommandRouter.dispatchAsPlayer;
+const remoteController = createRemoteWorkspaceController({
+  syncWargameUI: syncWargameUI,
+  renderCityIsoCanvas: renderCityIsoCanvas,
+  renderResearchHubModal: function(host) { renderProgressionModals(host); },
+  getLocalSimHost: function() { return simHost; },
+  dispatchLocalCommand: function(req) { return _rawDispatchAsPlayer(req); }
+});
+
+appCommandRouter.dispatchAsPlayer = function(req) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const r = req || {};
+    if (r.type === COMMAND_TYPES.SELECT_CITY) {
+      const cid = r.payload && r.payload.cityId;
+      remoteController.selectRemoteCity(cid);
+      return { ok: true, code: 'OK', data: { cityId: cid } };
+    }
+    if (r.type === COMMAND_TYPES.SELECT_CITY_PLOT) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.selectedPlotIndex = (r.payload && typeof r.payload.plotIndex === 'number') ? r.payload.plotIndex : null;
+      remoteController.syncRemoteWorkspace();
+      return { ok: true, code: 'OK', data: { plotIndex: rUi.selectedPlotIndex } };
+    }
+    if (r.type === COMMAND_TYPES.SWITCH_VIEW) {
+      const rUi = remoteController.getRemoteUiState();
+      const targetView = r.payload && r.payload.view;
+      if (targetView === WARGAME_VIEWS.CITY || targetView === WARGAME_VIEWS.GUILD) {
+        rUi.activeView = targetView;
+        if (targetView === WARGAME_VIEWS.CITY) rUi.openFacilityId = null;
+        remoteController.syncRemoteWorkspace();
+        return { ok: true, code: 'OK', data: { view: targetView } };
+      }
+      return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Overworld view is deferred in Online Authoritative Mode.' };
+    }
+    if (isRemoteAuthoritativeCommand(r.type)) {
+      remoteController.dispatchRemoteCommand(r.type, r.scope, r.payload);
+      return { ok: true, code: 'PENDING_REMOTE', data: null };
+    }
+    return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Action "' + String(r.type || '') + '" is deferred in Online Authoritative Mode.' };
+  }
+  return _rawDispatchAsPlayer(req);
+};
+
 function handleOpenFacilityModal(buildingId, plotIndex) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    if (!buildingId || !CITY_BUILDINGS_CATALOG[buildingId]) return;
+    const rUi = remoteController.getRemoteUiState();
+    rUi.openFacilityId = buildingId;
+    rUi.activeView = WARGAME_VIEWS.GUILD;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state || !buildingId || !CITY_BUILDINGS_CATALOG[buildingId]) return;
   simHost.state._openFacilityId = buildingId;
   simHost.state._openFacilityPlotIndex = (typeof plotIndex === 'number' && !isNaN(plotIndex)) ? plotIndex : null;
@@ -79197,11 +80507,14 @@ function handleSmeltIngots(batches) {
 }
 
 function handleQueueCrafting(recipeId, batches) {
+  const city = getPrimaryCity(_activeState());
+  const scope = city ? { cityId: city.id } : _getSelectedCityScope();
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.QUEUE_CRAFTING,
-    scope: _getSelectedCityScope(),
-    payload: { recipeId: recipeId || 'smelt_ingots', batches: batches || 1 }
+    scope: scope,
+    payload: { cityId: scope.cityId || undefined, recipeId: recipeId || 'smelt_ingots', batches: batches || 1 }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   if (res && res.ok && res.data && res.data.queueItem) {
     const qi = res.data.queueItem;
     const stText = qi.status === 'active'
@@ -79218,14 +80531,16 @@ function handleQueueCrafting(recipeId, batches) {
 }
 
 function handleCancelCrafting(queueItemId, explicitCityId) {
+  const city = getPrimaryCity(_activeState());
   const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
     ? { cityId: explicitCityId.trim() }
-    : _getSelectedCityScope();
+    : (city ? { cityId: city.id } : _getSelectedCityScope());
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_CRAFTING,
     scope: scope,
-    payload: { queueItemId: queueItemId }
+    payload: { cityId: scope.cityId || undefined, queueItemId: queueItemId }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   simHost.state._smelteryFeedback = (res && res.ok)
     ? { ok: true, text: 'Cancelled crafting job.' }
     : { ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel crafting job.' };
@@ -79236,14 +80551,16 @@ function handleCancelCrafting(queueItemId, explicitCityId) {
 }
 
 function handleReorderCraftingQueue(queueItemId, direction, explicitCityId) {
+  const city = getPrimaryCity(_activeState());
   const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
     ? { cityId: explicitCityId.trim() }
-    : _getSelectedCityScope();
+    : (city ? { cityId: city.id } : _getSelectedCityScope());
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.REORDER_CRAFTING_QUEUE,
     scope: scope,
-    payload: { queueItemId: queueItemId, direction: direction || 'up' }
+    payload: { cityId: scope.cityId || undefined, queueItemId: queueItemId, direction: direction || 'up' }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   if (res && res.ok) {
     simHost.state._dirty = true;
     simHost.save();
@@ -79596,11 +80913,14 @@ function handleMarketLiquidateItem(itemUid) {
 }
 
 function handleAcademyStudySession() {
+  const city = getPrimaryCity(_activeState());
+  const scope = city ? { cityId: city.id } : _getSelectedCityScope();
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.ACADEMY_STUDY_SESSION,
-    scope: _getSelectedCityScope(),
-    payload: {}
+    scope: scope,
+    payload: { cityId: scope.cityId || undefined }
   });
+  if (remoteController.isRemoteWorkspaceActive()) return res;
   simHost.state._dirty = true;
   if (res && res.ok) simHost.save();
   syncWargameUI(simHost);
@@ -80059,7 +81379,6 @@ function handleExitPracticeHall() {
 }
 
 function handleOpenDevTrainingTab() {
-  handleCloseDevPortal(simHost);
   devConsole.setOpen(true);
   devConsole.setTab('training');
   renderDevConsoleDrawer();
@@ -80074,7 +81393,7 @@ function handleDevStepClock(sec) {
 }
 
 function handleDevSetCampaignPhase(phaseId) {
-  const res = handleDevSetCampaignPhaseAction(simHost, phaseId, appCommandRouter);
+  const res = devConsole.devSetCampaignPhase(phaseId);
   syncWargameUI(simHost);
   return res;
 }
@@ -80278,19 +81597,22 @@ function setupWargameListeners() {
     }
   });
 
-  // Guarantee state preservation when leaving page (navigating to dungeon mode, reload, etc.)
+  // Guarantee state preservation when leaving page (strictly disabled in Online Server Mode!)
   window.addEventListener('beforeunload', function() {
+    if (remoteController.isRemoteMode()) return;
     if (simHost && simHost.state && simHost.state.world) {
       simHost.save();
     }
   });
   window.addEventListener('pagehide', function() {
+    if (remoteController.isRemoteMode()) return;
     if (simHost && simHost.state && simHost.state.world) {
       simHost.save();
     }
   });
 
-  // Wire visual Developer Control Panel delegated listeners (HR-15)
+  // Wire visual Developer Control Panel delegated listeners (HR-15 + AT-F04.2D consolidated)
+  setDevConsolePanelRuntime({ remoteController: remoteController, simHost: simHost });
   attachDevConsolePanelListeners(devConsole, renderDevConsoleDrawer);
 
   // Global Keyboard shortcuts (context-gated: Strategy vs. Dungeon)
@@ -80447,6 +81769,12 @@ function wargameMainLoop(timestamp) {
   const elapsedRealMs = Math.min(250, timestamp - lastFrameTimestamp);
   lastFrameTimestamp = timestamp;
 
+  if (remoteController.isRemoteMode()) {
+    // Online Authoritative Mode: NEVER tick local simHost clock or write localStorage!
+    requestAnimationFrame(wargameMainLoop);
+    return;
+  }
+
   if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
     if (activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !featureFlags.isEnabled('experimental_renderer_seam')) {
       renderDungeonCanvas();
@@ -80508,6 +81836,7 @@ function wargameMainLoop(timestamp) {
       simHost.state._dirty = false;
       drainPendingProgressionNotices();
       syncWargameUI(simHost);
+      remoteController.syncAuthorityHeaderAndModals();
       syncExperimentalRendererView();
     }
   }
@@ -80654,12 +81983,54 @@ const WargameApp = {
   handleDungeonRecall: handleDungeonRecall,
   handleDungeonSurfaceExit: handleDungeonSurfaceExit,
   appContext: appContext,
-  handleOpenResearchHub: function(treeId) { handleOpenResearchHub(simHost, treeId); },
-  handleCloseResearchHub: function() { handleCloseResearchHub(simHost); },
-  handleSelectResearchTree: function(treeId) { handleSelectResearchTree(simHost, treeId); },
-  handleBackToResearchOverview: function() { handleBackToResearchOverview(simHost); },
-  handleSelectResearchNode: function(itemId) { handleSelectResearchNode(simHost, itemId); },
-  handleOpenTrainingHub: function(optsOrTreeId) { handleOpenTrainingHub(simHost, optsOrTreeId); },
+  handleOpenResearchHub: function(treeId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.researchHubOpen = true;
+      if (treeId) rUi.researchSelectedTreeId = treeId;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleOpenResearchHub(simHost, treeId);
+  },
+  handleCloseResearchHub: function() {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.researchHubOpen = false;
+      renderProgressionModals(remoteController.getActiveHost());
+      return;
+    }
+    handleCloseResearchHub(simHost);
+  },
+  handleSelectResearchTree: function(treeId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().researchSelectedTreeId = treeId || null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSelectResearchTree(simHost, treeId);
+  },
+  handleBackToResearchOverview: function() {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().researchSelectedTreeId = null;
+      remoteController.getRemoteUiState().researchSelectedItemId = null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleBackToResearchOverview(simHost);
+  },
+  handleSelectResearchNode: function(itemId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().researchSelectedItemId = itemId || null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSelectResearchNode(simHost, itemId);
+  },
+  handleOpenTrainingHub: function(optsOrTreeId) {
+    if (remoteController.isRemoteWorkspaceActive()) return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Hero Training is deferred in Online Authoritative Mode.' };
+    handleOpenTrainingHub(simHost, optsOrTreeId);
+  },
   handleCloseTrainingHub: function() { handleCloseTrainingHub(simHost); },
   handleSelectTrainingTree: function(treeId) { handleSelectTrainingTree(simHost, treeId); },
   handleBackToTrainingOverview: function() { handleBackToTrainingOverview(simHost); },
@@ -80667,10 +82038,16 @@ const WargameApp = {
   handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
   handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
   handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
-  handleStartResearch: function(itemId) { return handleStartResearchAction(simHost, itemId, appCommandRouter); },
-  handlePauseResearch: function(itemId) { return handlePauseResearchAction(simHost, itemId, appCommandRouter); },
-  handleResumeResearch: function(itemId) { return handleResumeResearchAction(simHost, itemId, appCommandRouter); },
-  handleCancelResearch: function(itemId) { return handleCancelResearchAction(simHost, itemId, appCommandRouter); },
+  handleStartResearch: function(itemId) { return handleStartResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
+  handlePauseResearch: function(itemId) { return handlePauseResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
+  handleResumeResearch: function(itemId) { return handleResumeResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
+  handleCancelResearch: function(itemId) { return handleCancelResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
+  handleReorderResearchQueue: function(fromIdx, toIdx) {
+    return appCommandRouter.dispatchAsPlayer({
+      type: COMMAND_TYPES.REORDER_RESEARCH_QUEUE,
+      payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
+    });
+  },
   handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
   handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
   handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
@@ -80682,8 +82059,6 @@ const WargameApp = {
   handleExitPracticeHall: handleExitPracticeHall,
   handleNavigateToPrerequisite: function(kind, id) { return handleNavigateToPrerequisiteAction(simHost, kind, id); },
   handleReturnFromPrerequisite: function() { return handleReturnFromPrerequisiteAction(simHost); },
-  handleOpenDevPortal: function() { handleOpenDevPortal(simHost); },
-  handleCloseDevPortal: function() { handleCloseDevPortal(simHost); },
   handleOpenDevTrainingTab: handleOpenDevTrainingTab,
   handleDevStepClock: handleDevStepClock,
   handleDevSetCampaignPhase: handleDevSetCampaignPhase,
@@ -80716,26 +82091,44 @@ const WargameApp = {
   getExperimentalRendererStatus: getExperimentalRendererStatus,
   runExperimentalRendererBenchmark: runExperimentalRendererBenchmark,
   handleRunRendererBenchmarkClick: handleRunRendererBenchmarkClick,
-  handleDevSetCurrency: function(cid, val) { return handleDevSetCurrencyAction(simHost, cid, val, appCommandRouter); },
-  handleDevAddCurrency: function(cid, delta) { return handleDevAddCurrencyAction(simHost, cid, delta, appCommandRouter); },
-  handleDevAddStockpile: function(rid, delta) { return handleDevAddStockpileAction(simHost, rid, delta, appCommandRouter); },
-  handleDevSetConfig: function(key, val) { return handleDevSetConfigAction(simHost, key, val, appCommandRouter); },
-  handleDevResetConfigs: function() { return handleDevResetConfigsAction(simHost, appCommandRouter); },
-  handleDevTimeJump: function(sec) { return handleDevTimeJumpAction(simHost, sec, appCommandRouter); },
-  handleDevCompleteQueues: function() { return handleDevCompleteQueuesAction(simHost, appCommandRouter); },
+  handleDevSetCurrency: function(cid, val) { return devConsole.devSetCurrency(cid, val); },
+  handleDevAddCurrency: function(cid, delta) { return devConsole.devGrantResearchPoints(cid, delta); },
+  handleDevAddStockpile: function(rid, delta) { return devConsole.adjustCityResource(rid, delta, null); },
+  handleDevSetConfig: function(key, val) { return devConsole.devSetConfigOverride(key, val); },
+  handleDevResetConfigs: function() { return devConsole.devResetConfigOverrides(); },
+  handleDevTimeJump: function(sec) { return devConsole.devTimeJump(sec); },
+  handleDevCompleteQueues: function() { return devConsole.devCompleteAllQueues(); },
   handleDevSpawnCombatSite: function(opts) {
-    const res = handleDevSpawnCombatSiteAction(simHost, opts, appCommandRouter);
+    const res = devConsole.devSpawnCombatSite(opts);
     syncWargameUI(simHost);
     return res;
   },
-  syncWargameUI: function() { syncWargameUI(simHost); },
+  syncWargameUI: function() {
+    if (remoteController.isRemoteWorkspaceActive()) { remoteController.syncRemoteWorkspace(); return; }
+    syncWargameUI(simHost);
+    remoteController.syncAuthorityHeaderAndModals();
+  },
   enterRemoteAuthorityMode: function(explicitApiBaseUrl) {
     const detected = detectRemoteAuthorityMode();
-    return mountRemoteAuthorityUI({
-      apiBaseUrl: explicitApiBaseUrl || detected.apiBaseUrl,
-      onExitToLocal: function() {}
-    });
-  }
+    return remoteController.enterRemoteMode(explicitApiBaseUrl || detected.apiBaseUrl);
+  },
+  handleRemoteLogin: function() { return remoteController.handleRemoteLogin(); },
+  handleRemoteEnterCampaign: function() { return remoteController.handleRemoteEnterCampaign(); },
+  handleRemoteSwitchCampaign: function() { return remoteController.handleRemoteSwitchCampaign(); },
+  handleRemoteSwitchAccount: function() { return remoteController.handleRemoteSwitchAccount(); },
+  handleRemoteLogout: function() { return remoteController.handleRemoteLogout(); },
+  handleExitRemoteToLocal: function() { return remoteController.handleExitRemoteToLocal(); },
+  handleRemoteRetry: function() { return remoteController.handleRemoteRetry(); },
+  handleRemoteRefresh: function() { return remoteController.handleRemoteRefresh(); },
+  handleOpenAcceleratorInventory: function() { return remoteController.handleOpenAcceleratorInventory(); },
+  handleCloseAcceleratorInventory: function() { return remoteController.handleCloseAcceleratorInventory(); },
+  handleOpenAccelPicker: function(t, id, cid, lbl, rem) { return remoteController.handleOpenAccelPicker(t, id, cid, lbl, rem); },
+  handleCloseAccelPicker: function() { return remoteController.handleCloseAccelPicker(); },
+  handleSetAccelQty: function(k, v) { return remoteController.handleSetAccelQty(k, v); },
+  handleAdjustAccelQty: function(k, d) { return remoteController.handleAdjustAccelQty(k, d); },
+  handleToggleAccelAllowExcess: function(c) { return remoteController.handleToggleAccelAllowExcess(c); },
+  handleApplyAccelerators: function() { return remoteController.handleApplyAccelerators(); },
+  getRemoteController: function() { return remoteController; }
 };
 
 function bootstrapWargame() {
@@ -80799,14 +82192,9 @@ function bootstrapWargame() {
 
   const remoteMode = detectRemoteAuthorityMode();
   if (remoteMode.enabled) {
-    mountRemoteAuthorityUI({
-      apiBaseUrl: remoteMode.apiBaseUrl,
-      onExitToLocal: function() {
-        if (typeof window !== 'undefined' && window.location) {
-          window.location.href = window.location.pathname;
-        }
-      }
-    });
+    remoteController.enterRemoteMode(remoteMode.apiBaseUrl);
+  } else {
+    remoteController.syncRemoteWorkspace();
   }
 }
 

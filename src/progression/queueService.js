@@ -212,7 +212,7 @@ export function resumeResearchItem(progression, researchItemId, nowMs, queueOver
 export function reorderPendingQueue(progression, fromIdx, toIdx, queueOverride) {
   const queue = queueOverride || progression.researchQueue;
   const list = queue.pendingItems;
-  if (fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) {
+  if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) {
     return { ok: false, reason: 'index_out_of_bounds' };
   }
   const moved = list.splice(fromIdx, 1)[0];

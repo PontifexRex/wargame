@@ -42,12 +42,12 @@ while ($true) {
   Write-Host '============================================================' -ForegroundColor Yellow
   Write-Host "  Repository : $RepoDir" -ForegroundColor DarkGray
   Write-Host ''
-  Write-Host '  [1] Start Environment & Open Remote Game' -ForegroundColor Green
+  Write-Host '  [1] Start Environment & Open Game (Authoritative)' -ForegroundColor Green
   Write-Host '  [2] Stop Environment (does NOT pause campaign time)' -ForegroundColor Red
   Write-Host '  [3] Restart Environment (does NOT pause campaign time)' -ForegroundColor Cyan
   Write-Host '  [4] Show Environment Status' -ForegroundColor White
-  Write-Host '  [5] Open Remote Game (Authoritative Mode)' -ForegroundColor White
-  Write-Host '  [6] Open Local Prototype (Standalone Local Mode)' -ForegroundColor White
+  Write-Host '  [5] Open Game (Authoritative Server)' -ForegroundColor White
+  Write-Host '  [6] Open Legacy Offline Prototype (Temporary)' -ForegroundColor White
   Write-Host '  [7] View Recent Logs' -ForegroundColor White
   Write-Host '  [8] Exit Manager (leaves game services running)' -ForegroundColor DarkYellow
   Write-Host '  [9] Open Administration Console (ADM-01B)' -ForegroundColor Magenta

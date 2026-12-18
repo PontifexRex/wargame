@@ -38,10 +38,13 @@
         </button>
       </div>
 
-      <!-- New Campaign Configuration Form -->
-      <form onsubmit="window.WargameApp.handleStartNewCampaignSubmit(event)" class="space-y-3.5 text-left bg-[#0c121e] p-4 rounded-xl border border-[#283347]">
-        <div class="text-xs font-bold uppercase tracking-wider text-[#fbbf24] border-b border-[#283347] pb-1.5">
-          Establish New Campaign World
+      <!-- New Campaign Configuration Form (Hidden by default; shown ONLY in explicit Legacy Offline Prototype mode) -->
+      <form id="wgStartCampaignForm" onsubmit="window.WargameApp.handleStartNewCampaignSubmit(event)" class="hidden space-y-3.5 text-left bg-[#0c121e] p-4 rounded-xl border border-[#283347]">
+        <div class="flex items-center justify-between border-b border-[#283347] pb-1.5">
+          <div class="text-xs font-bold uppercase tracking-wider text-[#fbbf24]">
+            Legacy Offline Prototype (Temporary)
+          </div>
+          <span class="text-[10px] font-mono text-[#94a3b8]">Local Browser Saves Only</span>
         </div>
 
         <div>
@@ -74,11 +77,63 @@
         </button>
 
         <div class="pt-2 border-t border-[#283347]/70 mt-2">
-          <button type="button" id="wgBtnEnterRemoteMode" data-testid="wg-btn-enter-remote-mode" onclick="window.WargameApp && window.WargameApp.enterRemoteAuthorityMode && window.WargameApp.enterRemoteAuthorityMode()" class="w-full py-2 rounded-lg bg-[#111722] hover:bg-[#1a2232] border border-[#38bdf8]/50 text-[#7dd3fc] font-semibold text-xs tracking-wide transition">
-            🌐 Connect to Remote Authoritative Server (AT-F04.1)
+          <button type="button" id="wgBtnEnterRemoteMode" data-testid="wg-btn-enter-remote-mode" onclick="window.WargameApp && window.WargameApp.enterRemoteAuthorityMode && window.WargameApp.enterRemoteAuthorityMode()" class="w-full py-2 rounded-lg bg-[#0c2340] hover:bg-[#103057] border border-[#38bdf8]/60 text-[#7dd3fc] font-semibold text-xs tracking-wide transition cursor-pointer">
+            🌐 Return to Authoritative Server Sign-In
           </button>
         </div>
       </form>
+
+      <!-- Integrated Online Authoritative Server Sign-In & Campaign Selector (Default Entry — AT-F04.2D.2) -->
+      <div id="wgRemoteEntryPanel" data-testid="wg-remote-entry-panel" class="space-y-3 pt-2 border-t border-[#38bdf8]/40 text-left">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-[#7dd3fc]">🌐 Authoritative Server Sign-In</h2>
+            <p class="text-[11px] font-mono text-[#94a3b8]">PostgreSQL-backed multiplayer campaign — separate from legacy local saves</p>
+          </div>
+          <button type="button" id="wgBtnBackToLocalTitle" data-testid="remote-exit-local-btn" onclick="window.WargameApp && window.WargameApp.handleExitRemoteToLocal && window.WargameApp.handleExitRemoteToLocal()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#475569] text-[10px] font-mono text-[#cbd5e1] cursor-pointer whitespace-nowrap" title="Temporary offline mode for features not yet migrated to the server">
+            Legacy Offline Prototype →
+          </button>
+        </div>
+
+        <div id="wgRemoteEntryError" data-testid="remote-error-banner" class="hidden p-2.5 rounded-lg bg-[#450a0a] border border-[#ef4444] text-xs text-[#fecaca] font-mono flex items-center justify-between gap-2">
+          <span id="wgRemoteEntryErrorText"></span>
+          <button type="button" data-testid="remote-retry-btn" onclick="window.WargameApp && window.WargameApp.handleRemoteRetry && window.WargameApp.handleRemoteRetry()" class="px-2 py-0.5 rounded bg-[#991b1b] text-white text-[11px] cursor-pointer">Retry</button>
+        </div>
+
+        <form id="wgRemoteLoginForm" data-testid="remote-login-form" onsubmit="event.preventDefault(); window.WargameApp && window.WargameApp.handleRemoteLogin && window.WargameApp.handleRemoteLogin();" class="space-y-2.5">
+          <div>
+            <label class="block text-[11px] font-mono text-[#94a3b8] mb-1">Player Account Email</label>
+            <input id="wgRemoteLoginEmail" data-testid="remote-login-email" name="email" type="email" autocomplete="username" required placeholder="player@aethelgard.local" class="w-full bg-[#111722] border border-[#283347] rounded-lg px-3 py-2 text-xs text-[#e6edf3] focus:border-[#38bdf8] focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-mono text-[#94a3b8] mb-1">Password</label>
+            <input id="wgRemoteLoginPassword" data-testid="remote-login-password" name="password" type="password" autocomplete="current-password" required class="w-full bg-[#111722] border border-[#283347] rounded-lg px-3 py-2 text-xs text-[#e6edf3] focus:border-[#38bdf8] focus:outline-none" />
+          </div>
+          <button type="submit" id="wgRemoteLoginSubmit" data-testid="remote-login-submit" class="w-full py-2 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold text-xs uppercase tracking-wider cursor-pointer">
+            Sign In to Authoritative Server
+          </button>
+        </form>
+
+        <div id="wgRemoteCampaignPicker" data-testid="remote-campaign-picker" class="hidden space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#cbd5e1] bg-[#111722] px-3 py-2 rounded border border-[#283347]">
+            <span>Account: <strong id="wgRemoteSignedInUser" data-testid="remote-user-badge" class="text-[#7dd3fc]"></strong></span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-testid="remote-switch-account-btn" onclick="window.WargameApp && window.WargameApp.handleRemoteSwitchAccount && window.WargameApp.handleRemoteSwitchAccount()" class="px-2 py-0.5 rounded bg-[#1e3a5f] hover:bg-[#1e40af] text-[#bfdbfe] text-[11px] cursor-pointer">Switch Account</button>
+              <button type="button" data-testid="remote-logout-btn" onclick="window.WargameApp && window.WargameApp.handleRemoteLogout && window.WargameApp.handleRemoteLogout()" class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af] text-[11px] cursor-pointer">Sign Out</button>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-mono text-[#94a3b8] mb-1">Authorized Campaigns</label>
+            <select id="wgRemoteCampaignSelect" data-testid="remote-campaign-select" class="w-full bg-[#111722] border border-[#334155] rounded-lg px-3 py-2 text-xs text-[#f8fafc]"></select>
+          </div>
+          <div id="wgRemoteNoCampaignsMsg" class="hidden text-xs font-mono text-[#fbbf24] p-2 rounded bg-[#451a03] border border-[#f59e0b]/60">
+            No active campaign memberships assigned to this account. Contact an administrator.
+          </div>
+          <button type="button" id="wgRemoteEnterCampaignBtn" data-testid="remote-enter-campaign-btn" onclick="window.WargameApp && window.WargameApp.handleRemoteEnterCampaign && window.WargameApp.handleRemoteEnterCampaign()" class="w-full py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs uppercase tracking-wider cursor-pointer">
+            🏛️ Enter Campaign Workspace
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -159,16 +214,18 @@
 
       <!-- RIGHT UTILITY BUTTONS -->
       <div class="flex items-center gap-1.5 md:gap-2">
+        <span id="wgAuthorityModeBadge" data-testid="wg-authority-mode-badge" class="px-2 py-1 rounded text-[10px] font-mono font-bold uppercase bg-[#1a2232] border border-[#334155] text-[#94a3b8]">LOCAL</span>
+        <span id="wgHeaderIdentityChip" data-testid="wg-header-identity-chip" class="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono bg-[#0c192c] border border-[#38bdf8]/40 text-[#bae6fd]" title="Active Authenticated Account &amp; Campaign Player Identity">Legacy Local</span>
+        <button id="wgBtnAccelerators" data-testid="wg-btn-accelerators" onclick="window.WargameApp.handleOpenAcceleratorInventory()" title="Open Player Accelerator Inventory (ACC-01)" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#0284c7] hover:text-white border border-[#38bdf8]/50 text-[#7dd3fc] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
+          <span>⚡</span><span class="hidden sm:inline">Accel</span><span id="wgBtnAcceleratorsCount" class="px-1 py-0.2 rounded bg-[#080b11] text-[10px] text-[#38bdf8]">0</span>
+        </button>
         <button id="wgBtnResearchHub" onclick="window.WargameApp.handleOpenResearchHub()" title="Open Research Screen" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#fbbf24] hover:text-[#080b11] border border-[#fbbf24]/50 text-[#fbbf24] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>📚</span><span class="hidden sm:inline">Research</span>
         </button>
         <button id="wgBtnTrainingHub" onclick="window.WargameApp.handleOpenTrainingHub()" title="Open Hero Training Grounds" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[#34d399] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>🎯</span><span class="hidden sm:inline">Training</span>
         </button>
-        <button id="wgBtnDevPortal" onclick="window.WargameApp.handleOpenDevPortal()" title="Open Legacy Developer Portal (Currencies &amp; Configs — use &gt;_ Console for Commands &amp; Scenarios)" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#38bdf8] hover:text-[#080b11] border border-[#38bdf8]/40 text-[#38bdf8] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
-          <span>🛠️</span><span class="hidden lg:inline">Dev</span>
-        </button>
-        <button id="wgBtnDevConsole" onclick="window.WargameApp.handleToggleDevConsole()" title="Open Developer Console — Commands, Scenarios &amp; Playtest Tools [`]" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#a855f7] hover:text-[#080b11] border border-[#a855f7]/50 text-[#c084fc] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
+        <button id="wgBtnDevConsole" onclick="window.WargameApp.handleToggleDevConsole()" title="Open Developer Console — Inspection, Scenarios, Config &amp; Playtest Tools [`]" class="h-9 px-2 rounded-lg bg-[#1a2232] hover:bg-[#a855f7] hover:text-[#080b11] border border-[#a855f7]/50 text-[#c084fc] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
           <span>&gt;_</span><span class="hidden lg:inline">Console</span>
         </button>
         <button id="wgBtnMobilePreview" onclick="window.WargameApp.handleToggleMobilePreview()" title="Toggle Mobile Phone Preview Mode (430px)" class="h-9 px-2.5 rounded-lg bg-[#1a2232] hover:bg-[#38bdf8] hover:text-[#080b11] border border-[#38bdf8]/50 text-[#38bdf8] font-mono font-bold text-xs flex items-center gap-1 cursor-pointer transition">
@@ -182,6 +239,29 @@
         </button>
       </div>
     </header>
+
+    <!-- REMOTE AUTHORITY IDENTITY, STATUS & ERROR STRIP (Visible in Online Server Mode) -->
+    <div id="wgRemoteWorkspaceBar" data-testid="wg-remote-workspace-bar" class="hidden border-b border-[#0369a1]/50 bg-[#0c192c] px-3 md:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+      <div class="flex flex-wrap items-center gap-2 text-[#e0f2fe]">
+        <span class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0] font-bold">SERVER AUTHORITATIVE</span>
+        <span>Account: <strong id="wgRemoteBarUser" data-testid="wg-remote-bar-user"></strong></span>
+        <span>• Player ID: <strong id="wgRemoteBarPlayerId" data-testid="wg-remote-bar-player-id" class="text-[#7dd3fc]"></strong></span>
+        <span>• Campaign: <strong id="wgRemoteBarCampaign" data-testid="wg-remote-bar-campaign"></strong></span>
+        <span>• Clock: <strong id="wgRemoteBarClock" data-testid="remote-clock-state">RUNNING</strong></span>
+        <span id="wgRemoteBarDeferredNote" class="text-[11px] text-[#94a3b8] hidden xl:inline">• Overworld / Dungeons / Heroes deferred in Online Mode</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button type="button" data-testid="remote-refresh-btn" onclick="window.WargameApp.handleRemoteRefresh()" class="px-2 py-0.5 rounded bg-[#1e3a5f] hover:bg-[#1e40af] text-[#e0f2fe] border border-[#38bdf8]/40 cursor-pointer">Refresh</button>
+        <button type="button" data-testid="wg-remote-switch-campaign-btn" onclick="window.WargameApp.handleRemoteSwitchCampaign()" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#cbd5e1] border border-[#475569] cursor-pointer">Switch Campaign</button>
+        <button type="button" data-testid="wg-remote-switch-account-btn" onclick="window.WargameApp.handleRemoteSwitchAccount()" class="px-2 py-0.5 rounded bg-[#1e3a5f] hover:bg-[#1d4ed8] text-[#bfdbfe] border border-[#60a5fa]/40 cursor-pointer">Switch Account</button>
+        <button type="button" data-testid="wg-remote-signout-btn" onclick="window.WargameApp.handleRemoteLogout()" class="px-2 py-0.5 rounded bg-[#3f1d2e] hover:bg-[#7f1d1d] text-[#fda4af] border border-[#f43f5e]/40 cursor-pointer">Sign Out</button>
+      </div>
+    </div>
+    <div id="wgRemoteNoticeBar" data-testid="remote-status-notice" class="hidden bg-[#0f2942] border-b border-[#38bdf8]/50 px-4 py-1.5 text-xs font-mono text-[#e0f2fe]"></div>
+    <div id="wgRemoteWorkspaceError" data-testid="wg-remote-workspace-error" class="hidden bg-[#450a0a] border-b border-[#ef4444] px-4 py-1.5 text-xs font-mono text-[#fecaca] flex items-center justify-between gap-2">
+      <span id="wgRemoteWorkspaceErrorText"></span>
+      <button type="button" onclick="window.WargameApp.handleRemoteRefresh()" class="px-2 py-0.5 rounded bg-[#991b1b] text-white cursor-pointer">Resync</button>
+    </div>
 
     <!-- MAIN 3-COLUMN WORKSPACE GRID (Desktop 3-col; Mobile 1-col + Collapsible Drawers) -->
     <main class="flex-1 max-w-[1740px] w-full mx-auto p-2.5 md:p-4 pb-20 md:pb-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
@@ -650,17 +730,28 @@
     <div id="wgBattleResultsBody" class="w-full max-w-md bg-[#0e1524] border border-[#fbbf24]/60 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"></div>
   </div>
 
-  <!-- Wargame Developer Portal Modal (Live Currencies & Auto-Surfaced Key Configs) -->
-  <div id="wgDevPortalModal" class="hidden fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/85 backdrop-blur-sm p-0 md:p-4">
-    <div class="w-full md:max-w-4xl bg-[#0e1524] border-t md:border border-[#38bdf8]/50 rounded-t-2xl md:rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+  <!-- ACC-01 Player Accelerator Inventory Modal (AT-F04.2D — Local & Remote) -->
+  <div id="wgAcceleratorModal" data-testid="wg-accelerator-modal" class="hidden fixed inset-0 z-[70] flex items-end md:items-center justify-center bg-black/80 backdrop-blur-sm p-0 md:p-4">
+    <div class="w-full md:max-w-2xl bg-[#0e1524] border-t md:border border-[#38bdf8]/50 rounded-t-2xl md:rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]">
       <div class="flex items-center justify-between px-4 py-3 bg-[#080b11] border-b border-[#283347]">
         <div>
-          <h2 class="text-base font-bold text-[#38bdf8]">🛠️ Wargame Developer Portal</h2>
-          <div class="text-[11px] font-mono text-[#94a3b8]">Live Currency Ledger, Stockpiles &amp; Auto-Surfaced Key Configurations</div>
+          <h2 class="text-base font-bold text-[#7dd3fc]">⚡ Progression Accelerators (Player Inventory)</h2>
+          <div class="text-[11px] font-mono text-[#94a3b8]">Shared across all owned cities • Applies to active Construction, Research &amp; Ordinary Military</div>
         </div>
-        <button id="wgDevPortalCloseBtn" onclick="window.WargameApp.handleCloseDevPortal()" class="px-3 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
+        <button type="button" data-testid="acc-inv-close-btn" onclick="window.WargameApp.handleCloseAcceleratorInventory()" class="px-3 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono font-bold text-[#e6edf3] cursor-pointer">✕ Close</button>
       </div>
-      <div id="wgDevPortalBody" class="p-4 space-y-3 overflow-y-auto"></div>
+      <div id="wgAcceleratorModalBody" class="p-4 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- ACC-01 Contextual Accelerate Picker Modal (AT-F04.2D — Local & Remote) -->
+  <div id="wgAcceleratePickerModal" data-testid="acc-picker-modal" class="hidden fixed inset-0 z-[75] flex items-end md:items-center justify-center bg-black/85 backdrop-blur-sm p-0 md:p-4">
+    <div class="w-full md:max-w-xl bg-[#0e1524] border-t md:border border-[#38bdf8]/60 rounded-t-2xl md:rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]">
+      <div class="flex items-center justify-between px-4 py-3 bg-[#080b11] border-b border-[#283347]">
+        <h2 class="text-sm font-bold text-[#7dd3fc]">⚡ Apply Progression Accelerators</h2>
+        <button type="button" onclick="window.WargameApp.handleCloseAccelPicker()" class="px-2.5 py-1 rounded bg-[#1a2232] hover:bg-[#283347] text-xs font-mono text-[#e6edf3] cursor-pointer">✕</button>
+      </div>
+      <div id="wgAcceleratePickerBody" class="p-4 overflow-y-auto"></div>
     </div>
   </div>
 

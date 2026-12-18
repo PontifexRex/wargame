@@ -3,6 +3,7 @@
 // Strict response allowlists, bounded pagination, rate limiting on sensitive ops, zero secret exposure.
 
 import crypto from 'node:crypto';
+import { toWebHeaders } from '../auth/auth.js';
 import { ADMIN_CAPABILITIES, resolveAdminSession, writeAuditRecord } from '../auth/adminAuth.js';
 import { resolveAdminCredentialPolicy, resolvePlayerCredentialPolicy, isSyntheticAdminEmail } from '../auth/credentialPolicy.js';
 import {
@@ -29,6 +30,13 @@ import {
   getServiceDiagnostics,
   grantPlayerAccelerators
 } from '../services/campaignAdminService.js';
+import {
+  devAdjustCityResources,
+  devAdjustPlayerRp,
+  devSetupCityBuilding,
+  devGrantCityTroops,
+  devApplyRemoteScenario
+} from '../services/devToolsService.js';
 
 function _createRateLimiter(windowMs, maxRequests) {
   const buckets = new Map();
@@ -174,6 +182,41 @@ export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, 
         name: userRow.name
       }
     });
+  });
+
+  // Independent Administrator Sign-Out (clears ONLY the isolated /api/admin cookie; never disrupts player session)
+  fastify.post('/api/admin/auth/logout', async (req, reply) => {
+    const baseAuthUrl = config.betterAuthUrl || `http://${config.host}:${config.port}`;
+    const cleanHeaders = new Headers({
+      'content-type': 'application/json',
+      'origin': String(req.headers.origin || (config.allowedOrigins && config.allowedOrigins[0]) || 'http://127.0.0.1:5173')
+    });
+    if (req.headers.cookie) cleanHeaders.set('cookie', String(req.headers.cookie));
+    if (req.headers['user-agent']) cleanHeaders.set('user-agent', String(req.headers['user-agent']));
+
+    let setCookies = [];
+    try {
+      const webReq = new Request(new URL('/api/auth/sign-out', baseAuthUrl).toString(), {
+        method: 'POST',
+        headers: cleanHeaders,
+        body: '{}'
+      });
+      const webRes = await auth.handler(webReq);
+      setCookies = typeof webRes.headers.getSetCookie === 'function' ? webRes.headers.getSetCookie() : [];
+      if (!webRes.ok) {
+        const sess = await resolveAdminSession({ auth, pool, headers: req.headers, requiredCapability: null, correlationId: _getCorrelationId(req) });
+        if (sess && sess.ok && sess.admin && sess.admin.sessionId) {
+          await pool.query('DELETE FROM "session" WHERE id = $1', [sess.admin.sessionId]);
+        }
+      }
+    } catch (_e) {}
+    if (setCookies.length > 0) {
+      reply.header('set-cookie', setCookies);
+    } else {
+      const secFlag = config.isProduction ? '; Secure' : '';
+      reply.header('set-cookie', `aethelgard-admin.session_token=; Max-Age=0; Path=/api/admin; HttpOnly; SameSite=Lax${secFlag}`);
+    }
+    return reply.code(200).send({ ok: true });
   });
 
   // Current authenticated administrator identity & capabilities
@@ -568,6 +611,113 @@ export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, 
       quantity: body.quantity,
       reason: body.reason || '',
       reauthPassword: body.reauthPassword
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  // AT-F04.2D (D-02): Bounded Local-Dev-Only Developer Console Endpoints
+  fastify.post('/api/admin/campaigns/:campaignId/dev/resources', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'cityId', 'mode', 'resources', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev resources request.' });
+    const res = await devAdjustCityResources({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      cityId: String(body.cityId || '').trim(),
+      mode: body.mode || 'add',
+      resources: body.resources,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/dev/rp', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'currencyId', 'mode', 'amount', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev RP request.' });
+    const res = await devAdjustPlayerRp({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      currencyId: body.currencyId || 'rp_general',
+      mode: body.mode || 'add',
+      amount: body.amount,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/dev/building', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'cityId', 'buildingId', 'level', 'plotIndex', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev building request.' });
+    const res = await devSetupCityBuilding({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      cityId: String(body.cityId || '').trim(),
+      buildingId: body.buildingId,
+      level: body.level,
+      plotIndex: body.plotIndex,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/dev/troops', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'cityId', 'troopDefId', 'level', 'quantity', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev troops request.' });
+    const res = await devGrantCityTroops({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      cityId: String(body.cityId || '').trim(),
+      troopDefId: body.troopDefId,
+      level: body.level,
+      quantity: body.quantity,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  fastify.post('/api/admin/campaigns/:campaignId/dev/scenario', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'cityId', 'preset', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev scenario request.' });
+    const res = await devApplyRemoteScenario({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      cityId: String(body.cityId || '').trim(),
+      preset: body.preset,
+      reason: body.reason || ''
     });
     return reply.code(res.httpStatus).send(res.body);
   });

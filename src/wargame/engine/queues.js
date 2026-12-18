@@ -1594,30 +1594,133 @@ export function activateNextCityTroopQueueItem(city, state, scheduler) {
   front.blockedReason = null;
   const simTimeMs = state.world.clock.simTimeMs;
   const isUpgrade = front.jobKind === 'upgrade';
-  const dur = isUpgrade
+  const qty = Math.max(1, Math.floor(Number(front.quantity || 1)));
+  const durPerUnit = isUpgrade
     ? Math.max(1500, front.durationMsPerUnit || computeTroopUpgradeDurationMs(city, troopDef, front.fromLevel || 1, front.toLevel || 2))
     : Math.max(1500, front.durationMsPerUnit || computeTroopTrainingDurationMs(city, troopDef, front.level || 1));
+  // GD09-11: Single atomic whole-batch duration & single scheduled completion event
+  const totalDur = Math.max(1500, Number(front.totalDurationMs || (durPerUnit * qty)));
 
   const job = scheduler.scheduleJob({
-    jobId: (isUpgrade ? 'troop_upg_' : 'troop_') + city.id + '_' + front.troopDefId + '_' + simTimeMs + '_' + Math.floor(Math.random() * 10000),
-    jobType: isUpgrade ? 'TROOP_UPGRADE_UNIT_COMPLETE' : 'TROOP_TRAIN_UNIT_COMPLETE',
+    jobId: (isUpgrade ? 'troop_upg_batch_' : 'troop_batch_') + city.id + '_' + String(front.queueItemId || front.troopDefId) + '_' + simTimeMs,
+    jobType: isUpgrade ? 'TROOP_UPGRADE_BATCH_COMPLETE' : 'TROOP_TRAIN_BATCH_COMPLETE',
     ownerId: city.id,
     startSimTimeMs: simTimeMs,
-    dueSimTimeMs: simTimeMs + dur,
+    dueSimTimeMs: simTimeMs + totalDur,
     payload: {
       cityId: city.id,
       queueItemId: front.queueItemId,
-      troopDefId: front.troopDefId
+      troopDefId: front.troopDefId,
+      quantity: qty
     }
   });
 
   front.status = isUpgrade ? 'upgrading' : 'training';
   front.jobId = job.jobId;
-  front.durationMsPerUnit = dur;
+  front.durationMsPerUnit = durPerUnit;
+  front.totalDurationMs = totalDur;
+  front.batchModelVersion = 2;
   front.startSimTimeMs = simTimeMs;
-  front.dueSimTimeMs = simTimeMs + dur;
+  front.dueSimTimeMs = simTimeMs + totalDur;
 
   return front;
+}
+
+// GD09-11 Mandatory Lossless Legacy Partial-Batch Migration (idempotent, both local saves & DB hydration)
+// Preserves already-delivered troops untouched (never infers from garrison counts) and converts
+// only the unfinished remainder into a single atomic whole-batch entry with one scheduled job.
+export function migrateLegacyTroopBatches(state, scheduler) {
+  const report = { migratedBatches: 0, prunedCompleted: 0, replacedJobs: 0 };
+  if (!state || !state.world || !state.world.cities) return report;
+  const simNow = (state.world.clock && typeof state.world.clock.simTimeMs === 'number') ? state.world.clock.simTimeMs : 0;
+  const cityIds = Object.keys(state.world.cities);
+
+  for (let ci = 0; ci < cityIds.length; ci++) {
+    const city = state.world.cities[cityIds[ci]];
+    if (!city || !Array.isArray(city.troopTrainingQueue) || city.troopTrainingQueue.length === 0) continue;
+
+    for (let qi = city.troopTrainingQueue.length - 1; qi >= 0; qi--) {
+      const item = city.troopTrainingQueue[qi];
+      if (!item || typeof item !== 'object') {
+        city.troopTrainingQueue.splice(qi, 1);
+        continue;
+      }
+      if (item.batchModelVersion >= 2) continue;
+
+      const origQty = Math.max(0, Math.floor(Number(item.quantity || 0)));
+      const doneQty = Math.max(0, Math.floor(Number(item.completedCount || 0)));
+      const remainingQty = Math.max(0, origQty - doneQty);
+
+      // Cancel any obsolete legacy per-unit job
+      if (item.jobId && scheduler && typeof scheduler.cancelJob === 'function') {
+        const cancelled = scheduler.cancelJob(item.jobId);
+        if (cancelled) report.replacedJobs += 1;
+      }
+
+      if (remainingQty <= 0) {
+        city.troopTrainingQueue.splice(qi, 1);
+        report.prunedCompleted += 1;
+        continue;
+      }
+
+      const isUpgrade = item.jobKind === 'upgrade';
+      const unitDur = Math.max(1500, Math.floor(Number(item.durationMsPerUnit || 8000)));
+      const isActive = (item.status === 'training' || item.status === 'upgrading');
+
+      item.quantity = remainingQty;
+      item.completedCount = 0;
+      item.durationMsPerUnit = unitDur;
+      item.batchModelVersion = 2;
+      if ((!item.costPerUnit || typeof item.costPerUnit !== 'object') && item.totalCost && typeof item.totalCost === 'object' && origQty > 0) {
+        const inferred = {};
+        const cKeys = Object.keys(item.totalCost);
+        for (let ck = 0; ck < cKeys.length; ck++) {
+          const val = Number(item.totalCost[cKeys[ck]] || 0);
+          if (val > 0) inferred[cKeys[ck]] = Math.floor(val / origQty);
+        }
+        item.costPerUnit = inferred;
+      }
+      if (doneQty > 0) {
+        item.migratedFromLegacyPartial = true;
+        item.legacyDeliveredCount = doneQty;
+      }
+
+      if (isActive) {
+        const startMs = (typeof item.startSimTimeMs === 'number' && isFinite(item.startSimTimeMs)) ? item.startSimTimeMs : simNow;
+        const unitDueMs = (typeof item.dueSimTimeMs === 'number' && isFinite(item.dueSimTimeMs)) ? item.dueSimTimeMs : (startMs + unitDur);
+        const batchDueMs = unitDueMs + ((remainingQty - 1) * unitDur);
+        const batchTotalDur = Math.max(1500, batchDueMs - startMs);
+        item.startSimTimeMs = startMs;
+        item.dueSimTimeMs = batchDueMs;
+        item.totalDurationMs = batchTotalDur;
+
+        if (scheduler && typeof scheduler.scheduleJob === 'function') {
+          const newJob = scheduler.scheduleJob({
+            jobId: (isUpgrade ? 'troop_upg_batch_' : 'troop_batch_') + city.id + '_' + String(item.queueItemId || item.troopDefId) + '_mig_' + qi,
+            jobType: isUpgrade ? 'TROOP_UPGRADE_BATCH_COMPLETE' : 'TROOP_TRAIN_BATCH_COMPLETE',
+            ownerId: city.id,
+            startSimTimeMs: startMs,
+            dueSimTimeMs: batchDueMs,
+            payload: {
+              cityId: city.id,
+              queueItemId: item.queueItemId,
+              troopDefId: item.troopDefId,
+              quantity: remainingQty
+            }
+          });
+          item.jobId = newJob.jobId;
+        }
+      } else {
+        item.totalDurationMs = unitDur * remainingQty;
+        item.jobId = null;
+        item.startSimTimeMs = null;
+        item.dueSimTimeMs = null;
+      }
+
+      report.migratedBatches += 1;
+    }
+  }
+  return report;
 }
 
 export function addBarracksTroopsAtLevel(world, ownerId, cityId, troopDefId, level, count, simTimeMs) {
@@ -1655,6 +1758,7 @@ export function addBarracksTroopsAtLevel(world, ownerId, cityId, troopDefId, lev
   return targetGroup;
 }
 
+// GD09-11: Atomic Whole-Batch Troop Recruitment Completion (zero intermediate delivery)
 export function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
   if (!state || !state.world) return;
   const p = job.payload || {};
@@ -1668,8 +1772,9 @@ export function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
   if (idx === -1) return;
 
   const item = city.troopTrainingQueue[idx];
+  const remainingQty = Math.max(0, Math.floor(Number(item.quantity || 0)) - Math.floor(Number(item.completedCount || 0)));
   // Idempotency guard: prevent duplicate completion if job is replayed
-  if ((item.completedCount || 0) >= (item.quantity || 0)) return;
+  if (remainingQty <= 0) return;
   if (item.jobId && job.jobId && item.jobId !== job.jobId) return;
 
   const troopDef = getTroopDefinition(item.troopDefId);
@@ -1679,56 +1784,50 @@ export function resolveTroopTrainUnitJob(job, state, scheduler, eventStream) {
     return;
   }
 
-  const targetLevel = Math.max(1, Math.floor(item.level || 1));
-  const ownerId = getCanonicalPlayerId(state);
-  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, targetLevel, 1, job.dueSimTimeMs);
+  // Continuous facility eligibility guard
+  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+  if (Array.isArray(missingPrereqs) && missingPrereqs.length > 0) {
+    item.status = 'blocked';
+    item.jobId = null;
+    item.blockedReason = 'Missing required military facility in ' + city.name;
+    return;
+  }
 
-  item.completedCount = (item.completedCount || 0) + 1;
+  const targetLevel = Math.max(1, Math.floor(item.level || 1));
+  const ownerId = getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, targetLevel, remainingQty, job.dueSimTimeMs);
+
+  item.completedCount = item.quantity;
   if (!world.stats) world.stats = {};
-  world.stats.troopsTrained = (world.stats.troopsTrained || 0) + 1;
+  world.stats.troopsTrained = (world.stats.troopsTrained || 0) + remainingQty;
 
   if (eventStream) {
     eventStream.publish(STREAM_TOPICS.TROOP_TRAINED, {
       cityId: city.id,
+      queueItemId: item.queueItemId,
       troopGroupId: targetGroup ? targetGroup.id : null,
       troopDefId: troopDef.id,
       troopName: troopDef.name,
       level: targetLevel,
-      completedCount: item.completedCount,
+      completedCount: item.quantity,
       quantity: item.quantity,
-      groupCount: targetGroup ? targetGroup.count : 1
+      groupCount: targetGroup ? targetGroup.count : remainingQty
     }, job.dueSimTimeMs);
   }
 
-  if (item.completedCount < item.quantity) {
-    const nextDur = computeTroopTrainingDurationMs(city, troopDef, targetLevel);
-    const nextJob = scheduler.scheduleJob({
-      jobId: 'troop_' + city.id + '_' + troopDef.id + '_' + job.dueSimTimeMs + '_' + Math.floor(Math.random() * 10000),
-      jobType: 'TROOP_TRAIN_UNIT_COMPLETE',
-      ownerId: city.id,
-      startSimTimeMs: job.dueSimTimeMs,
-      dueSimTimeMs: job.dueSimTimeMs + nextDur,
-      payload: {
-        cityId: city.id,
-        queueItemId: item.queueItemId,
-        troopDefId: troopDef.id
-      }
-    });
-    item.status = 'training';
-    item.jobId = nextJob.jobId;
-    item.durationMsPerUnit = nextDur;
-    item.startSimTimeMs = job.dueSimTimeMs;
-    item.dueSimTimeMs = job.dueSimTimeMs + nextDur;
-  } else {
-    city.troopTrainingQueue.splice(idx, 1);
-    activateNextCityTroopQueueItem(city, state, scheduler);
-  }
+  city.troopTrainingQueue.splice(idx, 1);
+  activateNextCityTroopQueueItem(city, state, scheduler);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
 }
 
+export function resolveTroopTrainBatchJob(job, state, scheduler, eventStream) {
+  return resolveTroopTrainUnitJob(job, state, scheduler, eventStream);
+}
+
+// GD09-11: Atomic Whole-Batch Troop Upgrade Completion (zero intermediate delivery)
 export function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
   if (!state || !state.world) return;
   const p = job.payload || {};
@@ -1742,8 +1841,9 @@ export function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
   if (idx === -1) return;
 
   const item = city.troopTrainingQueue[idx];
+  const remainingQty = Math.max(0, Math.floor(Number(item.quantity || 0)) - Math.floor(Number(item.completedCount || 0)));
   // Idempotency guard: prevent duplicate troop creation if job fires more than once
-  if ((item.completedCount || 0) >= (item.quantity || 0)) return;
+  if (remainingQty <= 0) return;
   if (item.jobId && job.jobId && item.jobId !== job.jobId) return;
 
   const troopDef = getTroopDefinition(item.troopDefId);
@@ -1753,54 +1853,47 @@ export function resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream) {
     return;
   }
 
+  // Continuous facility eligibility guard
+  const missingPrereqs = getMissingTroopPrerequisites(city, troopDef);
+  if (Array.isArray(missingPrereqs) && missingPrereqs.length > 0) {
+    item.status = 'blocked';
+    item.jobId = null;
+    item.blockedReason = 'Missing required military facility in ' + city.name;
+    return;
+  }
+
   const fromLevel = Math.max(1, Math.floor(item.fromLevel || 1));
   const toLevel = Math.max(fromLevel + 1, Math.floor(item.toLevel || (fromLevel + 1)));
-  const ownerId = getCanonicalPlayerId(state);
-  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, toLevel, 1, job.dueSimTimeMs);
+  const ownerId = getCityOwnerPlayerId(city, state) || getCanonicalPlayerId(state);
+  const targetGroup = addBarracksTroopsAtLevel(world, ownerId, city.id, troopDef.id, toLevel, remainingQty, job.dueSimTimeMs);
 
-  item.completedCount = (item.completedCount || 0) + 1;
+  item.completedCount = item.quantity;
 
   if (eventStream) {
     eventStream.publish(STREAM_TOPICS.TROOP_UPGRADE_COMPLETED, {
       cityId: city.id,
+      queueItemId: item.queueItemId,
       troopGroupId: targetGroup ? targetGroup.id : null,
       troopDefId: troopDef.id,
       troopName: troopDef.name,
       fromLevel: fromLevel,
       toLevel: toLevel,
-      completedCount: item.completedCount,
+      completedCount: item.quantity,
       quantity: item.quantity,
-      groupCount: targetGroup ? targetGroup.count : 1
+      groupCount: targetGroup ? targetGroup.count : remainingQty
     }, job.dueSimTimeMs);
   }
 
-  if (item.completedCount < item.quantity) {
-    const nextDur = computeTroopUpgradeDurationMs(city, troopDef, fromLevel, toLevel);
-    const nextJob = scheduler.scheduleJob({
-      jobId: 'troop_upg_' + city.id + '_' + troopDef.id + '_' + job.dueSimTimeMs + '_' + Math.floor(Math.random() * 10000),
-      jobType: 'TROOP_UPGRADE_UNIT_COMPLETE',
-      ownerId: city.id,
-      startSimTimeMs: job.dueSimTimeMs,
-      dueSimTimeMs: job.dueSimTimeMs + nextDur,
-      payload: {
-        cityId: city.id,
-        queueItemId: item.queueItemId,
-        troopDefId: troopDef.id
-      }
-    });
-    item.status = 'upgrading';
-    item.jobId = nextJob.jobId;
-    item.durationMsPerUnit = nextDur;
-    item.startSimTimeMs = job.dueSimTimeMs;
-    item.dueSimTimeMs = job.dueSimTimeMs + nextDur;
-  } else {
-    city.troopTrainingQueue.splice(idx, 1);
-    activateNextCityTroopQueueItem(city, state, scheduler);
-  }
+  city.troopTrainingQueue.splice(idx, 1);
+  activateNextCityTroopQueueItem(city, state, scheduler);
 
   state._dirty = true;
   if (!state._inOfflineCatchUp) saveWargameState(state, scheduler);
   evaluateTaskDAG(state, eventStream);
+}
+
+export function resolveTroopUpgradeBatchJob(job, state, scheduler, eventStream) {
+  return resolveTroopUpgradeUnitJob(job, state, scheduler, eventStream);
 }
 
 // ---------------------------------------------------------------------------

@@ -41,16 +41,17 @@ test.describe('Workflow 5 (AT-F02.1): Command Boundary, Privileged Denial, Dev P
     expect(afterRun2.scenTxCount).toBe(afterRun1.scenTxCount);
     await closeDevConsole(page);
 
-    // 2. Exercise Dev Portal UI (+100 stockpile routed through PRIV_ADJUST_RESOURCE)
+    // 2. Verify legacy Dev Portal is retired and single consolidated Developer Console handles stockpiles & configs via PRIV_*
+    await expect(page.locator('#wgBtnDevPortal')).toHaveCount(0);
+    await expect(page.locator('#wgDevPortalModal')).toHaveCount(0);
     const woodBeforePortal = await page.evaluate(() => {
       const w = window.WargameSimHost.state.world;
       return w.cities[w.activeCityId].stockpile.wood;
     });
-    await page.click('#wgBtnDevPortal');
-    await expect(page.locator('#wgDevPortalModal')).toBeVisible();
-    await page.screenshot({ path: 'test-results/at-f02-1/command-boundary-dev-portal.png' });
-
-    const addWoodBtn = page.locator('#wgDevPortalBody button[onclick*="handleDevAddStockpile(\'wood\', 100)"]').first();
+    await page.click('#wgBtnDevConsole');
+    await expect(page.locator('#wgDevConsoleDrawer')).toBeVisible();
+    await page.locator('#wgDevConsoleTabs button[data-dev-tab="world"]').click();
+    const addWoodBtn = page.locator('#wgDevConsolePanelBody button[data-dev-act="resource-delta"][data-key="wood"][data-val="100"]').first();
     await expect(addWoodBtn).toBeVisible();
     await addWoodBtn.click();
 
@@ -59,8 +60,10 @@ test.describe('Workflow 5 (AT-F02.1): Command Boundary, Privileged Denial, Dev P
       return w.cities[w.activeCityId].stockpile.wood;
     });
     expect(woodAfterPortal).toBe(woodBeforePortal + 100);
-    await page.click('#wgDevPortalCloseBtn');
-    await expect(page.locator('#wgDevPortalModal')).toBeHidden();
+    // Also confirm migrated Config & Audit tab is present in the single consolidated console
+    await page.locator('#wgDevConsoleTabs button[data-dev-tab="config"]').click();
+    await expect(page.locator('#wgDevConsolePanelBody')).toContainText('Live Config Registry');
+    await closeDevConsole(page);
 
     // 3. Representative fail-closed denials through player command boundary with exact before/after state equality
     const denialResults = await page.evaluate(() => {

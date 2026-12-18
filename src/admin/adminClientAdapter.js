@@ -157,7 +157,7 @@ export function createAdminClientAdapter(options = {}) {
     if (!adminRes.ok) {
       const deniedError = state.lastError;
       if (adminRes.httpStatus === 403) {
-        await _req('POST', '/api/auth/sign-out', {});
+        await _req('POST', '/api/admin/auth/logout', {});
         clearCache(false);
         state.lastError = deniedError;
         _emit();
@@ -168,7 +168,7 @@ export function createAdminClientAdapter(options = {}) {
   }
 
   async function signOut() {
-    await _req('POST', '/api/auth/sign-out', {});
+    await _req('POST', '/api/admin/auth/logout', {});
     clearCache(false);
     return { ok: true };
   }

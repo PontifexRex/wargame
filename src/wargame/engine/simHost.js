@@ -12,6 +12,7 @@ import {
   peekSavedCampaignSummary
 } from './state.js';
 import { dispatchWargameCommand, advanceSimulationClock, applyOfflineSimulationCatchUp } from './commandBus.js';
+import { migrateLegacyTroopBatches } from './queues.js';
 import { evaluateTaskDAG } from './taskEngine.js';
 import { createDefaultGameState, hydrateDungeonWorldSnapshot } from '../../engine/state.js';
 import { createHostRuntime } from '../../core/hostRuntime.js';
@@ -124,6 +125,9 @@ export function createWargameSimHost(initialState = null, options = null) {
         ? loaded.world.scheduledJobs
         : [];
       scheduler.hydrateJobs(stagedJobs);
+
+      // GD09-11: Lossless idempotent migration of any legacy partial per-unit military batches before catch-up
+      migrateLegacyTroopBatches(state, scheduler);
 
       if (attachedDungeonState && stagedDungeon) {
         Object.keys(attachedDungeonState).forEach(function(k) { delete attachedDungeonState[k]; });
