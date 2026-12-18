@@ -21,7 +21,14 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# 2. Ensure dist/bundle.js and dist/wargame-bundle.js are up-to-date and staged if src/ or HTML shells were modified
+# 2. Verify Engineering Knowledge Base indexes & doc references against staged commit contents (read-only)
+& npm.cmd run index:engineering:check -- --staged
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "`n[PRE-COMMIT BLOCKED] Engineering index check failed. Run 'npm.cmd run index:engineering' and stage updated index files." -ForegroundColor Red
+    exit 1
+}
+
+# 3. Ensure dist/bundle.js and dist/wargame-bundle.js are up-to-date and staged if src/ or HTML shells were modified
 $stagedFiles = git diff --cached --name-only
 $srcStaged = $stagedFiles | Where-Object { $_ -like "src/*" -or $_ -eq "index.html" -or $_ -eq "wargame.html" }
 if ($srcStaged) {

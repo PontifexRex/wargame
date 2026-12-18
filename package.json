@@ -43,6 +43,8 @@
     "verify:all": "node scripts/verify.mjs --mode all",
     "verify:parity": "node scripts/verify.mjs --mode parity",
     "verify:full": "node scripts/verify.mjs --mode full",
+    "index:engineering": "node scripts/generate-engineering-index.mjs",
+    "index:engineering:check": "node scripts/generate-engineering-index.mjs --check",
     "test:ps": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1",
     "test:ps:chakra": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -Chakra",
     "test:wargame": "powershell -ExecutionPolicy Bypass -File scripts/test-wargame.ps1"

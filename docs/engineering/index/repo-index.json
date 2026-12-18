@@ -1,0 +1,5846 @@
+{
+  "meta": {
+    "generator": "scripts/generate-engineering-index.mjs",
+    "schemaVersion": "1.0.0",
+    "extractionMethod": "static_read_only_ast_free",
+    "excludedPaths": [
+      ".aethelgard-runtime",
+      ".git",
+      "Game Design",
+      "backups",
+      "dist",
+      "dist-web",
+      "node_modules",
+      "playwright-report",
+      "test-results"
+    ],
+    "counts": {
+      "modules": 164,
+      "strategyCommands": 76,
+      "serverAuthoritativeCommands": 21,
+      "dungeonCommands": 20,
+      "privilegedCommands": 25,
+      "routes": 40,
+      "tables": 16,
+      "migrations": 9,
+      "testFiles": 28
+    }
+  },
+  "commands": {
+    "summary": {
+      "strategyTotal": 76,
+      "strategyServerAuthoritative": 21,
+      "strategyRemoteSafeFlagged": 32,
+      "dungeonTotal": 20,
+      "privilegedTotal": 25
+    },
+    "allowlists": {
+      "REMOTE_HTTP_AUTHORITATIVE_COMMANDS": [
+        "CMD_ACADEMY_STUDY_SESSION",
+        "CMD_CANCEL_BUILDING",
+        "CMD_CANCEL_CRAFTING",
+        "CMD_CANCEL_RESEARCH",
+        "CMD_CANCEL_TROOP_TRAINING",
+        "CMD_CANCEL_TROOP_UPGRADE",
+        "CMD_CONFIRM_DEMOLISH_COMPLETION",
+        "CMD_DEMOLISH_BUILDING",
+        "CMD_DISBAND_TROOPS",
+        "CMD_MOVE_BUILDING",
+        "CMD_PAUSE_RESEARCH",
+        "CMD_QUEUE_BUILDING",
+        "CMD_QUEUE_CRAFTING",
+        "CMD_REORDER_BUILDING_QUEUE",
+        "CMD_REORDER_CRAFTING_QUEUE",
+        "CMD_REORDER_RESEARCH_QUEUE",
+        "CMD_RESUME_RESEARCH",
+        "CMD_START_RESEARCH",
+        "CMD_TRAIN_TROOPS",
+        "CMD_UPGRADE_TROOPS",
+        "CMD_USE_ACCELERATOR"
+      ],
+      "REMOTE_SAFE_STRATEGY_COMMANDS": [
+        "CMD_ACADEMY_STUDY_SESSION",
+        "CMD_AUTO_EQUIP_HERO",
+        "CMD_BREW_PROVISION",
+        "CMD_CANCEL_BUILDING",
+        "CMD_CANCEL_CRAFTING",
+        "CMD_CANCEL_RESEARCH",
+        "CMD_CANCEL_TROOP_TRAINING",
+        "CMD_CANCEL_TROOP_UPGRADE",
+        "CMD_CONFIRM_DEMOLISH_COMPLETION",
+        "CMD_DEMOLISH_BUILDING",
+        "CMD_DEPOSIT_TO_CITY_STORAGE",
+        "CMD_DISBAND_TROOPS",
+        "CMD_EQUIP_HERO_ITEM",
+        "CMD_FORGE_EQUIPMENT",
+        "CMD_MOVE_BUILDING",
+        "CMD_PAUSE_RESEARCH",
+        "CMD_QUEUE_BUILDING",
+        "CMD_QUEUE_CRAFTING",
+        "CMD_REORDER_BUILDING_QUEUE",
+        "CMD_REORDER_CRAFTING_QUEUE",
+        "CMD_REORDER_RESEARCH_QUEUE",
+        "CMD_RESUME_RESEARCH",
+        "CMD_SELECT_CITY_PLOT",
+        "CMD_SMELT_INGOTS",
+        "CMD_START_RESEARCH",
+        "CMD_TEMPER_EQUIPMENT",
+        "CMD_TRAIN_TROOPS",
+        "CMD_TRANSFER_CITY_PROVISION",
+        "CMD_UNEQUIP_HERO_ITEM",
+        "CMD_UPGRADE_TROOPS",
+        "CMD_USE_ACCELERATOR",
+        "CMD_WITHDRAW_FROM_CITY_STORAGE"
+      ],
+      "CITY_SCOPED_STRATEGY_COMMANDS": [
+        "CMD_ACADEMY_STUDY_SESSION",
+        "CMD_BREW_PROVISION",
+        "CMD_CANCEL_BUILDING",
+        "CMD_CANCEL_CRAFTING",
+        "CMD_CANCEL_RECRUITMENT",
+        "CMD_CANCEL_TROOP_TRAINING",
+        "CMD_CANCEL_TROOP_UPGRADE",
+        "CMD_CONFIRM_DEMOLISH_COMPLETION",
+        "CMD_DEMOLISH_BUILDING",
+        "CMD_DEPLOY_ARMY",
+        "CMD_DEPOSIT_TO_CITY_STORAGE",
+        "CMD_DISBAND_TROOPS",
+        "CMD_DUMP_HERO_BAG_TO_CITY",
+        "CMD_ENTER_PRACTICE_HALL",
+        "CMD_FORGE_EQUIPMENT",
+        "CMD_MARKET_BUY_EQUIPMENT",
+        "CMD_MARKET_LIQUIDATE_ITEM",
+        "CMD_MARKET_TRADE",
+        "CMD_MOVE_BUILDING",
+        "CMD_PUNCH_SOCKET",
+        "CMD_QUEUE_BUILDING",
+        "CMD_QUEUE_CRAFTING",
+        "CMD_RECRUIT_HERO",
+        "CMD_RECRUIT_SETTLER",
+        "CMD_REORDER_CRAFTING_QUEUE",
+        "CMD_SELECT_CITY",
+        "CMD_SELECT_CITY_PLOT",
+        "CMD_SMELT_INGOTS",
+        "CMD_SOCKET_CITY_GEM",
+        "CMD_START_HERO_TRAINING",
+        "CMD_START_RESEARCH",
+        "CMD_TEMPER_EQUIPMENT",
+        "CMD_TOGGLE_ITEM_LOCK",
+        "CMD_TRAIN_TROOPS",
+        "CMD_TRANSFER_CITY_PROVISION",
+        "CMD_UNSOCKET_CITY_GEM",
+        "CMD_UPGRADE_TROOPS",
+        "CMD_WITHDRAW_FROM_CITY_STORAGE"
+      ]
+    },
+    "strategy": [
+      {
+        "id": "CMD_ACADEMY_STUDY_SESSION",
+        "constant": "COMMAND_TYPES.ACADEMY_STUDY_SESSION",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_ASSIGN_HERO_QUICK_SLOT",
+        "constant": "COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_ASSIGN_HERO_TO_PARTY",
+        "constant": "COMMAND_TYPES.ASSIGN_HERO_TO_PARTY",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_AUTO_EQUIP_HERO",
+        "constant": "COMMAND_TYPES.AUTO_EQUIP_HERO",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_BREW_PROVISION",
+        "constant": "COMMAND_TYPES.BREW_PROVISION",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_BUILDING",
+        "constant": "COMMAND_TYPES.CANCEL_BUILDING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_CITY_ESTABLISHMENT",
+        "constant": "COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_CRAFTING",
+        "constant": "COMMAND_TYPES.CANCEL_CRAFTING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_HERO_TRAINING",
+        "constant": "COMMAND_TYPES.CANCEL_HERO_TRAINING",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_RECRUITMENT",
+        "constant": "COMMAND_TYPES.CANCEL_RECRUITMENT",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_RESEARCH",
+        "constant": "COMMAND_TYPES.CANCEL_RESEARCH",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_TROOP_TRAINING",
+        "constant": "COMMAND_TYPES.CANCEL_TROOP_TRAINING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_TROOP_UPGRADE",
+        "constant": "COMMAND_TYPES.CANCEL_TROOP_UPGRADE",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CANCEL_UNIT_MARCH",
+        "constant": "COMMAND_TYPES.CANCEL_UNIT_MARCH",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CLAIM_TASK_REWARD",
+        "constant": "COMMAND_TYPES.CLAIM_TASK_REWARD",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CLEAR_HERO_QUICK_SLOT",
+        "constant": "COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_CONFIRM_DEMOLISH_COMPLETION",
+        "constant": "COMMAND_TYPES.CONFIRM_DEMOLISH_COMPLETION",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DEMOLISH_BUILDING",
+        "constant": "COMMAND_TYPES.DEMOLISH_BUILDING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DEPLOY_ARMY",
+        "constant": "COMMAND_TYPES.DEPLOY_ARMY",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DEPOSIT_TO_CITY_STORAGE",
+        "constant": "COMMAND_TYPES.DEPOSIT_TO_CITY_STORAGE",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DISBAND_TROOPS",
+        "constant": "COMMAND_TYPES.DISBAND_TROOPS",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DISMISS_HERO",
+        "constant": "COMMAND_TYPES.DISMISS_HERO",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_DUMP_HERO_BAG_TO_CITY",
+        "constant": "COMMAND_TYPES.DUMP_HERO_BAG_TO_CITY",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_ENTER_DUNGEON",
+        "constant": "COMMAND_TYPES.ENTER_DUNGEON",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_ENTER_PRACTICE_HALL",
+        "constant": "COMMAND_TYPES.ENTER_PRACTICE_HALL",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_EQUIP_HERO_ITEM",
+        "constant": "COMMAND_TYPES.EQUIP_HERO_ITEM",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_EXIT_DUNGEON_TO_SURFACE",
+        "constant": "COMMAND_TYPES.EXIT_DUNGEON_TO_SURFACE",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_EXIT_PRACTICE_HALL",
+        "constant": "COMMAND_TYPES.EXIT_PRACTICE_HALL",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_FORGE_EQUIPMENT",
+        "constant": "COMMAND_TYPES.FORGE_EQUIPMENT",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_FOUND_CITY",
+        "constant": "COMMAND_TYPES.FOUND_CITY",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_HARVEST_NODE",
+        "constant": "COMMAND_TYPES.HARVEST_NODE",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_MARCH_TO_DUNGEON",
+        "constant": "COMMAND_TYPES.MARCH_TO_DUNGEON",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_MARKET_BUY_EQUIPMENT",
+        "constant": "COMMAND_TYPES.MARKET_BUY_EQUIPMENT",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_MARKET_LIQUIDATE_ITEM",
+        "constant": "COMMAND_TYPES.MARKET_LIQUIDATE_ITEM",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_MARKET_TRADE",
+        "constant": "COMMAND_TYPES.MARKET_TRADE",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_MOVE_BUILDING",
+        "constant": "COMMAND_TYPES.MOVE_BUILDING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_ORDER_UNIT_MARCH",
+        "constant": "COMMAND_TYPES.ORDER_UNIT_MARCH",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_PAUSE_RESEARCH",
+        "constant": "COMMAND_TYPES.PAUSE_RESEARCH",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_PUNCH_SOCKET",
+        "constant": "COMMAND_TYPES.PUNCH_SOCKET",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_QUEUE_BUILDING",
+        "constant": "COMMAND_TYPES.QUEUE_BUILDING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_QUEUE_CRAFTING",
+        "constant": "COMMAND_TYPES.QUEUE_CRAFTING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RECRUIT_HERO",
+        "constant": "COMMAND_TYPES.RECRUIT_HERO",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RECRUIT_SETTLER",
+        "constant": "COMMAND_TYPES.RECRUIT_SETTLER",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REDIRECT_ARMY",
+        "constant": "COMMAND_TYPES.REDIRECT_ARMY",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REMOVE_QUEUED_HERO_TRAINING",
+        "constant": "COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REORDER_BUILDING_QUEUE",
+        "constant": "COMMAND_TYPES.REORDER_BUILDING_QUEUE",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REORDER_CRAFTING_QUEUE",
+        "constant": "COMMAND_TYPES.REORDER_CRAFTING_QUEUE",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REORDER_HERO_TRAINING_QUEUE",
+        "constant": "COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_REORDER_RESEARCH_QUEUE",
+        "constant": "COMMAND_TYPES.REORDER_RESEARCH_QUEUE",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RESET_PRACTICE_HALL",
+        "constant": "COMMAND_TYPES.RESET_PRACTICE_HALL",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RESOLVE_DUNGEON_RETURN",
+        "constant": "COMMAND_TYPES.RESOLVE_DUNGEON_RETURN",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RESPAWN_SETTLER",
+        "constant": "COMMAND_TYPES.RESPAWN_SETTLER",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RESUME_RESEARCH",
+        "constant": "COMMAND_TYPES.RESUME_RESEARCH",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_RETURN_ARMY_HOME",
+        "constant": "COMMAND_TYPES.RETURN_ARMY_HOME",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SELECT_CITY",
+        "constant": "COMMAND_TYPES.SELECT_CITY",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SELECT_CITY_PLOT",
+        "constant": "COMMAND_TYPES.SELECT_CITY_PLOT",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SET_ARMY_RETURN_POLICY",
+        "constant": "COMMAND_TYPES.SET_ARMY_RETURN_POLICY",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SET_OVERALL_LEADER",
+        "constant": "COMMAND_TYPES.SET_OVERALL_LEADER",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SET_SIM_SPEED",
+        "constant": "COMMAND_TYPES.SET_SIM_SPEED",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SMELT_INGOTS",
+        "constant": "COMMAND_TYPES.SMELT_INGOTS",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SOCKET_CITY_GEM",
+        "constant": "COMMAND_TYPES.SOCKET_CITY_GEM",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_START_HERO_TRAINING",
+        "constant": "COMMAND_TYPES.START_HERO_TRAINING",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_START_NEW_CAMPAIGN",
+        "constant": "COMMAND_TYPES.START_NEW_CAMPAIGN",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_START_RESEARCH",
+        "constant": "COMMAND_TYPES.START_RESEARCH",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_STEP_UNIT_ADJACENT",
+        "constant": "COMMAND_TYPES.STEP_UNIT_ADJACENT",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SWAP_HERO_QUICK_SLOTS",
+        "constant": "COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_SWITCH_VIEW",
+        "constant": "COMMAND_TYPES.SWITCH_VIEW",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_TEMPER_EQUIPMENT",
+        "constant": "COMMAND_TYPES.TEMPER_EQUIPMENT",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_TOGGLE_ITEM_LOCK",
+        "constant": "COMMAND_TYPES.TOGGLE_ITEM_LOCK",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_TRAIN_TROOPS",
+        "constant": "COMMAND_TYPES.TRAIN_TROOPS",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_TRANSFER_CITY_PROVISION",
+        "constant": "COMMAND_TYPES.TRANSFER_CITY_PROVISION",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_UNEQUIP_HERO_ITEM",
+        "constant": "COMMAND_TYPES.UNEQUIP_HERO_ITEM",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_UNSOCKET_CITY_GEM",
+        "constant": "COMMAND_TYPES.UNSOCKET_CITY_GEM",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_UPGRADE_TROOPS",
+        "constant": "COMMAND_TYPES.UPGRADE_TROOPS",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_USE_ACCELERATOR",
+        "constant": "COMMAND_TYPES.USE_ACCELERATOR",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "CMD_WITHDRAW_FROM_CITY_STORAGE",
+        "constant": "COMMAND_TYPES.WITHDRAW_FROM_CITY_STORAGE",
+        "domain": "strategy",
+        "cityScoped": true,
+        "serverAuthoritative": false,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
+      }
+    ],
+    "dungeon": [
+      {
+        "id": "DNG_ASSIGN_QUICK_SLOT",
+        "constant": "DUNGEON_COMMAND_TYPES.ASSIGN_QUICK_SLOT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_AUTO_EQUIP",
+        "constant": "DUNGEON_COMMAND_TYPES.AUTO_EQUIP",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_CLEAR_QUICK_SLOT",
+        "constant": "DUNGEON_COMMAND_TYPES.CLEAR_QUICK_SLOT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_DROP_ITEM",
+        "constant": "DUNGEON_COMMAND_TYPES.DROP_ITEM",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_EQUIP_ITEM",
+        "constant": "DUNGEON_COMMAND_TYPES.EQUIP_ITEM",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_MOVE",
+        "constant": "DUNGEON_COMMAND_TYPES.MOVE",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_RANGED_ATTACK",
+        "constant": "DUNGEON_COMMAND_TYPES.RANGED_ATTACK",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_RUN_CORRIDOR",
+        "constant": "DUNGEON_COMMAND_TYPES.RUN_CORRIDOR",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_SPEND_STAT",
+        "constant": "DUNGEON_COMMAND_TYPES.SPEND_STAT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_SURFACE_EXIT",
+        "constant": "DUNGEON_COMMAND_TYPES.SURFACE_EXIT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_SWAP_QUICK_SLOTS",
+        "constant": "DUNGEON_COMMAND_TYPES.SWAP_QUICK_SLOTS",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_UNEQUIP_ITEM",
+        "constant": "DUNGEON_COMMAND_TYPES.UNEQUIP_ITEM",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_ABILITY",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_ABILITY",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_ITEM",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_ITEM",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_PRACTICE_TRIAL_ABILITY",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_PRACTICE_TRIAL_ABILITY",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_QUICK_SLOT",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_QUICK_SLOT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_RECALL",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_RECALL",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_STAIRS",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_STAIRS",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_USE_TONIC",
+        "constant": "DUNGEON_COMMAND_TYPES.USE_TONIC",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "DNG_WAIT",
+        "constant": "DUNGEON_COMMAND_TYPES.WAIT",
+        "domain": "dungeon",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      }
+    ],
+    "privileged": [
+      {
+        "id": "PRIV_ADD_CURRENCY",
+        "constant": "PRIVILEGED_COMMAND_TYPES.ADD_CURRENCY",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_ADJUST_HERO_PROGRESSION",
+        "constant": "PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_PROGRESSION",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_ADJUST_HERO_VITALS",
+        "constant": "PRIVILEGED_COMMAND_TYPES.ADJUST_HERO_VITALS",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_ADJUST_RESOURCE",
+        "constant": "PRIVILEGED_COMMAND_TYPES.ADJUST_RESOURCE",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_APPLY_SCENARIO",
+        "constant": "PRIVILEGED_COMMAND_TYPES.APPLY_SCENARIO",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_CLEAR_BLOCKING_GUARDS",
+        "constant": "PRIVILEGED_COMMAND_TYPES.CLEAR_BLOCKING_GUARDS",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_COMPLETE_QUEUES",
+        "constant": "PRIVILEGED_COMMAND_TYPES.COMPLETE_QUEUES",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_DUNGEON_DEV_ACTION",
+        "constant": "PRIVILEGED_COMMAND_TYPES.DUNGEON_DEV_ACTION",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_GRANT_ITEM",
+        "constant": "PRIVILEGED_COMMAND_TYPES.GRANT_ITEM",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_GRANT_RP",
+        "constant": "PRIVILEGED_COMMAND_TYPES.GRANT_RP",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_MANAGE_HERO_ABILITY",
+        "constant": "PRIVILEGED_COMMAND_TYPES.MANAGE_HERO_ABILITY",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_POSITION_PARTY_AT_POI",
+        "constant": "PRIVILEGED_COMMAND_TYPES.POSITION_PARTY_AT_POI",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_RECRUIT_HERO",
+        "constant": "PRIVILEGED_COMMAND_TYPES.RECRUIT_HERO",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_RESET_CONFIG_OVERRIDES",
+        "constant": "PRIVILEGED_COMMAND_TYPES.RESET_CONFIG_OVERRIDES",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SET_CONFIG_OVERRIDE",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SET_CONFIG_OVERRIDE",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SET_CURRENCY",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SET_CURRENCY",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SET_HERO_TRAINING_STATE",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SET_HERO_TRAINING_STATE",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SET_PHASE",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SET_PHASE",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SET_SCOPED_SETTING",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SET_SCOPED_SETTING",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SETUP_BUILDING",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SETUP_BUILDING",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SETUP_FORGE_WORKFLOW",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SETUP_FORGE_WORKFLOW",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SIMULATE_INVOLUNTARY_BUILDING_LOSS",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SIMULATE_INVOLUNTARY_BUILDING_LOSS",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_SPAWN_COMBAT_SITE",
+        "constant": "PRIVILEGED_COMMAND_TYPES.SPAWN_COMBAT_SITE",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_STEP_CLOCK",
+        "constant": "PRIVILEGED_COMMAND_TYPES.STEP_CLOCK",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      },
+      {
+        "id": "PRIV_TIME_JUMP",
+        "constant": "PRIVILEGED_COMMAND_TYPES.TIME_JUMP",
+        "domain": "privileged",
+        "serverAuthoritative": false,
+        "localHandler": "unmapped_in_static_scan"
+      }
+    ]
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/accounts",
+      "file": "server/routes/adminApi.js",
+      "line": 261,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "file": "server/routes/adminApi.js",
+      "line": 284,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/accounts/:accountId",
+      "file": "server/routes/adminApi.js",
+      "line": 275,
+      "channel": "admin"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/admin/accounts/:accountId",
+      "file": "server/routes/adminApi.js",
+      "line": 303,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/delete",
+      "file": "server/routes/adminApi.js",
+      "line": 405,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/disable",
+      "file": "server/routes/adminApi.js",
+      "line": 337,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/reactivate",
+      "file": "server/routes/adminApi.js",
+      "line": 354,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/reset-password",
+      "file": "server/routes/adminApi.js",
+      "line": 317,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/accounts/:accountId/sessions",
+      "file": "server/routes/adminApi.js",
+      "line": 369,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/sessions/:sessionId/revoke",
+      "file": "server/routes/adminApi.js",
+      "line": 377,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/accounts/:accountId/sessions/revoke-all",
+      "file": "server/routes/adminApi.js",
+      "line": 391,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/audit",
+      "file": "server/routes/adminApi.js",
+      "line": 470,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/auth/login",
+      "file": "server/routes/adminApi.js",
+      "line": 97,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/auth/logout",
+      "file": "server/routes/adminApi.js",
+      "line": 188,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/campaigns",
+      "file": "server/routes/adminApi.js",
+      "line": 488,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/campaigns/:campaignId",
+      "file": "server/routes/adminApi.js",
+      "line": 502,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/dev/building",
+      "file": "server/routes/adminApi.js",
+      "line": 661,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/dev/resources",
+      "file": "server/routes/adminApi.js",
+      "line": 619,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/dev/rp",
+      "file": "server/routes/adminApi.js",
+      "line": 640,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/dev/scenario",
+      "file": "server/routes/adminApi.js",
+      "line": 705,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/dev/troops",
+      "file": "server/routes/adminApi.js",
+      "line": 683,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/campaigns/:campaignId/jobs",
+      "file": "server/routes/adminApi.js",
+      "line": 567,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/pause",
+      "file": "server/routes/adminApi.js",
+      "line": 513,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant",
+      "file": "server/routes/adminApi.js",
+      "line": 588,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/campaigns/:campaignId/resume",
+      "file": "server/routes/adminApi.js",
+      "line": 540,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/diagnostics",
+      "file": "server/routes/adminApi.js",
+      "line": 582,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/me",
+      "file": "server/routes/adminApi.js",
+      "line": 223,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/memberships",
+      "file": "server/routes/adminApi.js",
+      "line": 424,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/memberships/:campaignId/:playerId/reactivate",
+      "file": "server/routes/adminApi.js",
+      "line": 454,
+      "channel": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/memberships/:campaignId/:playerId/revoke",
+      "file": "server/routes/adminApi.js",
+      "line": 438,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/overview",
+      "file": "server/routes/adminApi.js",
+      "line": 254,
+      "channel": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/:campaignId/cities",
+      "file": "server/routes/api.js",
+      "line": 419,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/:campaignId/cities/:cityId",
+      "file": "server/routes/api.js",
+      "line": 560,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/:campaignId/commands",
+      "file": "server/routes/api.js",
+      "line": 617,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/:campaignId/events",
+      "file": "server/routes/api.js",
+      "line": 654,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/:campaignId/inventory",
+      "file": "server/routes/api.js",
+      "line": 466,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/:campaignId/progression",
+      "file": "server/routes/api.js",
+      "line": 506,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "file": "server/routes/api.js",
+      "line": 353,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me/campaigns",
+      "file": "server/routes/api.js",
+      "line": 387,
+      "channel": "player_or_public"
+    },
+    {
+      "method": "GET",
+      "path": "/api/ready",
+      "file": "server/routes/api.js",
+      "line": 362,
+      "channel": "player_or_public"
+    }
+  ],
+  "database": {
+    "schemaFile": "server/db/schema.js",
+    "tableCount": 16,
+    "tables": [
+      {
+        "table": "account",
+        "drizzleExport": "authAccount",
+        "schemaLine": 45,
+        "columnCount": 13,
+        "columns": [
+          "id",
+          "accountId",
+          "providerId",
+          "userId",
+          "accessToken",
+          "refreshToken",
+          "idToken",
+          "accessTokenExpiresAt",
+          "refreshTokenExpiresAt",
+          "scope",
+          "password",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      {
+        "table": "account_controls",
+        "drizzleExport": "accountControls",
+        "schemaLine": 193,
+        "columnCount": 7,
+        "columns": [
+          "account_id",
+          "status",
+          "disabled_at",
+          "disabled_by_account_id",
+          "disabled_reason",
+          "version",
+          "updated_at"
+        ]
+      },
+      {
+        "table": "admin_audit_log",
+        "drizzleExport": "adminAuditLog",
+        "schemaLine": 214,
+        "columnCount": 11,
+        "columns": [
+          "audit_seq",
+          "action_id",
+          "correlation_id",
+          "actor_account_id",
+          "actor_email",
+          "target_type",
+          "target_id",
+          "operation",
+          "outcome",
+          "summary_json",
+          "created_at"
+        ]
+      },
+      {
+        "table": "admin_grants",
+        "drizzleExport": "adminGrants",
+        "schemaLine": 203,
+        "columnCount": 8,
+        "columns": [
+          "grant_id",
+          "account_id",
+          "capability_set",
+          "status",
+          "granted_by",
+          "granted_at",
+          "revoked_at",
+          "version"
+        ]
+      },
+      {
+        "table": "admin_idempotency_receipts",
+        "drizzleExport": "adminIdempotencyReceipts",
+        "schemaLine": 228,
+        "columnCount": 7,
+        "columns": [
+          "actor_account_id",
+          "idempotency_key",
+          "operation",
+          "payload_sha256",
+          "http_status",
+          "response_json",
+          "created_at"
+        ]
+      },
+      {
+        "table": "campaign_players",
+        "drizzleExport": "campaignPlayers",
+        "schemaLine": 88,
+        "columnCount": 16,
+        "columns": [
+          "campaign_id",
+          "player_id",
+          "account_id",
+          "house_name",
+          "status",
+          "construction_queue",
+          "progression",
+          "tasks",
+          "next_event_seq",
+          "next_job_seq",
+          "last_accrual_sim_ms",
+          "next_resource_tick_ms",
+          "has_blocked_construction_head",
+          "has_blocked_queue_head",
+          "version",
+          "created_at"
+        ]
+      },
+      {
+        "table": "campaigns",
+        "drizzleExport": "campaigns",
+        "schemaLine": 73,
+        "columnCount": 12,
+        "columns": [
+          "campaign_id",
+          "name",
+          "seed_code",
+          "schema_version",
+          "world_config",
+          "clock_wall_anchor_ms",
+          "clock_sim_anchor_ms",
+          "clock_high_water_wall_ms",
+          "clock_speed_multiplier",
+          "clock_paused",
+          "version",
+          "created_at"
+        ]
+      },
+      {
+        "table": "cities",
+        "drizzleExport": "cities",
+        "schemaLine": 110,
+        "columnCount": 22,
+        "columns": [
+          "campaign_id",
+          "city_id",
+          "owner_player_id",
+          "name",
+          "x",
+          "y",
+          "level",
+          "founded_at_sim_ms",
+          "civic_instance_id",
+          "stockpile",
+          "buildings",
+          "plots",
+          "population",
+          "crafting_queue",
+          "recruitment_queue",
+          "troop_training_queue",
+          "troop_groups",
+          "accounting_log",
+          "storage_meta",
+          "economy_carry",
+          "version",
+          "created_at"
+        ]
+      },
+      {
+        "table": "command_receipts",
+        "drizzleExport": "commandReceipts",
+        "schemaLine": 142,
+        "columnCount": 11,
+        "columns": [
+          "campaign_id",
+          "account_id",
+          "player_id",
+          "idempotency_key",
+          "command_id",
+          "command_type",
+          "payload_sha256",
+          "status",
+          "outcome_code",
+          "response_json",
+          "created_at"
+        ]
+      },
+      {
+        "table": "player_entitlements",
+        "drizzleExport": "playerEntitlements",
+        "schemaLine": 259,
+        "columnCount": 6,
+        "columns": [
+          "campaign_id",
+          "player_id",
+          "entitlement_key",
+          "config_version",
+          "granted_at",
+          "metadata"
+        ]
+      },
+      {
+        "table": "player_events",
+        "drizzleExport": "playerEvents",
+        "schemaLine": 173,
+        "columnCount": 7,
+        "columns": [
+          "campaign_id",
+          "recipient_player_id",
+          "event_seq",
+          "topic",
+          "sim_time_ms",
+          "payload",
+          "created_at"
+        ]
+      },
+      {
+        "table": "player_inventory_stacks",
+        "drizzleExport": "playerInventoryStacks",
+        "schemaLine": 241,
+        "columnCount": 8,
+        "columns": [
+          "campaign_id",
+          "player_id",
+          "item_key",
+          "item_type",
+          "category",
+          "duration_sec",
+          "quantity",
+          "updated_at"
+        ]
+      },
+      {
+        "table": "scheduled_jobs",
+        "drizzleExport": "scheduledJobs",
+        "schemaLine": 158,
+        "columnCount": 12,
+        "columns": [
+          "job_id",
+          "campaign_id",
+          "owner_player_id",
+          "city_id",
+          "job_type",
+          "queue_item_id",
+          "due_sim_time_ms",
+          "seq",
+          "status",
+          "payload",
+          "completed_at_sim_ms",
+          "created_at"
+        ]
+      },
+      {
+        "table": "session",
+        "drizzleExport": "authSession",
+        "schemaLine": 34,
+        "columnCount": 8,
+        "columns": [
+          "id",
+          "expiresAt",
+          "token",
+          "createdAt",
+          "updatedAt",
+          "ipAddress",
+          "userAgent",
+          "userId"
+        ]
+      },
+      {
+        "table": "user",
+        "drizzleExport": "authUser",
+        "schemaLine": 23,
+        "columnCount": 8,
+        "columns": [
+          "id",
+          "name",
+          "email",
+          "username",
+          "emailVerified",
+          "image",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      {
+        "table": "verification",
+        "drizzleExport": "authVerification",
+        "schemaLine": 61,
+        "columnCount": 6,
+        "columns": [
+          "id",
+          "identifier",
+          "value",
+          "expiresAt",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    ],
+    "migrationCount": 9,
+    "migrations": [
+      {
+        "file": "server/db/migrations/0001_initial.sql",
+        "lines": 173,
+        "createdTables": [
+          "account",
+          "campaign_players",
+          "campaigns",
+          "cities",
+          "command_receipts",
+          "player_events",
+          "scheduled_jobs",
+          "schema_migrations",
+          "session",
+          "user",
+          "verification"
+        ],
+        "alteredTables": []
+      },
+      {
+        "file": "server/db/migrations/0002_admin_console.sql",
+        "lines": 68,
+        "createdTables": [
+          "account_controls",
+          "admin_audit_log",
+          "admin_grants",
+          "admin_idempotency_receipts"
+        ],
+        "alteredTables": []
+      },
+      {
+        "file": "server/db/migrations/0003_admin_usernames.sql",
+        "lines": 33,
+        "createdTables": [],
+        "alteredTables": [
+          "user"
+        ]
+      },
+      {
+        "file": "server/db/migrations/0004_campaign_monitoring_indexes.sql",
+        "lines": 6,
+        "createdTables": [],
+        "alteredTables": []
+      },
+      {
+        "file": "server/db/migrations/0005_economy_and_accelerators.sql",
+        "lines": 102,
+        "createdTables": [
+          "player_entitlements",
+          "player_inventory_stacks"
+        ],
+        "alteredTables": [
+          "campaign_players",
+          "cities"
+        ]
+      },
+      {
+        "file": "server/db/migrations/0006_backfill_blocked_construction_head.sql",
+        "lines": 17,
+        "createdTables": [],
+        "alteredTables": []
+      },
+      {
+        "file": "server/db/migrations/0007_progression_crafting_military.sql",
+        "lines": 78,
+        "createdTables": [],
+        "alteredTables": [
+          "campaign_players",
+          "cities"
+        ]
+      },
+      {
+        "file": "server/db/migrations/0008_reconcile_progression_cutover.sql",
+        "lines": 112,
+        "createdTables": [],
+        "alteredTables": []
+      },
+      {
+        "file": "server/db/migrations/0009_reconcile_progression_cutover_post_review.sql",
+        "lines": 114,
+        "createdTables": [],
+        "alteredTables": []
+      }
+    ]
+  },
+  "tests": {
+    "registeredScripts": [
+      {
+        "name": "benchmark:economy",
+        "command": "node scripts/benchmark-economy-a.mjs"
+      },
+      {
+        "name": "test",
+        "command": "npm run test:rules"
+      },
+      {
+        "name": "test:adm",
+        "command": "node scripts/test-env-manager.mjs"
+      },
+      {
+        "name": "test:admin",
+        "command": "node server/test/adminAuthority.test.mjs"
+      },
+      {
+        "name": "test:devtools",
+        "command": "node server/test/devToolsAuthority.test.mjs"
+      },
+      {
+        "name": "test:e2e",
+        "command": "playwright test"
+      },
+      {
+        "name": "test:e2e:prod",
+        "command": "playwright test --config=playwright.prod.config.js"
+      },
+      {
+        "name": "test:economy",
+        "command": "node server/test/economyAuthority.test.mjs"
+      },
+      {
+        "name": "test:progression",
+        "command": "node server/test/progressionMilitaryAuthority.test.mjs"
+      },
+      {
+        "name": "test:ps",
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1"
+      },
+      {
+        "name": "test:ps:chakra",
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -Chakra"
+      },
+      {
+        "name": "test:rules",
+        "command": "npm run test:rules:roguelike && npm run test:rules:wargame"
+      },
+      {
+        "name": "test:rules:roguelike",
+        "command": "node src/test/cliRunner.js"
+      },
+      {
+        "name": "test:rules:wargame",
+        "command": "node src/wargame/test/wargameCliRunner.js"
+      },
+      {
+        "name": "test:server",
+        "command": "node server/test/backendAuthority.test.mjs"
+      },
+      {
+        "name": "test:wargame",
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/test-wargame.ps1"
+      },
+      {
+        "name": "verify:all",
+        "command": "node scripts/verify.mjs --mode all"
+      },
+      {
+        "name": "verify:fast",
+        "command": "node scripts/verify.mjs --mode fast"
+      },
+      {
+        "name": "verify:full",
+        "command": "node scripts/verify.mjs --mode full"
+      },
+      {
+        "name": "verify:parity",
+        "command": "node scripts/verify.mjs --mode parity"
+      }
+    ],
+    "files": [
+      {
+        "path": "scripts/test-env-manager.mjs",
+        "kind": "ops_integration",
+        "lines": 444,
+        "staticCaseCount": 9
+      },
+      {
+        "path": "server/test/adminAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 983,
+        "staticCaseCount": 15
+      },
+      {
+        "path": "server/test/backendAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 755,
+        "staticCaseCount": 12
+      },
+      {
+        "path": "server/test/devToolsAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 261,
+        "staticCaseCount": 2
+      },
+      {
+        "path": "server/test/economyAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 605,
+        "staticCaseCount": 6
+      },
+      {
+        "path": "server/test/progressionMilitaryAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 1054,
+        "staticCaseCount": 9
+      },
+      {
+        "path": "src/test/cliRunner.js",
+        "kind": "helper_or_runner",
+        "lines": 108,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "src/test/nodeHarness.js",
+        "kind": "helper_or_runner",
+        "lines": 326,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "src/test/selfTest.js",
+        "kind": "engine_selftest",
+        "lines": 3391,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "src/wargame/test/wargameCliRunner.js",
+        "kind": "helper_or_runner",
+        "lines": 191,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "src/wargame/test/wargameSelfTest.js",
+        "kind": "engine_selftest",
+        "lines": 12189,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "tests/e2e/admin-console.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 163,
+        "staticCaseCount": 3
+      },
+      {
+        "path": "tests/e2e/build-smoke.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 59,
+        "staticCaseCount": 3
+      },
+      {
+        "path": "tests/e2e/campaign-city.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 66,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/city-expansion-founding.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 155,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/command-boundary.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 139,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/dungeon-roundtrip.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 114,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/helpers/fixtures.js",
+        "kind": "helper_or_runner",
+        "lines": 123,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
+        "path": "tests/e2e/multi-city-economic-rules.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 162,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/multi-city-economy.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 370,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/multi-city-foundation.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 158,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/quick-slots-and-use-item.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 134,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/remote-authority.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 181,
+        "staticCaseCount": 4
+      },
+      {
+        "path": "tests/e2e/remote-economy-acc.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 111,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/remote-progression-military.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 120,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/renderer-feasibility.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 360,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/research.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 73,
+        "staticCaseCount": 1
+      },
+      {
+        "path": "tests/e2e/training-practice.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 115,
+        "staticCaseCount": 1
+      }
+    ]
+  },
+  "modules": [
+    {
+      "path": "scripts/benchmark-economy-a.mjs",
+      "lines": 109,
+      "bytes": 4976,
+      "imports": [
+        "node:perf_hooks",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/economyReconciler.js",
+        "server/services/hydration.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "scripts/env-manager.mjs",
+      "lines": 1186,
+      "bytes": 50553,
+      "imports": [
+        "node:child_process",
+        "node:fs",
+        "node:net",
+        "node:path",
+        "node:url",
+        "pg",
+        "server/config.js"
+      ],
+      "exports": [
+        "REPO_ROOT",
+        "acquireLifecycleLock",
+        "adoptVerifiedServices",
+        "checkPrerequisites",
+        "getEnvironmentStatus",
+        "inspectWindowsProcess",
+        "isPidAlive",
+        "isTcpPortOpen",
+        "openUrlInBrowser",
+        "probeBackend",
+        "probeDatabaseConnectivity",
+        "probeFrontend",
+        "probePgClusterStatus",
+        "probePgIsReady",
+        "readRecentLogs",
+        "readRuntimeState",
+        "redactSecrets",
+        "resolveEnvConfig",
+        "restartEnvironment",
+        "startEnvironment",
+        "stopEnvironment",
+        "verifyOwnedProcessIdentity",
+        "writeRuntimeState"
+      ]
+    },
+    {
+      "path": "scripts/generate-engineering-index.mjs",
+      "lines": 745,
+      "bytes": 26461,
+      "imports": [
+        "node:child_process",
+        "node:fs",
+        "node:path",
+        "node:url"
+      ],
+      "exports": []
+    },
+    {
+      "path": "scripts/run-economy-scenario.mjs",
+      "lines": 44,
+      "bytes": 1528,
+      "imports": [
+        "src/wargame/engine/headlessEconomyScenario.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "scripts/test-env-manager.mjs",
+      "lines": 444,
+      "bytes": 21619,
+      "imports": [
+        "node:assert/strict",
+        "node:child_process",
+        "node:fs",
+        "node:http",
+        "node:os",
+        "node:path",
+        "scripts/env-manager.mjs",
+        "server/fixtures/seed.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "scripts/verify.mjs",
+      "lines": 493,
+      "bytes": 20093,
+      "imports": [
+        "node:child_process",
+        "node:fs",
+        "node:net",
+        "node:path",
+        "node:url"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/auth/adminAuth.js",
+      "lines": 207,
+      "bytes": 7387,
+      "imports": [
+        "node:crypto",
+        "server/auth/auth.js",
+        "server/auth/credentialPolicy.js"
+      ],
+      "exports": [
+        "ADMIN_CAPABILITIES",
+        "CAPABILITY_SETS",
+        "resolveAdminSession",
+        "sanitizeAuditSummary",
+        "verifyRecentAuthOrReauth",
+        "writeAuditRecord"
+      ]
+    },
+    {
+      "path": "server/auth/auth.js",
+      "lines": 149,
+      "bytes": 5029,
+      "imports": [
+        "better-auth",
+        "node:crypto"
+      ],
+      "exports": [
+        "ADMIN_COOKIE_PREFIX",
+        "PLAYER_COOKIE_PREFIX",
+        "createAdminAuthInstance",
+        "createAuthInstance",
+        "resolveAuthenticatedSession",
+        "toWebHeaders"
+      ]
+    },
+    {
+      "path": "server/auth/credentialPolicy.js",
+      "lines": 141,
+      "bytes": 5906,
+      "imports": [],
+      "exports": [
+        "isLocalDevelopmentEnvironment",
+        "isSyntheticAdminEmail",
+        "makeSyntheticAdminEmail",
+        "resolveAdminCredentialPolicy",
+        "resolvePlayerCredentialPolicy",
+        "validateAdminUsername",
+        "validatePasswordAgainstPolicy"
+      ]
+    },
+    {
+      "path": "server/cli/adminBootstrap.js",
+      "lines": 310,
+      "bytes": 12232,
+      "imports": [
+        "node:crypto",
+        "node:path",
+        "node:readline",
+        "node:url",
+        "server/auth/adminAuth.js",
+        "server/auth/auth.js",
+        "server/auth/credentialPolicy.js",
+        "server/config.js",
+        "server/db/pool.js",
+        "server/fixtures/seed.js"
+      ],
+      "exports": [
+        "bootstrapAdminAccount",
+        "validateAdminBootstrapInputs"
+      ]
+    },
+    {
+      "path": "server/config.js",
+      "lines": 75,
+      "bytes": 2731,
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:url"
+      ],
+      "exports": [
+        "REPO_ROOT",
+        "getServerConfig",
+        "loadLocalEnvFile"
+      ]
+    },
+    {
+      "path": "server/db/migrate.js",
+      "lines": 88,
+      "bytes": 3492,
+      "imports": [
+        "node:fs",
+        "node:path",
+        "node:url",
+        "server/config.js",
+        "server/db/pool.js"
+      ],
+      "exports": [
+        "runMigrations"
+      ]
+    },
+    {
+      "path": "server/db/pool.js",
+      "lines": 23,
+      "bytes": 697,
+      "imports": [
+        "drizzle-orm/node-postgres",
+        "pg",
+        "server/db/schema.js"
+      ],
+      "exports": [
+        "createDbPool"
+      ]
+    },
+    {
+      "path": "server/db/schema.js",
+      "lines": 274,
+      "bytes": 13193,
+      "imports": [
+        "drizzle-orm/pg-core"
+      ],
+      "exports": [
+        "accountControls",
+        "adminAuditLog",
+        "adminGrants",
+        "adminIdempotencyReceipts",
+        "authAccount",
+        "authSession",
+        "authUser",
+        "authVerification",
+        "campaignPlayers",
+        "campaigns",
+        "cities",
+        "commandReceipts",
+        "playerEntitlements",
+        "playerEvents",
+        "playerInventoryStacks",
+        "scheduledJobs"
+      ]
+    },
+    {
+      "path": "server/fixtures/seed.js",
+      "lines": 224,
+      "bytes": 8718,
+      "imports": [
+        "node:path",
+        "node:url",
+        "server/auth/auth.js",
+        "server/config.js",
+        "server/db/pool.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "SEED_CAMPAIGNS",
+        "SEED_FIXTURE_ACCOUNTS",
+        "seedFixtures"
+      ]
+    },
+    {
+      "path": "server/index.js",
+      "lines": 127,
+      "bytes": 4312,
+      "imports": [
+        "fastify",
+        "node:path",
+        "node:url",
+        "server/auth/auth.js",
+        "server/config.js",
+        "server/db/pool.js",
+        "server/routes/api.js",
+        "server/services/clock.js",
+        "server/services/schedulerWorker.js"
+      ],
+      "exports": [
+        "createAethelgardServer"
+      ]
+    },
+    {
+      "path": "server/routes/adminApi.js",
+      "lines": 725,
+      "bytes": 31073,
+      "imports": [
+        "node:crypto",
+        "server/auth/adminAuth.js",
+        "server/auth/auth.js",
+        "server/auth/credentialPolicy.js",
+        "server/services/adminService.js",
+        "server/services/campaignAdminService.js",
+        "server/services/devToolsService.js"
+      ],
+      "exports": [
+        "registerAdminRoutes"
+      ]
+    },
+    {
+      "path": "server/routes/api.js",
+      "lines": 721,
+      "bytes": 28827,
+      "imports": [
+        "server/auth/auth.js",
+        "server/routes/adminApi.js",
+        "server/services/commandExecutor.js",
+        "server/services/hydration.js",
+        "src/core/commandContract.js",
+        "src/core/stateProjection.js",
+        "src/progression/researchCatalog.js",
+        "src/wargame/data/buildings.js"
+      ],
+      "exports": [
+        "registerApiRoutes"
+      ]
+    },
+    {
+      "path": "server/services/adminService.js",
+      "lines": 1170,
+      "bytes": 48117,
+      "imports": [
+        "node:crypto",
+        "server/auth/adminAuth.js",
+        "server/auth/credentialPolicy.js"
+      ],
+      "exports": [
+        "checkDeleteEligibility",
+        "createAccount",
+        "deleteEligibleAccount",
+        "getAccountDetail",
+        "getAdminOverview",
+        "listAccountSessions",
+        "listAccounts",
+        "listAuditLog",
+        "listMemberships",
+        "resetAccountPassword",
+        "revokeAccountSession",
+        "revokeAllAccountSessions",
+        "setAccountStatus",
+        "setMembershipStatus",
+        "updateAccount"
+      ]
+    },
+    {
+      "path": "server/services/campaignAdminService.js",
+      "lines": 878,
+      "bytes": 35549,
+      "imports": [
+        "node:crypto",
+        "server/auth/adminAuth.js",
+        "server/auth/credentialPolicy.js",
+        "server/services/clock.js",
+        "src/wargame/data/accelerators.js"
+      ],
+      "exports": [
+        "getCampaignDetail",
+        "getServiceDiagnostics",
+        "grantInitialAcceleratorEntitlementForNewPlayer",
+        "grantPlayerAccelerators",
+        "listCampaignJobs",
+        "listCampaigns",
+        "setCampaignPauseState"
+      ]
+    },
+    {
+      "path": "server/services/clock.js",
+      "lines": 98,
+      "bytes": 3876,
+      "imports": [],
+      "exports": [
+        "createServerClock",
+        "setCampaignClockPaused"
+      ]
+    },
+    {
+      "path": "server/services/commandExecutor.js",
+      "lines": 737,
+      "bytes": 35087,
+      "imports": [
+        "node:crypto",
+        "server/services/economyReconciler.js",
+        "server/services/hydration.js",
+        "src/core/appCommandRouter.js",
+        "src/core/commandContract.js",
+        "src/core/stateProjection.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/commandBus.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "REMOTE_HTTP_CONSTRUCTION_ALLOWLIST",
+        "computeCanonicalPayloadHash",
+        "executeAuthoritativeCommand",
+        "persistUnitOfWorkChanges",
+        "reconcileOverduePlayerJobsInUnitOfWork",
+        "validateRemoteCommandEnvelope"
+      ]
+    },
+    {
+      "path": "server/services/devToolsService.js",
+      "lines": 458,
+      "bytes": 21560,
+      "imports": [
+        "node:crypto",
+        "server/auth/adminAuth.js",
+        "server/auth/credentialPolicy.js",
+        "src/progression/currencyService.js",
+        "src/progression/progressionState.js",
+        "src/wargame/data/accelerators.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/troops.js"
+      ],
+      "exports": [
+        "devAdjustCityResources",
+        "devAdjustPlayerRp",
+        "devApplyRemoteScenario",
+        "devGrantCityTroops",
+        "devSetupCityBuilding"
+      ]
+    },
+    {
+      "path": "server/services/economyReconciler.js",
+      "lines": 351,
+      "bytes": 16098,
+      "imports": [
+        "server/services/hydration.js",
+        "src/progression/progressionState.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/commandBus.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "DEFAULT_MAX_RECONCILE_STEPS_PER_TX",
+        "computeHasBlockedConstructionHead",
+        "computeHasBlockedQueueHead",
+        "reconcilePlayerEconomyAndJobs"
+      ]
+    },
+    {
+      "path": "server/services/hydration.js",
+      "lines": 317,
+      "bytes": 12884,
+      "imports": [
+        "node:crypto",
+        "src/core/hostRuntime.js",
+        "src/progression/progressionState.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/eventStream.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/scheduler.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "diffScheduledJobs",
+        "hydrateScopedUnitOfWork",
+        "syncResearchScheduledJobs"
+      ]
+    },
+    {
+      "path": "server/services/schedulerWorker.js",
+      "lines": 274,
+      "bytes": 10940,
+      "imports": [
+        "server/services/commandExecutor.js",
+        "server/services/hydration.js"
+      ],
+      "exports": [
+        "createDurableSchedulerWorker"
+      ]
+    },
+    {
+      "path": "server/test/adminAuthority.test.mjs",
+      "lines": 983,
+      "bytes": 53564,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "pg",
+        "server/auth/credentialPolicy.js",
+        "server/cli/adminBootstrap.js",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/adminService.js",
+        "server/services/campaignAdminService.js",
+        "server/services/clock.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/backendAuthority.test.mjs",
+      "lines": 755,
+      "bytes": 39298,
+      "imports": [
+        "node:assert/strict",
+        "node:child_process",
+        "node:crypto",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "pg",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/commandExecutor.js",
+        "server/services/schedulerWorker.js",
+        "src/core/remoteClientAdapter.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/simHost.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/devToolsAuthority.test.mjs",
+      "lines": 261,
+      "bytes": 12071,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "pg",
+        "server/cli/adminBootstrap.js",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/devToolsService.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/economyAuthority.test.mjs",
+      "lines": 605,
+      "bytes": 32446,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "pg",
+        "server/cli/adminBootstrap.js",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/campaignAdminService.js",
+        "server/services/clock.js",
+        "server/services/commandExecutor.js",
+        "server/services/economyReconciler.js",
+        "server/services/hydration.js",
+        "src/core/hostRuntime.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/accelerators.js",
+        "src/wargame/engine/simHost.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/progressionMilitaryAuthority.test.mjs",
+      "lines": 1054,
+      "bytes": 64303,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "node:fs",
+        "node:path",
+        "pg",
+        "server/cli/adminBootstrap.js",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/hydration.js",
+        "src/progression/currencyService.js",
+        "src/progression/progressionState.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "src/admin/adminClientAdapter.js",
+      "lines": 394,
+      "bytes": 14473,
+      "imports": [],
+      "exports": [
+        "createAdminClientAdapter",
+        "generateAdminIdempotencyKey",
+        "resolveAdminApiBaseUrl"
+      ]
+    },
+    {
+      "path": "src/admin/main.js",
+      "lines": 1193,
+      "bytes": 63050,
+      "imports": [
+        "src/admin/adminClientAdapter.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "src/constants.js",
+      "lines": 61,
+      "bytes": 2664,
+      "imports": [],
+      "exports": [
+        "BOUNTY_REROLL_COST",
+        "CODEX_MASTERY_DMG_MULT",
+        "CODEX_MASTERY_KILLS",
+        "DEFAULT_MAP_H",
+        "DEFAULT_MAP_W",
+        "DEFAULT_MAX_CHARTERED_DUNGEONS",
+        "GRID_H",
+        "GRID_W",
+        "LAPIDARY_UNSOCKET_COST",
+        "MAP_SIZE_PRESETS",
+        "RARITY",
+        "SCHEMA_VERSION",
+        "STORAGE_KEY",
+        "TILE_CHEST",
+        "TILE_CHEST_OPEN",
+        "TILE_FLOOR",
+        "TILE_ORE_ASTRAL",
+        "TILE_ORE_COPPER",
+        "TILE_ORE_GEODE",
+        "TILE_ORE_IRON",
+        "TILE_ORE_MITHRIL",
+        "TILE_ORE_STAR",
+        "TILE_SHRINE",
+        "TILE_SHRINE_USED",
+        "TILE_SIZE",
+        "TILE_STAIRS_DOWN",
+        "TILE_STAIRS_UP",
+        "TILE_TRAP_DISARMED",
+        "TILE_TRAP_HIDDEN",
+        "TILE_TRAP_VISIBLE",
+        "TILE_WALL",
+        "VIEWPORT_HEIGHT",
+        "VIEWPORT_WIDTH"
+      ]
+    },
+    {
+      "path": "src/core/abilityEngine.js",
+      "lines": 831,
+      "bytes": 34963,
+      "imports": [
+        "src/data/abilities.js",
+        "src/data/items.js"
+      ],
+      "exports": [
+        "QUICK_SLOT_COUNT",
+        "QUICK_SLOT_KINDS",
+        "applyDamageWithShield",
+        "assignItemQuickSlot",
+        "assignQuickSlot",
+        "clearQuickSlot",
+        "computeAbilityDamage",
+        "computeAbilityHealAmount",
+        "computeAbilityShieldAmount",
+        "evaluateAbilityReadiness",
+        "formatCooldownDurationMs",
+        "getAbilityCooldownRemaining",
+        "getActorMagicPower",
+        "getEffectiveAbilityCost",
+        "getGrantedAbilityIds",
+        "getGrantedAbilitySources",
+        "getHeroQuickSlots",
+        "getStrategicAbilityCooldownRemainingMs",
+        "grantAbilityAccess",
+        "hasAbilityAccess",
+        "hasNonPracticeAbilityAccess",
+        "isAbilitySilenced",
+        "normalizeActorAbilityState",
+        "normalizeQuickSlotEntry",
+        "resetActorAbilityCooldowns",
+        "revokeAbilityAccess",
+        "setAbilityCooldown",
+        "setStrategicAbilityCooldownMs",
+        "swapQuickSlots",
+        "tickActorAbilityCooldowns",
+        "validateAbilityActivation"
+      ]
+    },
+    {
+      "path": "src/core/appCommandRouter.js",
+      "lines": 290,
+      "bytes": 12878,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/core/privilegedCommands.js",
+        "src/engine/dungeonCommandBus.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "createAppCommandRouter"
+      ]
+    },
+    {
+      "path": "src/core/appContext.js",
+      "lines": 609,
+      "bytes": 21444,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/entitySyncAdapter.js",
+        "src/engine/practiceHall.js",
+        "src/engine/state.js",
+        "src/progression/researchCatalog.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": [
+        "APP_CONTEXTS",
+        "createAppContextController"
+      ]
+    },
+    {
+      "path": "src/core/canonicalIdentity.js",
+      "lines": 90,
+      "bytes": 3082,
+      "imports": [],
+      "exports": [
+        "CANONICAL_PLAYER_ID",
+        "LEGACY_LOCAL_PLAYER_IDS",
+        "ensureCanonicalPlayerIdentity",
+        "getCanonicalPlayerId",
+        "isLegacyLocalPlayerId",
+        "normalizeLocalPlayerId"
+      ]
+    },
+    {
+      "path": "src/core/commandContract.js",
+      "lines": 558,
+      "bytes": 20007,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": [
+        "ACTOR_ROLES",
+        "CITY_SCOPED_STRATEGY_COMMANDS",
+        "COMMAND_DOMAINS",
+        "COMMAND_ERROR_CODES",
+        "DUNGEON_COMMAND_TYPES",
+        "PRIVILEGED_COMMAND_TYPES",
+        "REMOTE_HTTP_AUTHORITATIVE_COMMANDS",
+        "REMOTE_SAFE_STRATEGY_COMMANDS",
+        "createCommandOutcome",
+        "createTrustedExecutionContext",
+        "generateCommandId",
+        "normalizeAndValidateCommand",
+        "resolveCommandDomain"
+      ]
+    },
+    {
+      "path": "src/core/devConsole.js",
+      "lines": 2438,
+      "bytes": 112160,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/appCommandRouter.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scenarioService.js",
+        "src/data/abilities.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/dev.js",
+        "src/engine/practiceHall.js",
+        "src/engine/state.js",
+        "src/progression/benefitService.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/progressionState.js",
+        "src/progression/researchCatalog.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "DEV_CONSOLE_TABS",
+        "createDevConsoleController",
+        "parseConsoleCommandLine"
+      ]
+    },
+    {
+      "path": "src/core/entitySyncAdapter.js",
+      "lines": 346,
+      "bytes": 16507,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/engine/actions.js",
+        "src/engine/state.js",
+        "src/progression/heroDevelopment.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "applyDungeonOutcomeToStrategy",
+        "bindCanonicalHeroToDungeonState",
+        "createDungeonHeroForClass"
+      ]
+    },
+    {
+      "path": "src/core/featureFlags.js",
+      "lines": 115,
+      "bytes": 4616,
+      "imports": [
+        "src/core/commandContract.js"
+      ],
+      "exports": [
+        "FEATURE_FLAG_REGISTRY",
+        "FEATURE_FLAG_SCOPES",
+        "createFeatureFlagStore",
+        "isKnownFeatureFlag"
+      ]
+    },
+    {
+      "path": "src/core/heroStats.js",
+      "lines": 316,
+      "bytes": 13156,
+      "imports": [
+        "src/data/classes.js",
+        "src/data/gems.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "computeAutoLevelGrowthDelta",
+        "computeHeroDerivedStats",
+        "createDefaultBonusStats",
+        "formatAttributeDisplay",
+        "getClassLevelGrowth",
+        "normalizeHeroBonusStats"
+      ]
+    },
+    {
+      "path": "src/core/hostRuntime.js",
+      "lines": 119,
+      "bytes": 3745,
+      "imports": [
+        "src/engine/rng.js"
+      ],
+      "exports": [
+        "createBrowserStorageAdapter",
+        "createHostRuntime",
+        "createMemoryStorage"
+      ]
+    },
+    {
+      "path": "src/core/knowledge.js",
+      "lines": 204,
+      "bytes": 8775,
+      "imports": [
+        "src/data/monsters.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "KNOWLEDGE_CATEGORIES",
+        "createDefaultHeroKnowledge",
+        "evaluateMonsterKnowledgeReveal",
+        "grantHeroKnowledge",
+        "normalizeHeroKnowledge"
+      ]
+    },
+    {
+      "path": "src/core/privilegedCommands.js",
+      "lines": 1158,
+      "bytes": 57832,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scenarioService.js",
+        "src/core/scopedSettings.js",
+        "src/data/abilities.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/engine/state.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/progressionState.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "dispatchPrivilegedCommand",
+        "getPrivilegedAuditLog",
+        "recordPrivilegedAuditEntry"
+      ]
+    },
+    {
+      "path": "src/core/remoteClientAdapter.js",
+      "lines": 508,
+      "bytes": 19415,
+      "imports": [],
+      "exports": [
+        "createRemoteClientAdapter",
+        "detectRemoteAuthorityMode",
+        "generateClientIdempotencyKey"
+      ]
+    },
+    {
+      "path": "src/core/remoteDisplayBridge.js",
+      "lines": 293,
+      "bytes": 11911,
+      "imports": [
+        "src/core/commandContract.js",
+        "src/progression/currencyService.js",
+        "src/progression/progressionState.js",
+        "src/wargame/constants.js"
+      ],
+      "exports": [
+        "buildRemoteDisplayState",
+        "createRemoteDisplayHost",
+        "isRemoteAuthoritativeCommand"
+      ]
+    },
+    {
+      "path": "src/core/scenarioService.js",
+      "lines": 973,
+      "bytes": 42527,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scopedSettings.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/progression/currencyService.js",
+        "src/progression/progressionState.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "SCENARIO_PRESETS",
+        "applyScenarioPreset",
+        "listScenarioPresets"
+      ]
+    },
+    {
+      "path": "src/core/scopedSettings.js",
+      "lines": 608,
+      "bytes": 25068,
+      "imports": [],
+      "exports": [
+        "NON_CONFIGURABLE_INVARIANTS",
+        "OPTIMIZATION_CLASSES",
+        "SCOPED_SETTING_DEFINITIONS",
+        "SCOPE_HIERARCHY",
+        "SETTING_TYPES",
+        "buildScopeStorageKey",
+        "ensureScopedSettingsStore",
+        "evaluateCappedContributions",
+        "getEffectiveScopedValue",
+        "getScopedSettingDefinition",
+        "isNonConfigurableInvariant",
+        "listScopedSettingDefinitions",
+        "resolveScopedSetting",
+        "setScopedSettingValue",
+        "validateScopePath",
+        "validateSettingValue"
+      ]
+    },
+    {
+      "path": "src/core/stateProjection.js",
+      "lines": 882,
+      "bytes": 36342,
+      "imports": [
+        "src/constants.js",
+        "src/core/appContext.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/engine/combat.js",
+        "src/engine/practiceHall.js",
+        "src/engine/state.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/progressionState.js",
+        "src/ui/shared/assetRegistry.js",
+        "src/wargame/data/accelerators.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "projectCityView",
+        "projectDungeonView",
+        "projectOverworldView",
+        "projectOwnedCitiesSummary",
+        "projectPlayerInventory",
+        "projectPlayerProgressionSummary"
+      ]
+    },
+    {
+      "path": "src/data/abilities.js",
+      "lines": 1349,
+      "bytes": 39804,
+      "imports": [],
+      "exports": [
+        "ABILITIES",
+        "ABILITY_ACCESS_SOURCES",
+        "ABILITY_DOMAINS",
+        "ABILITY_IDS",
+        "ABILITY_KINDS",
+        "CLASS_DEFAULT_ABILITIES",
+        "CLASS_FULL_CATALOG_ABILITIES",
+        "CLASS_TRAINABLE_ABILITIES",
+        "CLEANSEABLE_STATUS_IDS",
+        "getAbilityDefinition",
+        "getDefaultAbilityIdsForClass"
+      ]
+    },
+    {
+      "path": "src/data/bounties.js",
+      "lines": 103,
+      "bytes": 4465,
+      "imports": [],
+      "exports": [
+        "BOUNTY_ORE_TEMPLATES",
+        "BOUNTY_SLAY_TEMPLATES",
+        "BOUNTY_SPECIAL_TEMPLATES",
+        "buildProceduralBountySet"
+      ]
+    },
+    {
+      "path": "src/data/classes.js",
+      "lines": 258,
+      "bytes": 15311,
+      "imports": [],
+      "exports": [
+        "CLASSES",
+        "CLASS_CATALOG_BINDINGS",
+        "DEFAULT_HERO_SPI",
+        "DEFAULT_LEVEL_GROWTH",
+        "HERO_ATTRIBUTE_KEYS",
+        "LEGACY_CLASS_ID_MAP",
+        "isClassDungeonEligible",
+        "isHeroDungeonEligible",
+        "normalizeHeroClassId"
+      ]
+    },
+    {
+      "path": "src/data/definitions.js",
+      "lines": 1417,
+      "bytes": 40199,
+      "imports": [],
+      "exports": [
+        "ITEM_CATEGORIES",
+        "OBJECT_CATEGORIES",
+        "OBJECT_DEFINITIONS",
+        "WORLD_OBJECT_TYPES",
+        "getObjectDefinition",
+        "hasObjectDefinition",
+        "registerObjectDefinition"
+      ]
+    },
+    {
+      "path": "src/data/dungeons.js",
+      "lines": 530,
+      "bytes": 18154,
+      "imports": [
+        "src/constants.js",
+        "src/engine/rng.js"
+      ],
+      "exports": [
+        "BIOME_PALETTES",
+        "CURATED_DUNGEON_PROFILES",
+        "LAYOUT_STYLES",
+        "MONSTER_FAMILY_POOLS",
+        "ORE_FOCUS_TABLES",
+        "buildCharteredDungeonInstance",
+        "createDungeonInstance",
+        "normalizeDungeonConfig",
+        "resolveFloorBiome"
+      ]
+    },
+    {
+      "path": "src/data/gems.js",
+      "lines": 112,
+      "bytes": 2908,
+      "imports": [],
+      "exports": [
+        "GEM_CATALOG",
+        "GEM_DISPLAY",
+        "GEM_IDS",
+        "SHRINE_CATALOG",
+        "TRAP_CATALOG"
+      ]
+    },
+    {
+      "path": "src/data/items.js",
+      "lines": 1050,
+      "bytes": 44705,
+      "imports": [
+        "src/constants.js",
+        "src/data/gems.js"
+      ],
+      "exports": [
+        "AFFIX_POOL",
+        "BASE_GEAR_NAMES",
+        "CLASS_ITEM_PREFERENCE_WEIGHTS",
+        "CONSUMABLE_ITEMS",
+        "ELITE_AFFIXES",
+        "ITEM_BASE_ARCHETYPES",
+        "RARITY",
+        "SHOP_ITEMS",
+        "SLOT_METADATA",
+        "addHeroConsumable",
+        "canAddHeroConsumable",
+        "computeClassItemPreferenceScore",
+        "computeItemPowerScore",
+        "consolidateHeroConsumableStacks",
+        "consumeHeroConsumable",
+        "createConsumableStackItem",
+        "getEffectiveItemBonuses",
+        "getHeroConsumableCount",
+        "getHeroPackArray",
+        "getHeroUsableCarriedItems",
+        "getItemBaseArchetype",
+        "getItemTypeIcon",
+        "isConsumablePackItem",
+        "isItemSecured",
+        "isItemUpgrade",
+        "isRangedWeaponItem",
+        "normalizeEquipmentItem",
+        "normalizeHeroConsumablesFromLegacy",
+        "resolveConsumableDefinition",
+        "syncHeroConsumablesMirror"
+      ]
+    },
+    {
+      "path": "src/data/lootTables.js",
+      "lines": 70,
+      "bytes": 3381,
+      "imports": [],
+      "exports": [
+        "LOOT_TABLES",
+        "rollLootTable"
+      ]
+    },
+    {
+      "path": "src/data/monsters.js",
+      "lines": 479,
+      "bytes": 11746,
+      "imports": [],
+      "exports": [
+        "BOSS_ARCHETYPES",
+        "MONSTER_ABILITIES",
+        "MONSTER_ARCHETYPES",
+        "getMonsterAbilityDefinition",
+        "getMonsterDefinition"
+      ]
+    },
+    {
+      "path": "src/data/ores.js",
+      "lines": 31,
+      "bytes": 1623,
+      "imports": [
+        "src/constants.js"
+      ],
+      "exports": [
+        "MINERAL_DISPLAY",
+        "MINERAL_IDS",
+        "ORE_CATALOG"
+      ]
+    },
+    {
+      "path": "src/data/research.js",
+      "lines": 73,
+      "bytes": 4211,
+      "imports": [],
+      "exports": [
+        "RESEARCH_PROJECTS"
+      ]
+    },
+    {
+      "path": "src/data/talents.js",
+      "lines": 30,
+      "bytes": 1782,
+      "imports": [],
+      "exports": [
+        "TALENT_TREES"
+      ]
+    },
+    {
+      "path": "src/engine/actions.js",
+      "lines": 2252,
+      "bytes": 89616,
+      "imports": [
+        "src/constants.js",
+        "src/core/heroStats.js",
+        "src/data/bounties.js",
+        "src/data/classes.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/data/ores.js",
+        "src/data/research.js",
+        "src/engine/audio.js",
+        "src/engine/events.js",
+        "src/engine/objects.js",
+        "src/engine/practiceHall.js",
+        "src/engine/procedural.js",
+        "src/engine/rng.js",
+        "src/engine/state.js",
+        "src/engine/wargameBridge.js",
+        "src/progression/fieldExperienceService.js"
+      ],
+      "exports": [
+        "activateAstralShrine",
+        "addExpeditionTradeItem",
+        "applyStatusEffect",
+        "applyWargameEntryHandoff",
+        "autoEquipBestGear",
+        "buyShopItem",
+        "chartCustomExpedition",
+        "claimBountyAtGuild",
+        "detectNearbyTraps",
+        "dropItem",
+        "ensureGuildBounties",
+        "equipItem",
+        "extractToGuild",
+        "gainExperience",
+        "getActionCallbacks",
+        "handleHeroDefeat",
+        "mineTile",
+        "payoutCompletedBounties",
+        "pickupGroundObjectsAt",
+        "purchaseResearchRank",
+        "recordBountyProgress",
+        "registerActionCallbacks",
+        "rerollGuildBounties",
+        "resetOrAbandonDungeon",
+        "resolveTrapInteraction",
+        "selectActiveDungeon",
+        "sellAllOresAtAssay",
+        "sellAllSpareGear",
+        "sellArmoryItem",
+        "sellGemUnit",
+        "sellMineralUnit",
+        "socketGemIntoItem",
+        "toggleItemLock",
+        "traversePortal",
+        "unequipItem",
+        "unsocketGemFromItem",
+        "useCarriedItem",
+        "useHealingTonic",
+        "usePocketPortal",
+        "useRecallScroll"
+      ]
+    },
+    {
+      "path": "src/engine/audio.js",
+      "lines": 83,
+      "bytes": 3033,
+      "imports": [
+        "src/engine/state.js"
+      ],
+      "exports": [
+        "playSound",
+        "toggleAudio"
+      ]
+    },
+    {
+      "path": "src/engine/combat.js",
+      "lines": 3548,
+      "bytes": 140410,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/knowledge.js",
+        "src/data/abilities.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/data/ores.js",
+        "src/data/research.js",
+        "src/engine/actions.js",
+        "src/engine/audio.js",
+        "src/engine/events.js",
+        "src/engine/interactions.js",
+        "src/engine/objects.js",
+        "src/engine/practiceHall.js",
+        "src/engine/procedural.js",
+        "src/engine/state.js",
+        "src/progression/fieldExperienceService.js"
+      ],
+      "exports": [
+        "applyStatusEffect",
+        "areHostilesInSight",
+        "attackMonster",
+        "cancelAutoWalk",
+        "cancelPendingAbilityCast",
+        "checkHeroFatalDamage",
+        "clearFloorTelegraphs",
+        "computeAbilityTargetTiles",
+        "computeCorridorRunPath",
+        "computeSafeExploredPath",
+        "countHostilesInSight",
+        "executeAbility",
+        "executeClassSkill",
+        "executeQuickSlotAbility",
+        "getAbilityTargetingInfo",
+        "getAutoWalkPath",
+        "getHeroAbilityBarState",
+        "getHeroQuickAccessBar",
+        "getSkillTargetingInfo",
+        "handlePlayerAction",
+        "hasLineOfSight",
+        "isAutoWalking",
+        "killMonster",
+        "monsterAttackHero",
+        "processTurn",
+        "rangedBasicAttack",
+        "registerCombatFOVCallback",
+        "runCorridor",
+        "scheduleNextAutoWalkTick",
+        "selectHeroActiveAbility",
+        "setAutoWalkPath",
+        "startAutoWalkTo",
+        "stepAutoWalkOnce",
+        "triggerReactiveAbilities",
+        "useStairsAtPlayer",
+        "waitTurn"
+      ]
+    },
+    {
+      "path": "src/engine/compression.js",
+      "lines": 167,
+      "bytes": 4986,
+      "imports": [
+        "src/constants.js"
+      ],
+      "exports": [
+        "createUint8Grid",
+        "decodeRleToGrid",
+        "encodeGridToRle",
+        "hydrateFloorFromStorage",
+        "packFloorForStorage"
+      ]
+    },
+    {
+      "path": "src/engine/dev.js",
+      "lines": 534,
+      "bytes": 19706,
+      "imports": [
+        "src/constants.js",
+        "src/data/monsters.js",
+        "src/engine/events.js",
+        "src/engine/objects.js",
+        "src/engine/procedural.js",
+        "src/engine/rng.js",
+        "src/engine/state.js"
+      ],
+      "exports": [
+        "executeDevCommand",
+        "fullHeal",
+        "gotoFloor",
+        "revealMap",
+        "setHeroLevel",
+        "spawnEntity",
+        "toggleGodMode"
+      ]
+    },
+    {
+      "path": "src/engine/dungeonCommandBus.js",
+      "lines": 362,
+      "bytes": 18187,
+      "imports": [
+        "src/core/appContext.js",
+        "src/core/commandContract.js",
+        "src/engine/practiceHall.js"
+      ],
+      "exports": [
+        "dispatchDungeonCommand"
+      ]
+    },
+    {
+      "path": "src/engine/events.js",
+      "lines": 71,
+      "bytes": 2098,
+      "imports": [],
+      "exports": [
+        "ENGINE_EVENTS",
+        "clearEngineEventListeners",
+        "emitEngineEvent",
+        "offEngineEvent",
+        "onEngineEvent"
+      ]
+    },
+    {
+      "path": "src/engine/interactions.js",
+      "lines": 400,
+      "bytes": 14478,
+      "imports": [
+        "src/engine/actions.js",
+        "src/engine/events.js",
+        "src/engine/objects.js",
+        "src/engine/state.js"
+      ],
+      "exports": [
+        "applyInteractionEffects",
+        "createInteractionRequest",
+        "createInteractionResult",
+        "deductInteractionCosts",
+        "evaluateRequirement",
+        "executeInteraction"
+      ]
+    },
+    {
+      "path": "src/engine/objects.js",
+      "lines": 850,
+      "bytes": 31420,
+      "imports": [
+        "src/constants.js",
+        "src/data/definitions.js",
+        "src/data/items.js",
+        "src/data/lootTables.js"
+      ],
+      "exports": [
+        "addWorldObject",
+        "canItemsStack",
+        "createContainerInstance",
+        "createDoorInstance",
+        "createHazardInstance",
+        "createItemInstance",
+        "createMechanismInstance",
+        "createPortalInstance",
+        "createPropInstance",
+        "createWorldItemPickupInstance",
+        "createWorldObjectInstance",
+        "damageDestructibleProp",
+        "ensureFloorObjects",
+        "findObjectById",
+        "getDiscoveredWaypoints",
+        "getFirstObjectAt",
+        "getObjectsAt",
+        "hydrateLegacyFloorObjects",
+        "isClosedContainer",
+        "isDestructibleProp",
+        "isDoorOpaque",
+        "isDoorTraversable",
+        "isDoorWalkable",
+        "isEnvironmentalHazard",
+        "isMechanism",
+        "isObjectCarryable",
+        "isObjectStackable",
+        "isPortal",
+        "isPortalActive",
+        "mergeItemStacks",
+        "nextInstanceId",
+        "openContainerObject",
+        "registerDiscoveredWaypoint",
+        "removeWorldObject",
+        "resolveHazardStepEffects",
+        "resolveLootableComponent",
+        "spawnGroundItem",
+        "splitItemStack",
+        "toggleLinkedMechanisms"
+      ]
+    },
+    {
+      "path": "src/engine/practiceHall.js",
+      "lines": 596,
+      "bytes": 17345,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "PRACTICE_HALL_DUNGEON_ID",
+        "createPracticeHallFloor",
+        "createPracticeSessionState",
+        "evaluatePracticeActionProgress",
+        "isPracticeSession",
+        "resetPracticeHallFloor"
+      ]
+    },
+    {
+      "path": "src/engine/procedural.js",
+      "lines": 1007,
+      "bytes": 38737,
+      "imports": [
+        "src/constants.js",
+        "src/data/dungeons.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/engine/compression.js",
+        "src/engine/objects.js",
+        "src/engine/rng.js",
+        "src/engine/state.js"
+      ],
+      "exports": [
+        "carveDirectFloorPath",
+        "createBossEntityFromArchetype",
+        "createMonsterEntityFromArchetype",
+        "generateFloor",
+        "generateProceduralEquipment",
+        "rollSocketCountForRarity",
+        "verifyPureFloorBFS"
+      ]
+    },
+    {
+      "path": "src/engine/rng.js",
+      "lines": 27,
+      "bytes": 807,
+      "imports": [],
+      "exports": [
+        "createSeededRng",
+        "hashSeedString",
+        "randomSeedCode"
+      ]
+    },
+    {
+      "path": "src/engine/state.js",
+      "lines": 728,
+      "bytes": 28977,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/data/bounties.js",
+        "src/data/classes.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/engine/compression.js",
+        "src/engine/objects.js",
+        "src/engine/rng.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "createDefaultCodexState",
+        "createDefaultDungeonsRegistry",
+        "createDefaultGameState",
+        "ensureCodexState",
+        "ensureDungeonFloorHydrated",
+        "gameState",
+        "getCodexMasteryMultiplier",
+        "getPickaxeMaxDurability",
+        "hydrateDungeonWorldSnapshot",
+        "loadGame",
+        "migrateSaveData",
+        "nextItemUid",
+        "normalizeEquipmentSockets",
+        "packDungeonWorldSnapshot",
+        "recomputeHeroDerivedStats",
+        "recordRelicUnlock",
+        "saveGame",
+        "serializeStateForStorage",
+        "setGameState",
+        "syncActiveDungeonAlias"
+      ]
+    },
+    {
+      "path": "src/engine/wargameBridge.js",
+      "lines": 129,
+      "bytes": 4719,
+      "imports": [],
+      "exports": [
+        "BRIDGE_DIRECTIONS",
+        "BRIDGE_STORAGE_KEY",
+        "clearBridgeHandoff",
+        "consumeBridgeHandoff",
+        "createDungeonEntryEnvelope",
+        "createDungeonReturnEnvelope",
+        "peekBridgeHandoff",
+        "writeDungeonEntryHandoff",
+        "writeDungeonReturnHandoff"
+      ]
+    },
+    {
+      "path": "src/main.js",
+      "lines": 445,
+      "bytes": 10919,
+      "imports": [
+        "src/data/definitions.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/data/talents.js",
+        "src/engine/actions.js",
+        "src/engine/audio.js",
+        "src/engine/combat.js",
+        "src/engine/dev.js",
+        "src/engine/events.js",
+        "src/engine/interactions.js",
+        "src/engine/objects.js",
+        "src/engine/state.js",
+        "src/engine/wargameBridge.js",
+        "src/test/selfTest.js",
+        "src/ui/devConsole.js",
+        "src/ui/domSync.js",
+        "src/ui/input.js",
+        "src/ui/modals.js",
+        "src/ui/renderer.js"
+      ],
+      "exports": [
+        "AethelgardAPI"
+      ]
+    },
+    {
+      "path": "src/progression/accrualService.js",
+      "lines": 265,
+      "bytes": 9487,
+      "imports": [
+        "src/progression/currencyService.js"
+      ],
+      "exports": [
+        "DEFAULT_ACCRUAL_CONFIG",
+        "DEFAULT_ACTIVITY_AWARD_RULES",
+        "awardActivityResearchPoints",
+        "computeEffectiveGenerationMultiplier",
+        "processPassiveAccrual"
+      ]
+    },
+    {
+      "path": "src/progression/benefitService.js",
+      "lines": 360,
+      "bytes": 12990,
+      "imports": [
+        "src/progression/currencyService.js",
+        "src/progression/organizationService.js",
+        "src/progression/researchCatalog.js"
+      ],
+      "exports": [
+        "EFFECT_OPS",
+        "EFFECT_TYPES",
+        "collectActiveEffects",
+        "evaluateCustomEffect",
+        "isModifierEffect",
+        "isUnlockEffect",
+        "registerCustomEffectHandler",
+        "resolveNumericStat",
+        "resolveUnlockState"
+      ]
+    },
+    {
+      "path": "src/progression/configRegistry.js",
+      "lines": 199,
+      "bytes": 6281,
+      "imports": [],
+      "exports": [
+        "CONFIG_CATEGORIES",
+        "DEV_CONFIG_REGISTRY",
+        "getConfigDefinition",
+        "getConfigValue",
+        "resetAllConfigValues",
+        "setConfigValue"
+      ]
+    },
+    {
+      "path": "src/progression/currencyService.js",
+      "lines": 471,
+      "bytes": 16137,
+      "imports": [],
+      "exports": [
+        "DEFAULT_CURRENCY_DEFINITIONS",
+        "OWNER_TYPES",
+        "TRANSACTION_TYPES",
+        "createCurrencyLedgerState",
+        "ensureCurrencyAccount",
+        "executeAtomicPayment",
+        "formatCurrencyAmount",
+        "formatRpDisplay",
+        "fromScaledInt",
+        "getCurrencyBalance",
+        "getCurrencyDefinition",
+        "getPrecisionScale",
+        "makeAccountKey",
+        "reconstructAccountBalance",
+        "recordCurrencyTransaction",
+        "toScaledInt",
+        "validateAtomicPayment"
+      ]
+    },
+    {
+      "path": "src/progression/eligibilityService.js",
+      "lines": 397,
+      "bytes": 15751,
+      "imports": [
+        "src/progression/currencyService.js"
+      ],
+      "exports": [
+        "EVALUATION_STATUS",
+        "evaluateConditionNode",
+        "evaluateResearchEligibility"
+      ]
+    },
+    {
+      "path": "src/progression/fieldExperienceService.js",
+      "lines": 395,
+      "bytes": 16544,
+      "imports": [
+        "src/data/abilities.js",
+        "src/data/items.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "FIELD_ACTIVITY_TYPES",
+        "computeFieldDifficultyScale",
+        "processHeroFieldActivity"
+      ]
+    },
+    {
+      "path": "src/progression/heroDevelopment.js",
+      "lines": 1632,
+      "bytes": 75825,
+      "imports": [
+        "src/data/items.js",
+        "src/data/monsters.js"
+      ],
+      "exports": [
+        "DEVELOPMENT_SUBJECT_KINDS",
+        "DISCIPLINE_SUBJECT_IDS",
+        "HERO_DEVELOPMENT_SUBJECTS",
+        "HERO_TRAINING_COURSES",
+        "HERO_TRAINING_TREES",
+        "LEGACY_KNOWLEDGE_TO_LORE",
+        "LORE_SUBJECT_IDS",
+        "PHASE_CAP_LIMITS",
+        "QUALIFICATION_OBJECTIVE_TYPES",
+        "completeQualification",
+        "computeHeroDevelopmentModifiers",
+        "createDefaultHeroDevelopment",
+        "ensureHeroSubjectEntry",
+        "ensureQualificationRecord",
+        "evaluateEnhancedMonsterLore",
+        "evaluateEquipmentLoreIdentification",
+        "getEffectiveSubjectCap",
+        "getHeroCampaignPhase",
+        "getHeroPendingQualifications",
+        "getHeroSubjectLevel",
+        "getHeroSubjectSnapshot",
+        "getSubjectThresholdForNextLevel",
+        "grantHeroSubjectCredit",
+        "isArmorWorn",
+        "isHeavyBladeWeapon",
+        "isHeroQualifiedForCourse",
+        "isMeleeWeaponEquipped",
+        "normalizeHeroDevelopment",
+        "recordQualificationProgress",
+        "setHeroSubjectLevel",
+        "syncHeroKnowledgeMirrorFromDevelopment"
+      ]
+    },
+    {
+      "path": "src/progression/milestonesAndAnalytics.js",
+      "lines": 381,
+      "bytes": 17400,
+      "imports": [
+        "src/progression/currencyService.js",
+        "src/progression/queueService.js",
+        "src/progression/researchCatalog.js"
+      ],
+      "exports": [
+        "PROGRESSION_EVENTS",
+        "PROGRESSION_TUTORIAL_STEPS",
+        "TITLE_RARITIES",
+        "archiveCompletedTree",
+        "awardProvenanceTitle",
+        "computeProgressionAnalytics",
+        "evaluateTreeMilestones",
+        "evaluateTutorialProgress",
+        "getActivePlayerTitle",
+        "isTreeCompleted",
+        "setActivePlayerTitle",
+        "unarchiveTree"
+      ]
+    },
+    {
+      "path": "src/progression/organizationService.js",
+      "lines": 326,
+      "bytes": 12933,
+      "imports": [
+        "src/progression/currencyService.js",
+        "src/progression/queueService.js"
+      ],
+      "exports": [
+        "PLAYER_GUILD_SPECIALIZATIONS",
+        "PROTOTYPE_ORG_RESEARCH_ITEMS",
+        "PROTOTYPE_ORG_RESEARCH_TREES",
+        "contributeToAlliancePool",
+        "createAlliance",
+        "createPlayerGuild",
+        "getContributionReport",
+        "getOrganizationResearchBalance",
+        "isPlayerEligibleForOrgBenefits",
+        "joinOrganization",
+        "leaveOrganization",
+        "recordGuildActivityContribution",
+        "startOrganizationResearch"
+      ]
+    },
+    {
+      "path": "src/progression/progressionState.js",
+      "lines": 356,
+      "bytes": 16361,
+      "imports": [
+        "src/progression/currencyService.js"
+      ],
+      "exports": [
+        "createDefaultProgressionState",
+        "createPlayerResearchQueue",
+        "createPlayerTrainingQueue",
+        "ensureProgressionState",
+        "getPlayerResearchQueue",
+        "getPlayerTrainingQueue",
+        "migrateProgressionToPerPlayerQueues"
+      ]
+    },
+    {
+      "path": "src/progression/queueService.js",
+      "lines": 382,
+      "bytes": 16030,
+      "imports": [
+        "src/progression/currencyService.js",
+        "src/progression/eligibilityService.js",
+        "src/progression/researchCatalog.js"
+      ],
+      "exports": [
+        "REFUND_POLICIES",
+        "advanceResearchProgress",
+        "buildOwnerProgressLookup",
+        "cancelResearchItem",
+        "getResearchProgressInstance",
+        "makeProgressKey",
+        "pauseResearchItem",
+        "reorderPendingQueue",
+        "resumeResearchItem",
+        "startOrEnqueueResearch"
+      ]
+    },
+    {
+      "path": "src/progression/researchCatalog.js",
+      "lines": 873,
+      "bytes": 43659,
+      "imports": [
+        "src/progression/currencyService.js",
+        "src/progression/heroDevelopment.js"
+      ],
+      "exports": [
+        "PROTOTYPE_RESEARCH_ITEMS",
+        "PROTOTYPE_RESEARCH_TREES",
+        "PROTOTYPE_TRAINING_DEFINITIONS",
+        "PROTOTYPE_TRAINING_TREES",
+        "RESEARCH_DOMAINS",
+        "getAllTrainingDefinitions",
+        "getAllTrainingTrees",
+        "validateResearchCatalog"
+      ]
+    },
+    {
+      "path": "src/progression/trainingService.js",
+      "lines": 622,
+      "bytes": 25887,
+      "imports": [
+        "src/progression/benefitService.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/eligibilityService.js",
+        "src/progression/queueService.js",
+        "src/progression/researchCatalog.js"
+      ],
+      "exports": [
+        "SUBJECT_TYPES",
+        "advanceTrainingProgress",
+        "cancelTrainingItem",
+        "computeSubjectEffectiveStat",
+        "evaluateTrainingEligibility",
+        "getSubjectTrainingSummary",
+        "getTrainingInstance",
+        "makeTrainingKey",
+        "pauseTrainingItem",
+        "peekTrainingInstance",
+        "promotePendingTrainingQueue",
+        "resumeTrainingItem",
+        "startOrEnqueueTraining"
+      ]
+    },
+    {
+      "path": "src/test/cliRunner.js",
+      "lines": 108,
+      "bytes": 3985,
+      "imports": [
+        "node:path",
+        "node:url",
+        "src/test/nodeHarness.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "src/test/nodeHarness.js",
+      "lines": 326,
+      "bytes": 11834,
+      "imports": [
+        "node:fs",
+        "node:path"
+      ],
+      "exports": [
+        "collectHtmlIds",
+        "installBrowserGlobals",
+        "runStaticContractGates"
+      ]
+    },
+    {
+      "path": "src/test/selfTest.js",
+      "lines": 3391,
+      "bytes": 152255,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/knowledge.js",
+        "src/data/classes.js",
+        "src/data/definitions.js",
+        "src/data/dungeons.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/data/ores.js",
+        "src/data/talents.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/compression.js",
+        "src/engine/dev.js",
+        "src/engine/events.js",
+        "src/engine/interactions.js",
+        "src/engine/objects.js",
+        "src/engine/procedural.js",
+        "src/engine/state.js",
+        "src/engine/wargameBridge.js",
+        "src/progression/heroDevelopment.js",
+        "src/ui/domSync.js",
+        "src/ui/modals.js",
+        "src/ui/renderer.js",
+        "src/ui/shared/assetRegistry.js",
+        "src/ui/shared/gridAdapters.js",
+        "src/ui/shared/mapViewport.js",
+        "src/ui/shared/renderAdapter.js",
+        "src/ui/shared/spellbook.js"
+      ],
+      "exports": [
+        "closeDiagnosticsModal",
+        "evaluateSelfTests",
+        "openDiagnosticsModal",
+        "runChaosFuzzer",
+        "runSelfTests"
+      ]
+    },
+    {
+      "path": "src/ui/devConsole.js",
+      "lines": 283,
+      "bytes": 9436,
+      "imports": [
+        "src/engine/actions.js",
+        "src/engine/dev.js",
+        "src/engine/state.js"
+      ],
+      "exports": [
+        "SPAWN_SUB_OPTIONS",
+        "closeDevConsole",
+        "handleDevActivatePocketPortalClick",
+        "handleDevFullHealClick",
+        "handleDevGodModeClick",
+        "handleDevQuickSpawn",
+        "handleDevRevealMapClick",
+        "handleDevSetLevelClick",
+        "handleDevSpawnClick",
+        "handleDevSpawnTypeChange",
+        "handleDevTerminalKeyDown",
+        "handleDevTerminalSubmit",
+        "handleDevWarpClick",
+        "isDevConsoleOpen",
+        "logDevConsole",
+        "openDevConsole",
+        "toggleDevConsole"
+      ]
+    },
+    {
+      "path": "src/ui/domSync.js",
+      "lines": 1129,
+      "bytes": 54047,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/data/classes.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/data/monsters.js",
+        "src/data/ores.js",
+        "src/data/research.js",
+        "src/data/talents.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/state.js",
+        "src/ui/renderer.js",
+        "src/ui/shared/spellbook.js"
+      ],
+      "exports": [
+        "clearChronicle",
+        "formatSocketPipsHtml",
+        "getChronicleFilter",
+        "handleStandaloneAbilityCast",
+        "handleStandaloneAssignItemQuickSlot",
+        "handleStandaloneAssignQuickSlot",
+        "handleStandaloneClearQuickSlot",
+        "handleStandaloneQuickSlot",
+        "handleStandaloneSpellbookCast",
+        "handleStandaloneSpellbookFilter",
+        "handleStandaloneSwapQuickSlots",
+        "inferChronicleCategory",
+        "isStandaloneSpellbookOpen",
+        "logChronicle",
+        "renderChronicleLog",
+        "renderCodexTab",
+        "renderDungeonHud",
+        "renderGuildHub",
+        "setArmorySortBy",
+        "setChronicleFilter",
+        "switchGuildTab",
+        "toggleStandaloneSpellbook",
+        "updateAllUI"
+      ]
+    },
+    {
+      "path": "src/ui/input.js",
+      "lines": 427,
+      "bytes": 17778,
+      "imports": [
+        "src/constants.js",
+        "src/core/knowledge.js",
+        "src/data/gems.js",
+        "src/data/ores.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/state.js",
+        "src/ui/devConsole.js",
+        "src/ui/domSync.js",
+        "src/ui/modals.js",
+        "src/ui/renderer.js"
+      ],
+      "exports": [
+        "setupInputs",
+        "updateScannerOnHover"
+      ]
+    },
+    {
+      "path": "src/ui/modals.js",
+      "lines": 1369,
+      "bytes": 57937,
+      "imports": [
+        "src/constants.js",
+        "src/data/classes.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/data/talents.js",
+        "src/engine/actions.js",
+        "src/engine/audio.js",
+        "src/engine/combat.js",
+        "src/engine/procedural.js",
+        "src/engine/state.js",
+        "src/progression/heroDevelopment.js",
+        "src/ui/domSync.js",
+        "src/ui/renderer.js"
+      ],
+      "exports": [
+        "allocateTalent",
+        "cancelResetDungeonFromAtlas",
+        "closeClassSelectModal",
+        "closeExpeditionAtlasModal",
+        "closeFullMapModal",
+        "closeInventoryModal",
+        "closeItemInspectModal",
+        "closeNewDungeonModal",
+        "closeOutcomeModal",
+        "closeSaveSyncModal",
+        "confirmChartNewDungeon",
+        "copySaveJson",
+        "descendIntoDungeon",
+        "downloadSaveJson",
+        "getInspectedItemContext",
+        "handleInventoryDrop",
+        "handleInventoryEquip",
+        "handleInventoryUnequip",
+        "handleResetDungeonFromAtlas",
+        "handleSelectDungeonFromAtlas",
+        "hideFloatingItemTooltip",
+        "importSaveJson",
+        "isInventoryModalOpen",
+        "onCharterSizePresetChange",
+        "openClassSelectModal",
+        "openExpeditionAtlasModal",
+        "openFullMapModal",
+        "openInventoryModal",
+        "openItemInspectModal",
+        "openNewDungeonModal",
+        "openSaveSyncModal",
+        "promptResetDungeonFromAtlas",
+        "renderExpeditionAtlasContents",
+        "renderInventoryModal",
+        "repairPickaxeAtGuild",
+        "respecTalents",
+        "restAtGuild",
+        "selectAdventurerClass",
+        "setInventoryFilter",
+        "showFloatingItemTooltip",
+        "showOutcomeModal",
+        "socketFromInspect",
+        "spendStatPoint",
+        "submitCharterForm",
+        "toggleFullMapModal",
+        "toggleInventoryModal",
+        "toggleLockFromInspect",
+        "toggleLockFromInventory",
+        "unsocketFromInspect"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/assetLoader.js",
+      "lines": 455,
+      "bytes": 16611,
+      "imports": [
+        "src/ui/shared/assetRegistry.js",
+        "three",
+        "three/examples/jsm/loaders/GLTFLoader.js",
+        "three/examples/jsm/utils/SkeletonUtils.js"
+      ],
+      "exports": [
+        "createProtoAssetLoader"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/benchmarkHarness.js",
+      "lines": 461,
+      "bytes": 17625,
+      "imports": [
+        "src/ui/render3d/renderPresets.js",
+        "src/ui/render3d/sceneEngine.js",
+        "three"
+      ],
+      "exports": [
+        "runFeasibilityBenchmark"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/citySceneAdapter.js",
+      "lines": 372,
+      "bytes": 13395,
+      "imports": [
+        "src/ui/render3d/renderPresets.js",
+        "src/ui/render3d/sceneEngine.js",
+        "three"
+      ],
+      "exports": [
+        "createCitySceneAdapter"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/dungeonSceneAdapter.js",
+      "lines": 475,
+      "bytes": 16998,
+      "imports": [
+        "src/constants.js",
+        "src/ui/render3d/renderPresets.js",
+        "src/ui/render3d/sceneEngine.js",
+        "three"
+      ],
+      "exports": [
+        "createDungeonSceneAdapter"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/index.js",
+      "lines": 125,
+      "bytes": 3564,
+      "imports": [
+        "src/ui/render3d/assetLoader.js",
+        "src/ui/render3d/benchmarkHarness.js",
+        "src/ui/render3d/citySceneAdapter.js",
+        "src/ui/render3d/dungeonSceneAdapter.js",
+        "src/ui/render3d/overworldCompatAdapter.js"
+      ],
+      "exports": [
+        "createThreeRendererController"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/overworldCompatAdapter.js",
+      "lines": 176,
+      "bytes": 5942,
+      "imports": [
+        "src/ui/render3d/renderPresets.js",
+        "src/ui/render3d/sceneEngine.js",
+        "three"
+      ],
+      "exports": [
+        "createOverworldCompatAdapter"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/renderPresets.js",
+      "lines": 129,
+      "bytes": 3195,
+      "imports": [],
+      "exports": [
+        "CAMERA_PRESETS",
+        "LIGHTING_PRESETS",
+        "getViewRenderPreset"
+      ]
+    },
+    {
+      "path": "src/ui/render3d/sceneEngine.js",
+      "lines": 437,
+      "bytes": 15052,
+      "imports": [
+        "three"
+      ],
+      "exports": [
+        "createThreeSceneEngine"
+      ]
+    },
+    {
+      "path": "src/ui/renderer.js",
+      "lines": 2587,
+      "bytes": 86420,
+      "imports": [
+        "src/constants.js",
+        "src/data/classes.js",
+        "src/data/dungeons.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/data/ores.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/state.js",
+        "src/ui/shared/characterSheet.js"
+      ],
+      "exports": [
+        "drawGildedChestProp",
+        "drawHeroSprite",
+        "drawPaperDollMannequin",
+        "drawSafeEllipse",
+        "getCameraOrigin",
+        "getHoverTile",
+        "getManualTargetingAbility",
+        "getSkillHover",
+        "hasLineOfSight",
+        "hexToRgb",
+        "minimapPixelToGrid",
+        "renderDoorTile",
+        "renderDungeonCanvas",
+        "renderMinimapCanvas",
+        "renderPortalTile",
+        "setHoverTile",
+        "setManualTargetingAbility",
+        "setSkillHover",
+        "spawnFloatingText",
+        "triggerCombatAnimation",
+        "triggerHeroLunge",
+        "updateFOV"
+      ]
+    },
+    {
+      "path": "src/ui/shared/assetRegistry.js",
+      "lines": 681,
+      "bytes": 23315,
+      "imports": [],
+      "exports": [
+        "ASSET_ID_REGEX",
+        "DEFAULT_ASSET_MANIFEST",
+        "FACILITY_INTERIOR_ASSET_MAP",
+        "PROTOTYPE_3D_VISUAL_MAP",
+        "getAssetRegistry",
+        "getAssetRegistryStats",
+        "getCachedImage",
+        "getFacilityInteriorAssetId",
+        "getHeroPortraitAssetId",
+        "getProductionImageSrc",
+        "resolveAsset",
+        "resolveCityBuildingVisualId",
+        "resolvePrototypeVisual",
+        "validateAssetManifest"
+      ]
+    },
+    {
+      "path": "src/ui/shared/characterSheet.js",
+      "lines": 432,
+      "bytes": 17093,
+      "imports": [
+        "src/constants.js",
+        "src/core/heroStats.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/ui/shared/assetRegistry.js"
+      ],
+      "exports": [
+        "COSMETIC_SLOTS",
+        "SHARED_PAPER_DOLL_SLOTS",
+        "buildSharedCosmeticsPreviewHtml",
+        "buildSharedHeroStatsHtml",
+        "buildSharedPaperDollGridHtml",
+        "normalizeSharedHeroProfile",
+        "renderSharedPaperDollMannequin"
+      ]
+    },
+    {
+      "path": "src/ui/shared/gridAdapters.js",
+      "lines": 277,
+      "bytes": 7638,
+      "imports": [],
+      "exports": [
+        "GRID_TYPES",
+        "createHexGridAdapter",
+        "createIsoGridAdapter",
+        "createOrthoGridAdapter"
+      ]
+    },
+    {
+      "path": "src/ui/shared/mapViewport.js",
+      "lines": 281,
+      "bytes": 9702,
+      "imports": [],
+      "exports": [
+        "MAP_RENDER_LAYERS",
+        "createMapViewport"
+      ]
+    },
+    {
+      "path": "src/ui/shared/renderAdapter.js",
+      "lines": 151,
+      "bytes": 4963,
+      "imports": [
+        "src/ui/shared/assetRegistry.js"
+      ],
+      "exports": [
+        "RENDER_BACKENDS",
+        "createRenderAdapter",
+        "detectRenderCapabilities",
+        "getActiveRenderAdapter",
+        "hasRendererFactory",
+        "loadRendererBackend",
+        "registerRendererFactory"
+      ]
+    },
+    {
+      "path": "src/ui/shared/spellbook.js",
+      "lines": 381,
+      "bytes": 19539,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/data/abilities.js",
+        "src/data/items.js"
+      ],
+      "exports": [
+        "buildHeroSpellbookEntries",
+        "renderHeroSpellbookHtml",
+        "renderSingleAbilityDetailCardHtml"
+      ]
+    },
+    {
+      "path": "src/wargame/constants.js",
+      "lines": 232,
+      "bytes": 11994,
+      "imports": [],
+      "exports": [
+        "ARMY_COMBAT_DURATION_MS",
+        "ARMY_COMBAT_ROUND_DURATION_MS",
+        "ARMY_PATROL_DURATION_MS",
+        "BASE_BUILD_QUEUE_LIMIT",
+        "BASE_HERO_RECRUIT_DURATION_MS",
+        "BASE_MAX_HERO_ROSTER",
+        "BASE_MOVE_BUILDING_DURATION_MS",
+        "BASE_POPULATION_CAP",
+        "BASE_RECRUIT_QUEUE_LIMIT",
+        "BASE_TICK_INTERVAL_MS",
+        "BASE_TROOP_QUEUE_LIMIT",
+        "BATTLE_OUTCOME_BANNER_DURATION_MS",
+        "CAMPAIGN_PHASES",
+        "CANCEL_CLEANUP_TIME_RATIO",
+        "CITY_CENTER_PLOT_INDEX",
+        "CITY_ESTABLISHMENT_DURATION_MS",
+        "CITY_GRID_COLS",
+        "CITY_GRID_ROWS",
+        "CITY_STORAGE_BASE_CAPACITY",
+        "CITY_TOTAL_PLOTS",
+        "COMMAND_TYPES",
+        "DEFAULT_STORAGE_CAPS",
+        "DEMOLISH_SALVAGE_RATIO",
+        "HUT_POPULATION_PER_LEVEL",
+        "MAX_MILITARY_COMBAT_ROUNDS",
+        "MAX_TROOP_BATCH_SIZE",
+        "OVERWORLD_MAP_H",
+        "OVERWORLD_MAP_W",
+        "OVERWORLD_TILE_SIZE",
+        "OVERWORLD_VIEWPORT_H",
+        "OVERWORLD_VIEWPORT_W",
+        "RESOURCE_PRODUCTION_INTERVAL_MS",
+        "SETTLER_RECRUIT_DURATION_MS",
+        "SETTLER_STRATEGIC_SPEED_MULT",
+        "STREAM_TOPICS",
+        "WARGAME_SCHEMA_VERSION",
+        "WARGAME_STORAGE_KEY",
+        "WARGAME_VIEWS",
+        "WINDMILL_ADJACENCY_BONUS"
+      ]
+    },
+    {
+      "path": "src/wargame/data/accelerators.js",
+      "lines": 354,
+      "bytes": 14475,
+      "imports": [],
+      "exports": [
+        "ACCELERATOR_CATEGORIES",
+        "ACCELERATOR_ENTITLEMENT_KEY",
+        "ACCELERATOR_SUPPORTED_TARGETS_INC_A",
+        "ACCELERATOR_SUPPORTED_TARGETS_INC_B",
+        "DEFAULT_ACCELERATOR_STARTING_PACKAGE",
+        "MAX_ACCELERATOR_DURATION_SEC",
+        "MAX_ACCELERATOR_GRANT_QTY",
+        "MAX_ACCELERATOR_USE_QTY",
+        "VALID_ACCELERATOR_CATEGORIES",
+        "addAcceleratorStacksToPlayer",
+        "aggregateAndValidateAcceleratorUse",
+        "decrementPlayerAcceleratorStacks",
+        "ensurePlayerInventoryState",
+        "formatAcceleratorDurationShort",
+        "formatAcceleratorLabel",
+        "formatDurationDHMS",
+        "grantInitialAcceleratorPackageIfEligible",
+        "isAcceleratorCompatibleWithTarget",
+        "isValidAcceleratorCategory",
+        "listPlayerAcceleratorStacks",
+        "makeAcceleratorItemKey",
+        "validateAcceleratorItemSpec"
+      ]
+    },
+    {
+      "path": "src/wargame/data/buildings.js",
+      "lines": 1425,
+      "bytes": 54466,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/core/scopedSettings.js",
+        "src/progression/researchCatalog.js"
+      ],
+      "exports": [
+        "ACADEMY_BASE_RP_GENERAL_PER_HOUR",
+        "ACADEMY_RP_GROWTH_MULTIPLIER",
+        "BLACKSMITH_FORGE_SLOTS",
+        "BUILDING_FAMILY_CURVES",
+        "BUILDING_MENU_CATEGORIES",
+        "CITY_BUILDINGS_CATALOG",
+        "CITY_PLOT_SLOTS",
+        "GUILD_SERVICE_CATALOGS",
+        "LEGACY_BUILDING_ID_MAP",
+        "LEGACY_TICK_TO_HOURLY_FACTOR",
+        "MARKET_EXCHANGE_RATES",
+        "MARKET_RARITY_BASE_VALUES",
+        "SMELTERY_BASE_MAX_UNITS_PER_JOB",
+        "SMELTERY_BASE_UNIT_DURATION_MS",
+        "SMELTERY_BATCH_GROWTH_MULTIPLIER",
+        "SMELTERY_SPEED_GROWTH_MULTIPLIER",
+        "computeBuildingDurationMs",
+        "computeBuildingHourlyProduction",
+        "computeBuildingHousingContribution",
+        "computeBuildingStorageContribution",
+        "computeBuildingUpgradeCost",
+        "computeCityAcademyHourlyRp",
+        "computeMaxPartySize",
+        "computePlayerAcademyRpPerSec",
+        "computeSmelteryJobDurationMs",
+        "computeSmelteryMaxRecipeUnits",
+        "evaluateCityBuildingLimit",
+        "getBlacksmithForgeRecipePreview",
+        "getBlacksmithTemperPreview",
+        "getBuildingLevelsTable",
+        "getBuildingMaxPerCity",
+        "getBuildingPrerequisiteMissingReason",
+        "getBuildingsGroupedByMenuCategory",
+        "getCityAcademyBenefitEffects",
+        "getCityRecruitableClasses",
+        "getRequiredResearchForBuildingLevel",
+        "getResearchDisplayName",
+        "hasPlayerCompletedResearch",
+        "isBuildingPrerequisiteMet",
+        "isFacilityButtonUnlocked",
+        "isHeroPresentAtCity",
+        "normalizeBuildingId"
+      ]
+    },
+    {
+      "path": "src/wargame/data/heroRecruitment.js",
+      "lines": 262,
+      "bytes": 9188,
+      "imports": [
+        "src/core/heroStats.js",
+        "src/data/classes.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js"
+      ],
+      "exports": [
+        "HERO_RECRUITMENT_CATALOG",
+        "HERO_RECRUITMENT_ELIGIBILITY_STATES",
+        "HERO_RECRUITMENT_ORDER",
+        "evaluateHeroRecruitmentEligibility",
+        "getAllRecruitableHeroEntries",
+        "getRecruitableHeroEntry",
+        "isClassRecruitable"
+      ]
+    },
+    {
+      "path": "src/wargame/data/merchants.js",
+      "lines": 377,
+      "bytes": 14276,
+      "imports": [
+        "src/data/items.js",
+        "src/wargame/data/buildings.js"
+      ],
+      "exports": [
+        "COMPARISON_STAT_KEYS",
+        "DEFAULT_HERO_BAG_CAPACITY",
+        "MERCHANT_CONFIGS",
+        "MERCHANT_FILTER_GROUPS",
+        "MERCHANT_ITEM_CATEGORIES",
+        "MERCHANT_SORT_OPTIONS",
+        "buildItemComparisonRows",
+        "classifyMerchantItemCategory",
+        "computeMerchantBuyPrice",
+        "computeMerchantSellPrice",
+        "formatItemConciseStats",
+        "formatSocketPipsHtml",
+        "getMerchantConfig",
+        "getMerchantForFacility",
+        "getMerchantItemUnlockLevel",
+        "getMerchantOfferCatalog",
+        "isItemAcceptedByMerchant",
+        "isItemOfferedByMerchant",
+        "matchesMerchantCategoryFilter",
+        "sortMerchantEntries"
+      ]
+    },
+    {
+      "path": "src/wargame/data/tasks.js",
+      "lines": 338,
+      "bytes": 15358,
+      "imports": [
+        "src/wargame/constants.js"
+      ],
+      "exports": [
+        "CAMPAIGN_TASKS_DAG"
+      ]
+    },
+    {
+      "path": "src/wargame/data/terrain.js",
+      "lines": 268,
+      "bytes": 7106,
+      "imports": [],
+      "exports": [
+        "OVERWORLD_DUNGEON_CATALOG",
+        "OVERWORLD_HOSTILE_ARCHETYPES",
+        "OVERWORLD_POI_DEFS",
+        "OVERWORLD_TERRAIN_DEFS",
+        "OW_TERRAIN_FERTILE_VALE",
+        "OW_TERRAIN_FOREST",
+        "OW_TERRAIN_HILLS",
+        "OW_TERRAIN_MOUNTAINS",
+        "OW_TERRAIN_PLAINS",
+        "OW_TERRAIN_WATER",
+        "UNIT_ARCHETYPES"
+      ]
+    },
+    {
+      "path": "src/wargame/data/troops.js",
+      "lines": 1023,
+      "bytes": 36732,
+      "imports": [
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js"
+      ],
+      "exports": [
+        "ARMY_OBJECTIVE_STATUS",
+        "ARMY_OBJECTIVE_TYPES",
+        "DEFAULT_MILITARY_TARGET_SPECS",
+        "MILITARY_TARGET_ARCHETYPES",
+        "MILITARY_TARGET_STATUS",
+        "TROOP_AVAILABILITY_STATES",
+        "TROOP_CATALOG",
+        "TROOP_LOCATION_TYPES",
+        "TROOP_ROLES",
+        "allocateLowestArmyDisplayNumber",
+        "allocateProportionalCasualties",
+        "computeArmyCombatPower",
+        "computeCityTrainingSpeedMultiplier",
+        "computeCityTroopCapacity",
+        "computeMaxRecruitableQuantity",
+        "computeMaxUpgradeableQuantity",
+        "computeNextBattleRoundStep",
+        "computePlannedCombatRounds",
+        "computeSingleTroopCombatPower",
+        "computeTroopCostForLevel",
+        "computeTroopListCombatPower",
+        "computeTroopStatsForLevel",
+        "computeTroopTrainingDurationMs",
+        "computeTroopUpgradeCost",
+        "computeTroopUpgradeDurationMs",
+        "createMilitaryBattleState",
+        "evaluateTroopAvailability",
+        "getAllTroopDefinitions",
+        "getArmyTotalTroopCount",
+        "getArmyTroopGroups",
+        "getBlockingMilitaryTargetForAccess",
+        "getCityBarracksTroopGroups",
+        "getCityCompletedBuildingLevel",
+        "getCityDeployedArmyTroopCount",
+        "getCityTroopCapacityUsage",
+        "getCityTroopCountAtLevel",
+        "getCityTroopInventorySummary",
+        "getMilitaryTargetAtHex",
+        "getMilitaryTargetById",
+        "getMissingTroopPrerequisites",
+        "getTroopDefinition",
+        "getTroopMaxUnlockedLevel",
+        "isActiveDeployedArmy",
+        "normalizeLegacyTroopDefId",
+        "parseArmyDisplayNumber",
+        "resolveMilitaryTargetCombat"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/commandBus.js",
+      "lines": 5729,
+      "bytes": 241811,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scopedSettings.js",
+        "src/data/classes.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/engine/wargameBridge.js",
+        "src/progression/accrualService.js",
+        "src/progression/benefitService.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/milestonesAndAnalytics.js",
+        "src/progression/progressionState.js",
+        "src/progression/queueService.js",
+        "src/progression/researchCatalog.js",
+        "src/progression/trainingService.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/accelerators.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/merchants.js",
+        "src/wargame/data/tasks.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/taskEngine.js"
+      ],
+      "exports": [
+        "MAX_CLOCK_STEPS_PER_ADVANCE",
+        "MAX_OFFLINE_CATCHUP_MS",
+        "advanceSimClockProgression",
+        "advanceSimulationClock",
+        "applyOfflineSimulationCatchUp",
+        "dispatchWargameCommand"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/economicRules.js",
+      "lines": 1070,
+      "bytes": 43589,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/core/scopedSettings.js",
+        "src/progression/progressionState.js",
+        "src/progression/queueService.js",
+        "src/progression/trainingService.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "BULK_CRAFTING_RECIPES",
+        "CRAFTING_JOB_TYPE",
+        "activateCityCraftingQueue",
+        "applyInvoluntaryBuildingLoss",
+        "cancelCityCraftingJob",
+        "countOperationalBuildingInstances",
+        "creditCityResourcesAccounted",
+        "detectLegacyOverCapacity",
+        "didDemolitionConsequencesWorsen",
+        "discardExcessResourcesForCaps",
+        "ensureCityCraftingQueue",
+        "findContinuouslyDependentActiveJobs",
+        "getBulkCraftingRecipe",
+        "getCityCompletedCivicLevel",
+        "getCityPrimaryCivicPlot",
+        "getCompletedOperationalFacilityLevel",
+        "previewBuildingDemolition",
+        "recordResourceAccounting",
+        "reorderCityCraftingQueue",
+        "resolveCraftingCompleteJob",
+        "resolveCraftingRecipeBoundsAndDuration",
+        "retryAllCityCraftingQueues",
+        "terminateDependentActiveJobsOnFacilityLoss"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/eventStream.js",
+      "lines": 122,
+      "bytes": 3502,
+      "imports": [],
+      "exports": [
+        "createWorldEventStream"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/expansionRules.js",
+      "lines": 572,
+      "bytes": 20613,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/core/scopedSettings.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "CITY_ESTABLISHMENT_JOB_TYPE",
+        "NEW_CITY_FOUNDING_GRANT",
+        "NEW_CITY_FOUNDING_POPULATION",
+        "SETTLER_BASE_RESOURCE_COST",
+        "SETTLER_COST_ESCALATION_EXPONENT",
+        "SETTLER_POPULATION_COST",
+        "SETTLER_RECRUIT_JOB_TYPE",
+        "SETTLER_REQUIRED_CIVIC_LEVEL",
+        "SETTLER_REQUIRED_RESEARCH_ID",
+        "buildFootprintClaimKey",
+        "claimCityEstablishmentFootprint",
+        "computeSettlerRecruitmentCost",
+        "computeUnitStrategicSpeedMultiplier",
+        "createFoundedExpansionCity",
+        "ensureFootprintClaimsMap",
+        "evaluateSettlerJobStartRequirements",
+        "evaluateSettlerRecruitmentAdmission",
+        "generateNextStableCityId",
+        "getPlayerExpansionAllowance",
+        "getPlayerExpansionCommitments",
+        "isExpansionRecruitmentJob",
+        "isExpansionUnitRecord",
+        "releaseCityEstablishmentFootprint",
+        "validateCityEstablishmentFootprint"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/headlessEconomyScenario.js",
+      "lines": 598,
+      "bytes": 30661,
+      "imports": [
+        "src/core/appCommandRouter.js",
+        "src/core/commandContract.js",
+        "src/core/hostRuntime.js",
+        "src/core/stateProjection.js",
+        "src/wargame/constants.js",
+        "src/wargame/engine/simHost.js"
+      ],
+      "exports": [
+        "runHeadlessEconomicRulesScenario",
+        "runHeadlessMultiCityEconomyScenario"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/hexSpatial.js",
+      "lines": 98,
+      "bytes": 3540,
+      "imports": [
+        "src/ui/shared/gridAdapters.js"
+      ],
+      "exports": [
+        "HEX_DIR_NAMES",
+        "areHexesAdjacent",
+        "getHexDistance",
+        "getHexNeighborInDirection",
+        "getHexNeighbors",
+        "getHexesInRange",
+        "getOverworldHexAdapter",
+        "isInOverworldBounds",
+        "resolveHexDirectionIndex"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/pathfinding.js",
+      "lines": 648,
+      "bytes": 22928,
+      "imports": [
+        "src/engine/rng.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/hexSpatial.js"
+      ],
+      "exports": [
+        "MIN_OVERWORLD_MARCH_COST_MS",
+        "createDefaultMilitaryTargets",
+        "findOverworldPath",
+        "findValidMilitaryTargetHex",
+        "generateOverworldMap",
+        "getOverworldTileMarchCostMs",
+        "isOverworldTilePassable",
+        "revealOverworldVision",
+        "spawnMilitaryCombatSite"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/queues.js",
+      "lines": 2873,
+      "bytes": 112566,
+      "imports": [
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scopedSettings.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/taskEngine.js"
+      ],
+      "exports": [
+        "activateAllCityRecruitQueues",
+        "activateAllPlayerConstructionQueues",
+        "activateNextCityBuildQueueItem",
+        "activateNextCityRecruitQueueItem",
+        "activateNextCityTroopQueueItem",
+        "activatePlayerConstructionQueue",
+        "addBarracksTroopsAtLevel",
+        "applyArmyCombatCasualties",
+        "checkAndDiscoverDungeonsInVision",
+        "cleanupCompetingArmiesForClearedTarget",
+        "computeCityEconomyRates",
+        "depositUnitCargoAtCity",
+        "getUnitInterpolatedPosition",
+        "handleArmyArrival",
+        "killExpansionUnit",
+        "migrateLegacyTroopBatches",
+        "processResourceProductionTick",
+        "reintegrateArmyIntoBarracks",
+        "resolveArmyObjectiveCompleteJob",
+        "resolveBuildingCompleteJob",
+        "resolveBuildingDemolishJob",
+        "resolveBuildingMoveJob",
+        "resolveCityEstablishmentJob",
+        "resolveMarchStepJob",
+        "resolveOverworldSkirmish",
+        "resolveRecruitHeroJob",
+        "resolveSettlerRecruitJob",
+        "resolveTroopTrainBatchJob",
+        "resolveTroopTrainUnitJob",
+        "resolveTroopUpgradeBatchJob",
+        "resolveTroopUpgradeUnitJob",
+        "scheduleNextMarchStep",
+        "secureHeroLootAtCity",
+        "startArmyReturnHome"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/scheduler.js",
+      "lines": 214,
+      "bytes": 5244,
+      "imports": [],
+      "exports": [
+        "createMinHeapPriorityQueue",
+        "createSimulationScheduler"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/simHost.js",
+      "lines": 170,
+      "bytes": 7028,
+      "imports": [
+        "src/core/hostRuntime.js",
+        "src/engine/state.js",
+        "src/wargame/engine/commandBus.js",
+        "src/wargame/engine/eventStream.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/scheduler.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/taskEngine.js"
+      ],
+      "exports": [
+        "createWargameSimHost"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/state.js",
+      "lines": 2199,
+      "bytes": 92291,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/scopedSettings.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/engine/state.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/progressionState.js",
+        "src/progression/researchCatalog.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/taskEngine.js"
+      ],
+      "exports": [
+        "DEFAULT_PERSISTENT_HERO_MAX_XP",
+        "KNOWN_STOCKPILE_RESOURCES",
+        "buildCityScopePath",
+        "buildSerializableWargameState",
+        "collectOverworldDiscoveries",
+        "computeCityPopulation",
+        "computeCityStorageCaps",
+        "computeCityStorageSlotCapacity",
+        "computeEmpireAggregateStockpile",
+        "createDefaultCityPlots",
+        "createInventoryContainer",
+        "createNewCampaignWorldState",
+        "createTitleScreenState",
+        "creditCityResources",
+        "debitCityResourcesAtomic",
+        "ensurePlayerConstructionQueue",
+        "getCityCraftingQueueConfig",
+        "getCityOwnerPlayerId",
+        "getEffectiveStockpile",
+        "getOwnedCities",
+        "getPlayerConstructionQueue",
+        "getPlayerConstructionQueueConfig",
+        "getPrimaryCity",
+        "getSelectedOverworldUnit",
+        "getSelectedOwnedCity",
+        "hasCityResources",
+        "hasSavedWargameCampaign",
+        "loadWargameState",
+        "migrateLegacyBuildQueuesToPlayer",
+        "normalizePersistentHeroInstance",
+        "peekSavedCampaignSummary",
+        "reconcileLoadedWorldIntegrity",
+        "refreshHeroDerivedStats",
+        "resolveAuthoritativeCity",
+        "saveWargameState",
+        "syncAllCityBuildQueueMirrors",
+        "validateResourceAmounts",
+        "validateWargameSavePayload"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/strategicAbilities.js",
+      "lines": 371,
+      "bytes": 14612,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/data/abilities.js",
+        "src/progression/fieldExperienceService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/researchCatalog.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "executeStrategicAbility",
+        "getOverworldAbilitiesForUnit",
+        "resolveHeroForOverworldUnit"
+      ]
+    },
+    {
+      "path": "src/wargame/engine/taskEngine.js",
+      "lines": 168,
+      "bytes": 5204,
+      "imports": [
+        "src/wargame/constants.js",
+        "src/wargame/data/tasks.js"
+      ],
+      "exports": [
+        "createInitialTasksState",
+        "evaluateTaskDAG",
+        "getFormattedTasksList"
+      ]
+    },
+    {
+      "path": "src/wargame/main.js",
+      "lines": 4578,
+      "bytes": 194916,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/appCommandRouter.js",
+        "src/core/appContext.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/core/devConsole.js",
+        "src/core/featureFlags.js",
+        "src/core/heroStats.js",
+        "src/core/knowledge.js",
+        "src/core/remoteClientAdapter.js",
+        "src/core/remoteDisplayBridge.js",
+        "src/core/stateProjection.js",
+        "src/data/abilities.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/data/ores.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/practiceHall.js",
+        "src/engine/state.js",
+        "src/ui/renderer.js",
+        "src/ui/shared/renderAdapter.js",
+        "src/ui/shared/spellbook.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/merchants.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/simHost.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/strategicAbilities.js",
+        "src/wargame/test/wargameSelfTest.js",
+        "src/wargame/ui/cityIsoCanvas.js",
+        "src/wargame/ui/devConsolePanel.js",
+        "src/wargame/ui/merchantUi.js",
+        "src/wargame/ui/overworldView.js",
+        "src/wargame/ui/progressionUi.js",
+        "src/wargame/ui/remoteWorkspaceController.js",
+        "src/wargame/ui/wargameUiSync.js"
+      ],
+      "exports": [
+        "WargameApp",
+        "appContext",
+        "bootstrapWargame",
+        "dismissLevelUpNotification",
+        "enqueueLevelUpNotification",
+        "getExperimentalRendererStatus",
+        "getLevelUpNotificationQueue",
+        "handleAcademyStudySession",
+        "handleAssignArmyToTarget",
+        "handleAssignHeroToParty",
+        "handleAssignItemQuickSlot",
+        "handleAssignQuickSlot",
+        "handleAutoEquipHero",
+        "handleBrewProvision",
+        "handleCancelBuilding",
+        "handleCancelCityEstablishment",
+        "handleCancelCrafting",
+        "handleCancelDemolishPreview",
+        "handleCancelDungeonTargeting",
+        "handleCancelMarch",
+        "handleCancelMoveMode",
+        "handleCancelRecruitment",
+        "handleCancelTroopTraining",
+        "handleClaimTask",
+        "handleClearDevConsole",
+        "handleClearQuickSlot",
+        "handleCloseBenchmarkModal",
+        "handleCloseDeployArmyModal",
+        "handleCloseFacilityModal",
+        "handleCloseHeroSheet",
+        "handleCloseMilitaryTargetInspector",
+        "handleClosePlotPopup",
+        "handleCloseScreenInfo",
+        "handleConfirmDemolishCompletion",
+        "handleConfirmDeployArmy",
+        "handleContinueCampaignClick",
+        "handleDemolishBuilding",
+        "handleDepositToCityStorage",
+        "handleDevConsoleHelp",
+        "handleDevSetCampaignPhase",
+        "handleDevStepClock",
+        "handleDisbandTroops",
+        "handleDisbandTroopsByLevel",
+        "handleDismissBattleResultsPopup",
+        "handleDismissHero",
+        "handleDownloadBenchmarkJson",
+        "handleDownloadBenchmarkMarkdown",
+        "handleDumpHeroBagToCity",
+        "handleDungeonAbilityClick",
+        "handleDungeonAbilityHover",
+        "handleDungeonAutoEquip",
+        "handleDungeonDropItem",
+        "handleDungeonEquipItem",
+        "handleDungeonMove",
+        "handleDungeonQuickSlot",
+        "handleDungeonRecall",
+        "handleDungeonSkill",
+        "handleDungeonSpendStat",
+        "handleDungeonSurfaceExit",
+        "handleDungeonTileClick",
+        "handleDungeonTonic",
+        "handleDungeonUnequipItem",
+        "handleDungeonUseItem",
+        "handleDungeonUseStairs",
+        "handleDungeonWait",
+        "handleEnterDungeon",
+        "handleEnterTrainingPractice",
+        "handleEquipHeroItem",
+        "handleExitDungeonToSurface",
+        "handleExitPracticeHall",
+        "handleForgeEquipment",
+        "handleFoundCity",
+        "handleInspectMilitaryTarget",
+        "handleLocateOverworldHex",
+        "handleMarchToDungeon",
+        "handleMarketBuyEquipment",
+        "handleMarketLiquidateItem",
+        "handleMarketTrade",
+        "handleMerchantCloseInspect",
+        "handleMerchantInspect",
+        "handleMerchantSelectHero",
+        "handleMerchantSetFilter",
+        "handleMerchantSetInventoryTarget",
+        "handleMerchantSetSort",
+        "handleMerchantSetTab",
+        "handleMerchantToggleLock",
+        "handleMoveBuilding",
+        "handleOpenDeployArmyModal",
+        "handleOpenDevTrainingTab",
+        "handleOpenFacilityModal",
+        "handleOpenHeroSheet",
+        "handleOpenScreenInfo",
+        "handleOverworldQuickSlot",
+        "handlePunchSocket",
+        "handleQueueBuilding",
+        "handleQueueCrafting",
+        "handleRecruitHero",
+        "handleRecruitSettler",
+        "handleReorderBuildingQueue",
+        "handleReorderCraftingQueue",
+        "handleResetPracticeHall",
+        "handleResetToTitle",
+        "handleRespawnSettler",
+        "handleReturnArmyHome",
+        "handleReturnToCity",
+        "handleRunDevConsoleCommand",
+        "handleRunRendererBenchmarkClick",
+        "handleSelectCity",
+        "handleSelectCityPlot",
+        "handleSelectDeployHeroParty",
+        "handleSelectDevConsoleTab",
+        "handleSelectForgeSlot",
+        "handleSelectOverworldUnit",
+        "handleSelectPartyByHero",
+        "handleSelectTemperOwner",
+        "handleSetArmyReturnPolicy",
+        "handleSetDeployFormationType",
+        "handleSetDeployTargetCoord",
+        "handleSetDeployTroopQty",
+        "handleSetDiscoveryFilter",
+        "handleSetExperimentalRendererMode",
+        "handleSetExperimentalRendererSeam",
+        "handleSetOverallLeader",
+        "handleSetSimSpeed",
+        "handleSetTroopRecruitLevel",
+        "handleSetTroopRecruitQty",
+        "handleSetTroopUpgradeQty",
+        "handleSmeltIngots",
+        "handleSocketCityGem",
+        "handleSpellbookCast",
+        "handleSpellbookFilter",
+        "handleStartMoveMode",
+        "handleStartNewCampaignSubmit",
+        "handleStartPickDeployHex",
+        "handleStepOverworld",
+        "handleStrategicAbility",
+        "handleSwapQuickSlots",
+        "handleSwitchFacilityTab",
+        "handleSwitchView",
+        "handleTemperEquipment",
+        "handleToggleBuildingCategory",
+        "handleToggleBuildingLevels",
+        "handleToggleCityProjection",
+        "handleToggleDeployStayDeployed",
+        "handleToggleDevConsole",
+        "handleToggleDungeonInventory",
+        "handleToggleDungeonItemPicker",
+        "handleToggleDungeonSpellbook",
+        "handleToggleExpandedViewport",
+        "handleToggleFacilityDemolishConfirm",
+        "handleToggleFacilityInfo",
+        "handleToggleMobileDrawer",
+        "handleToggleMobilePreview",
+        "handleTogglePauseClock",
+        "handleToggleRetireHeroConfirm",
+        "handleTrainTroops",
+        "handleTransferCityProvision",
+        "handleTriggerPracticeTrialAbility",
+        "handleUnequipHeroItem",
+        "handleUnsocketCityGem",
+        "handleUpgradeTroops",
+        "handleWithdrawFromCityStorage",
+        "renderDevConsoleDrawer",
+        "renderLevelUpNotification",
+        "runExperimentalRendererBenchmark",
+        "simHost"
+      ]
+    },
+    {
+      "path": "src/wargame/test/wargameCliRunner.js",
+      "lines": 191,
+      "bytes": 10530,
+      "imports": [
+        "node:path",
+        "node:url",
+        "src/test/nodeHarness.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "src/wargame/test/wargameSelfTest.js",
+      "lines": 12189,
+      "bytes": 691543,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/appCommandRouter.js",
+        "src/core/appContext.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/commandContract.js",
+        "src/core/devConsole.js",
+        "src/core/entitySyncAdapter.js",
+        "src/core/featureFlags.js",
+        "src/core/heroStats.js",
+        "src/core/hostRuntime.js",
+        "src/core/knowledge.js",
+        "src/core/scenarioService.js",
+        "src/core/scopedSettings.js",
+        "src/core/stateProjection.js",
+        "src/data/abilities.js",
+        "src/data/classes.js",
+        "src/data/items.js",
+        "src/engine/actions.js",
+        "src/engine/combat.js",
+        "src/engine/dev.js",
+        "src/engine/objects.js",
+        "src/engine/practiceHall.js",
+        "src/engine/procedural.js",
+        "src/engine/state.js",
+        "src/progression/accrualService.js",
+        "src/progression/benefitService.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/eligibilityService.js",
+        "src/progression/fieldExperienceService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/milestonesAndAnalytics.js",
+        "src/progression/organizationService.js",
+        "src/progression/progressionState.js",
+        "src/progression/queueService.js",
+        "src/progression/researchCatalog.js",
+        "src/progression/trainingService.js",
+        "src/ui/renderer.js",
+        "src/ui/shared/assetRegistry.js",
+        "src/ui/shared/characterSheet.js",
+        "src/ui/shared/gridAdapters.js",
+        "src/ui/shared/mapViewport.js",
+        "src/ui/shared/renderAdapter.js",
+        "src/ui/shared/spellbook.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/merchants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/commandBus.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/headlessEconomyScenario.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/pathfinding.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/scheduler.js",
+        "src/wargame/engine/simHost.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/strategicAbilities.js",
+        "src/wargame/engine/taskEngine.js",
+        "src/wargame/ui/overworldView.js",
+        "src/wargame/ui/progressionUi.js",
+        "src/wargame/ui/wargameUiSync.js"
+      ],
+      "exports": [
+        "evaluateWargameSelfTests"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/acceleratorUi.js",
+      "lines": 192,
+      "bytes": 10585,
+      "imports": [
+        "src/wargame/data/accelerators.js"
+      ],
+      "exports": [
+        "getPlayerAcceleratorStacks",
+        "getPlayerAcceleratorTotalCount",
+        "renderAcceleratePickerModalHtml",
+        "renderAcceleratorInventoryModalHtml"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/cityIsoCanvas.js",
+      "lines": 577,
+      "bytes": 22704,
+      "imports": [
+        "src/ui/shared/assetRegistry.js",
+        "src/ui/shared/gridAdapters.js",
+        "src/ui/shared/mapViewport.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "attachCityIsoControls",
+        "ensureCityIsoViewport",
+        "renderCityIsoCanvas"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/devConsolePanel.js",
+      "lines": 1200,
+      "bytes": 83404,
+      "imports": [
+        "src/core/devConsole.js",
+        "src/wargame/ui/remoteDevConsoleTab.js"
+      ],
+      "exports": [
+        "attachDevConsolePanelListeners",
+        "renderDevConsolePanel",
+        "setDevConsolePanelRuntime"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/merchantUi.js",
+      "lines": 588,
+      "bytes": 35353,
+      "imports": [
+        "src/constants.js",
+        "src/core/canonicalIdentity.js",
+        "src/data/gems.js",
+        "src/data/items.js",
+        "src/progression/benefitService.js",
+        "src/progression/heroDevelopment.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/merchants.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "ensureMerchantUiState",
+        "renderMerchantPanelHtml"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/overworldView.js",
+      "lines": 746,
+      "bytes": 28419,
+      "imports": [
+        "src/ui/shared/gridAdapters.js",
+        "src/ui/shared/mapViewport.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/queues.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "COMBAT_FLOATER_DURATION_MS",
+        "OVERWORLD_EDGE_SCROLL_MAX_SPEED_PX",
+        "OVERWORLD_EDGE_SCROLL_ZONE_PX",
+        "attachOverworldHexControls",
+        "centerOverworldOnOffset",
+        "clearOverworldCasualtyFloaters",
+        "clearOverworldEdgeScrollPointer",
+        "computeEdgeScrollVelocity",
+        "computeOverworldCameraFollow",
+        "ensureOverworldHexViewport",
+        "getActiveOverworldCasualtyFloaters",
+        "getWargameCameraOrigin",
+        "getWargameHoverTile",
+        "interpolateHexSegment",
+        "offsetToWorldInterpolated",
+        "renderWargameOverworldCanvas",
+        "setWargameHoverTile",
+        "spawnOverworldCasualtyFloaters",
+        "stepOverworldEdgeScroll"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/progressionUi.js",
+      "lines": 1439,
+      "bytes": 80452,
+      "imports": [
+        "src/core/abilityEngine.js",
+        "src/core/appCommandRouter.js",
+        "src/core/canonicalIdentity.js",
+        "src/progression/accrualService.js",
+        "src/progression/benefitService.js",
+        "src/progression/configRegistry.js",
+        "src/progression/currencyService.js",
+        "src/progression/eligibilityService.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/milestonesAndAnalytics.js",
+        "src/progression/progressionState.js",
+        "src/progression/queueService.js",
+        "src/progression/researchCatalog.js",
+        "src/progression/trainingService.js",
+        "src/ui/shared/assetRegistry.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/engine/state.js"
+      ],
+      "exports": [
+        "buildCostComparisonRowHtml",
+        "formatRpTenths",
+        "handleArmCancelActiveTrainingAction",
+        "handleBackToResearchOverview",
+        "handleBackToTrainingOverview",
+        "handleCancelHeroTrainingAction",
+        "handleCancelResearchAction",
+        "handleClearTrainingSourceFilterAction",
+        "handleCloseResearchHub",
+        "handleCloseTrainingHub",
+        "handleNavigateToPrerequisiteAction",
+        "handleOpenResearchHub",
+        "handleOpenTrainingHub",
+        "handlePauseResearchAction",
+        "handleRemovePendingHeroTrainingAction",
+        "handleReorderHeroTrainingQueueAction",
+        "handleResumeResearchAction",
+        "handleReturnFromPrerequisiteAction",
+        "handleSelectResearchNode",
+        "handleSelectResearchTree",
+        "handleSelectTrainingHeroAction",
+        "handleSelectTrainingNode",
+        "handleSelectTrainingTree",
+        "handleSetTrainingFilterAction",
+        "handleStartHeroTrainingAction",
+        "handleStartResearchAction",
+        "renderLevelPipsHtml",
+        "renderProgressionModals",
+        "renderResearchModal",
+        "renderTrainingModal",
+        "tickWorldProgression"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/remoteDevConsoleTab.js",
+      "lines": 376,
+      "bytes": 23844,
+      "imports": [
+        "src/wargame/data/accelerators.js",
+        "src/wargame/ui/acceleratorUi.js"
+      ],
+      "exports": [
+        "checkAdminOperatorSession",
+        "grantLocalAcceleratorPackage",
+        "handleRemoteDevConsoleAction",
+        "renderServerAndAccTabHtml",
+        "resetRemoteDevConsoleTargetState"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/remoteWorkspaceController.js",
+      "lines": 772,
+      "bytes": 29935,
+      "imports": [
+        "src/core/remoteClientAdapter.js",
+        "src/core/remoteDisplayBridge.js",
+        "src/wargame/constants.js",
+        "src/wargame/ui/acceleratorUi.js",
+        "src/wargame/ui/remoteDevConsoleTab.js"
+      ],
+      "exports": [
+        "createRemoteWorkspaceController"
+      ]
+    },
+    {
+      "path": "src/wargame/ui/wargameUiSync.js",
+      "lines": 3662,
+      "bytes": 237905,
+      "imports": [
+        "src/constants.js",
+        "src/core/abilityEngine.js",
+        "src/core/canonicalIdentity.js",
+        "src/core/heroStats.js",
+        "src/data/items.js",
+        "src/progression/configRegistry.js",
+        "src/progression/heroDevelopment.js",
+        "src/progression/researchCatalog.js",
+        "src/ui/shared/assetRegistry.js",
+        "src/ui/shared/characterSheet.js",
+        "src/ui/shared/renderAdapter.js",
+        "src/ui/shared/spellbook.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/buildings.js",
+        "src/wargame/data/heroRecruitment.js",
+        "src/wargame/data/merchants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/state.js",
+        "src/wargame/engine/strategicAbilities.js",
+        "src/wargame/engine/taskEngine.js",
+        "src/wargame/ui/cityIsoCanvas.js",
+        "src/wargame/ui/merchantUi.js",
+        "src/wargame/ui/progressionUi.js"
+      ],
+      "exports": [
+        "buildOverworldTileTooltipData",
+        "buildUnifiedBuildingStageHtml",
+        "buildUnifiedGuildServicesHtml",
+        "formatEventSummary",
+        "formatSimDuration",
+        "formatWorldClock",
+        "getScreenInfoContent",
+        "renderBattleFeedbackOverlays",
+        "renderCityBuilderPanel",
+        "renderDeployArmyModal",
+        "renderGuildRecruitmentPanel",
+        "renderLeftCommandSidebar",
+        "renderOverworldHoverTooltip",
+        "renderOverworldHudBar",
+        "renderQuickMapDocks",
+        "renderRightTasksAndStreamSidebar",
+        "renderScreenInfoModal",
+        "renderTitleScreenSummary",
+        "renderWargameCharacterSheetModal",
+        "renderWargameFacilityModal",
+        "syncMobileDrawers",
+        "syncWargameUI",
+        "updateHeaderFastTick"
+      ]
+    },
+    {
+      "path": "src/wargame/viteEntry.js",
+      "lines": 20,
+      "bytes": 775,
+      "imports": [
+        "src/ui/shared/renderAdapter.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/admin-console.spec.js",
+      "lines": 163,
+      "bytes": 8498,
+      "imports": [
+        "@playwright/test",
+        "server/cli/adminBootstrap.js",
+        "server/fixtures/seed.js",
+        "server/index.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/build-smoke.spec.js",
+      "lines": 59,
+      "bytes": 2704,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/campaign-city.spec.js",
+      "lines": 66,
+      "bytes": 3053,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/city-expansion-founding.spec.js",
+      "lines": 155,
+      "bytes": 7804,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/command-boundary.spec.js",
+      "lines": 139,
+      "bytes": 7178,
+      "imports": [
+        "node:fs",
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/dungeon-roundtrip.spec.js",
+      "lines": 114,
+      "bytes": 5941,
+      "imports": [
+        "node:fs",
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/helpers/fixtures.js",
+      "lines": 123,
+      "bytes": 4682,
+      "imports": [
+        "@playwright/test"
+      ],
+      "exports": [
+        "closeDevConsole",
+        "expect",
+        "foundCity",
+        "openDevConsoleTerminal",
+        "runDevCommand",
+        "startNewCampaign",
+        "test"
+      ]
+    },
+    {
+      "path": "tests/e2e/multi-city-economic-rules.spec.js",
+      "lines": 162,
+      "bytes": 8834,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/multi-city-economy.spec.js",
+      "lines": 370,
+      "bytes": 22947,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/multi-city-foundation.spec.js",
+      "lines": 158,
+      "bytes": 8919,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/quick-slots-and-use-item.spec.js",
+      "lines": 134,
+      "bytes": 6838,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/remote-authority.spec.js",
+      "lines": 181,
+      "bytes": 10543,
+      "imports": [
+        "@playwright/test",
+        "server/cli/adminBootstrap.js",
+        "server/fixtures/seed.js",
+        "server/index.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/remote-economy-acc.spec.js",
+      "lines": 111,
+      "bytes": 6106,
+      "imports": [
+        "@playwright/test",
+        "server/cli/adminBootstrap.js",
+        "server/fixtures/seed.js",
+        "server/index.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/remote-progression-military.spec.js",
+      "lines": 120,
+      "bytes": 6654,
+      "imports": [
+        "@playwright/test",
+        "server/cli/adminBootstrap.js",
+        "server/fixtures/seed.js",
+        "server/index.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/renderer-feasibility.spec.js",
+      "lines": 360,
+      "bytes": 18045,
+      "imports": [
+        "node:fs",
+        "node:path",
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/research.spec.js",
+      "lines": 73,
+      "bytes": 3574,
+      "imports": [
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/training-practice.spec.js",
+      "lines": 115,
+      "bytes": 5838,
+      "imports": [
+        "node:fs",
+        "tests/e2e/helpers/fixtures.js"
+      ],
+      "exports": []
+    }
+  ]
+}

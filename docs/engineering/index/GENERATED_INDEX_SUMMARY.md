@@ -1,0 +1,153 @@
+# Generated Technical Repository Index Summary
+
+> **Auto-generated — do not edit manually.** Regenerate with `npm.cmd run index:engineering` and verify freshness with `npm.cmd run index:engineering:check`.
+> Full structured machine-readable index: [repo-index.json](repo-index.json).
+
+## Inventory Counts
+
+| Category | Count | Source |
+|---|---:|---|
+| Indexed JS/MJS modules | 164 | `src/`, `server/`, `scripts/`, `tests/` |
+| Strategy commands (`COMMAND_TYPES`) | 76 | `src/wargame/constants.js` |
+| Server-authoritative HTTP commands | 21 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
+| Dungeon commands (`DUNGEON_COMMAND_TYPES`) | 20 | `src/core/commandContract.js` |
+| Privileged local commands (`PRIVILEGED_COMMAND_TYPES`) | 25 | `src/core/commandContract.js` |
+| Fastify HTTP routes | 40 | `server/routes/api.js`, `server/routes/adminApi.js` |
+| PostgreSQL tables (Drizzle schema) | 16 | `server/db/schema.js` |
+| SQL migrations | 9 | `server/db/migrations/*.sql` |
+| Registered test/verify npm scripts | 20 | `package.json` |
+| Test / runner files | 28 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
+
+## Module Distribution by Directory
+
+| Directory Group | Modules |
+|---|---:|
+| `scripts` | 6 |
+| `server` | 2 |
+| `server/auth` | 3 |
+| `server/cli` | 1 |
+| `server/db` | 3 |
+| `server/fixtures` | 1 |
+| `server/routes` | 2 |
+| `server/services` | 8 |
+| `server/test` | 5 |
+| `src` | 2 |
+| `src/admin` | 2 |
+| `src/core` | 17 |
+| `src/data` | 12 |
+| `src/engine` | 14 |
+| `src/progression` | 13 |
+| `src/test` | 3 |
+| `src/ui` | 19 |
+| `src/wargame` | 34 |
+| `tests/e2e` | 17 |
+
+## Server-Authoritative HTTP Command Allowlist (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`)
+
+- `CMD_ACADEMY_STUDY_SESSION`
+- `CMD_CANCEL_BUILDING`
+- `CMD_CANCEL_CRAFTING`
+- `CMD_CANCEL_RESEARCH`
+- `CMD_CANCEL_TROOP_TRAINING`
+- `CMD_CANCEL_TROOP_UPGRADE`
+- `CMD_CONFIRM_DEMOLISH_COMPLETION`
+- `CMD_DEMOLISH_BUILDING`
+- `CMD_DISBAND_TROOPS`
+- `CMD_MOVE_BUILDING`
+- `CMD_PAUSE_RESEARCH`
+- `CMD_QUEUE_BUILDING`
+- `CMD_QUEUE_CRAFTING`
+- `CMD_REORDER_BUILDING_QUEUE`
+- `CMD_REORDER_CRAFTING_QUEUE`
+- `CMD_REORDER_RESEARCH_QUEUE`
+- `CMD_RESUME_RESEARCH`
+- `CMD_START_RESEARCH`
+- `CMD_TRAIN_TROOPS`
+- `CMD_UPGRADE_TROOPS`
+- `CMD_USE_ACCELERATOR`
+
+## Backend HTTP Routes
+
+| Method | Path | Channel | Source |
+|---|---|---|---|
+| `GET` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:261` |
+| `POST` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:284` |
+| `GET` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:275` |
+| `PATCH` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:303` |
+| `POST` | `/api/admin/accounts/:accountId/delete` | admin | `server/routes/adminApi.js:405` |
+| `POST` | `/api/admin/accounts/:accountId/disable` | admin | `server/routes/adminApi.js:337` |
+| `POST` | `/api/admin/accounts/:accountId/reactivate` | admin | `server/routes/adminApi.js:354` |
+| `POST` | `/api/admin/accounts/:accountId/reset-password` | admin | `server/routes/adminApi.js:317` |
+| `GET` | `/api/admin/accounts/:accountId/sessions` | admin | `server/routes/adminApi.js:369` |
+| `POST` | `/api/admin/accounts/:accountId/sessions/:sessionId/revoke` | admin | `server/routes/adminApi.js:377` |
+| `POST` | `/api/admin/accounts/:accountId/sessions/revoke-all` | admin | `server/routes/adminApi.js:391` |
+| `GET` | `/api/admin/audit` | admin | `server/routes/adminApi.js:470` |
+| `POST` | `/api/admin/auth/login` | admin | `server/routes/adminApi.js:97` |
+| `POST` | `/api/admin/auth/logout` | admin | `server/routes/adminApi.js:188` |
+| `GET` | `/api/admin/campaigns` | admin | `server/routes/adminApi.js:488` |
+| `GET` | `/api/admin/campaigns/:campaignId` | admin | `server/routes/adminApi.js:502` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/building` | admin | `server/routes/adminApi.js:661` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/resources` | admin | `server/routes/adminApi.js:619` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/rp` | admin | `server/routes/adminApi.js:640` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/scenario` | admin | `server/routes/adminApi.js:705` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/troops` | admin | `server/routes/adminApi.js:683` |
+| `GET` | `/api/admin/campaigns/:campaignId/jobs` | admin | `server/routes/adminApi.js:567` |
+| `POST` | `/api/admin/campaigns/:campaignId/pause` | admin | `server/routes/adminApi.js:513` |
+| `POST` | `/api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant` | admin | `server/routes/adminApi.js:588` |
+| `POST` | `/api/admin/campaigns/:campaignId/resume` | admin | `server/routes/adminApi.js:540` |
+| `GET` | `/api/admin/diagnostics` | admin | `server/routes/adminApi.js:582` |
+| `GET` | `/api/admin/me` | admin | `server/routes/adminApi.js:223` |
+| `GET` | `/api/admin/memberships` | admin | `server/routes/adminApi.js:424` |
+| `POST` | `/api/admin/memberships/:campaignId/:playerId/reactivate` | admin | `server/routes/adminApi.js:454` |
+| `POST` | `/api/admin/memberships/:campaignId/:playerId/revoke` | admin | `server/routes/adminApi.js:438` |
+| `GET` | `/api/admin/overview` | admin | `server/routes/adminApi.js:254` |
+| `GET` | `/api/campaigns/:campaignId/cities` | player_or_public | `server/routes/api.js:419` |
+| `GET` | `/api/campaigns/:campaignId/cities/:cityId` | player_or_public | `server/routes/api.js:560` |
+| `POST` | `/api/campaigns/:campaignId/commands` | player_or_public | `server/routes/api.js:617` |
+| `GET` | `/api/campaigns/:campaignId/events` | player_or_public | `server/routes/api.js:654` |
+| `GET` | `/api/campaigns/:campaignId/inventory` | player_or_public | `server/routes/api.js:466` |
+| `GET` | `/api/campaigns/:campaignId/progression` | player_or_public | `server/routes/api.js:506` |
+| `GET` | `/api/health` | player_or_public | `server/routes/api.js:353` |
+| `GET` | `/api/me/campaigns` | player_or_public | `server/routes/api.js:387` |
+| `GET` | `/api/ready` | player_or_public | `server/routes/api.js:362` |
+
+## Database Tables (`server/db/schema.js`)
+
+| Table | Drizzle Export | Columns |
+|---|---|---:|
+| `account` | `authAccount` | 13 |
+| `account_controls` | `accountControls` | 7 |
+| `admin_audit_log` | `adminAuditLog` | 11 |
+| `admin_grants` | `adminGrants` | 8 |
+| `admin_idempotency_receipts` | `adminIdempotencyReceipts` | 7 |
+| `campaign_players` | `campaignPlayers` | 16 |
+| `campaigns` | `campaigns` | 12 |
+| `cities` | `cities` | 22 |
+| `command_receipts` | `commandReceipts` | 11 |
+| `player_entitlements` | `playerEntitlements` | 6 |
+| `player_events` | `playerEvents` | 7 |
+| `player_inventory_stacks` | `playerInventoryStacks` | 8 |
+| `scheduled_jobs` | `scheduledJobs` | 12 |
+| `session` | `authSession` | 8 |
+| `user` | `authUser` | 8 |
+| `verification` | `authVerification` | 6 |
+
+## SQL Migrations (`server/db/migrations/`)
+
+| Migration | Lines | Created Tables | Altered Tables |
+|---|---:|---|---|
+| `server/db/migrations/0001_initial.sql` | 173 | `account`, `campaign_players`, `campaigns`, `cities`, `command_receipts`, `player_events`, `scheduled_jobs`, `schema_migrations`, `session`, `user`, `verification` | — |
+| `server/db/migrations/0002_admin_console.sql` | 68 | `account_controls`, `admin_audit_log`, `admin_grants`, `admin_idempotency_receipts` | — |
+| `server/db/migrations/0003_admin_usernames.sql` | 33 | — | `user` |
+| `server/db/migrations/0004_campaign_monitoring_indexes.sql` | 6 | — | — |
+| `server/db/migrations/0005_economy_and_accelerators.sql` | 102 | `player_entitlements`, `player_inventory_stacks` | `campaign_players`, `cities` |
+| `server/db/migrations/0006_backfill_blocked_construction_head.sql` | 17 | — | — |
+| `server/db/migrations/0007_progression_crafting_military.sql` | 78 | — | `campaign_players`, `cities` |
+| `server/db/migrations/0008_reconcile_progression_cutover.sql` | 112 | — | — |
+| `server/db/migrations/0009_reconcile_progression_cutover_post_review.sql` | 114 | — | — |
+
+## Static Extraction Limitations
+
+- Import/export graphs and route/table/command listings are extracted statically without executing source modules.
+- Dynamic `import(...)` calls, runtime-constructed routes, and dynamically registered test cases (marked `not_reliably_inferred`) are not executed or inferred.
+- Excluded roots: `node_modules/`, `.git/`, `dist/`, `dist-web/`, `test-results/`, `playwright-report/`, `.aethelgard-runtime/`, `Game Design/`, `.env*`, and `debug.log`.

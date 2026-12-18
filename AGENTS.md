@@ -52,3 +52,23 @@ The agent has permanent standing authorization to execute the following Git acti
 2. **Commit Messages & Notes**: Compose clear, descriptive commit messages adhering to repository conventions without prior review.
 3. **Milestone Release Tags**: Autonomously create annotated Git release tags (e.g. `v0.X.Y-incZ`) upon completing verified increment deliverables.
 4. **Pushing to Remote**: Autonomously push verified commits and tags to `origin/main`.
+
+---
+
+## 6. Engineering Knowledge Base & Selective Context Loading
+
+To minimize redundant full-repo discovery and keep agent context focused, follow this selective loading workflow for every coding or debugging assignment:
+
+1. **Start with the compact briefing**: Read `docs/engineering/ENGINEERING_CONTEXT.md` (~1,000 words) for current baseline, architecture boundaries, and verification commands.
+2. **Identify the affected feature or subsystem**: Do **not** load the entire knowledge base upfront.
+3. **Consult only the relevant map(s)**:
+   - Feature location & authority: `docs/engineering/FEATURE_MAP.md`
+   - Module boundaries & request flow: `docs/engineering/ARCHITECTURE_MAP.md`
+   - Entity ownership & persistence: `docs/engineering/DATA_OWNERSHIP_MAP.md`
+   - Command IDs, allowlists & handlers: `docs/engineering/COMMAND_REGISTRY.md`
+   - Test suites & verification scope: `docs/engineering/TEST_MAP.md`
+   - Current baseline, roadmap & technical debt: `docs/engineering/ENGINEERING_STATUS.md`
+   - Exact module imports/exports/routes/tables: `docs/engineering/index/GENERATED_INDEX_SUMMARY.md` or targeted queries against `docs/engineering/index/repo-index.json`
+4. **Load only applicable source and test files**: Open the specific files identified by the maps rather than scanning unrelated directories.
+5. **Verify actual source before editing**: Code is authoritative for runtime behavior and `Game Design/` is authoritative for design; maps locate implementation.
+6. **Keep maps and indexes current**: Before completing an implementation increment, update any affected map under `docs/engineering/` and run `npm.cmd run index:engineering` followed by `npm.cmd run index:engineering:check`.
