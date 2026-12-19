@@ -15,13 +15,15 @@
   - `AT-F04.2D` (D1–D4) — D-01 prorated military cancel refund, D-02 consolidated authority-aware Developer Console, D-03 retirement of `devPortal.js` & `remoteCityMode.js` overlay, normal `#wgCampaignWorkspace` integration
   - `AT-F04.2D.1` — Additive reconciliation migration `0009` (preserving immutable `0007`/`0008`)
   - `AT-F04.2D.2` — Authoritative-first default entry on `/wargame.html`, isolated Player (`Path=/`) & Admin (`Path=/api/admin`) cookie channels, `409 ACCOUNT_SESSION_MISMATCH` guard
-- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 2/2, `test:adm` 9/9, prod-preview Playwright 23/23.
+  - `ENG-01` — Engineering Knowledge Base, deterministic static repository indexer (`repo-index.json`), and read-only `--staged` pre-commit index freshness gate
+  - `AT-F04.3A` + `AT-F04.3A.1` — Shared deterministic Overworld (`0010`), 3-tier per-player fog with persisted `last_known_*` snapshots, D-01 world/personal resource caches & late-entrant seeding, authoritative settler movement (`UNIT_MARCH_STEP`), production-allowed read-only support inspection vs. local-dev settler setup, and remote city plot-selection / zero-title-flash fixes
+- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `test:overworld` 5/5, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 2/2, `test:adm` 9/9, prod-preview Playwright 24/24, `index:engineering:check` OK.
 
 ## 2. Active Authoritative Migration Roadmap (Not Started)
 
 | Sequence | Increment | Scope |
 |---|---|---|
-| 1 | **`AT-F04.3`** | Authoritative Overworld, Per-Player Fog of War, Unit Marching, Multi-City Expansion & Settler Founding |
+| 1 | **`AT-F04.3B`** | Authoritative Settler Recruitment, Multi-City Expansion & Concurrent City Founding |
 | 2 | **`AT-F04.4`** | Authoritative Field Armies, Hostile/Military Targets & Overworld Combat |
 | 3 | **`AT-F04.5`** | Authoritative Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks |
 | 4 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
@@ -35,6 +37,11 @@
 - **Clock High-Water Window:** `clock_high_water_wall_ms` monotonicity window refinement for multi-node/clock-skew resilience (deferred to `AT-F04.2C` / production hardening).
 - **Large Vite Chunk Warning:** `dist-web/assets/wargame-*.js` exceeds 500 kB minified; code-splitting deferred until post-migration optimization.
 - **Legacy `index.html` Line 49 Mojibake Warning:** Pre-existing control-character parse5 warning in standalone `index.html` button label during `vite build`.
+- **Carried to `AT-F04.3B` (Minor Low Items from `AT-F04.3A` Review):**
+  - Composite FK `(campaign_id, owner_player_id)` on `world_locations` for `player_consumable` cascade on player deletion.
+  - Transaction-scoped `pg_advisory_xact_lock` in `_runAuditedDevTx` (`server/services/devToolsService.js`) for concurrent identical idempotency-key replays.
+  - Post-initialization city footprint claim registration when new cities are founded in `AT-F04.3B` (and partial unique indexes on `world_footprint_claims` for active city/establishment claims).
+  - Visual disabling/labeling of the header `1x / 2x / 5x / ⏸` speed controls in Online Authoritative Mode (deferred to post-migration UI/UX pass).
 
 ## 4. Explicitly Deferred Functionality
 

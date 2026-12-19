@@ -455,7 +455,7 @@ export function renderWargameOverworldCanvas(simHost) {
       }
 
       const dist = getHexDistance(x, y, focusX, focusY);
-      const inSight = dist <= visionRadius;
+      const inSight = (ow.visible && ow.visible[y]) ? Boolean(ow.visible[y][x]) : (dist <= visionRadius);
       const tId = ow.tiles[y][x];
       const pal = HEX_TERRAIN_FILL[tId] || HEX_TERRAIN_FILL[OW_TERRAIN_PLAINS];
       const tDef = OVERWORLD_TERRAIN_DEFS[tId] || OVERWORLD_TERRAIN_DEFS[OW_TERRAIN_PLAINS];
@@ -554,7 +554,7 @@ export function renderWargameOverworldCanvas(simHost) {
   const pois = ow.pois || [];
   for (let i = 0; i < pois.length; i++) {
     const poi = pois[i];
-    if (poi.collected) continue;
+    if (poi.collected || poi.depleted) continue;
     const isExp = (ow.explored[poi.y] && ow.explored[poi.y][poi.x]) || poi.discovered;
     if (!isExp) continue;
 
@@ -658,7 +658,8 @@ export function renderWargameOverworldCanvas(simHost) {
   for (let hi = 0; hi < hostiles.length; hi++) {
     const hos = hostiles[hi];
     if (!hos.alive) continue;
-    if (getHexDistance(hos.x, hos.y, focusX, focusY) > visionRadius + 1) continue;
+    const hosVisible = (ow.visible && ow.visible[hos.y]) ? Boolean(ow.visible[hos.y][hos.x]) : (getHexDistance(hos.x, hos.y, focusX, focusY) <= visionRadius + 1);
+    if (!hosVisible) continue;
 
     const w = owHexAdapter.tileToWorld(owHexAdapter.offsetToAxial(hos.x, hos.y));
     const s = vp.worldToScreen(w.wx, w.wy);

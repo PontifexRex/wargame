@@ -12,10 +12,17 @@ import {
   doublePrecision,
   timestamp,
   jsonb,
+  customType,
   primaryKey,
   uniqueIndex,
   foreignKey
 } from 'drizzle-orm/pg-core';
+
+const bytea = customType({
+  dataType() {
+    return 'bytea';
+  }
+});
 
 // ---------------------------------------------------------------------------
 // 1. Better Auth Core Tables (PostgreSQL)
@@ -100,6 +107,8 @@ export const campaignPlayers = pgTable('campaign_players', {
   nextResourceTickMs: bigint('next_resource_tick_ms', { mode: 'number' }).notNull().default(5000),
   hasBlockedConstructionHead: boolean('has_blocked_construction_head').notNull().default(false),
   hasBlockedQueueHead: boolean('has_blocked_queue_head').notNull().default(false),
+  realmStockpile: jsonb('realm_stockpile').notNull().default({ wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),
+  nextUnitSeq: bigint('next_unit_seq', { mode: 'number' }).notNull().default(1),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
@@ -159,7 +168,7 @@ export const scheduledJobs = pgTable('scheduled_jobs', {
   jobId: text('job_id').primaryKey(),
   campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
   ownerPlayerId: text('owner_player_id').notNull(),
-  cityId: text('city_id').notNull(),
+  cityId: text('city_id').notNull().default(''),
   jobType: text('job_type').notNull(),
   queueItemId: text('queue_item_id'),
   dueSimTimeMs: bigint('due_sim_time_ms', { mode: 'number' }).notNull(),
@@ -269,5 +278,160 @@ export const playerEntitlements = pgTable('player_entitlements', {
     columns: [t.campaignId, t.playerId],
     foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
     name: 'fk_player_entitlements_player'
+  }).onDelete('cascade')
+]);
+
+// ---------------------------------------------------------------------------
+// 7. AT-F04.3A Shared World, Locations, Units, Footprint Claims & Per-Player Visibility (0010)
+// ---------------------------------------------------------------------------
+export const campaignWorlds = pgTable('campaign_worlds', {
+  campaignId: text('campaign_id').primaryKey().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  width: integer('width').notNull().default(56),
+  height: integer('height').notNull().default(40),
+  seedCode: text('seed_code').notNull(),
+  spawnX: integer('spawn_x').notNull(),
+  spawnY: integer('spawn_y').notNull(),
+  terrainGrid: jsonb('terrain_grid').notNull(),
+  worldGenVersion: integer('world_gen_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const worldLocations = pgTable('world_locations', {
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  locationId: text('location_id').notNull(),
+  locationScope: text('location_scope').notNull(),
+  locationType: text('location_type').notNull(),
+  ownerPlayerId: text('owner_player_id'),
+  name: text('name').notNull(),
+  x: integer('x').notNull(),
+  y: integer('y').notNull(),
+  depleted: boolean('depleted').notNull().default(false),
+  depletedByPlayerId: text('depleted_by_player_id'),
+  depletedAtSimMs: bigint('depleted_at_sim_ms', { mode: 'number' }),
+  rewardSpec: jsonb('reward_spec').notNull().default({}),
+  metadata: jsonb('metadata').notNull().default({}),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.locationId] })
+]);
+
+export const playerLocationGrants = pgTable('player_location_grants', {
+  campaignId: text('campaign_id').notNull(),
+  playerId: text('player_id').notNull(),
+  grantKey: text('grant_key').notNull(),
+  seedVersion: integer('seed_version').notNull().default(1),
+  metadata: jsonb('metadata').notNull().default({}),
+  grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.playerId, t.grantKey] }),
+  foreignKey({
+    columns: [t.campaignId, t.playerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_location_grants_player'
+  }).onDelete('cascade')
+]);
+
+export const worldThreats = pgTable('world_threats', {
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  threatId: text('threat_id').notNull(),
+  threatKind: text('threat_kind').notNull(),
+  archetypeId: text('archetype_id').notNull(),
+  name: text('name').notNull(),
+  x: integer('x').notNull(),
+  y: integer('y').notNull(),
+  status: text('status').notNull().default('active'),
+  alive: boolean('alive').notNull().default(true),
+  metadata: jsonb('metadata').notNull().default({}),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.threatId] })
+]);
+
+export const worldUnits = pgTable('world_units', {
+  campaignId: text('campaign_id').notNull(),
+  unitId: text('unit_id').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  originCityId: text('origin_city_id'),
+  unitType: text('unit_type').notNull(),
+  isExpansionUnit: boolean('is_expansion_unit').notNull().default(false),
+  name: text('name').notNull(),
+  shortName: text('short_name').notNull(),
+  x: integer('x').notNull(),
+  y: integer('y').notNull(),
+  hp: integer('hp').notNull().default(100),
+  maxHp: integer('max_hp').notNull().default(100),
+  visionRadius: integer('vision_radius').notNull().default(4),
+  speedMultiplier: doublePrecision('speed_multiplier').notNull().default(1.0),
+  status: text('status').notNull().default('idle'),
+  alive: boolean('alive').notNull().default(true),
+  marchPlan: jsonb('march_plan'),
+  establishmentPlan: jsonb('establishment_plan'),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.unitId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_world_units_owner_player'
+  }).onDelete('cascade')
+]);
+
+export const worldFootprintClaims = pgTable('world_footprint_claims', {
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  claimId: text('claim_id').notNull(),
+  claimKind: text('claim_kind').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  cityId: text('city_id'),
+  unitId: text('unit_id'),
+  centerX: integer('center_x').notNull(),
+  centerY: integer('center_y').notNull(),
+  footprintRadius: integer('footprint_radius').notNull().default(0),
+  cityName: text('city_name'),
+  jobId: text('job_id'),
+  startSimTimeMs: bigint('start_sim_time_ms', { mode: 'number' }).notNull().default(0),
+  dueSimTimeMs: bigint('due_sim_time_ms', { mode: 'number' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.claimId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_world_footprint_claims_owner'
+  }).onDelete('cascade')
+]);
+
+export const worldFootprintTiles = pgTable('world_footprint_tiles', {
+  campaignId: text('campaign_id').notNull(),
+  x: integer('x').notNull(),
+  y: integer('y').notNull(),
+  claimId: text('claim_id').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.x, t.y] }),
+  foreignKey({
+    columns: [t.campaignId, t.claimId],
+    foreignColumns: [worldFootprintClaims.campaignId, worldFootprintClaims.claimId],
+    name: 'fk_world_footprint_tiles_claim'
+  }).onDelete('cascade')
+]);
+
+export const playerWorldVisibility = pgTable('player_world_visibility', {
+  campaignId: text('campaign_id').notNull(),
+  playerId: text('player_id').notNull(),
+  exploredBitmap: bytea('explored_bitmap').notNull(),
+  lastKnownCities: jsonb('last_known_cities').notNull().default({}),
+  lastKnownLocations: jsonb('last_known_locations').notNull().default({}),
+  lastKnownThreats: jsonb('last_known_threats').notNull().default({}),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.playerId] }),
+  foreignKey({
+    columns: [t.campaignId, t.playerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_world_visibility_player'
   }).onDelete('cascade')
 ]);

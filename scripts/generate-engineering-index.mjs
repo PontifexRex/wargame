@@ -323,11 +323,12 @@ function extractCommandSet(source, exportName, commandKeyToValue) {
 function extractHandlerCases(source, rel, keyToValueMap, prefixName) {
   const lines = source.read(rel).split('\n');
   const map = new Map();
-  const reKey = new RegExp(`case\\s+${prefixName}\\.([A-Z0-9_]+)\\s*:`);
+  const reCaseKey = new RegExp(`case\\s+${prefixName}\\.([A-Z0-9_]+)\\s*:`);
+  const reIfKey = new RegExp(`if\\s*\\(\\s*cmdType\\s*===\\s*${prefixName}\\.([A-Z0-9_]+)\\b`);
   const reStr = /case\s+['"]([A-Z0-9_]+)['"]\s*:/;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const mk = line.match(reKey);
+    const mk = line.match(reCaseKey) || line.match(reIfKey);
     if (mk && keyToValueMap.has(mk[1])) {
       const cmd = keyToValueMap.get(mk[1]);
       if (!map.has(cmd)) map.set(cmd, `${rel}:${i + 1}`);

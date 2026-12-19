@@ -22,6 +22,13 @@ import {
   computeHasBlockedConstructionHead,
   computeHasBlockedQueueHead
 } from './economyReconciler.js';
+import {
+  OVERWORLD_MOVEMENT_COMMANDS,
+  UNIT_MARCH_STEP_JOB_TYPE,
+  reconcileDueMarchJobsInTx,
+  executeAuthoritativeMovementCommandInTx
+} from './overworldMovementService.js';
+import { buildAuthoritativeOverworldProjection } from './worldService.js';
 
 export const REMOTE_HTTP_CONSTRUCTION_ALLOWLIST = REMOTE_HTTP_AUTHORITATIVE_COMMANDS;
 
@@ -55,7 +62,10 @@ const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.CANCEL_TROOP_TRAINING]: new Set(['queueItemId', 'cityId']),
   [COMMAND_TYPES.UPGRADE_TROOPS]: new Set(['troopDefId', 'fromLevel', 'toLevel', 'quantity', 'cityId']),
   [COMMAND_TYPES.CANCEL_TROOP_UPGRADE]: new Set(['queueItemId', 'cityId']),
-  [COMMAND_TYPES.DISBAND_TROOPS]: new Set(['troopDefId', 'level', 'quantity', 'troopGroupId', 'cityId'])
+  [COMMAND_TYPES.DISBAND_TROOPS]: new Set(['troopDefId', 'level', 'quantity', 'troopGroupId', 'cityId']),
+  [COMMAND_TYPES.ORDER_UNIT_MARCH]: new Set(['unitId', 'targetX', 'targetY', 'intent']),
+  [COMMAND_TYPES.STEP_UNIT_ADJACENT]: new Set(['unitId', 'hexDir', 'dx', 'dy']),
+  [COMMAND_TYPES.CANCEL_UNIT_MARCH]: new Set(['unitId'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -475,12 +485,13 @@ export async function executeAuthoritativeCommand({
       );
 
       // Lock actor's pending scheduled_jobs in deterministic order (Lock Order Step 5)
+      // Exclude UNIT_MARCH_STEP from city/progression UoW hydration (handled exclusively by overworldMovementService)
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
-         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
+         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending' AND job_type <> $3
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerId]
+        [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE]
       );
       const pendingJobRows = jobsRes.rows;
 
@@ -523,6 +534,20 @@ export async function executeAuthoritativeCommand({
             }
           };
         }
+        if (OVERWORLD_MOVEMENT_COMMANDS.has(val.type)) {
+          const freshOw = await buildAuthoritativeOverworldProjection(client, { campaignRow, playerId, simTimeMs });
+          await client.query('COMMIT');
+          return {
+            httpStatus: existing.status === 'accepted' ? 200 : 400,
+            body: Object.assign({}, existing.response_json, {
+              idempotentReplay: true,
+              playerVersion: Number(playerRow.version || 1),
+              simTimeMs,
+              overworldProjection: freshOw,
+              lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+            })
+          };
+        }
         // Re-authorized identical replay: return stored outcome + fresh authorized projection
         const freshCitiesProj = projectOwnedCitiesSummary(uow.state, trustedCtx);
         const freshInvProj = projectPlayerInventory(uow.state, trustedCtx);
@@ -556,6 +581,107 @@ export async function executeAuthoritativeCommand({
               playerBuildQueue: freshQueue,
               accelerators: (freshInvProj && freshInvProj.ok && freshInvProj.data) ? freshInvProj.data.accelerators : []
             },
+            lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+          })
+        };
+      }
+
+      // Branch: Authoritative Overworld Settler Movement Commands (AT-F04.3A)
+      if (OVERWORLD_MOVEMENT_COMMANDS.has(val.type)) {
+        if (val.payload.unitId !== undefined && (typeof val.payload.unitId !== 'string' || val.payload.unitId.length > 128)) {
+          await client.query('ROLLBACK');
+          return { httpStatus: 400, body: { ok: false, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'unitId must be a string <= 128 chars.', data: null } };
+        }
+        if (val.payload.intent !== undefined && val.payload.intent !== 'move') {
+          await client.query('ROLLBACK');
+          return { httpStatus: 400, body: { ok: false, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'Only intent "move" is supported.', data: null } };
+        }
+        if (val.type === COMMAND_TYPES.ORDER_UNIT_MARCH) {
+          if (typeof val.payload.targetX !== 'number' || !Number.isInteger(val.payload.targetX) || typeof val.payload.targetY !== 'number' || !Number.isInteger(val.payload.targetY)) {
+            await client.query('ROLLBACK');
+            return { httpStatus: 400, body: { ok: false, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'targetX and targetY must be integers.', data: null } };
+          }
+        }
+        if (val.type === COMMAND_TYPES.STEP_UNIT_ADJACENT && val.payload.hexDir === undefined) {
+          if (typeof val.payload.dx !== 'number' || !Number.isInteger(val.payload.dx) || typeof val.payload.dy !== 'number' || !Number.isInteger(val.payload.dy)) {
+            await client.query('ROLLBACK');
+            return { httpStatus: 400, body: { ok: false, code: COMMAND_ERROR_CODES.INVALID_PAYLOAD, reason: 'dx and dy must be integers when hexDir is omitted.', data: null } };
+          }
+        }
+        if (!campaignRow.clock_paused) {
+          const catchRes = await reconcileDueMarchJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows,
+            simTimeMs
+          });
+          if (catchRes && catchRes.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Multi-step movement catch-up batch persisted; retry command to complete reconciliation.',
+                data: { completedSteps: catchRes.completedCount }
+              }
+            };
+          }
+        }
+        const mvRes = await executeAuthoritativeMovementCommandInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows,
+          commandType: val.type,
+          payload: val.payload,
+          simTimeMs
+        });
+        if (!mvRes.ok) {
+          await client.query('ROLLBACK');
+          const status = (mvRes.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || mvRes.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED) ? 403 : 400;
+          return {
+            httpStatus: status,
+            body: {
+              ok: false,
+              code: mvRes.code || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+              reason: mvRes.reason || 'Movement command rejected.',
+              data: null
+            }
+          };
+        }
+        if (typeof injectFailureBeforeCommit === 'function') {
+          injectFailureBeforeCommit();
+        }
+        const commandId = 'cmd_' + crypto.randomBytes(6).toString('hex');
+        const overworldProjection = await buildAuthoritativeOverworldProjection(client, {
+          campaignRow,
+          playerId,
+          simTimeMs
+        });
+        const responseBase = {
+          ok: true,
+          code: COMMAND_ERROR_CODES.OK,
+          reason: null,
+          commandId,
+          type: val.type,
+          data: mvRes.data || null,
+          events: mvRes.events || []
+        };
+        await client.query(
+          `INSERT INTO command_receipts (
+             campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+             payload_sha256, status, outcome_code, response_json
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9::jsonb)`,
+          [campaignId, accountId, playerId, val.idempotencyKey, commandId, val.type, payloadHash, COMMAND_ERROR_CODES.OK, JSON.stringify(responseBase)]
+        );
+        await client.query('COMMIT');
+        return {
+          httpStatus: 200,
+          body: Object.assign({}, responseBase, {
+            idempotentReplay: false,
+            playerVersion: Number(playerRow.version || 1),
+            simTimeMs,
+            overworldProjection,
             lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
           })
         };

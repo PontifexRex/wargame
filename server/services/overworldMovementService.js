@@ -1,0 +1,730 @@
+// Authoritative Settler Movement & Durable UNIT_MARCH_STEP Reconciliation Service (AT-F04.3A)
+// Reuses shared spatial/pathfinding/speed rules while enforcing strict per-player visibility,
+// atomic resource cache collection, expansion-settler hostile ambush parity, and deterministic job ordering.
+
+import crypto from 'node:crypto';
+import { COMMAND_TYPES, STREAM_TOPICS } from '../../src/wargame/constants.js';
+import { COMMAND_ERROR_CODES } from '../../src/core/commandContract.js';
+import {
+  isInOverworldBounds,
+  areHexesAdjacent,
+  getHexNeighborInDirection
+} from '../../src/wargame/engine/hexSpatial.js';
+import {
+  findOverworldPath,
+  isOverworldTilePassable
+} from '../../src/wargame/engine/pathfinding.js';
+import { computeUnitStrategicSpeedMultiplier } from '../../src/wargame/engine/expansionRules.js';
+import {
+  ensureCampaignWorldInitialized,
+  ensurePlayerWorldInitialized,
+  refreshPlayerVisibilityInTx,
+  collectResourceCacheAtUnitHexInTx,
+  isHexExploredInBitmap
+} from './worldService.js';
+
+export const UNIT_MARCH_STEP_JOB_TYPE = 'UNIT_MARCH_STEP';
+
+export const OVERWORLD_MOVEMENT_COMMANDS = new Set([
+  COMMAND_TYPES.ORDER_UNIT_MARCH,
+  COMMAND_TYPES.STEP_UNIT_ADJACENT,
+  COMMAND_TYPES.CANCEL_UNIT_MARCH
+]);
+
+async function _appendPlayerEvent(client, { campaignId, playerId, nextEventSeqRef, topic, simTimeMs, payload }) {
+  const seq = nextEventSeqRef.value;
+  nextEventSeqRef.value += 1;
+  await client.query(
+    `INSERT INTO player_events (campaign_id, recipient_player_id, event_seq, topic, sim_time_ms, payload)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [campaignId, playerId, seq, topic, Math.floor(simTimeMs), JSON.stringify(payload || {})]
+  );
+  return { eventSeq: seq, topic, simTimeMs: Math.floor(simTimeMs), payload: payload || {} };
+}
+
+function _computeStepDurationMs(rawStepMs, speedMult) {
+  return Math.max(250, Math.round((Number(rawStepMs) || 3000) / (speedMult > 0 ? speedMult : 1.0)));
+}
+
+function _formatUnitRowForSpeed(unitRow) {
+  return {
+    unitType: unitRow.unit_type,
+    isExpansionUnit: Boolean(unitRow.is_expansion_unit),
+    speedMultiplier: Number(unitRow.speed_multiplier || 1.0)
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Reconcile Due UNIT_MARCH_STEP Jobs Inside a Locked Transaction
+// ---------------------------------------------------------------------------
+export async function reconcileDueMarchJobsInTx(client, {
+  campaignRow,
+  playerRow,
+  cityRows,
+  simTimeMs,
+  maxStepsPerPass = 64
+}) {
+  const campaignId = campaignRow.campaign_id;
+  const playerId = playerRow.player_id;
+
+  // Quick check: does this player have any pending UNIT_MARCH_STEP jobs due now?
+  const initialDueRes = await client.query(
+    `SELECT * FROM scheduled_jobs
+     WHERE campaign_id = $1 AND owner_player_id = $2
+       AND job_type = $3 AND status = 'pending'
+       AND due_sim_time_ms <= $4
+     ORDER BY due_sim_time_ms ASC, seq ASC
+     FOR UPDATE`,
+    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+  );
+  if (initialDueRes.rowCount === 0) {
+    return { didMutate: false, completedCount: 0, completedJobIds: [], events: [] };
+  }
+
+  const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
+  const ownedUnitsRes = await client.query(
+    `SELECT * FROM world_units
+     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
+     ORDER BY unit_id ASC
+     FOR UPDATE`,
+    [campaignId, playerId]
+  );
+  await ensurePlayerWorldInitialized(client, {
+    campaignRow,
+    playerId,
+    worldRow,
+    ownedCities: cityRows,
+    ownedUnits: ownedUnitsRes.rows
+  });
+
+  const unitsById = new Map();
+  for (const u of ownedUnitsRes.rows) unitsById.set(u.unit_id, u);
+
+  const nextEventSeqRef = { value: Number(playerRow.next_event_seq || 1) };
+  let nextJobSeq = Number(playerRow.next_job_seq || 1);
+  let realmStockpile = Object.assign(
+    { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 },
+    playerRow.realm_stockpile || {}
+  );
+  let realmStockpileDirty = false;
+  const dirtyCityRows = new Map();
+  const events = [];
+  const completedJobIds = [];
+  let stepsProcessed = 0;
+
+  // Bounded catch-up loop: process due step jobs and chain next steps that are also due <= simTimeMs
+  while (stepsProcessed < maxStepsPerPass) {
+    const dueRes = await client.query(
+      `SELECT * FROM scheduled_jobs
+       WHERE campaign_id = $1 AND owner_player_id = $2
+         AND job_type = $3 AND status = 'pending'
+         AND due_sim_time_ms <= $4
+       ORDER BY due_sim_time_ms ASC, seq ASC
+       LIMIT 1
+       FOR UPDATE`,
+      [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+    );
+    if (dueRes.rowCount === 0) break;
+
+    const job = dueRes.rows[0];
+    const dueMs = Number(job.due_sim_time_ms);
+    const p = job.payload || {};
+    const unitId = p.unitId || job.queue_item_id;
+
+    // Mark current step job completed
+    await client.query(
+      `UPDATE scheduled_jobs SET status = 'completed', completed_at_sim_ms = $2 WHERE job_id = $1`,
+      [job.job_id, Math.floor(dueMs)]
+    );
+    completedJobIds.push(job.job_id);
+    stepsProcessed += 1;
+
+    const unit = unitsById.get(unitId);
+    if (!unit || !unit.alive || !unit.march_plan) continue;
+    const mp = unit.march_plan;
+    if (mp.activeJobId && mp.activeJobId !== job.job_id) continue;
+
+    const targetX = Number(p.toX);
+    const targetY = Number(p.toY);
+    unit.x = targetX;
+    unit.y = targetY;
+
+    // Refresh per-player visibility at the new hex (updates explored_bitmap & last-known snapshots)
+    await refreshPlayerVisibilityInTx(client, {
+      campaignRow,
+      playerId,
+      worldRow,
+      ownedCities: cityRows,
+      ownedUnits: Array.from(unitsById.values()),
+      simTimeMs: dueMs
+    });
+
+    // Check existing expansion-settler hostile ambush rule (D-04 / MC-041: permanent loss, zero refund)
+    if (unit.is_expansion_unit === true && unit.unit_type === 'settler') {
+      const hostileRes = await client.query(
+        `SELECT threat_id, name FROM world_threats
+         WHERE campaign_id = $1 AND threat_kind = 'hostile' AND alive = TRUE AND x = $2 AND y = $3
+         LIMIT 1`,
+        [campaignId, targetX, targetY]
+      );
+      if (hostileRes.rowCount > 0) {
+        const ambusher = hostileRes.rows[0];
+        unit.alive = false;
+        unit.status = 'killed';
+        unit.march_plan = null;
+        await client.query(
+          `UPDATE world_units
+           SET x = $3, y = $4, alive = FALSE, status = 'killed', march_plan = NULL, version = version + 1
+           WHERE campaign_id = $1 AND unit_id = $2`,
+          [campaignId, unit.unit_id, targetX, targetY]
+        );
+        events.push(await _appendPlayerEvent(client, {
+          campaignId,
+          playerId,
+          nextEventSeqRef,
+          topic: STREAM_TOPICS.SETTLER_KILLED,
+          simTimeMs: dueMs,
+          payload: {
+            unitId: unit.unit_id,
+            unitName: unit.name,
+            x: targetX,
+            y: targetY,
+            reason: 'ambushed_by:' + ambusher.name
+          }
+        }));
+        continue;
+      }
+    }
+
+    // Atomic resource cache collection (D-01: world_consumable & player_consumable)
+    const collectedCaches = await collectResourceCacheAtUnitHexInTx(client, {
+      campaignId,
+      playerId,
+      x: targetX,
+      y: targetY,
+      simTimeMs: dueMs
+    });
+    for (const cache of collectedCaches) {
+      const resMap = cache.resources || {};
+      const resKeys = Object.keys(resMap);
+      let destinationType = 'realm_stockpile';
+      let destinationCityId = null;
+
+      if (cityRows.length > 0) {
+        // Credit to origin city if owned, else primary owned city (preserving existing resource credit semantics without discarding)
+        const targetCity = cityRows.find(c => c.city_id === unit.origin_city_id) || cityRows[0];
+        const stock = Object.assign({}, targetCity.stockpile || {});
+        for (const rk of resKeys) {
+          const amt = Number(resMap[rk] || 0);
+          if (amt > 0) stock[rk] = Number(stock[rk] || 0) + amt;
+        }
+        targetCity.stockpile = stock;
+        dirtyCityRows.set(targetCity.city_id, targetCity);
+        destinationType = 'city_stockpile';
+        destinationCityId = targetCity.city_id;
+      } else {
+        for (const rk of resKeys) {
+          const amt = Number(resMap[rk] || 0);
+          if (amt > 0) realmStockpile[rk] = Number(realmStockpile[rk] || 0) + amt;
+        }
+        realmStockpileDirty = true;
+      }
+
+      // Refresh player visibility snapshot so depleted state is recorded immediately
+      await refreshPlayerVisibilityInTx(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: cityRows,
+        ownedUnits: Array.from(unitsById.values()),
+        simTimeMs: dueMs
+      });
+
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: STREAM_TOPICS.RESOURCE_HARVESTED,
+        simTimeMs: dueMs,
+        payload: {
+          unitId: unit.unit_id,
+          unitName: unit.short_name,
+          locationId: cache.locationId,
+          locationScope: cache.locationScope,
+          poiName: cache.name,
+          x: targetX,
+          y: targetY,
+          yield: resMap,
+          destinationType,
+          destinationCityId
+        }
+      }));
+    }
+
+    // Pop completed step from remainingPath
+    const remaining = Array.isArray(mp.remainingPath) ? mp.remainingPath.slice(1) : [];
+    mp.remainingPath = remaining;
+
+    events.push(await _appendPlayerEvent(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      topic: STREAM_TOPICS.UNIT_MARCH_STEP,
+      simTimeMs: dueMs,
+      payload: {
+        unitId: unit.unit_id,
+        unitName: unit.short_name,
+        x: targetX,
+        y: targetY,
+        remainingSteps: remaining.length
+      }
+    }));
+
+    if (remaining.length > 0) {
+      const nextStep = remaining[0];
+      const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit));
+      const stepDur = _computeStepDurationMs(nextStep.stepDurationMs, speedMult);
+      const nextDueMs = dueMs + stepDur;
+      const nextJobId = 'march_' + unit.unit_id + '_' + crypto.randomBytes(6).toString('hex');
+      const seq = nextJobSeq;
+      nextJobSeq += 1;
+
+      mp.activeJobId = nextJobId;
+      mp.stepStartSimTimeMs = dueMs;
+      mp.stepDueSimTimeMs = nextDueMs;
+      mp.fromX = targetX;
+      mp.fromY = targetY;
+      mp.toX = Number(nextStep.x);
+      mp.toY = Number(nextStep.y);
+      unit.status = 'marching';
+      unit.march_plan = mp;
+
+      await client.query(
+        `INSERT INTO scheduled_jobs (
+           job_id, campaign_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, seq, status, payload
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb)`,
+        [
+          nextJobId,
+          campaignId,
+          playerId,
+          unit.origin_city_id || '',
+          UNIT_MARCH_STEP_JOB_TYPE,
+          unit.unit_id,
+          Math.floor(nextDueMs),
+          seq,
+          JSON.stringify({
+            unitId: unit.unit_id,
+            fromX: targetX,
+            fromY: targetY,
+            toX: Number(nextStep.x),
+            toY: Number(nextStep.y),
+            startSimTimeMs: dueMs,
+            stepDurationMs: stepDur
+          })
+        ]
+      );
+
+      await client.query(
+        `UPDATE world_units
+         SET x = $3, y = $4, status = 'marching', march_plan = $5::jsonb, version = version + 1
+         WHERE campaign_id = $1 AND unit_id = $2`,
+        [campaignId, unit.unit_id, targetX, targetY, JSON.stringify(mp)]
+      );
+    } else {
+      const completedIntent = mp.intent || 'move';
+      unit.status = 'idle';
+      unit.march_plan = null;
+      await client.query(
+        `UPDATE world_units
+         SET x = $3, y = $4, status = 'idle', march_plan = NULL, version = version + 1
+         WHERE campaign_id = $1 AND unit_id = $2`,
+        [campaignId, unit.unit_id, targetX, targetY]
+      );
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: STREAM_TOPICS.UNIT_MARCH_COMPLETED,
+        simTimeMs: dueMs,
+        payload: {
+          unitId: unit.unit_id,
+          unitName: unit.short_name,
+          x: targetX,
+          y: targetY,
+          intent: completedIntent
+        }
+      }));
+    }
+  }
+
+  // Persist modified cities, realm stockpile, and player sequence counters
+  for (const [, cr] of dirtyCityRows.entries()) {
+    await client.query(
+      `UPDATE cities SET stockpile = $3::jsonb, version = version + 1 WHERE campaign_id = $1 AND city_id = $2`,
+      [campaignId, cr.city_id, JSON.stringify(cr.stockpile)]
+    );
+  }
+
+  playerRow.next_event_seq = nextEventSeqRef.value;
+  playerRow.next_job_seq = nextJobSeq;
+  if (realmStockpileDirty) {
+    playerRow.realm_stockpile = realmStockpile;
+  }
+
+  const updRes = await client.query(
+    `UPDATE campaign_players
+     SET next_event_seq = $3,
+         next_job_seq = $4,
+         realm_stockpile = $5::jsonb,
+         version = version + 1
+     WHERE campaign_id = $1 AND player_id = $2
+     RETURNING version`,
+    [campaignId, playerId, nextEventSeqRef.value, nextJobSeq, JSON.stringify(realmStockpile)]
+  );
+  if (updRes.rowCount > 0) {
+    playerRow.version = Number(updRes.rows[0].version);
+  }
+
+  const stillDueRes = await client.query(
+    `SELECT 1 FROM scheduled_jobs
+     WHERE campaign_id = $1 AND owner_player_id = $2
+       AND job_type = $3 AND status = 'pending'
+       AND due_sim_time_ms <= $4
+     LIMIT 1`,
+    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+  );
+
+  return {
+    didMutate: stepsProcessed > 0,
+    completedCount: stepsProcessed,
+    reachedTarget: stillDueRes.rowCount === 0,
+    completedJobIds,
+    events
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Execute Authoritative Settler Movement Commands Inside a Locked Transaction
+// ---------------------------------------------------------------------------
+export async function executeAuthoritativeMovementCommandInTx(client, {
+  campaignRow,
+  playerRow,
+  cityRows,
+  commandType,
+  payload,
+  simTimeMs
+}) {
+  const campaignId = campaignRow.campaign_id;
+  const playerId = playerRow.player_id;
+  const p = payload || {};
+
+  const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
+  const ownedUnitsRes = await client.query(
+    `SELECT * FROM world_units
+     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
+     ORDER BY unit_id ASC
+     FOR UPDATE`,
+    [campaignId, playerId]
+  );
+  await ensurePlayerWorldInitialized(client, {
+    campaignRow,
+    playerId,
+    worldRow,
+    ownedCities: cityRows,
+    ownedUnits: ownedUnitsRes.rows
+  });
+
+  const visRes = await client.query(
+    'SELECT * FROM player_world_visibility WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+    [campaignId, playerId]
+  );
+  const bitmap = visRes.rowCount > 0 ? Buffer.from(visRes.rows[0].explored_bitmap) : null;
+
+  const units = ownedUnitsRes.rows;
+  const requestedUnitId = typeof p.unitId === 'string' && p.unitId.trim() ? p.unitId.trim() : null;
+  let unit = requestedUnitId
+    ? units.find(u => u.unit_id === requestedUnitId)
+    : units.find(u => u.unit_type === 'settler');
+
+  if (!unit) {
+    // Check if requestedUnitId belongs to another player -> fail closed with OWNERSHIP_MISMATCH
+    if (requestedUnitId) {
+      const otherCheck = await client.query(
+        'SELECT owner_player_id FROM world_units WHERE campaign_id = $1 AND unit_id = $2',
+        [campaignId, requestedUnitId]
+      );
+      if (otherCheck.rowCount > 0 && otherCheck.rows[0].owner_player_id !== playerId) {
+        return {
+          ok: false,
+          code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+          reason: 'Actor does not own the requested unit.',
+          events: []
+        };
+      }
+    }
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: 'No active settler unit available.',
+      events: []
+    };
+  }
+
+  // AT-F04.3A scope guard: settlers only
+  if (unit.unit_type !== 'settler') {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
+      reason: 'Only settler movement is enabled in AT-F04.3A.',
+      events: []
+    };
+  }
+
+  const nextEventSeqRef = { value: Number(playerRow.next_event_seq || 1) };
+  let nextJobSeq = Number(playerRow.next_job_seq || 1);
+  const owView = {
+    width: Number(worldRow.width),
+    height: Number(worldRow.height),
+    tiles: worldRow.terrain_grid
+  };
+
+  // --- CMD_CANCEL_UNIT_MARCH ---
+  if (commandType === COMMAND_TYPES.CANCEL_UNIT_MARCH) {
+    if (unit.status !== 'marching' || !unit.march_plan) {
+      return {
+        ok: false,
+        code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+        reason: 'Unit is not currently marching.',
+        events: []
+      };
+    }
+    await client.query(
+      `UPDATE scheduled_jobs SET status = 'cancelled'
+       WHERE campaign_id = $1 AND queue_item_id = $2 AND job_type = $3 AND status = 'pending'`,
+      [campaignId, unit.unit_id, UNIT_MARCH_STEP_JOB_TYPE]
+    );
+    await client.query(
+      `UPDATE world_units SET status = 'idle', march_plan = NULL, version = version + 1 WHERE campaign_id = $1 AND unit_id = $2`,
+      [campaignId, unit.unit_id]
+    );
+    const ev = await _appendPlayerEvent(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      topic: STREAM_TOPICS.UNIT_MARCH_CANCELLED,
+      simTimeMs,
+      payload: {
+        unitId: unit.unit_id,
+        unitName: unit.short_name,
+        x: Number(unit.x),
+        y: Number(unit.y)
+      }
+    });
+    const updCancel = await client.query(
+      `UPDATE campaign_players SET next_event_seq = $3, version = version + 1 WHERE campaign_id = $1 AND player_id = $2 RETURNING version`,
+      [campaignId, playerId, nextEventSeqRef.value]
+    );
+    if (updCancel.rowCount > 0) playerRow.version = Number(updCancel.rows[0].version);
+    playerRow.next_event_seq = nextEventSeqRef.value;
+    return {
+      ok: true,
+      code: COMMAND_ERROR_CODES.OK,
+      data: { unitId: unit.unit_id, x: Number(unit.x), y: Number(unit.y), status: 'idle' },
+      events: [ev]
+    };
+  }
+
+  // --- Resolve target coordinates for STEP_UNIT_ADJACENT or ORDER_UNIT_MARCH ---
+  if (unit.status === 'establishing') {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: 'Settler is actively establishing a city; cancel establishment before marching.',
+      events: []
+    };
+  }
+
+  let targetX = null;
+  let targetY = null;
+  if (commandType === COMMAND_TYPES.STEP_UNIT_ADJACENT) {
+    if (p.hexDir !== undefined && p.hexDir !== null) {
+      const neighbor = getHexNeighborInDirection(Number(unit.x), Number(unit.y), p.hexDir, owView);
+      if (!neighbor) {
+        return {
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+          reason: 'Invalid or out-of-bounds hex direction.',
+          events: []
+        };
+      }
+      targetX = neighbor.x;
+      targetY = neighbor.y;
+    } else {
+      const dx = Number(p.dx);
+      const dy = Number(p.dy);
+      if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+        return {
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+          reason: 'Invalid step offset.',
+          events: []
+        };
+      }
+      targetX = Number(unit.x) + dx;
+      targetY = Number(unit.y) + dy;
+      if (!isInOverworldBounds(owView, targetX, targetY) || !areHexesAdjacent(Number(unit.x), Number(unit.y), targetX, targetY)) {
+        return {
+          ok: false,
+          code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+          reason: 'Target tile is not an adjacent hex.',
+          events: []
+        };
+      }
+    }
+  } else {
+    targetX = Number(p.targetX);
+    targetY = Number(p.targetY);
+    if (!Number.isInteger(targetX) || !Number.isInteger(targetY) || !isInOverworldBounds(owView, targetX, targetY)) {
+      return {
+        ok: false,
+        code: COMMAND_ERROR_CODES.INVALID_PAYLOAD,
+        reason: 'Invalid destination coordinates.',
+        events: []
+      };
+    }
+  }
+
+  if (Number(unit.x) === targetX && Number(unit.y) === targetY) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: 'Unit is already at that coordinate.',
+      events: []
+    };
+  }
+
+  // Fog-safe error message: never reveal terrain type of unexplored tiles (D-03)
+  const targetIsExplored = bitmap ? isHexExploredInBitmap(bitmap, owView.width, targetX, targetY) : false;
+  if (!isOverworldTilePassable(owView, targetX, targetY)) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: targetIsExplored ? 'Destination terrain is impassable.' : 'Cannot march to that destination.',
+      events: []
+    };
+  }
+
+  const path = findOverworldPath(owView, Number(unit.x), Number(unit.y), targetX, targetY);
+  if (!path || path.length === 0) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: 'No passable route to destination.',
+      events: []
+    };
+  }
+
+  // Cancel any existing pending march jobs for this unit on redirection
+  await client.query(
+    `UPDATE scheduled_jobs SET status = 'cancelled'
+     WHERE campaign_id = $1 AND queue_item_id = $2 AND job_type = $3 AND status = 'pending'`,
+    [campaignId, unit.unit_id, UNIT_MARCH_STEP_JOB_TYPE]
+  );
+
+  const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit));
+  const totalDurationMs = path.reduce((sum, st) => sum + _computeStepDurationMs(st.stepDurationMs, speedMult), 0);
+  const firstStep = path[0];
+  const firstStepDur = _computeStepDurationMs(firstStep.stepDurationMs, speedMult);
+  const firstDueMs = Math.floor(simTimeMs) + firstStepDur;
+  const firstJobId = 'march_' + unit.unit_id + '_' + crypto.randomBytes(6).toString('hex');
+  const seq = nextJobSeq;
+  nextJobSeq += 1;
+
+  const marchPlan = {
+    intent: 'move',
+    targetX,
+    targetY,
+    remainingPath: path,
+    totalDurationMs,
+    activeJobId: firstJobId,
+    stepStartSimTimeMs: Math.floor(simTimeMs),
+    stepDueSimTimeMs: firstDueMs,
+    fromX: Number(unit.x),
+    fromY: Number(unit.y),
+    toX: Number(firstStep.x),
+    toY: Number(firstStep.y)
+  };
+
+  await client.query(
+    `INSERT INTO scheduled_jobs (
+       job_id, campaign_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, seq, status, payload
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb)`,
+    [
+      firstJobId,
+      campaignId,
+      playerId,
+      unit.origin_city_id || '',
+      UNIT_MARCH_STEP_JOB_TYPE,
+      unit.unit_id,
+      firstDueMs,
+      seq,
+      JSON.stringify({
+        unitId: unit.unit_id,
+        fromX: Number(unit.x),
+        fromY: Number(unit.y),
+        toX: Number(firstStep.x),
+        toY: Number(firstStep.y),
+        startSimTimeMs: Math.floor(simTimeMs),
+        stepDurationMs: firstStepDur
+      })
+    ]
+  );
+
+  await client.query(
+    `UPDATE world_units
+     SET status = 'marching', march_plan = $3::jsonb, version = version + 1
+     WHERE campaign_id = $1 AND unit_id = $2`,
+    [campaignId, unit.unit_id, JSON.stringify(marchPlan)]
+  );
+
+  const ev = await _appendPlayerEvent(client, {
+    campaignId,
+    playerId,
+    nextEventSeqRef,
+    topic: STREAM_TOPICS.UNIT_MARCH_STARTED,
+    simTimeMs,
+    payload: {
+      unitId: unit.unit_id,
+      unitName: unit.short_name,
+      fromX: Number(unit.x),
+      fromY: Number(unit.y),
+      targetX,
+      targetY,
+      stepsCount: path.length,
+      totalDurationMs
+    }
+  });
+
+  const updMarch = await client.query(
+    `UPDATE campaign_players
+     SET next_event_seq = $3, next_job_seq = $4, version = version + 1
+     WHERE campaign_id = $1 AND player_id = $2
+     RETURNING version`,
+    [campaignId, playerId, nextEventSeqRef.value, nextJobSeq]
+  );
+  if (updMarch.rowCount > 0) playerRow.version = Number(updMarch.rows[0].version);
+  playerRow.next_event_seq = nextEventSeqRef.value;
+  playerRow.next_job_seq = nextJobSeq;
+
+  return {
+    ok: true,
+    code: COMMAND_ERROR_CODES.OK,
+    data: {
+      unitId: unit.unit_id,
+      stepsCount: path.length,
+      totalDurationMs,
+      stepDueSimTimeMs: firstDueMs
+    },
+    events: [ev]
+  };
+}

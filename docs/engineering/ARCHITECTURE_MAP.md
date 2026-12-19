@@ -58,8 +58,9 @@ UI Action (wargameUiSync / progressionUi / acceleratorUi / cityIsoCanvas)
 
 ## 5. State Projection & Client Synchronization
 
-- **Server Projections:** `GET /api/campaigns/:id/cities`, `.../cities/:cityId`, `.../progression`, `.../inventory`, and cursor-based `GET .../events` return strictly recipient-scoped snapshots (`server/routes/api.js`).
-- **Display Bridge (`src/core/remoteDisplayBridge.js`):** Adapts server JSON snapshots into the read-only display shape expected by `wargameUiSync.js`, `cityIsoCanvas.js`, `progressionUi.js`, and `acceleratorUi.js` — **without** running local `simHost` ticks, advancing clocks, or writing `localStorage`.
+- **Server Projections:** `GET /api/campaigns/:id/cities`, `.../cities/:cityId`, `.../progression`, `.../inventory`, `.../overworld` (`server/services/worldService.js`), and cursor-based `GET .../events` return strictly recipient-scoped snapshots (`server/routes/api.js`). Overworld projections enforce 3-tier visibility (`unexplored` / `explored` with persisted `last_known_*` snapshots / `visible`).
+- **Display Bridge (`src/core/remoteDisplayBridge.js`):** Adapts server JSON snapshots (including 3-tier `overworld` tiles/fog, locations, units, threats) into the read-only display shape expected by `wargameUiSync.js`, `cityIsoCanvas.js`, `overworldView.js`, `progressionUi.js`, and `acceleratorUi.js` — **without** running local `simHost` ticks, advancing clocks, or writing `localStorage`.
+- **Overworld Canvas Event-Handler Entry Points:** `src/wargame/main.js` wires `attachOverworldHexControls(canvas, { onHoverOffset, onTapOffset, onRepaint })` from `src/wargame/ui/overworldView.js` and routes remote hex taps, `handleStepOverworld`, and `handleCancelMarch` through `remoteController.dispatchRemoteCommand(...)`.
 - **Projection Cache (`src/core/stateProjection.js`):** Read-only, redacted state projection helpers shared across local/remote views; cache resets cleanly on logout, campaign switch, or `409 ACCOUNT_SESSION_MISMATCH`.
 
 ## 6. Developer Console & Administration Console

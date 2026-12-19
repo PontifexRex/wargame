@@ -30,6 +30,7 @@ let adminAuthState = {
   diagnostics: null,
   jobs: [],
   audit: [],
+  overworldInspect: null,
   boundTargetKey: ''
 };
 
@@ -41,6 +42,7 @@ export function resetRemoteDevConsoleTargetState() {
   adminAuthState.diagnostics = null;
   adminAuthState.jobs = [];
   adminAuthState.audit = [];
+  adminAuthState.overworldInspect = null;
   adminAuthState.boundTargetKey = '';
 }
 
@@ -50,6 +52,8 @@ export function checkAdminOperatorSession(remoteController, onRender) {
   return _adminFetch(remoteController, 'GET', '/api/admin/me').then(function(res) {
     adminAuthState.checked = true;
     adminAuthState.checking = false;
+    const prevAuth = adminAuthState.authenticated;
+    const prevUser = adminAuthState.username;
     if (res.ok && res.json && res.json.ok && res.json.admin) {
       adminAuthState.authenticated = true;
       adminAuthState.username = res.json.admin.username || res.json.admin.actorIdentifier || res.json.admin.email || 'admin';
@@ -57,7 +61,9 @@ export function checkAdminOperatorSession(remoteController, onRender) {
       adminAuthState.authenticated = false;
       adminAuthState.username = '';
     }
-    if (typeof onRender === 'function') onRender();
+    if ((adminAuthState.authenticated !== prevAuth || adminAuthState.username !== prevUser) && typeof onRender === 'function') {
+      onRender();
+    }
   });
 }
 
@@ -179,6 +185,7 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
           '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)</span>' +
           '<div class="flex items-center gap-1.5">' +
+            '<button type="button" data-testid="dev-remote-inspect-overworld" data-dev-remote-action="inspect-overworld" class="px-2 py-0.5 rounded bg-[#0f4c5c] text-[#cffafe] cursor-pointer">🗺️ Inspect Overworld</button>' +
             '<button type="button" data-dev-remote-action="load-diagnostics" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Load Jobs &amp; Diagnostics</button>' +
             '<button type="button" data-dev-remote-action="admin-logout" class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af] cursor-pointer">Admin Sign Out</button>' +
           '</div>' +
@@ -204,7 +211,20 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
           '</select>' +
           '<button type="button" data-dev-remote-action="setup-building" class="px-2 py-0.5 rounded bg-[#334155] text-white cursor-pointer">Place Lv.1</button>' +
           '<button type="button" data-dev-remote-action="grant-troops" class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca] cursor-pointer">+3 Infantry Lv.1</button>' +
+          '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler" class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0] cursor-pointer">🧭 Spawn Test Settler (Dev)</button>' +
         '</div>' +
+        (adminAuthState.overworldInspect ? (
+          '<div data-testid="dev-remote-overworld-inspect" class="text-[10px] text-[#cbd5e1] pt-1 border-t border-[#1e293b] space-y-0.5">' +
+            '<div class="text-[#67e8f9] font-bold">🗺️ Overworld Support Inspection (Seed: ' + _rdcEsc(adminAuthState.overworldInspect.world ? adminAuthState.overworldInspect.world.seedCode : '') + ')</div>' +
+            '<div>Units: ' + Number((adminAuthState.overworldInspect.units || []).length) +
+              ' • Locations: ' + Number((adminAuthState.overworldInspect.locations || []).length) +
+              ' • Pending March Jobs: ' + Number((adminAuthState.overworldInspect.pendingMarchJobs || []).length) +
+              ((adminAuthState.overworldInspect.visibilityDiagnostics && adminAuthState.overworldInspect.visibilityDiagnostics[0])
+                ? (' • Explored: ' + adminAuthState.overworldInspect.visibilityDiagnostics[0].exploredHexes + '/' + adminAuthState.overworldInspect.visibilityDiagnostics[0].totalHexes)
+                : '') +
+            '</div>' +
+          '</div>'
+        ) : '') +
         (adminAuthState.diagnostics ? '<div class="text-[10px] text-[#94a3b8] pt-1 border-t border-[#1e293b]">Diagnostics: DB=' + _rdcEsc(adminAuthState.diagnostics.status) + ' • Pending Jobs=' + Number((adminAuthState.jobs || []).length) + ' • Audit=' + Number((adminAuthState.audit || []).length) + '</div>' : '') +
       '</div>'
     );
@@ -329,6 +349,34 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
       playerId: playerId, cityId: cityId, troopDefId: 'infantry', level: 1, quantity: 3,
       reason: 'Dev Console garrison grant'
     }, { 'X-Idempotency-Key': _idemKey('dev_trp') }).then(function(r) { return finish(r, 'Granted +3 Infantry Lv.1 to ' + cityId + ' Barracks.'); });
+  }
+
+  if (action === 'spawn-settler') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/settler', {
+      playerId: playerId,
+      isExpansionUnit: false,
+      reason: 'Dev Console AT-F04.3A test settler'
+    }, { 'X-Idempotency-Key': _idemKey('dev_set') }).then(function(r) { return finish(r, 'Spawned test Settler for ' + playerId + '.'); });
+  }
+
+  if (action === 'inspect-overworld') {
+    return _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/overworld?playerId=' + encodeURIComponent(playerId)).then(function(r) {
+      if (r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'))) {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        resetRemoteDevConsoleTargetState();
+        adminAuthState.error = (r.json && (r.json.reason || r.json.code)) || 'Admin session expired.';
+        onRender();
+        return;
+      }
+      if (r && r.ok && r.json) {
+        adminAuthState.overworldInspect = r.json;
+        adminAuthState.notice = 'Loaded Overworld support inspection for ' + playerId + '.';
+      } else {
+        adminAuthState.error = (r && r.json && (r.json.reason || r.json.code)) || 'Failed to inspect Overworld.';
+      }
+      onRender();
+    });
   }
 
   if (action === 'load-diagnostics') {

@@ -3,9 +3,9 @@
 > Searchable summary of all **121** application commands across 3 domains (**76** Strategy, **20** Dungeon, **25** Privileged Local), plus the **6** server-side admin/dev action endpoints.
 > **Auto-extracted line numbers & exact allowlists:** [index/repo-index.json](index/repo-index.json) (`commands` section) and [index/GENERATED_INDEX_SUMMARY.md](index/GENERATED_INDEX_SUMMARY.md). Regenerate with `npm.cmd run index:engineering`.
 
-## 1. Server-Authoritative Strategy Commands (21 of 76)
+## 1. Server-Authoritative Strategy Commands (24 of 76)
 
-Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/core/commandContract.js` (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`), dispatched via `POST /api/campaigns/:campaignId/commands` → `server/services/commandExecutor.js` → `src/wargame/engine/commandBus.js`.
+Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/core/commandContract.js` (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`), dispatched via `POST /api/campaigns/:campaignId/commands` → `server/services/commandExecutor.js` → `src/wargame/engine/commandBus.js` or `server/services/overworldMovementService.js`.
 
 **Common Authorization:** Verified Player session cookie (`better-auth.session_token`), active `account_controls` & `campaign_players` membership, valid `Origin`/CSRF, `X-Aethelgard-Expected-Account`/`Player` match, and owned `cityId` check (when city-scoped).
 
@@ -32,14 +32,17 @@ Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/cor
 | `CMD_UPGRADE_TROOPS` | Military (`MIL-01`) | `commandExecutor.js` → `commandBus.js` / `queues.js` | `cities.troop_training_queue`, `cities.troop_groups` (reserve source), `cities.stockpile`, `scheduled_jobs` | `test:progression` (#3–4) |
 | `CMD_CANCEL_TROOP_UPGRADE` | Military (`MIL-01`) | `commandExecutor.js` → `commandBus.js` / `queues.js` | `cities.troop_training_queue`, `cities.troop_groups` (100% restore), `cities.stockpile` (D-01 prorated), `scheduled_jobs` | `test:progression` (#3–4, #7) |
 | `CMD_DISBAND_TROOPS` | Military (`MIL-01`) | `commandExecutor.js` → `commandBus.js` | `cities.troop_groups` | `test:progression` (#3), `remote-progression-military.spec.js` |
+| `CMD_ORDER_UNIT_MARCH` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` (`UNIT_MARCH_STEP`), `player_world_visibility`, `world_locations` | `test:overworld`, `remote-overworld-expansion.spec.js` |
+| `CMD_STEP_UNIT_ADJACENT` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` (`UNIT_MARCH_STEP`), `player_world_visibility` | `test:overworld`, `remote-overworld-expansion.spec.js` |
+| `CMD_CANCEL_UNIT_MARCH` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` | `test:overworld`, `remote-overworld-expansion.spec.js` |
 
-## 2. Legacy Local-Only Strategy Commands (55 of 76)
+## 2. Legacy Local-Only Strategy Commands (52 of 76)
 
 Handled exclusively in `src/wargame/engine/commandBus.js` via `src/core/appCommandRouter.js` (`?authority=local`). Rejected (`403` / `COMMAND_NOT_ALLOWED_REMOTE`) if sent to the HTTP server. Exact line locations are indexed in `docs/engineering/index/repo-index.json`.
 
 | Target Increment | Command Group | Commands |
 |---|---|---|
-| **`AT-F04.3`** (Overworld & Expansion) | Campaign, Movement, Settlers, View | `CMD_START_NEW_CAMPAIGN`, `CMD_ORDER_UNIT_MARCH`, `CMD_STEP_UNIT_ADJACENT`, `CMD_CANCEL_UNIT_MARCH`, `CMD_FOUND_CITY`, `CMD_CANCEL_CITY_ESTABLISHMENT`, `CMD_RECRUIT_SETTLER`, `CMD_CANCEL_RECRUITMENT`, `CMD_SELECT_CITY`, `CMD_SELECT_CITY_PLOT`, `CMD_SET_CITY_VIEW`, `CMD_SWITCH_VIEW`, `CMD_SET_CLOCK_SPEED`, `CMD_TOGGLE_PAUSE`, `CMD_TOGGLE_AUTOSAVE` |
+| **`AT-F04.3B`** (Settler Expansion & Founding) | Settlers, Founding, View | `CMD_START_NEW_CAMPAIGN`, `CMD_FOUND_CITY`, `CMD_CANCEL_CITY_ESTABLISHMENT`, `CMD_RESPAWN_SETTLER`, `CMD_RECRUIT_SETTLER`, `CMD_CANCEL_RECRUITMENT`, `CMD_SELECT_CITY`, `CMD_SELECT_CITY_PLOT`, `CMD_SET_CITY_VIEW`, `CMD_SWITCH_VIEW`, `CMD_SET_CLOCK_SPEED`, `CMD_TOGGLE_PAUSE`, `CMD_TOGGLE_AUTOSAVE` |
 | **`AT-F04.4`** (Field Armies) | Army Deployment & Combat | `CMD_DEPLOY_ARMY`, `CMD_ORDER_ARMY_MOVE`, `CMD_CANCEL_ARMY_MISSION`, `CMD_ORDER_ARMY_RETURN` |
 | **`AT-F04.5`** (Heroes, Forge, Market, Vault, Tasks) | Heroes & Parties | `CMD_RECRUIT_HERO`, `CMD_DISMISS_HERO`, `CMD_SET_PARTY_LEADER`, `CMD_FORM_PARTY`, `CMD_DISBAND_PARTY`, `CMD_DEPLOY_PARTY`, `CMD_RECALL_PARTY`, `CMD_USE_STRATEGIC_ABILITY` |
 | **`AT-F04.5`** | Equipment, Vault, Forge, Apothecary, Market, Tasks | `CMD_EQUIP_HERO_ITEM`, `CMD_UNEQUIP_HERO_ITEM`, `CMD_AUTO_EQUIP_HERO`, `CMD_DEPOSIT_TO_CITY_STORAGE`, `CMD_WITHDRAW_FROM_CITY_STORAGE`, `CMD_DUMP_HERO_BAG_TO_CITY`, `CMD_SMELT_INGOTS` (legacy alias), `CMD_FORGE_EQUIPMENT`, `CMD_TEMPER_EQUIPMENT`, `CMD_PUNCH_SOCKET`, `CMD_SOCKET_CITY_GEM`, `CMD_UNSOCKET_CITY_GEM`, `CMD_BREW_PROVISION`, `CMD_TRANSFER_CITY_PROVISION`, `CMD_MARKET_TRADE`, `CMD_MARKET_BUY_EQUIPMENT`, `CMD_MARKET_LIQUIDATE_ITEM`, `CMD_TOGGLE_ITEM_LOCK`, `CMD_CLAIM_TASK` |
@@ -64,3 +67,6 @@ Defined in `src/core/commandContract.js`, routed in `src/core/appCommandRouter.j
   - `POST /api/admin/campaigns/:campaignId/dev/building`
   - `POST /api/admin/campaigns/:campaignId/dev/troops`
   - `POST /api/admin/campaigns/:campaignId/dev/scenario`
+  - `POST /api/admin/campaigns/:campaignId/dev/settler` *(local-dev/test only; spawns test settler for `AT-F04.3A` playtesting)*
+- **Read-Only Support Inspection Endpoint (Dev & Production):**
+  - `GET /api/admin/campaigns/:campaignId/overworld` *(requires independent admin session + `CAMPAIGNS_READ` capability; allowed in both dev and production)*

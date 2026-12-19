@@ -74,8 +74,12 @@ export function buildRemoteDisplayState(snap, uiState) {
       name: src.name || sc.name || sc.id,
       ownerId: playerId,
       ownerPlayerId: playerId,
-      tileX: typeof src.tileX === 'number' ? src.tileX : 12,
-      tileY: typeof src.tileY === 'number' ? src.tileY : 10,
+      isOwned: true,
+      x: typeof src.x === 'number' ? src.x : (typeof src.tileX === 'number' ? src.tileX : 12),
+      y: typeof src.y === 'number' ? src.y : (typeof src.tileY === 'number' ? src.tileY : 10),
+      tileX: typeof src.x === 'number' ? src.x : (typeof src.tileX === 'number' ? src.tileX : 12),
+      tileY: typeof src.y === 'number' ? src.y : (typeof src.tileY === 'number' ? src.tileY : 10),
+      level: Number(src.level || sc.level || 1),
       plots: plots,
       buildings: buildings,
       stockpile: _cloneObj(src.stockpile, { food: 0, water: 0, wood: 0, stone: 0, ore: 0, gold: 0, ingots: 0 }),
@@ -88,7 +92,8 @@ export function buildRemoteDisplayState(snap, uiState) {
       maxTroopQueueSlots: Number(src.maxTroopQueueSlots || 3),
       troopCapacity: _cloneObj(src.troopCapacity, { stationed: 0, queuedRecruit: 0, queuedUpgrade: 0, totalUsed: 0, maxCapacity: 0 }),
       accountingLog: Array.isArray(src.accountingLog) ? _cloneObj(src.accountingLog, []) : [],
-      legacyOverCapacityReport: src.legacyOverCapacityReport ? _cloneObj(src.legacyOverCapacityReport, null) : null
+      legacyOverCapacityReport: src.legacyOverCapacityReport ? _cloneObj(src.legacyOverCapacityReport, null) : null,
+      selectedPlotIndex: (sc.id === activeCityId && typeof ui.selectedPlotIndex === 'number') ? ui.selectedPlotIndex : 27
     };
     citiesMap[sc.id] = cityObj;
 
@@ -176,9 +181,96 @@ export function buildRemoteDisplayState(snap, uiState) {
   const houseLabel = (s.user && (s.user.name || s.user.email)) || playerId;
   const campName = (activeCamp && activeCamp.name) || 'Online Campaign';
 
+  // Hydrate server-authoritative 3-tier Overworld projection (AT-F04.3A)
+  const owSnap = s.overworld || null;
+  const owWidth = owSnap && typeof owSnap.width === 'number' ? owSnap.width : 56;
+  const owHeight = owSnap && typeof owSnap.height === 'number' ? owSnap.height : 40;
+  const owTiles = [];
+  const owExplored = [];
+  const owVisible = [];
+  if (owSnap && Array.isArray(owSnap.tiles)) {
+    for (let y = 0; y < owSnap.tiles.length; y++) {
+      const srcRow = owSnap.tiles[y] || [];
+      const tRow = [];
+      const eRow = [];
+      const vRow = [];
+      for (let x = 0; x < srcRow.length; x++) {
+        const cell = srcRow[x];
+        const vis = cell ? cell.visibility : 'unexplored';
+        const isVis = vis === 'visible';
+        const isExp = isVis || vis === 'explored';
+        tRow.push(isExp && cell && cell.terrainId !== null && cell.terrainId !== undefined ? cell.terrainId : -1);
+        eRow.push(isExp);
+        vRow.push(isVis);
+      }
+      owTiles.push(tRow);
+      owExplored.push(eRow);
+      owVisible.push(vRow);
+    }
+  }
+  const owCities = (owSnap && Array.isArray(owSnap.cities)) ? owSnap.cities : [];
+  for (let i = 0; i < owCities.length; i++) {
+    const oc = owCities[i];
+    if (!oc || !oc.id) continue;
+    if (citiesMap[oc.id]) {
+      citiesMap[oc.id].x = Number(oc.x);
+      citiesMap[oc.id].y = Number(oc.y);
+      citiesMap[oc.id].tileX = Number(oc.x);
+      citiesMap[oc.id].tileY = Number(oc.y);
+      citiesMap[oc.id].visibility = oc.visibility || 'visible';
+    } else if (!oc.isOwned) {
+      // Foreign visible or last-known explored city (public exterior ONLY)
+      citiesMap[oc.id] = {
+        id: oc.id,
+        name: oc.name || oc.id,
+        ownerId: oc.ownerPlayerId || null,
+        ownerPlayerId: oc.ownerPlayerId || null,
+        isOwned: false,
+        x: Number(oc.x),
+        y: Number(oc.y),
+        tileX: Number(oc.x),
+        tileY: Number(oc.y),
+        level: Number(oc.level || 1),
+        visibility: oc.visibility || 'explored',
+        observedAtSimMs: oc.observedAtSimMs || null,
+        plots: [],
+        buildings: {},
+        stockpile: {},
+        buildQueue: [],
+        craftingQueue: [],
+        troopTrainingQueue: []
+      };
+    }
+  }
+  const owUnits = (owSnap && Array.isArray(owSnap.units)) ? _cloneObj(owSnap.units, []) : [];
+  const ownedAliveUnits = owUnits.filter(function(u) { return u && u.isOwned && u.alive !== false; });
+  let selectedUnitId = null;
+  if (ui.selectedUnitId && ownedAliveUnits.some(function(u) { return u.id === ui.selectedUnitId; })) {
+    selectedUnitId = ui.selectedUnitId;
+  } else if (ownedAliveUnits.length > 0) {
+    selectedUnitId = ownedAliveUnits[0].id;
+  }
+  const owDisplay = {
+    width: owWidth,
+    height: owHeight,
+    spawnX: owSnap && typeof owSnap.spawnX === 'number' ? owSnap.spawnX : Math.floor(owWidth / 2),
+    spawnY: owSnap && typeof owSnap.spawnY === 'number' ? owSnap.spawnY : Math.floor(owHeight / 2),
+    tiles: owTiles,
+    explored: owExplored,
+    visible: owVisible,
+    visibilityVersion: owSnap ? Number(owSnap.visibilityVersion || 0) : 0,
+    stats: (owSnap && owSnap.stats) ? _cloneObj(owSnap.stats, null) : null,
+    pois: (owSnap && Array.isArray(owSnap.pois)) ? _cloneObj(owSnap.pois, []) : [],
+    units: owUnits,
+    hostiles: (owSnap && Array.isArray(owSnap.hostiles)) ? _cloneObj(owSnap.hostiles, []) : [],
+    militaryTargets: (owSnap && Array.isArray(owSnap.militaryTargets)) ? _cloneObj(owSnap.militaryTargets, []) : [],
+    establishmentClaims: (owSnap && Array.isArray(owSnap.establishmentClaims)) ? _cloneObj(owSnap.establishmentClaims, []) : [],
+    selectedUnitId: selectedUnitId
+  };
+
   return {
     _isRemoteDisplay: true,
-    campaignPhase: CAMPAIGN_PHASES.CITY_FOUNDED,
+    campaignPhase: activeCityId ? CAMPAIGN_PHASES.CITY_ESTABLISHED : CAMPAIGN_PHASES.SETTLER_PIONEER,
     _remoteAuthority: {
       enabled: true,
       campaignId: campaignId,
@@ -204,6 +296,7 @@ export function buildRemoteDisplayState(snap, uiState) {
     _researchFeedbackMsg: ui.researchFeedbackMsg || '',
     _trainingHubOpen: false,
     _moveBuildingSourcePlot: typeof ui.moveBuildingSourcePlot === 'number' ? ui.moveBuildingSourcePlot : null,
+    _moveSourcePlotIndex: typeof ui.moveBuildingSourcePlot === 'number' ? ui.moveBuildingSourcePlot : null,
     _pendingDemolishPlot: typeof ui.pendingDemolishPlot === 'number' ? ui.pendingDemolishPlot : null,
     _selectedTroopQty: ui.selectedTroopQty || {},
     _selectedTroopLevel: ui.selectedTroopLevel || {},
@@ -240,16 +333,8 @@ export function buildRemoteDisplayState(snap, uiState) {
       heroes: [],
       parties: [],
       tasks: {},
-      overworld: {
-        width: 56,
-        height: 40,
-        tiles: [],
-        explored: [],
-        units: [],
-        pois: [],
-        hostiles: [],
-        militaryTargets: []
-      },
+      overworld: owDisplay,
+      realmStockpile: _cloneObj(s.realmStockpile, { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),
       stats: { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0 }
     }
   };

@@ -242,3 +242,11 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
 - **Version 0.3 (2026-12-13, `ADM-01B`):** Added Administration Console (`admin.html`, Launcher Option 9, `game:open-admin`), CLI first-admin bootstrap & recovery (`admin:bootstrap`, `--recover`), `0002_admin_console.sql` + `0003_admin_usernames.sql` migrations, `/api/admin/*` security boundaries, disabled public auth routes, account/session/membership/audit governance rules, and updated planned backlog (`ADM-01C`, `ADM-TD-01..03`).
 - **Version 0.2 (2026-12-13, `ADM-01A`):** Added `Aethelgard-Manager.cmd`, `npm.cmd run game:*`, `.aethelgard-runtime/` ownership/locking/redacted logs, and external process handoff.
 - **Maintenance Contract:** Every subsequent engineering increment (`AT-F04.2+`) must update `docs/administration_guide.md`.
+
+---
+
+## 14. Overworld Support Inspection, Test Settler Setup & Migration `0010` (`AT-F04.3A` — v0.9)
+
+- **Read-Only Overworld Support Inspection (`GET /api/admin/campaigns/:campaignId/overworld?playerId=<id>`):** Available in **both development and production** for authenticated administrators holding `CAMPAIGNS_READ` (via the isolated `/api/admin` cookie channel). Displays campaign world seed/dimensions, per-player explored tile counts, units & march status, shared/personal resource caches, and pending `UNIT_MARCH_STEP` jobs.
+- **Local-Dev Test Settler Setup (`POST /api/admin/campaigns/:campaignId/dev/settler`):** Strictly restricted to local development/test environments (`403 ENVIRONMENT_FORBIDDEN` in production/staging), audited in `admin_audit_log`, and accessible from the consolidated Developer Console (`#wgBtnDevConsole`, `` ` `` → **Spawn Test Settler (Dev)**).
+- **Migration `0010_overworld_visibility_movement.sql`:** Additive, repeat-safe migration preserving applied migrations `0001`–`0009` unchanged. Backfills shared geography and existing city footprint claims deterministically from `campaigns.seed_code` without moving or altering existing cities, stockpiles, progression, or queues. Always take and restore-validate a pre-migration backup in `.aethelgard-runtime/backups/` before applying to `aethelgard_dev`.

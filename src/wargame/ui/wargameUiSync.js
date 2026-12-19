@@ -184,6 +184,9 @@ export function syncWargameUI(simHost) {
 
   // 1. Handle Start / Title Screen vs Active Campaign Workspace
   if (state.campaignPhase === CAMPAIGN_PHASES.TITLE || !state.world) {
+    if (typeof window !== 'undefined' && window.__aethelgardRemoteWorkspaceActive && !state._isRemoteDisplay) {
+      return;
+    }
     if (titleOverlay) titleOverlay.classList.remove('hidden');
     if (workspaceEl)  workspaceEl.classList.add('hidden');
     renderTitleScreenSummary(simHost);
@@ -3469,11 +3472,16 @@ export function buildOverworldTileTooltipData(state, x, y) {
     lines.push('Terrain: ' + tDef.name + ' (' + marchSec + (tDef.buildable ? ', Buildable' : '') + ')');
   }
 
+  const _escTip = function(s) {
+    return String(s === undefined || s === null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  };
+
   // City at hex
   const cities = Object.values(world.cities || {});
   const cityHere = cities.find(function(c) { return c && c.x === x && c.y === y; });
   if (cityHere) {
-    lines.push('City: 🏰 ' + cityHere.name + ' (Lv ' + (cityHere.level || 1) + ', ' + (cityHere.ownerPlayerId || 'player_1') + ')');
+    lines.push('City: 🏰 ' + _escTip(cityHere.name) + ' (Lv ' + (cityHere.level || 1) + ', ' + _escTip(cityHere.ownerPlayerId || 'player_1') + ')');
   }
 
   // Alive player unit/army at hex
@@ -3482,9 +3490,12 @@ export function buildOverworldTileTooltipData(state, x, y) {
     if (unitHere.unitType === 'army') {
       const cnt = getArmyTotalTroopCount(world, unitHere.id);
       const pwr = computeArmyCombatPower(world, unitHere.id);
-      lines.push('Army: 🛡️ ' + unitHere.name + ' (' + cnt + ' troops, Pwr ' + pwr + ', ' + unitHere.status + ')');
+      lines.push('Army: 🛡️ ' + _escTip(unitHere.name) + ' (' + cnt + ' troops, Pwr ' + pwr + ', ' + _escTip(unitHere.status) + ')');
     } else {
-      lines.push('Unit: ' + (unitHere.unitType === 'hero_party' ? '⚔️ ' : '🚩 ') + unitHere.name + ' (HP ' + unitHere.hp + '/' + unitHere.maxHp + ', ' + unitHere.status + ')');
+      const hpStr = (typeof unitHere.hp === 'number' && typeof unitHere.maxHp === 'number')
+        ? ('HP ' + unitHere.hp + '/' + unitHere.maxHp + ', ')
+        : '';
+      lines.push('Unit: ' + (unitHere.unitType === 'hero_party' ? '⚔️ ' : '🚩 ') + _escTip(unitHere.name) + ' (' + hpStr + _escTip(unitHere.status) + ')');
     }
   }
 
@@ -3492,9 +3503,9 @@ export function buildOverworldTileTooltipData(state, x, y) {
   const mtHere = getMilitaryTargetAtHex(ow, x, y);
   if (mtHere && (mtHere.discovered || isExplored)) {
     const isCleared = mtHere.status === MILITARY_TARGET_STATUS.CLEARED;
-    lines.push('Military Target: ' + (isCleared ? '✓ ' : '⚔️ ') + mtHere.name + (isCleared ? ' (Cleared)' : (' (Threat Power ' + mtHere.enemyPower + ')')));
+    lines.push('Military Target: ' + (isCleared ? '✓ ' : '⚔️ ') + _escTip(mtHere.name) + (isCleared ? ' (Cleared)' : (' (Threat Power ' + mtHere.enemyPower + ')')));
     if (!isCleared && Array.isArray(mtHere.blocksAccess) && mtHere.blocksAccess.length > 0) {
-      lines.push('Blocks: ' + mtHere.blocksAccess.map(function(b) { return b.label || b.targetRef; }).join(', '));
+      lines.push('Blocks: ' + mtHere.blocksAccess.map(function(b) { return _escTip(b.label || b.targetRef); }).join(', '));
     }
   }
 
@@ -3503,9 +3514,9 @@ export function buildOverworldTileTooltipData(state, x, y) {
   if (poiHere && (poiHere.discovered || isExplored)) {
     if (poiHere.type === 'dungeon_entrance') {
       const blk = getBlockingMilitaryTargetForAccess(ow, 'overworld_poi', poiHere.id);
-      lines.push('Dungeon: Ω ' + poiHere.name + ' (Lv ' + (poiHere.recommendedLevel || 1) + (blk ? (', 🔒 Blocked by ' + blk.name) : ', Accessible') + ')');
+      lines.push('Dungeon: Ω ' + _escTip(poiHere.name) + ' (Lv ' + (poiHere.recommendedLevel || 1) + (blk ? (', 🔒 Blocked by ' + _escTip(blk.name)) : ', Accessible') + ')');
     } else {
-      lines.push('Resource POI: ' + poiHere.name + (poiHere.depleted ? ' (Depleted)' : ' (Available)'));
+      lines.push('Resource POI: ' + _escTip(poiHere.name) + (poiHere.depleted ? ' (Depleted)' : ' (Available)'));
     }
   }
 

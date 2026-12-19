@@ -8,6 +8,7 @@
 //  - Fails closed on unauthorized city/dungeon/campaign/remote queries
 
 import { COMMAND_ERROR_CODES } from './commandContract.js';
+import { CITY_VISION_RADIUS } from '../wargame/constants.js';
 import { APP_CONTEXTS } from './appContext.js';
 import { getHexDistance } from '../wargame/engine/hexSpatial.js';
 import {
@@ -97,7 +98,7 @@ function _spBuildOverworldCurrentVisibilitySet(world, actorId) {
     if (!c) continue;
     const cOwner = c.ownerPlayerId || c.ownerId || null;
     if (cOwner !== actorId) continue;
-    markRadius(c.x, c.y, 4);
+    markRadius(c.x, c.y, CITY_VISION_RADIUS);
   }
 
   return visSet;

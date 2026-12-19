@@ -48,6 +48,7 @@ function _escHtml(str) {
 export function createRemoteWorkspaceController(deps) {
   const syncWargameUI = deps.syncWargameUI;
   const renderCityIsoCanvas = deps.renderCityIsoCanvas;
+  const renderWargameOverworldCanvas = deps.renderWargameOverworldCanvas;
   const renderResearchHubModal = deps.renderResearchHubModal;
   const getLocalSimHost = deps.getLocalSimHost;
   const dispatchLocalCommand = deps.dispatchLocalCommand;
@@ -63,6 +64,7 @@ export function createRemoteWorkspaceController(deps) {
   const remoteUiState = {
     activeView: WARGAME_VIEWS.CITY,
     selectedPlotIndex: null,
+    selectedUnitId: null,
     openFacilityId: null,
     researchHubOpen: false,
     moveBuildingSourcePlot: null,
@@ -98,6 +100,8 @@ export function createRemoteWorkspaceController(deps) {
     _writeTabResumeHint(null, null);
     resetRemoteDevConsoleTargetState();
     inRemoteWorkspace = false;
+    remoteUiState.activeView = WARGAME_VIEWS.CITY;
+    remoteUiState.selectedUnitId = null;
     workspaceError = '';
     accelInventoryOpen = false;
     accelPickerState = null;
@@ -155,7 +159,8 @@ export function createRemoteWorkspaceController(deps) {
       const targetCityId = nextSnap.activeCityId || (cList[0] && cList[0].id) || null;
       const tasks = [
         remoteAdapter.loadInventory(campId),
-        remoteAdapter.loadProgression(campId)
+        remoteAdapter.loadProgression(campId),
+        remoteAdapter.loadOverworld(campId)
       ];
       if (targetCityId) {
         tasks.push(remoteAdapter.loadCityView(campId, targetCityId));
@@ -202,6 +207,9 @@ export function createRemoteWorkspaceController(deps) {
   }
 
   function _syncTitleEntryDom() {
+    if (typeof window !== 'undefined') {
+      window.__aethelgardRemoteWorkspaceActive = Boolean(authorityMode === 'remote' && inRemoteWorkspace);
+    }
     if (typeof document === 'undefined') return;
     const titleOverlay = document.getElementById('wgTitleScreenOverlay');
     const workspace = document.getElementById('wgCampaignWorkspace');
@@ -375,7 +383,9 @@ export function createRemoteWorkspaceController(deps) {
     if (typeof syncWargameUI === 'function') {
       syncWargameUI(remoteDisplayHost);
     }
-    if (typeof renderCityIsoCanvas === 'function') {
+    if (remoteUiState.activeView === WARGAME_VIEWS.OVERWORLD && typeof renderWargameOverworldCanvas === 'function') {
+      renderWargameOverworldCanvas(remoteDisplayHost);
+    } else if (typeof renderCityIsoCanvas === 'function') {
       renderCityIsoCanvas(remoteDisplayHost);
     }
     if (remoteUiState.researchHubOpen && typeof renderResearchHubModal === 'function') {
@@ -469,6 +479,8 @@ export function createRemoteWorkspaceController(deps) {
     _writeTabResumeHint(null, null);
     resetRemoteDevConsoleTargetState();
     inRemoteWorkspace = false;
+    remoteUiState.activeView = WARGAME_VIEWS.CITY;
+    remoteUiState.selectedUnitId = null;
     statusNotice = '';
     workspaceError = '';
     accelInventoryOpen = false;
@@ -490,6 +502,8 @@ export function createRemoteWorkspaceController(deps) {
     _writeTabResumeHint(null, null);
     resetRemoteDevConsoleTargetState();
     inRemoteWorkspace = false;
+    remoteUiState.activeView = WARGAME_VIEWS.CITY;
+    remoteUiState.selectedUnitId = null;
     statusNotice = '';
     workspaceError = '';
     accelInventoryOpen = false;
@@ -577,7 +591,12 @@ export function createRemoteWorkspaceController(deps) {
     if (!snap.activeCampaignId) {
       return Promise.resolve({ ok: false, code: 'NO_CAMPAIGN', reason: 'No active online campaign.' });
     }
-    const cityId = (scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null;
+    const isMovementCmd = (
+      cmdType === COMMAND_TYPES.ORDER_UNIT_MARCH ||
+      cmdType === COMMAND_TYPES.STEP_UNIT_ADJACENT ||
+      cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH
+    );
+    const cityId = isMovementCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};
     statusNotice = '';
     workspaceError = '';
@@ -740,6 +759,11 @@ export function createRemoteWorkspaceController(deps) {
     return Promise.resolve(localRes);
   }
 
+  function setRemoteSelectedUnitId(unitId) {
+    remoteUiState.selectedUnitId = unitId || null;
+    syncRemoteWorkspace();
+  }
+
   return {
     isRemoteMode: isRemoteMode,
     isRemoteWorkspaceActive: isRemoteWorkspaceActive,
@@ -750,6 +774,7 @@ export function createRemoteWorkspaceController(deps) {
     syncRemoteWorkspace: syncRemoteWorkspace,
     syncAuthorityHeaderAndModals: syncAuthorityHeaderAndModals,
     selectRemoteCity: selectRemoteCity,
+    setRemoteSelectedUnitId: setRemoteSelectedUnitId,
     dispatchRemoteCommand: dispatchRemoteCommand,
     handleRemoteLogin: handleRemoteLogin,
     handleRemoteEnterCampaign: handleRemoteEnterCampaign,

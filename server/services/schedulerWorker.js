@@ -5,6 +5,7 @@
 
 import { hydrateScopedUnitOfWork } from './hydration.js';
 import { reconcileOverduePlayerJobsInUnitOfWork, persistUnitOfWorkChanges } from './commandExecutor.js';
+import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from './overworldMovementService.js';
 
 export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, batchSize = 25, logger = null }) {
   let timer = null;
@@ -149,28 +150,54 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               continue;
             }
 
-            const uow = hydrateScopedUnitOfWork({
-              campaignRow: freshCamp.rows[0],
-              playerRow,
-              cityRows: citiesRes.rows,
-              pendingJobRows: jobsRes.rows,
-              inventoryRows: invRes.rows,
-              simTimeMs: freshSimMs,
-              wallNowMs
-            });
-
-            const reconciled = reconcileOverduePlayerJobsInUnitOfWork(uow, freshSimMs);
-            if (reconciled.didMutate) {
-              await persistUnitOfWorkChanges(client, {
-                campaignId,
+            // 1. Reconcile due overworld UNIT_MARCH_STEP jobs (AT-F04.3A)
+            const hasDueMarch = jobsRes.rows.some((j) => j.job_type === UNIT_MARCH_STEP_JOB_TYPE && Number(j.due_sim_time_ms) <= freshSimMs);
+            let marchCompletedCount = 0;
+            if (hasDueMarch) {
+              const marchRes = await reconcileDueMarchJobsInTx(client, {
+                campaignRow: freshCamp.rows[0],
                 playerRow,
                 cityRows: citiesRes.rows,
-                uow,
-                completedJobIds: reconciled.completedJobIds
+                simTimeMs: freshSimMs
               });
+              marchCompletedCount = marchRes.completedCount || 0;
+            }
+
+            // 2. Reconcile non-march city/progression/crafting/military jobs
+            const nonMarchJobs = jobsRes.rows.filter((j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE);
+            const hasDueNonMarch = nonMarchJobs.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
+            let uowMutated = false;
+            let uowCompletedCount = 0;
+            if (hasDueNonMarch || needsBlockedWakeup) {
+              const uow = hydrateScopedUnitOfWork({
+                campaignRow: freshCamp.rows[0],
+                playerRow,
+                cityRows: citiesRes.rows,
+                pendingJobRows: nonMarchJobs,
+                inventoryRows: invRes.rows,
+                simTimeMs: freshSimMs,
+                wallNowMs
+              });
+
+              const reconciled = reconcileOverduePlayerJobsInUnitOfWork(uow, freshSimMs);
+              if (reconciled.didMutate) {
+                await persistUnitOfWorkChanges(client, {
+                  campaignId,
+                  playerRow,
+                  cityRows: citiesRes.rows,
+                  uow,
+                  completedJobIds: reconciled.completedJobIds
+                });
+                uowMutated = true;
+                uowCompletedCount = reconciled.completedCount;
+              }
+            }
+
+            if (marchCompletedCount > 0 || uowMutated) {
               await client.query('COMMIT');
-              totalCompleted += reconciled.completedCount;
-              metrics.jobsCompleted += reconciled.completedCount;
+              const doneCount = marchCompletedCount + uowCompletedCount;
+              totalCompleted += doneCount;
+              metrics.jobsCompleted += doneCount;
             } else {
               await client.query('ROLLBACK');
             }

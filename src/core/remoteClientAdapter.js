@@ -75,6 +75,8 @@ export function createRemoteClientAdapter(options = {}) {
       progression: null,
       academyRpPerHour: 0,
       researchCatalog: [],
+      overworld: null,
+      realmStockpile: null,
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
@@ -114,6 +116,8 @@ export function createRemoteClientAdapter(options = {}) {
       progression: store.progression ? JSON.parse(JSON.stringify(store.progression)) : null,
       academyRpPerHour: store.academyRpPerHour,
       researchCatalog: store.researchCatalog.slice(),
+      overworld: store.overworld ? JSON.parse(JSON.stringify(store.overworld)) : null,
+      realmStockpile: store.realmStockpile ? Object.assign({}, store.realmStockpile) : null,
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
@@ -273,6 +277,8 @@ export function createRemoteClientAdapter(options = {}) {
       store.progression = null;
       store.academyRpPerHour = 0;
       store.researchCatalog = [];
+      store.overworld = null;
+      store.realmStockpile = null;
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.events = [];
@@ -322,6 +328,12 @@ export function createRemoteClientAdapter(options = {}) {
     }
     if (payload.city && payload.city.id) {
       store.cityViewById[payload.city.id] = payload.city;
+    }
+    if (payload.overworld) {
+      store.overworld = payload.overworld;
+    }
+    if (payload.realmStockpile) {
+      store.realmStockpile = payload.realmStockpile;
     }
     return true;
   }
@@ -405,11 +417,33 @@ export function createRemoteClientAdapter(options = {}) {
         cities: d.projection.cities,
         city: d.projection.city,
         playerBuildQueue: d.projection.playerBuildQueue,
-        accelerators: d.projection.accelerators
+        accelerators: d.projection.accelerators,
+        overworld: d.overworldProjection || undefined
+      });
+    } else if (d.overworldProjection || typeof d.simTimeMs === 'number' || typeof d.lastEventSeq === 'number') {
+      _applyVersionedProjection({
+        playerVersion: d.playerVersion,
+        simTimeMs: d.simTimeMs,
+        lastEventSeq: d.lastEventSeq,
+        overworld: d.overworldProjection || undefined
       });
     }
     _emit();
     return { ok: true, data: d };
+  }
+
+  async function loadOverworld(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _requestWithCatchupRetry('GET', `/api/campaigns/${encodeURIComponent(cid)}/overworld`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    _applyVersionedProjection(res.data || {});
+    _emit();
+    return { ok: true, data: res.data };
   }
 
   async function pollEvents(campaignId, optionsPoll = {}) {
@@ -479,6 +513,8 @@ export function createRemoteClientAdapter(options = {}) {
     store.progression = null;
     store.academyRpPerHour = 0;
     store.researchCatalog = [];
+    store.overworld = null;
+    store.realmStockpile = null;
     store.playerVersion = 0;
     store.lastEventSeq = 0;
     store.events = [];
@@ -501,6 +537,7 @@ export function createRemoteClientAdapter(options = {}) {
     loadCityView,
     loadInventory,
     loadProgression,
+    loadOverworld,
     dispatchCommand,
     pollEvents
   };

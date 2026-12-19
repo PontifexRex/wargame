@@ -24,6 +24,7 @@ export const OVERWORLD_MAP_H = 40;
 export const OVERWORLD_VIEWPORT_W = 21;
 export const OVERWORLD_VIEWPORT_H = 15;
 export const OVERWORLD_TILE_SIZE = 32;
+export const CITY_VISION_RADIUS = 5; // Canonical city vision radius (AT-F04.3A D-02)
 
 // Real-Time Simulation Tick Configuration
 export const BASE_TICK_INTERVAL_MS = 100; // 10 simulation ticks per second (100ms resolution)

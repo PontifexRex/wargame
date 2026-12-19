@@ -1758,6 +1758,13 @@ export function handleResetToTitle() {
 }
 
 export function handleSwitchView(viewName) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    appCommandRouter.dispatchAsPlayer({
+      type: COMMAND_TYPES.SWITCH_VIEW,
+      payload: { view: viewName }
+    });
+    return;
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SWITCH_VIEW,
     payload: { view: viewName }
@@ -1779,6 +1786,7 @@ export function handleSwitchView(viewName) {
 }
 
 export function handleSetSimSpeed(multiplier) {
+  if (remoteController.isRemoteWorkspaceActive()) return;
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
     payload: { speedMultiplier: multiplier, paused: false }
@@ -1787,6 +1795,7 @@ export function handleSetSimSpeed(multiplier) {
 }
 
 export function handleTogglePauseClock() {
+  if (remoteController.isRemoteWorkspaceActive()) return;
   const isPaused = simHost.state.world && simHost.state.world.clock && simHost.state.world.clock.paused;
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_SIM_SPEED,
@@ -1796,13 +1805,16 @@ export function handleTogglePauseClock() {
 }
 
 export function handleStepOverworld(dx, dy) {
-  const selUnit = getSelectedOverworldUnit(simHost.state);
+  const host = remoteController.getActiveHost();
+  const selUnit = getSelectedOverworldUnit(host.state);
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.STEP_UNIT_ADJACENT,
     scope: selUnit ? { unitId: selUnit.id } : {},
-    payload: { dx: dx, dy: dy }
+    payload: { unitId: selUnit ? selUnit.id : undefined, dx: dx, dy: dy }
   });
-  syncWargameUI(simHost);
+  if (!remoteController.isRemoteWorkspaceActive()) {
+    syncWargameUI(simHost);
+  }
 }
 
 export function handleFoundCity(cityName) {
@@ -1861,15 +1873,18 @@ export function handleRespawnSettler() {
 }
 
 export function handleCancelMarch() {
-  const selUnit = getSelectedOverworldUnit(simHost.state);
+  const host = remoteController.getActiveHost();
+  const selUnit = getSelectedOverworldUnit(host.state);
   if (!selUnit) return;
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_UNIT_MARCH,
     payload: { unitId: selUnit.id }
   });
-  simHost.state._dirty = true;
-  simHost.save();
-  syncWargameUI(simHost);
+  if (!remoteController.isRemoteWorkspaceActive()) {
+    simHost.state._dirty = true;
+    simHost.save();
+    syncWargameUI(simHost);
+  }
 }
 
 export function handleSelectCity(cityId) {
@@ -1905,15 +1920,18 @@ export function handleReorderBuildingQueue(queueItemId, directionOrIndex) {
 }
 
 export function handleSelectCityPlot(plotIndex) {
-  const city = getPrimaryCity(simHost.state);
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const city = getPrimaryCity(_activeState());
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SELECT_CITY_PLOT,
     scope: city ? { cityId: city.id } : {},
     payload: { plotIndex: plotIndex }
   });
-  simHost.state._dirty = true;
-  syncWargameUI(simHost);
-  syncExperimentalRendererView();
+  if (!isRemote) {
+    simHost.state._dirty = true;
+    syncWargameUI(simHost);
+    syncExperimentalRendererView();
+  }
 }
 
 function _activeState() {
@@ -2709,6 +2727,7 @@ const _rawDispatchAsPlayer = appCommandRouter.dispatchAsPlayer;
 const remoteController = createRemoteWorkspaceController({
   syncWargameUI: syncWargameUI,
   renderCityIsoCanvas: renderCityIsoCanvas,
+  renderWargameOverworldCanvas: renderWargameOverworldCanvas,
   renderResearchHubModal: function(host) { renderProgressionModals(host); },
   getLocalSimHost: function() { return simHost; },
   dispatchLocalCommand: function(req) { return _rawDispatchAsPlayer(req); }
@@ -2731,13 +2750,34 @@ appCommandRouter.dispatchAsPlayer = function(req) {
     if (r.type === COMMAND_TYPES.SWITCH_VIEW) {
       const rUi = remoteController.getRemoteUiState();
       const targetView = r.payload && r.payload.view;
-      if (targetView === WARGAME_VIEWS.CITY || targetView === WARGAME_VIEWS.GUILD) {
+      if (targetView === WARGAME_VIEWS.CITY || targetView === WARGAME_VIEWS.GUILD || targetView === WARGAME_VIEWS.OVERWORLD) {
         rUi.activeView = targetView;
-        if (targetView === WARGAME_VIEWS.CITY) rUi.openFacilityId = null;
+        if (targetView === WARGAME_VIEWS.CITY || targetView === WARGAME_VIEWS.OVERWORLD) {
+          rUi.openFacilityId = null;
+        }
+        if (targetView === WARGAME_VIEWS.OVERWORLD) {
+          const rHost = remoteController.getActiveHost();
+          const rState = rHost ? rHost.state : null;
+          const rUnit = rState ? getSelectedOverworldUnit(rState) : null;
+          const rCity = (rState && rState.world && rState.world.activeCityId && rState.world.cities)
+            ? rState.world.cities[rState.world.activeCityId]
+            : null;
+          if (rUnit) {
+            centerOverworldOnOffset(rUnit.x, rUnit.y);
+          } else if (rCity && typeof rCity.x === 'number' && typeof rCity.y === 'number') {
+            centerOverworldOnOffset(rCity.x, rCity.y);
+          }
+          const adapter = remoteController.getRemoteAdapter();
+          if (adapter && typeof adapter.loadOverworld === 'function') {
+            adapter.loadOverworld().then(function() {
+              remoteController.syncRemoteWorkspace();
+            });
+          }
+        }
         remoteController.syncRemoteWorkspace();
         return { ok: true, code: 'OK', data: { view: targetView } };
       }
-      return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Overworld view is deferred in Online Authoritative Mode.' };
+      return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Requested view is deferred in Online Authoritative Mode.' };
     }
     if (isRemoteAuthoritativeCommand(r.type)) {
       remoteController.dispatchRemoteCommand(r.type, r.scope, r.payload);
@@ -3773,9 +3813,30 @@ function setupWargameListeners() {
   if (isoCanvas) {
     attachCityIsoControls(isoCanvas, {
       onRepaint: function() {
-        renderCityIsoCanvas(simHost);
+        renderCityIsoCanvas(remoteController.getActiveHost());
       },
       onSelectPlot: function(plotIndex) {
+        const isRemote = remoteController.isRemoteWorkspaceActive();
+        if (isRemote) {
+          const rUi = remoteController.getRemoteUiState();
+          if (typeof rUi.moveBuildingSourcePlot === 'number') {
+            const srcIdx = rUi.moveBuildingSourcePlot;
+            rUi.moveBuildingSourcePlot = null;
+            if (srcIdx !== plotIndex) handleMoveBuilding(srcIdx, plotIndex);
+            else remoteController.syncRemoteWorkspace();
+            return;
+          }
+          const st = _activeState();
+          const city = getPrimaryCity(st);
+          const plot = city && Array.isArray(city.plots) ? city.plots[plotIndex] : null;
+          const alreadySelected = Boolean(city && city.selectedPlotIndex === plotIndex);
+          if (alreadySelected && plot && plot.buildingId && !plot.underConstruction && !plot.demolishing && !plot.relocating) {
+            handleOpenFacilityModal(plot.buildingId, plotIndex);
+            return;
+          }
+          handleSelectCityPlot(plotIndex);
+          return;
+        }
         if (typeof simHost.state._moveSourcePlotIndex === 'number') {
           const srcIdx = simHost.state._moveSourcePlotIndex;
           delete simHost.state._moveSourcePlotIndex;
@@ -3799,29 +3860,64 @@ function setupWargameListeners() {
   if (canvas) {
     attachOverworldHexControls(canvas, {
       onHoverOffset: function(off, pos) {
-        if (!simHost.state.world || !simHost.state.world.overworld || !off) {
+        const host = remoteController.getActiveHost();
+        const st = host ? host.state : null;
+        if (!st || !st.world || !st.world.overworld || !off) {
           setWargameHoverTile(null, null);
-          renderOverworldHoverTooltip(simHost.state, null, null);
+          renderOverworldHoverTooltip(st || simHost.state, null, null);
           return;
         }
-        const ow = simHost.state.world.overworld;
-        const selUnit = getSelectedOverworldUnit(simHost.state);
+        const ow = st.world.overworld;
+        const selUnit = getSelectedOverworldUnit(st);
         if (off.x >= 0 && off.x < ow.width && off.y >= 0 && off.y < ow.height) {
           let previewRoute = null;
-          if (selUnit && selUnit.alive && isOverworldTilePassable(ow, off.x, off.y)) {
+          const isExp = Boolean(ow.explored && ow.explored[off.y] && ow.explored[off.y][off.x]);
+          if (selUnit && selUnit.alive && (!st._isRemoteDisplay || isExp) && isOverworldTilePassable(ow, off.x, off.y)) {
             previewRoute = findOverworldPath(ow, selUnit.x, selUnit.y, off.x, off.y);
           }
           setWargameHoverTile({ x: off.x, y: off.y }, previewRoute);
-          renderOverworldHoverTooltip(simHost.state, { x: off.x, y: off.y }, pos);
+          renderOverworldHoverTooltip(st, { x: off.x, y: off.y }, pos);
         } else {
           setWargameHoverTile(null, null);
-          renderOverworldHoverTooltip(simHost.state, null, null);
+          renderOverworldHoverTooltip(st, null, null);
         }
       },
       onTapOffset: function(off) {
-        if (!simHost.state.world || !simHost.state.world.overworld || !off) return;
-        const ow = simHost.state.world.overworld;
+        const isRemote = remoteController.isRemoteWorkspaceActive();
+        const host = remoteController.getActiveHost();
+        const st = host ? host.state : null;
+        if (!st || !st.world || !st.world.overworld || !off) return;
+        const ow = st.world.overworld;
         if (off.x < 0 || off.x >= ow.width || off.y < 0 || off.y >= ow.height) return;
+
+        if (isRemote) {
+          const tappedOwnedUnit = (ow.units || []).find(function(u) {
+            return u && u.isOwned && u.alive !== false && u.x === off.x && u.y === off.y;
+          });
+          const selUnit = getSelectedOverworldUnit(st);
+          if (tappedOwnedUnit && (!selUnit || tappedOwnedUnit.id !== selUnit.id)) {
+            remoteController.setRemoteSelectedUnitId(tappedOwnedUnit.id);
+            return;
+          }
+          if (selUnit && selUnit.alive !== false) {
+            remoteController.dispatchRemoteCommand(COMMAND_TYPES.ORDER_UNIT_MARCH, {}, {
+              unitId: selUnit.id,
+              targetX: off.x,
+              targetY: off.y
+            });
+            return;
+          }
+          const cMap = st.world.cities || {};
+          const cKeys = Object.keys(cMap);
+          for (let ci = 0; ci < cKeys.length; ci++) {
+            const c = cMap[cKeys[ci]];
+            if (c && c.isOwned && c.x === off.x && c.y === off.y) {
+              remoteController.selectRemoteCity(c.id);
+              return;
+            }
+          }
+          return;
+        }
 
         // PF-05: Picking a map tile for Army/Team Formation destination
         if (simHost.state._pickingDeployHex && simHost.state._deployArmyDraft) {
@@ -3877,14 +3973,15 @@ function setupWargameListeners() {
         }
       },
       onRepaint: function() {
-        renderWargameOverworldCanvas(simHost);
+        renderWargameOverworldCanvas(remoteController.getActiveHost());
       }
     });
 
     canvas.addEventListener('mouseleave', function() {
       setWargameHoverTile(null, null);
       clearOverworldEdgeScrollPointer();
-      renderOverworldHoverTooltip(simHost.state, null, null);
+      const host = remoteController.getActiveHost();
+      renderOverworldHoverTooltip((host && host.state) || simHost.state, null, null);
     });
   }
 
@@ -4170,6 +4267,13 @@ function wargameMainLoop(timestamp) {
         autoSaveAccumulatorMs = 0;
         simHost.save();
       }
+    }
+  } else if (remoteController.isRemoteWorkspaceActive()) {
+    const rHost = remoteController.getActiveHost();
+    const rUi = remoteController.getRemoteUiState();
+    if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
+      stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
+      renderWargameOverworldCanvas(rHost);
     }
   } else if (simHost.state.world && simHost.state.campaignPhase !== CAMPAIGN_PHASES.TITLE) {
     appContext.syncFromCampaignPhase();

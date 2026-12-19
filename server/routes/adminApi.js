@@ -35,7 +35,9 @@ import {
   devAdjustPlayerRp,
   devSetupCityBuilding,
   devGrantCityTroops,
-  devApplyRemoteScenario
+  devApplyRemoteScenario,
+  inspectAdminCampaignOverworld,
+  devSetupOverworldSettler
 } from '../services/devToolsService.js';
 
 function _createRateLimiter(windowMs, maxRequests) {
@@ -717,6 +719,44 @@ export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, 
       playerId: String(body.playerId || '').trim(),
       cityId: String(body.cityId || '').trim(),
       preset: body.preset,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  // Read-only Overworld support inspection (allowed in BOTH dev & production with CAMPAIGNS_READ capability)
+  fastify.get('/api/admin/campaigns/:campaignId/overworld', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.CAMPAIGNS_READ);
+    if (!ctx) return;
+    const playerId = (req.query && typeof req.query.playerId === 'string' && req.query.playerId.trim())
+      ? req.query.playerId.trim()
+      : null;
+    const res = await inspectAdminCampaignOverworld({
+      pool,
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  // Minimal local-dev/test settler setup (fail-closed 403 ENVIRONMENT_FORBIDDEN in production)
+  fastify.post('/api/admin/campaigns/:campaignId/dev/settler', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'x', 'y', 'isExpansionUnit', 'unitName', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev settler request.' });
+    const res = await devSetupOverworldSettler({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      x: body.x !== undefined ? body.x : null,
+      y: body.y !== undefined ? body.y : null,
+      isExpansionUnit: Boolean(body.isExpansionUnit),
+      unitName: body.unitName || null,
       reason: body.reason || ''
     });
     return reply.code(res.httpStatus).send(res.body);

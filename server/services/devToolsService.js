@@ -10,6 +10,17 @@ import { TROOP_CATALOG } from '../../src/wargame/data/troops.js';
 import { createDefaultProgressionState } from '../../src/progression/progressionState.js';
 import { OWNER_TYPES, DEFAULT_CURRENCY_DEFINITIONS, recordCurrencyTransaction, getCurrencyBalance } from '../../src/progression/currencyService.js';
 import { DEFAULT_ACCELERATOR_STARTING_PACKAGE, makeAcceleratorItemKey } from '../../src/wargame/data/accelerators.js';
+import { UNIT_ARCHETYPES } from '../../src/wargame/data/terrain.js';
+import { SETTLER_STRATEGIC_SPEED_MULT } from '../../src/wargame/constants.js';
+import { isInOverworldBounds } from '../../src/wargame/engine/hexSpatial.js';
+import { isOverworldTilePassable } from '../../src/wargame/engine/pathfinding.js';
+import {
+  ensureCampaignWorldInitialized,
+  ensurePlayerWorldInitialized,
+  refreshPlayerVisibilityInTx,
+  countExploredHexesInBitmap,
+  resolveCityVisionRadius
+} from './worldService.js';
 
 const ALLOWED_RESOURCES = new Set(['food', 'water', 'wood', 'stone', 'ore', 'gold', 'ingots']);
 const MAX_RESOURCE_VALUE = 100000;
@@ -451,6 +462,305 @@ export async function devApplyRemoteScenario({ pool, config, admin, correlationI
         httpStatus: 200,
         body: { ok: true, campaignId, playerId, cityId, preset: pId },
         auditSummary: { preset: pId, cityId }
+      };
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. Read-Only Overworld Support Inspection (Allowed in BOTH Dev & Production)
+// ---------------------------------------------------------------------------
+export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId = null }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const campRes = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1', [campaignId]);
+    if (campRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return { httpStatus: 404, body: { ok: false, code: 'NOT_FOUND', reason: 'Campaign not found.' } };
+    }
+    const campaignRow = campRes.rows[0];
+    const worldRes = await client.query('SELECT * FROM campaign_worlds WHERE campaign_id = $1', [campaignId]);
+    if (worldRes.rowCount === 0) {
+      await client.query('COMMIT');
+      return {
+        httpStatus: 200,
+        body: {
+          ok: true,
+          campaignId,
+          targetPlayerId: playerId ? String(playerId).trim() : null,
+          worldInitialized: false,
+          world: null,
+          players: [],
+          cities: [],
+          units: [],
+          locations: [],
+          visibilityDiagnostics: [],
+          pendingMarchJobs: []
+        }
+      };
+    }
+    const worldRow = worldRes.rows[0];
+
+    const playersRes = await client.query(
+      'SELECT player_id, account_id, house_name, status, realm_stockpile FROM campaign_players WHERE campaign_id = $1 ORDER BY player_id ASC',
+      [campaignId]
+    );
+    const targetPlayerId = playerId ? String(playerId).trim() : null;
+    if (targetPlayerId && !playersRes.rows.some(p => p.player_id === targetPlayerId)) {
+      await client.query('ROLLBACK');
+      return { httpStatus: 404, body: { ok: false, code: 'PLAYER_NOT_FOUND', reason: 'Target player is not a member of this campaign.' } };
+    }
+
+    const citiesRes = await client.query(
+      targetPlayerId
+        ? 'SELECT city_id, owner_player_id, name, x, y, level FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC'
+        : 'SELECT city_id, owner_player_id, name, x, y, level FROM cities WHERE campaign_id = $1 ORDER BY city_id ASC',
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    const unitsRes = await client.query(
+      targetPlayerId
+        ? 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY unit_id ASC'
+        : 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan FROM world_units WHERE campaign_id = $1 ORDER BY unit_id ASC',
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    const locsRes = await client.query(
+      targetPlayerId
+        ? `SELECT location_id, location_scope, location_type, owner_player_id, name, x, y, depleted, depleted_by_player_id
+           FROM world_locations
+           WHERE campaign_id = $1 AND (location_scope <> 'player_consumable' OR owner_player_id = $2)
+           ORDER BY location_id ASC`
+        : `SELECT location_id, location_scope, location_type, owner_player_id, name, x, y, depleted, depleted_by_player_id
+           FROM world_locations WHERE campaign_id = $1 ORDER BY location_id ASC`,
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    const visRes = await client.query(
+      targetPlayerId
+        ? 'SELECT player_id, explored_bitmap, last_known_cities, last_known_locations, version FROM player_world_visibility WHERE campaign_id = $1 AND player_id = $2'
+        : 'SELECT player_id, explored_bitmap, last_known_cities, last_known_locations, version FROM player_world_visibility WHERE campaign_id = $1 ORDER BY player_id ASC',
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    const marchJobsRes = await client.query(
+      targetPlayerId
+        ? `SELECT job_id, owner_player_id, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND owner_player_id = $2 AND job_type = 'UNIT_MARCH_STEP' AND status = 'pending'
+           ORDER BY due_sim_time_ms ASC LIMIT 50`
+        : `SELECT job_id, owner_player_id, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND job_type = 'UNIT_MARCH_STEP' AND status = 'pending'
+           ORDER BY due_sim_time_ms ASC LIMIT 50`,
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    await client.query('COMMIT');
+
+    const width = Number(worldRow.width);
+    const height = Number(worldRow.height);
+    const visibilityDiagnostics = visRes.rows.map(v => ({
+      playerId: v.player_id,
+      exploredHexes: countExploredHexesInBitmap(Buffer.from(v.explored_bitmap), width, height),
+      totalHexes: width * height,
+      lastKnownForeignCitiesCount: Object.keys(v.last_known_cities || {}).length,
+      lastKnownLocationsCount: Object.keys(v.last_known_locations || {}).length,
+      visibilityVersion: Number(v.version || 1)
+    }));
+
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        campaignId,
+        targetPlayerId,
+        world: {
+          width,
+          height,
+          seedCode: worldRow.seed_code,
+          spawnX: Number(worldRow.spawn_x),
+          spawnY: Number(worldRow.spawn_y),
+          worldGenVersion: Number(worldRow.world_gen_version || 1),
+          cityVisionRadius: resolveCityVisionRadius(campaignRow)
+        },
+        players: playersRes.rows.map(p => ({
+          playerId: p.player_id,
+          houseName: p.house_name,
+          status: p.status
+        })),
+        cities: citiesRes.rows.map(c => ({
+          cityId: c.city_id,
+          ownerPlayerId: c.owner_player_id,
+          name: c.name,
+          x: Number(c.x),
+          y: Number(c.y),
+          level: Number(c.level || 1)
+        })),
+        units: unitsRes.rows.map(u => ({
+          unitId: u.unit_id,
+          ownerPlayerId: u.owner_player_id,
+          unitType: u.unit_type,
+          isExpansionUnit: Boolean(u.is_expansion_unit),
+          name: u.name,
+          x: Number(u.x),
+          y: Number(u.y),
+          status: u.status,
+          alive: Boolean(u.alive),
+          visionRadius: Number(u.vision_radius),
+          speedMultiplier: Number(u.speed_multiplier),
+          targetX: u.march_plan ? u.march_plan.targetX : null,
+          targetY: u.march_plan ? u.march_plan.targetY : null,
+          remainingSteps: (u.march_plan && Array.isArray(u.march_plan.remainingPath)) ? u.march_plan.remainingPath.length : 0
+        })),
+        locations: locsRes.rows.map(l => ({
+          locationId: l.location_id,
+          scope: l.location_scope,
+          type: l.location_type,
+          ownerPlayerId: l.owner_player_id || null,
+          name: l.name,
+          x: Number(l.x),
+          y: Number(l.y),
+          depleted: Boolean(l.depleted),
+          depletedByPlayerId: l.depleted_by_player_id || null
+        })),
+        visibilityDiagnostics,
+        pendingMarchJobs: marchJobsRes.rows.map(j => ({
+          jobId: j.job_id,
+          ownerPlayerId: j.owner_player_id,
+          unitId: j.queue_item_id,
+          dueSimTimeMs: Number(j.due_sim_time_ms),
+          toX: j.payload ? j.payload.toX : null,
+          toY: j.payload ? j.payload.toY : null
+        }))
+      }
+    };
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (_e) {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Local-Dev-Only Test Settler Setup (AT-F04.3A Playtesting Support)
+// ---------------------------------------------------------------------------
+export async function devSetupOverworldSettler({
+  pool,
+  config,
+  admin,
+  correlationId,
+  idempotencyKey,
+  campaignId,
+  playerId,
+  x = null,
+  y = null,
+  isExpansionUnit = false,
+  unitName = null,
+  reason = ''
+}) {
+  return _runAuditedDevTx({
+    pool,
+    config,
+    admin,
+    correlationId,
+    idempotencyKey,
+    action: 'dev.overworld.setup_settler',
+    targetType: 'campaign_player',
+    targetId: `${campaignId}:${playerId}`,
+    payloadForHash: { campaignId, playerId, x, y, isExpansionUnit: Boolean(isExpansionUnit), unitName, reason },
+    fn: async (client) => {
+      const pRes = await client.query(
+        'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+        [campaignId, playerId]
+      );
+      if (pRes.rowCount === 0) {
+        return { httpStatus: 404, body: { ok: false, code: 'PLAYER_NOT_FOUND', reason: 'Campaign player not found.' } };
+      }
+      const playerRow = pRes.rows[0];
+      const campRes = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
+      if (campRes.rowCount === 0) {
+        return { httpStatus: 404, body: { ok: false, code: 'CAMPAIGN_NOT_FOUND', reason: 'Campaign not found.' } };
+      }
+      const campaignRow = campRes.rows[0];
+      const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
+
+      const citiesRes = await client.query(
+        'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+        [campaignId, playerId]
+      );
+      const ownedUnitsRes = await client.query(
+        'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC FOR UPDATE',
+        [campaignId, playerId]
+      );
+      await ensurePlayerWorldInitialized(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: citiesRes.rows,
+        ownedUnits: ownedUnitsRes.rows
+      });
+
+      const owView = { width: Number(worldRow.width), height: Number(worldRow.height), tiles: worldRow.terrain_grid };
+      const spawnX = (x !== null && x !== undefined) ? Math.floor(Number(x)) : (citiesRes.rows[0] ? Number(citiesRes.rows[0].x) : Number(worldRow.spawn_x));
+      const spawnY = (y !== null && y !== undefined) ? Math.floor(Number(y)) : (citiesRes.rows[0] ? Number(citiesRes.rows[0].y) : Number(worldRow.spawn_y));
+      if (!Number.isInteger(spawnX) || !Number.isInteger(spawnY) || !isInOverworldBounds(owView, spawnX, spawnY) || !isOverworldTilePassable(owView, spawnX, spawnY)) {
+        return { httpStatus: 400, body: { ok: false, code: 'INVALID_PAYLOAD', reason: `Coordinates (${spawnX}, ${spawnY}) are out of bounds or impassable.` } };
+      }
+
+      const seq = Number(playerRow.next_unit_seq || 1);
+      const unitId = `unit_settler_${playerId}_${seq}`;
+      const arch = UNIT_ARCHETYPES.settler || { name: 'Pioneer Settler', shortName: 'Settler', maxHp: 100, visionRadius: 4 };
+      const isExp = Boolean(isExpansionUnit);
+      const speedMult = isExp ? SETTLER_STRATEGIC_SPEED_MULT : 1.0;
+      const finalName = (typeof unitName === 'string' && unitName.trim()) ? unitName.trim().slice(0, 48) : (isExp ? `Expansion Settler #${seq}` : `Pioneer Settler #${seq}`);
+      const shortName = `Settler #${seq}`;
+
+      await client.query(
+        `INSERT INTO world_units (
+           campaign_id, unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit,
+           name, short_name, x, y, hp, max_hp, vision_radius, speed_multiplier, status, alive
+         ) VALUES ($1, $2, $3, $4, 'settler', $5, $6, $7, $8, $9, $10, $10, $11, $12, 'idle', TRUE)`,
+        [
+          campaignId,
+          unitId,
+          playerId,
+          citiesRes.rows[0] ? citiesRes.rows[0].city_id : null,
+          isExp,
+          finalName,
+          shortName,
+          spawnX,
+          spawnY,
+          arch.maxHp || 100,
+          arch.visionRadius || 4,
+          speedMult
+        ]
+      );
+
+      await client.query(
+        'UPDATE campaign_players SET next_unit_seq = $3, version = version + 1 WHERE campaign_id = $1 AND player_id = $2',
+        [campaignId, playerId, seq + 1]
+      );
+
+      const allOwnedUnits = ownedUnitsRes.rows.concat([{ unit_id: unitId, x: spawnX, y: spawnY, alive: true, vision_radius: arch.visionRadius || 4 }]);
+      await refreshPlayerVisibilityInTx(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: citiesRes.rows,
+        ownedUnits: allOwnedUnits,
+        simTimeMs: Number(campaignRow.clock_sim_anchor_ms || 0)
+      });
+
+      return {
+        httpStatus: 200,
+        body: {
+          ok: true,
+          campaignId,
+          playerId,
+          unit: { unitId, name: finalName, x: spawnX, y: spawnY, isExpansionUnit: isExp, speedMultiplier: speedMult, visionRadius: arch.visionRadius || 4 }
+        },
+        auditSummary: { unitId, x: spawnX, y: spawnY, isExpansionUnit: isExp, reason: String(reason || '').slice(0, 120) }
       };
     }
   });

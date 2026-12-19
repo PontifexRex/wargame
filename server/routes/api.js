@@ -14,6 +14,8 @@ import { computePlayerAcademyRpPerSec } from '../../src/wargame/data/buildings.j
 import { PROTOTYPE_RESEARCH_ITEMS } from '../../src/progression/researchCatalog.js';
 import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
 import { registerAdminRoutes } from './adminApi.js';
+import { buildAuthoritativeOverworldProjection } from '../services/worldService.js';
+import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from '../services/overworldMovementService.js';
 
 const ALLOWED_PUBLIC_AUTH_ROUTES = new Set([
   'POST /api/auth/sign-in/email',
@@ -89,10 +91,10 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
       );
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
-         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
+         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending' AND job_type <> $3
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerRow.player_id]
+        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE]
       );
 
       const wallNowMs = serverClock.nowWallMs();
@@ -611,6 +613,92 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       city: cityProjected,
       playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []
     };
+  });
+
+  // Authoritative 3-tier Overworld projection for the authenticated player (AT-F04.3A)
+  fastify.get('/api/campaigns/:campaignId/overworld', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
+    const campaignId = String(req.params.campaignId || '').trim();
+    const expPlayer = typeof req.headers['x-aethelgard-expected-player'] === 'string'
+      ? req.headers['x-aethelgard-expected-player'].trim()
+      : '';
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const pRes = await client.query(
+          `SELECT * FROM campaign_players WHERE campaign_id = $1 AND account_id = $2 AND status = 'active' FOR UPDATE`,
+          [campaignId, authRes.accountId]
+        );
+        if (pRes.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return reply.code(403).send({ ok: false, code: 'UNAUTHORIZED_SCOPE', reason: 'No active membership in this campaign.' });
+        }
+        const playerRow = pRes.rows[0];
+        if (expPlayer && playerRow.player_id !== expPlayer) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({
+            ok: false,
+            code: 'ACCOUNT_SESSION_MISMATCH',
+            reason: 'Active campaign player identity no longer matches this tab. Reload or switch campaign.'
+          });
+        }
+        const campRes = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
+        if (campRes.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return reply.code(404).send({ ok: false, code: 'NOT_FOUND', reason: 'Campaign not found.' });
+        }
+        const campaignRow = campRes.rows[0];
+        const wallNowMs = serverClock.nowWallMs();
+        const simTimeMs = serverClock.computeCampaignSimTimeMs(campaignRow, wallNowMs);
+
+        const citiesRes = await client.query(
+          'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+          [campaignId, playerRow.player_id]
+        );
+
+        if (!campaignRow.clock_paused) {
+          await reconcileDueMarchJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: citiesRes.rows,
+            simTimeMs
+          });
+        }
+
+        const overworld = await buildAuthoritativeOverworldProjection(client, {
+          campaignRow,
+          playerId: playerRow.player_id,
+          simTimeMs
+        });
+
+        await client.query('COMMIT');
+        return {
+          ok: true,
+          campaignId,
+          playerId: playerRow.player_id,
+          playerVersion: Number(playerRow.version || 1),
+          clockPaused: Boolean(campaignRow.clock_paused),
+          simTimeMs,
+          lastEventSeq: Number(playerRow.next_event_seq || 1) - 1,
+          realmStockpile: playerRow.realm_stockpile || {},
+          overworld
+        };
+      } catch (err) {
+        try { await client.query('ROLLBACK'); } catch (_e) {}
+        if ((err && (err.code === '40001' || err.code === '40P01')) && attempt < 2) {
+          continue;
+        }
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
   });
 
   // Authoritative allowlisted command dispatch

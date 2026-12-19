@@ -7,16 +7,16 @@
 
 | Category | Count | Source |
 |---|---:|---|
-| Indexed JS/MJS modules | 164 | `src/`, `server/`, `scripts/`, `tests/` |
+| Indexed JS/MJS modules | 168 | `src/`, `server/`, `scripts/`, `tests/` |
 | Strategy commands (`COMMAND_TYPES`) | 76 | `src/wargame/constants.js` |
-| Server-authoritative HTTP commands | 21 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
+| Server-authoritative HTTP commands | 24 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
 | Dungeon commands (`DUNGEON_COMMAND_TYPES`) | 20 | `src/core/commandContract.js` |
 | Privileged local commands (`PRIVILEGED_COMMAND_TYPES`) | 25 | `src/core/commandContract.js` |
-| Fastify HTTP routes | 40 | `server/routes/api.js`, `server/routes/adminApi.js` |
-| PostgreSQL tables (Drizzle schema) | 16 | `server/db/schema.js` |
-| SQL migrations | 9 | `server/db/migrations/*.sql` |
-| Registered test/verify npm scripts | 20 | `package.json` |
-| Test / runner files | 28 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
+| Fastify HTTP routes | 43 | `server/routes/api.js`, `server/routes/adminApi.js` |
+| PostgreSQL tables (Drizzle schema) | 24 | `server/db/schema.js` |
+| SQL migrations | 10 | `server/db/migrations/*.sql` |
+| Registered test/verify npm scripts | 21 | `package.json` |
+| Test / runner files | 30 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
 
 ## Module Distribution by Directory
 
@@ -29,8 +29,8 @@
 | `server/db` | 3 |
 | `server/fixtures` | 1 |
 | `server/routes` | 2 |
-| `server/services` | 8 |
-| `server/test` | 5 |
+| `server/services` | 10 |
+| `server/test` | 6 |
 | `src` | 2 |
 | `src/admin` | 2 |
 | `src/core` | 17 |
@@ -40,7 +40,7 @@
 | `src/test` | 3 |
 | `src/ui` | 19 |
 | `src/wargame` | 34 |
-| `tests/e2e` | 17 |
+| `tests/e2e` | 18 |
 
 ## Server-Authoritative HTTP Command Allowlist (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`)
 
@@ -50,10 +50,12 @@
 - `CMD_CANCEL_RESEARCH`
 - `CMD_CANCEL_TROOP_TRAINING`
 - `CMD_CANCEL_TROOP_UPGRADE`
+- `CMD_CANCEL_UNIT_MARCH`
 - `CMD_CONFIRM_DEMOLISH_COMPLETION`
 - `CMD_DEMOLISH_BUILDING`
 - `CMD_DISBAND_TROOPS`
 - `CMD_MOVE_BUILDING`
+- `CMD_ORDER_UNIT_MARCH`
 - `CMD_PAUSE_RESEARCH`
 - `CMD_QUEUE_BUILDING`
 - `CMD_QUEUE_CRAFTING`
@@ -62,6 +64,7 @@
 - `CMD_REORDER_RESEARCH_QUEUE`
 - `CMD_RESUME_RESEARCH`
 - `CMD_START_RESEARCH`
+- `CMD_STEP_UNIT_ADJACENT`
 - `CMD_TRAIN_TROOPS`
 - `CMD_UPGRADE_TROOPS`
 - `CMD_USE_ACCELERATOR`
@@ -70,46 +73,49 @@
 
 | Method | Path | Channel | Source |
 |---|---|---|---|
-| `GET` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:261` |
-| `POST` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:284` |
-| `GET` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:275` |
-| `PATCH` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:303` |
-| `POST` | `/api/admin/accounts/:accountId/delete` | admin | `server/routes/adminApi.js:405` |
-| `POST` | `/api/admin/accounts/:accountId/disable` | admin | `server/routes/adminApi.js:337` |
-| `POST` | `/api/admin/accounts/:accountId/reactivate` | admin | `server/routes/adminApi.js:354` |
-| `POST` | `/api/admin/accounts/:accountId/reset-password` | admin | `server/routes/adminApi.js:317` |
-| `GET` | `/api/admin/accounts/:accountId/sessions` | admin | `server/routes/adminApi.js:369` |
-| `POST` | `/api/admin/accounts/:accountId/sessions/:sessionId/revoke` | admin | `server/routes/adminApi.js:377` |
-| `POST` | `/api/admin/accounts/:accountId/sessions/revoke-all` | admin | `server/routes/adminApi.js:391` |
-| `GET` | `/api/admin/audit` | admin | `server/routes/adminApi.js:470` |
-| `POST` | `/api/admin/auth/login` | admin | `server/routes/adminApi.js:97` |
-| `POST` | `/api/admin/auth/logout` | admin | `server/routes/adminApi.js:188` |
-| `GET` | `/api/admin/campaigns` | admin | `server/routes/adminApi.js:488` |
-| `GET` | `/api/admin/campaigns/:campaignId` | admin | `server/routes/adminApi.js:502` |
-| `POST` | `/api/admin/campaigns/:campaignId/dev/building` | admin | `server/routes/adminApi.js:661` |
-| `POST` | `/api/admin/campaigns/:campaignId/dev/resources` | admin | `server/routes/adminApi.js:619` |
-| `POST` | `/api/admin/campaigns/:campaignId/dev/rp` | admin | `server/routes/adminApi.js:640` |
-| `POST` | `/api/admin/campaigns/:campaignId/dev/scenario` | admin | `server/routes/adminApi.js:705` |
-| `POST` | `/api/admin/campaigns/:campaignId/dev/troops` | admin | `server/routes/adminApi.js:683` |
-| `GET` | `/api/admin/campaigns/:campaignId/jobs` | admin | `server/routes/adminApi.js:567` |
-| `POST` | `/api/admin/campaigns/:campaignId/pause` | admin | `server/routes/adminApi.js:513` |
-| `POST` | `/api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant` | admin | `server/routes/adminApi.js:588` |
-| `POST` | `/api/admin/campaigns/:campaignId/resume` | admin | `server/routes/adminApi.js:540` |
-| `GET` | `/api/admin/diagnostics` | admin | `server/routes/adminApi.js:582` |
-| `GET` | `/api/admin/me` | admin | `server/routes/adminApi.js:223` |
-| `GET` | `/api/admin/memberships` | admin | `server/routes/adminApi.js:424` |
-| `POST` | `/api/admin/memberships/:campaignId/:playerId/reactivate` | admin | `server/routes/adminApi.js:454` |
-| `POST` | `/api/admin/memberships/:campaignId/:playerId/revoke` | admin | `server/routes/adminApi.js:438` |
-| `GET` | `/api/admin/overview` | admin | `server/routes/adminApi.js:254` |
-| `GET` | `/api/campaigns/:campaignId/cities` | player_or_public | `server/routes/api.js:419` |
-| `GET` | `/api/campaigns/:campaignId/cities/:cityId` | player_or_public | `server/routes/api.js:560` |
-| `POST` | `/api/campaigns/:campaignId/commands` | player_or_public | `server/routes/api.js:617` |
-| `GET` | `/api/campaigns/:campaignId/events` | player_or_public | `server/routes/api.js:654` |
-| `GET` | `/api/campaigns/:campaignId/inventory` | player_or_public | `server/routes/api.js:466` |
-| `GET` | `/api/campaigns/:campaignId/progression` | player_or_public | `server/routes/api.js:506` |
-| `GET` | `/api/health` | player_or_public | `server/routes/api.js:353` |
-| `GET` | `/api/me/campaigns` | player_or_public | `server/routes/api.js:387` |
-| `GET` | `/api/ready` | player_or_public | `server/routes/api.js:362` |
+| `GET` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:263` |
+| `POST` | `/api/admin/accounts` | admin | `server/routes/adminApi.js:286` |
+| `GET` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:277` |
+| `PATCH` | `/api/admin/accounts/:accountId` | admin | `server/routes/adminApi.js:305` |
+| `POST` | `/api/admin/accounts/:accountId/delete` | admin | `server/routes/adminApi.js:407` |
+| `POST` | `/api/admin/accounts/:accountId/disable` | admin | `server/routes/adminApi.js:339` |
+| `POST` | `/api/admin/accounts/:accountId/reactivate` | admin | `server/routes/adminApi.js:356` |
+| `POST` | `/api/admin/accounts/:accountId/reset-password` | admin | `server/routes/adminApi.js:319` |
+| `GET` | `/api/admin/accounts/:accountId/sessions` | admin | `server/routes/adminApi.js:371` |
+| `POST` | `/api/admin/accounts/:accountId/sessions/:sessionId/revoke` | admin | `server/routes/adminApi.js:379` |
+| `POST` | `/api/admin/accounts/:accountId/sessions/revoke-all` | admin | `server/routes/adminApi.js:393` |
+| `GET` | `/api/admin/audit` | admin | `server/routes/adminApi.js:472` |
+| `POST` | `/api/admin/auth/login` | admin | `server/routes/adminApi.js:99` |
+| `POST` | `/api/admin/auth/logout` | admin | `server/routes/adminApi.js:190` |
+| `GET` | `/api/admin/campaigns` | admin | `server/routes/adminApi.js:490` |
+| `GET` | `/api/admin/campaigns/:campaignId` | admin | `server/routes/adminApi.js:504` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/building` | admin | `server/routes/adminApi.js:663` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/resources` | admin | `server/routes/adminApi.js:621` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/rp` | admin | `server/routes/adminApi.js:642` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/scenario` | admin | `server/routes/adminApi.js:707` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/settler` | admin | `server/routes/adminApi.js:743` |
+| `POST` | `/api/admin/campaigns/:campaignId/dev/troops` | admin | `server/routes/adminApi.js:685` |
+| `GET` | `/api/admin/campaigns/:campaignId/jobs` | admin | `server/routes/adminApi.js:569` |
+| `GET` | `/api/admin/campaigns/:campaignId/overworld` | admin | `server/routes/adminApi.js:728` |
+| `POST` | `/api/admin/campaigns/:campaignId/pause` | admin | `server/routes/adminApi.js:515` |
+| `POST` | `/api/admin/campaigns/:campaignId/players/:playerId/accelerators/grant` | admin | `server/routes/adminApi.js:590` |
+| `POST` | `/api/admin/campaigns/:campaignId/resume` | admin | `server/routes/adminApi.js:542` |
+| `GET` | `/api/admin/diagnostics` | admin | `server/routes/adminApi.js:584` |
+| `GET` | `/api/admin/me` | admin | `server/routes/adminApi.js:225` |
+| `GET` | `/api/admin/memberships` | admin | `server/routes/adminApi.js:426` |
+| `POST` | `/api/admin/memberships/:campaignId/:playerId/reactivate` | admin | `server/routes/adminApi.js:456` |
+| `POST` | `/api/admin/memberships/:campaignId/:playerId/revoke` | admin | `server/routes/adminApi.js:440` |
+| `GET` | `/api/admin/overview` | admin | `server/routes/adminApi.js:256` |
+| `GET` | `/api/campaigns/:campaignId/cities` | player_or_public | `server/routes/api.js:421` |
+| `GET` | `/api/campaigns/:campaignId/cities/:cityId` | player_or_public | `server/routes/api.js:562` |
+| `POST` | `/api/campaigns/:campaignId/commands` | player_or_public | `server/routes/api.js:705` |
+| `GET` | `/api/campaigns/:campaignId/events` | player_or_public | `server/routes/api.js:742` |
+| `GET` | `/api/campaigns/:campaignId/inventory` | player_or_public | `server/routes/api.js:468` |
+| `GET` | `/api/campaigns/:campaignId/overworld` | player_or_public | `server/routes/api.js:619` |
+| `GET` | `/api/campaigns/:campaignId/progression` | player_or_public | `server/routes/api.js:508` |
+| `GET` | `/api/health` | player_or_public | `server/routes/api.js:355` |
+| `GET` | `/api/me/campaigns` | player_or_public | `server/routes/api.js:389` |
+| `GET` | `/api/ready` | player_or_public | `server/routes/api.js:364` |
 
 ## Database Tables (`server/db/schema.js`)
 
@@ -120,17 +126,25 @@
 | `admin_audit_log` | `adminAuditLog` | 11 |
 | `admin_grants` | `adminGrants` | 8 |
 | `admin_idempotency_receipts` | `adminIdempotencyReceipts` | 7 |
-| `campaign_players` | `campaignPlayers` | 16 |
+| `campaign_players` | `campaignPlayers` | 18 |
+| `campaign_worlds` | `campaignWorlds` | 9 |
 | `campaigns` | `campaigns` | 12 |
 | `cities` | `cities` | 22 |
 | `command_receipts` | `commandReceipts` | 11 |
 | `player_entitlements` | `playerEntitlements` | 6 |
 | `player_events` | `playerEvents` | 7 |
 | `player_inventory_stacks` | `playerInventoryStacks` | 8 |
+| `player_location_grants` | `playerLocationGrants` | 6 |
+| `player_world_visibility` | `playerWorldVisibility` | 8 |
 | `scheduled_jobs` | `scheduledJobs` | 12 |
 | `session` | `authSession` | 8 |
 | `user` | `authUser` | 8 |
 | `verification` | `authVerification` | 6 |
+| `world_footprint_claims` | `worldFootprintClaims` | 14 |
+| `world_footprint_tiles` | `worldFootprintTiles` | 5 |
+| `world_locations` | `worldLocations` | 15 |
+| `world_threats` | `worldThreats` | 12 |
+| `world_units` | `worldUnits` | 20 |
 
 ## SQL Migrations (`server/db/migrations/`)
 
@@ -145,6 +159,7 @@
 | `server/db/migrations/0007_progression_crafting_military.sql` | 78 | — | `campaign_players`, `cities` |
 | `server/db/migrations/0008_reconcile_progression_cutover.sql` | 112 | — | — |
 | `server/db/migrations/0009_reconcile_progression_cutover_post_review.sql` | 114 | — | — |
+| `server/db/migrations/0010_overworld_visibility_movement.sql` | 189 | `campaign_worlds`, `player_location_grants`, `player_world_visibility`, `world_footprint_claims`, `world_footprint_tiles`, `world_locations`, `world_threats`, `world_units` | `campaign_players`, `scheduled_jobs` |
 
 ## Static Extraction Limitations
 

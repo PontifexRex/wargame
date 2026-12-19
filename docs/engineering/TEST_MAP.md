@@ -23,6 +23,7 @@
 | **Economy & ACC-01 Authority** | `npm.cmd run test:economy` | 6 | 8h/24h/72h fast-forward vs 5s tick bit-for-bit parity, remote move/demolish + confirm, zero-client blocked-head wake, ACC-01 one-time 88-item entitlement, partial/excess/stale-409 acceleration, concurrent stack race & rollback | `server/test/economyAuthority.test.mjs` |
 | **Progression, Crafting, Military & Migrations** | `npm.cmd run test:progression` | 9 | Academy passive RP/study/research lifecycle, Smeltery crafting & ACC-01 denial, GD09-11 atomic military batches, legacy partial-batch 2x idempotent migration, ACC-01 research/military, 8h multi-domain catch-up, D-01 prorated cancel & race, **migrations `0008` & `0009` reconciliation** | `server/test/progressionMilitaryAuthority.test.mjs` |
 | **Remote Dev Tools Authority** | `npm.cmd run test:devtools` | 2 | Anonymous/player/prod-env (`403 ENVIRONMENT_FORBIDDEN`) denial, invalid/cross-city denial, authorized local-dev resources/RP/building/troops/scenario, idempotency & append-only audit | `server/test/devToolsAuthority.test.mjs` |
+| **Overworld, Fog, Caches & Settler Movement** | `npm.cmd run test:overworld` | 5 | Shared deterministic world + backfill, 3-tier per-player fog & persisted last-known foreign cities, D-01 shared/personal caches & 0-city credit, settler march/cancel/redirect/pause/catch-up/ambush, support inspection (dev+prod) vs dev-only settler setup | `server/test/overworldExpansionAuthority.test.mjs` |
 | **Environment Manager & Launcher** | `npm.cmd run test:adm` | 9 | Secret redaction, prerequisite diagnostics, atomic lifecycle lock, stale PID safety, `PORT_CONFLICT` rollback, full start/restart/stop lifecycle, external PG adoption, arbitrary CWD, PowerShell menu Option 4 status output | `scripts/test-env-manager.mjs` |
 
 ## 3. Browser E2E Suites (Playwright Chromium)
@@ -38,6 +39,7 @@
 | `remote-authority.spec.js` | 4 | Server Default + Local | Default `/wargame.html` sign-in, A→B→A Switch Account, reload, concurrent contexts, independent Player+Admin sessions in same context, server-down fail-closed, `?authority=local` entry |
 | `remote-economy-acc.spec.js` | 1 | Server Normal Workspace | Admin ACC-01 grant, normal Accelerator Inventory, partial & excess construction acceleration in `#wgCampaignWorkspace`, reload |
 | `remote-progression-military.spec.js` | 1 | Server Normal Workspace | Consolidated Dev Console (separate admin auth) remote setup, Research, Smeltery & GD09-11 Military in `#wgCampaignWorkspace`, reload |
+| `remote-overworld-expansion.spec.js` | 1 | Server Normal Workspace | Two-account shared world, independent 3-tier fog, Dev Console Overworld inspection/settler setup, normal Overworld march & reload |
 | `campaign-city.spec.js` | 1 | Legacy Local (`?authority=local`) | New campaign, city founding, view switching, reload |
 | `city-expansion-founding.spec.js` | 1 | Legacy Local | Settler recruitment, 4h spawn, 1h overworld founding, atomic 2nd city |
 | `command-boundary.spec.js` | 1 | Legacy Local | Dev Console scenarios, privileged commands, fail-closed player denial |
