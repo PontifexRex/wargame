@@ -16,6 +16,12 @@ import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/comma
 import { registerAdminRoutes } from './adminApi.js';
 import { buildAuthoritativeOverworldProjection } from '../services/worldService.js';
 import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from '../services/overworldMovementService.js';
+import {
+  reconcileDueExpansionJobsInTx,
+  buildPlayerExpansionSummaryFromRows,
+  SETTLER_RECRUIT_JOB_TYPE,
+  CITY_ESTABLISHMENT_JOB_TYPE
+} from '../services/expansionService.js';
 
 const ALLOWED_PUBLIC_AUTH_ROUTES = new Set([
   'POST /api/auth/sign-in/email',
@@ -91,10 +97,11 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
       );
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
-         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending' AND job_type <> $3
+         WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
+           AND job_type NOT IN ($3, $4, $5)
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE]
+        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
       );
 
       const wallNowMs = serverClock.nowWallMs();
@@ -134,6 +141,11 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
           playerVersion = persisted.playerVersion;
           lastEventSeq = persisted.lastEventSeq;
           Object.assign(cityVersions, persisted.cityVersions);
+          const refreshedPlayer = await client.query(
+            'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+            [campaignId, playerRow.player_id]
+          );
+          if (refreshedPlayer.rowCount > 0) Object.assign(playerRow, refreshedPlayer.rows[0]);
         }
         if (catchUpPending) {
           await client.query('COMMIT');
@@ -145,7 +157,56 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
             data: { reconciledUpToSimMs: effectiveSimTimeMs, targetSimTimeMs: simTimeMs }
           };
         }
+        // Reconcile any due settler recruitment / city establishment jobs on read too
+        const freshCitiesForExp = dueRes.didMutate
+          ? (await client.query('SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE', [campaignId, playerRow.player_id])).rows
+          : citiesRes.rows;
+        const expDueRes = await reconcileDueExpansionJobsInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows: freshCitiesForExp,
+          simTimeMs
+        });
+        if (expDueRes && expDueRes.didMutate) {
+          const reloadedCities = await client.query('SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC', [campaignId, playerRow.player_id]);
+          const reloadedPlayer = await client.query('SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2', [campaignId, playerRow.player_id]);
+          const reloadedJobs = await client.query(
+            `SELECT * FROM scheduled_jobs
+             WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
+               AND job_type NOT IN ($3, $4, $5)
+             ORDER BY due_sim_time_ms ASC, seq ASC`,
+            [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+          );
+          const pLatest = reloadedPlayer.rows[0] || playerRow;
+          Object.assign(playerRow, pLatest);
+          const freshUow = hydrateScopedUnitOfWork({
+            campaignRow,
+            playerRow: pLatest,
+            cityRows: reloadedCities.rows,
+            pendingJobRows: reloadedJobs.rows,
+            inventoryRows: invRes.rows,
+            entitlementRows: entRes.rows,
+            simTimeMs,
+            wallNowMs
+          });
+          Object.assign(uow, freshUow);
+          playerVersion = Number(pLatest.version || playerVersion);
+          lastEventSeq = Math.max(0, Number(pLatest.next_event_seq || 1) - 1);
+          for (const rc of reloadedCities.rows) {
+            cityVersions[rc.city_id] = Number(rc.version || 1);
+          }
+        }
       }
+
+      const finalCitiesRes = await client.query('SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC', [campaignId, playerRow.player_id]);
+      const finalUnitsRes = await client.query('SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC', [campaignId, playerRow.player_id]);
+      const expansionSummary = buildPlayerExpansionSummaryFromRows({
+        campaignRow,
+        playerRow,
+        cityRows: finalCitiesRes.rows,
+        unitRows: finalUnitsRes.rows,
+        simTimeMs: effectiveSimTimeMs
+      });
 
       await client.query('COMMIT');
       return {
@@ -158,7 +219,8 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         clockPaused: Boolean(campaignRow.clock_paused),
         playerVersion,
         cityVersions,
-        lastEventSeq
+        lastEventSeq,
+        expansionSummary
       };
     } catch (err) {
       try { await client.query('ROLLBACK'); } catch (_rb) {}
@@ -611,7 +673,8 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       catchUpPending: snap.catchUpPending,
       clockPaused: snap.clockPaused,
       city: cityProjected,
-      playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []
+      playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || [],
+      expansionSummary: snap.expansionSummary || null
     };
   });
 
@@ -662,18 +725,39 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
           [campaignId, playerRow.player_id]
         );
 
+        let workingCities = citiesRes.rows;
         if (!campaignRow.clock_paused) {
           await reconcileDueMarchJobsInTx(client, {
             campaignRow,
             playerRow,
-            cityRows: citiesRes.rows,
+            cityRows: workingCities,
             simTimeMs
           });
+          const expRes = await reconcileDueExpansionJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: workingCities,
+            simTimeMs
+          });
+          if (expRes && Array.isArray(expRes.cityRows)) {
+            workingCities = expRes.cityRows;
+          }
         }
 
         const overworld = await buildAuthoritativeOverworldProjection(client, {
           campaignRow,
           playerId: playerRow.player_id,
+          simTimeMs
+        });
+        const ownedUnitsRes = await client.query(
+          'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
+          [campaignId, playerRow.player_id]
+        );
+        const expansionSummary = buildPlayerExpansionSummaryFromRows({
+          campaignRow,
+          playerRow,
+          cityRows: workingCities,
+          unitRows: ownedUnitsRes.rows,
           simTimeMs
         });
 
@@ -684,9 +768,11 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
           playerId: playerRow.player_id,
           playerVersion: Number(playerRow.version || 1),
           clockPaused: Boolean(campaignRow.clock_paused),
+          clockSpeedMultiplier: Number(campaignRow.clock_speed_multiplier || 1),
           simTimeMs,
           lastEventSeq: Number(playerRow.next_event_seq || 1) - 1,
           realmStockpile: playerRow.realm_stockpile || {},
+          expansionSummary,
           overworld
         };
       } catch (err) {

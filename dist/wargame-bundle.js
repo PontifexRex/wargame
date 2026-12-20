@@ -34404,7 +34404,9 @@ function renderWargameOverworldCanvas(simHost) {
 
   const vp = ensureOverworldHexViewport(canvas);
   const z = vp.camera.zoom;
-  const simTimeMs = world.clock ? world.clock.simTimeMs : 0;
+  const simTimeMs = world.clock
+    ? (typeof world.clock.renderSimTimeMs === 'number' ? world.clock.renderSimTimeMs : world.clock.simTimeMs)
+    : 0;
   const selUnit = getSelectedOverworldUnit(state);
   const primaryCity = getPrimaryCity(state);
 
@@ -34418,7 +34420,8 @@ function renderWargameOverworldCanvas(simHost) {
     focusX = selUnit.x;
     focusY = selUnit.y;
     const interp = getUnitInterpolatedPosition(selUnit, simTimeMs);
-    focusWorld = (selUnit.status === 'marching' && selUnit.marchPlan)
+    const selIsMoving = (selUnit.status === 'marching' || selUnit.status === 'returning') && selUnit.marchPlan;
+    focusWorld = selIsMoving
       ? interpolateHexSegment(selUnit.marchPlan.fromX, selUnit.marchPlan.fromY, selUnit.marchPlan.toX, selUnit.marchPlan.toY, interp.progress)
       : interpolateHexSegment(selUnit.x, selUnit.y, selUnit.x, selUnit.y, 0);
   } else if (primaryCity) {
@@ -36019,7 +36022,12 @@ const REMOTE_HTTP_AUTHORITATIVE_COMMANDS = new Set([
   COMMAND_TYPES.DISBAND_TROOPS,
   COMMAND_TYPES.ORDER_UNIT_MARCH,
   COMMAND_TYPES.STEP_UNIT_ADJACENT,
-  COMMAND_TYPES.CANCEL_UNIT_MARCH
+  COMMAND_TYPES.CANCEL_UNIT_MARCH,
+  COMMAND_TYPES.RECRUIT_SETTLER,
+  COMMAND_TYPES.CANCEL_RECRUITMENT,
+  COMMAND_TYPES.FOUND_CITY,
+  COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT,
+  COMMAND_TYPES.RESPAWN_SETTLER
 ]);
 
 // Allowlist of strategic commands verified safe for remote multi-player/multi-city execution (AT-F02.2).
@@ -47003,6 +47011,18 @@ function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
   const cy = c.sy;
   const id = bDef.id;
 
+  const isNewConstruction = Boolean(plot.underConstruction && (plot.level || 0) === 0);
+
+  // New Lv 1 construction shows scaffolding placeholder instead of a finished building sprite
+  if (isNewConstruction) {
+    ctx.fillStyle = 'rgba(10, 16, 24, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    drawConstructionScaffolding(ctx, cx, cy, z);
+    return;
+  }
+
   // 0. Check AssetRegistry for future Tier 2 production isometric sprite override
   const spriteId = 'city_bldg_' + id + '_lv' + lvl + '_idle';
   const prodImg = getCachedImage(spriteId, onRepaint);
@@ -47018,11 +47038,6 @@ function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
   ctx.beginPath();
   ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
   ctx.fill();
-
-  if (plot.underConstruction) {
-    drawConstructionScaffolding(ctx, cx, cy, z);
-    return;
-  }
 
   // 1. GARDEN: Sunlit plowed earth crop furrows + fence + thatched toolshed
   if (id === 'garden') {
@@ -47336,10 +47351,21 @@ function renderCityIsoCanvas(simHost) {
     const isMoveSource = plot.plotIndex === moveSourceIdx;
     const isHovered = Boolean(hoveredPlotCoord && hoveredPlotCoord.x === cell.x && hoveredPlotCoord.y === cell.y);
     const bDef = plot.buildingId ? CITY_BUILDINGS_CATALOG[plot.buildingId] : null;
+    const cityQ = Array.isArray(city.buildQueue) ? city.buildQueue : [];
+    const plotQ = cityQ.find(function(q) { return q && q.plotIndex === plot.plotIndex; }) || null;
+    const qStatus = plot.queueStatus || (plotQ ? plotQ.status : null);
 
     // Ground tile: carved cobblestone plaza if built, sunlit meadow turf if empty
     let tileFill = bDef ? '#8c857b' : (((cell.x + cell.y) % 2 === 0) ? '#5e8c59' : '#53804f');
-    if (plot.underConstruction) tileFill = '#7c6a53';
+    if (plot.underConstruction) {
+      if (qStatus === 'blocked') tileFill = '#6b2d2d';
+      else if (qStatus === 'queued') tileFill = '#526071';
+      else tileFill = '#7c6a53';
+    } else if (plot.demolishing) {
+      tileFill = '#7c2d12';
+    } else if (plot.relocating) {
+      tileFill = '#1e3a5f';
+    }
     if (isHovered && !isSelected) tileFill = bDef ? '#a59e93' : '#74a86e';
 
     let strokeColor = bDef ? 'rgba(40, 36, 32, 0.45)' : 'rgba(20, 40, 24, 0.28)';
@@ -47365,14 +47391,45 @@ function renderCityIsoCanvas(simHost) {
     if (bDef) {
       drawArchitecturalBuilding(ctx, vp, cell, bDef, plot, repaintFn);
 
+      // Persistent status badge for active/queued/blocked construction, upgrades, demolition & relocation
+      if (plot.underConstruction || plot.demolishing || plot.relocating) {
+        const centerBadge = vp.tileToScreen(cell);
+        let badgeText = '';
+        let badgeColor = '#fbbf24';
+        if (plot.demolishing) {
+          badgeText = plot.demolishingAwaitingConfirm ? 'CONFIRM DEMOLISH' : 'DEMOLISHING';
+          badgeColor = '#f87171';
+        } else if (plot.relocating) {
+          badgeText = 'MOVING';
+          badgeColor = '#38bdf8';
+        } else if ((plot.level || 0) >= 1) {
+          const tgtLvl = plot.upgradingToLevel || (plotQ && plotQ.targetLevel) || ((plot.level || 1) + 1);
+          badgeText = qStatus === 'blocked' ? ('BLOCKED Lv' + tgtLvl) : (qStatus === 'queued' ? ('QUEUED Lv' + tgtLvl) : ('UPGRADING Lv' + tgtLvl));
+          badgeColor = qStatus === 'blocked' ? '#f87171' : (qStatus === 'queued' ? '#38bdf8' : '#fbbf24');
+        } else {
+          badgeText = qStatus === 'blocked' ? 'BLOCKED' : (qStatus === 'queued' ? 'QUEUED' : 'BUILDING');
+          badgeColor = qStatus === 'blocked' ? '#f87171' : (qStatus === 'queued' ? '#38bdf8' : '#fbbf24');
+        }
+        pendingLabels.push({
+          sx: centerBadge.sx,
+          sy: centerBadge.sy - 24 * z,
+          label: badgeText,
+          isSelected: false,
+          badgeColor: badgeColor
+        });
+      }
+
       // Defer building name pills to a dedicated top overlay pass AFTER all ground tiles & buildings
       // so foreground terrain never occludes the label (D04 fix).
       if (isSelected || isHovered) {
         const center = vp.tileToScreen(cell);
+        const lvlLabel = (plot.underConstruction && (plot.level || 0) === 0)
+          ? (bDef.name + ' (Lv 1 ' + (qStatus === 'blocked' ? 'Blocked' : (qStatus === 'queued' ? 'Queued' : 'Building')) + ')')
+          : (bDef.name + ' Lv ' + (plot.level || 1));
         pendingLabels.push({
           sx: center.sx,
           sy: center.sy,
-          label: bDef.name + ' Lv ' + (plot.level || 1),
+          label: lvlLabel,
           isSelected: isSelected
         });
       }
@@ -47383,22 +47440,23 @@ function renderCityIsoCanvas(simHost) {
   for (let li = 0; li < pendingLabels.length; li++) {
     const item = pendingLabels[li];
     ctx.save();
-    const fontSize = Math.max(13, Math.round(14 * z));
+    const fontSize = Math.max(11, Math.round((item.badgeColor ? 11 : 14) * z));
     ctx.font = 'bold ' + fontSize + 'px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
     const measured = typeof ctx.measureText === 'function' ? ctx.measureText(item.label).width : (item.label.length * 8.2 * z);
-    const pillW = Math.max(96 * z, measured + 18 * z);
-    const pillH = Math.max(22, Math.round(23 * z));
+    const pillW = Math.max((item.badgeColor ? 64 : 96) * z, measured + 14 * z);
+    const pillH = Math.max(18, Math.round((item.badgeColor ? 18 : 23) * z));
     // Anchor cleanly below the building base and clamp strictly inside the canvas viewport
     const rawX = item.sx - pillW * 0.5;
     const rawY = item.sy + 8 * z;
     const bx = Math.max(8, Math.min(w - pillW - 8, rawX));
     const by = Math.max(8, Math.min(h - pillH - 8, rawY));
+    const accent = item.badgeColor || (item.isSelected ? '#fbbf24' : '#fef08a');
     ctx.fillStyle = 'rgba(8, 11, 17, 0.94)';
     ctx.fillRect(bx, by, pillW, pillH);
-    ctx.strokeStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(bx, by, pillW, pillH);
-    ctx.fillStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.fillStyle = accent;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(item.label, bx + pillW * 0.5, by + pillH * 0.5 + 0.5);
@@ -49576,8 +49634,11 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
     const expCost = (expAdm && expAdm.previewCost) ? expAdm.previewCost : computeSettlerRecruitmentCost(expCommit.total);
     const rawSetFb = simHost.state && simHost.state._settlerFeedback ? simHost.state._settlerFeedback : null;
     const setFb = (rawSetFb && (!rawSetFb.cityId || rawSetFb.cityId === city.id)) ? rawSetFb : null;
+    const _escSettlerHtml = function(v) {
+      return String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    };
     const setFbHtml = setFb
-      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${setFb.text}</div>`
+      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${_escSettlerHtml(setFb.text)}</div>`
       : '';
     const settlerJobs = (Array.isArray(city.recruitmentQueue) ? city.recruitmentQueue : []).filter(isExpansionRecruitmentJob);
     const simNowExp = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
@@ -49585,9 +49646,9 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
       const rem = sj.status === 'training' && typeof sj.dueSimTimeMs === 'number' ? Math.max(0, sj.dueSimTimeMs - simNowExp) : 0;
       const badge = sj.status === 'training' ? ('[RECRUITING ' + formatSimDuration(rem) + ']') : (sj.status === 'blocked' ? '[BLOCKED]' : '[QUEUED]');
       return `
-        <div data-settler-job-id="${sj.queueItemId}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
-          <span class="text-[#fbbf24]">${badge} Expansion Settler</span>
-          <button onclick="window.WargameApp.handleCancelRecruitment('${sj.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+        <div data-settler-job-id="${_escSettlerHtml(sj.queueItemId)}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
+          <span class="text-[#fbbf24]">${_escSettlerHtml(badge)} Expansion Settler</span>
+          <button onclick="window.WargameApp.handleCancelRecruitment('${_escSettlerHtml(sj.queueItemId)}', '${_escSettlerHtml(city.id)}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
         </div>
       `;
     }).join('') : '';
@@ -49601,10 +49662,10 @@ function buildUnifiedBuildingStageHtml(simHost, bId, city) {
         <div class="text-[10px] font-mono text-[#cbd5e1]">
           Cost: <span class="text-[#fbbf24]">${resC.food || 0}F • ${resC.water || 0}Wa • ${resC.wood || 0}W • ${resC.stone || 0}S • ${resC.gold || 0}G</span> • <span class="text-[#38bdf8]">${expCost.populationCost || 2} Pop</span> • ⏱ ${formatSimDuration(expCost.durationMs || 14400000)}
         </div>
-        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${expAdm.reason}</div>` : ''}
+        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${_escSettlerHtml(expAdm.reason)}</div>` : ''}
         ${setFbHtml}
         <div class="flex flex-wrap items-center gap-2">
-          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable')}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${_escSettlerHtml(expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable'))}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
             🚩 Recruit Settler (4h)
           </button>
         </div>
@@ -55809,6 +55870,34 @@ function projectCityView(simHostState, cityId, trustedContext) {
     ? JSON.parse(JSON.stringify(c.accountingLog.slice(-10)))
     : [];
 
+  const recruitmentQueueOut = (Array.isArray(c.recruitmentQueue) ? c.recruitmentQueue : []).map(function(rq) {
+    const dueMs = typeof rq.dueSimTimeMs === 'number' ? rq.dueSimTimeMs : null;
+    const isAct = rq.status === 'training';
+    const totalDur = Math.max(1, Number(rq.lockedDurationMs || rq.durationMs || 14400000));
+    const remMs = (isAct && dueMs !== null) ? Math.max(0, dueMs - simNow) : totalDur;
+    return {
+      queueItemId: rq.queueItemId || null,
+      itemKind: rq.itemKind || null,
+      unitType: rq.unitType || null,
+      expansionRole: rq.expansionRole || null,
+      cityId: rq.cityId || c.id,
+      ownerPlayerId: rq.ownerPlayerId || c.ownerPlayerId || null,
+      unitName: rq.unitName || rq.heroName || null,
+      classId: rq.classId || null,
+      status: rq.status || 'queued',
+      blockedReason: rq.blockedReason || null,
+      paid: Boolean(rq.paid),
+      populationConsumed: Number(rq.populationConsumed || 0),
+      lockedCost: rq.lockedCost ? JSON.parse(JSON.stringify(rq.lockedCost)) : null,
+      lockedDurationMs: totalDur,
+      durationMs: totalDur,
+      startSimTimeMs: typeof rq.startSimTimeMs === 'number' ? rq.startSimTimeMs : null,
+      dueSimTimeMs: dueMs,
+      remainingMs: remMs,
+      jobId: rq.jobId || null
+    };
+  });
+
   const econRates = computeCityEconomyRates(simHostState, c);
   const liveOverCap = detectLegacyOverCapacity(c);
   const popOut = c.population
@@ -55890,6 +55979,7 @@ function projectCityView(simHostState, cityId, trustedContext) {
         plots: plotsOut,
         buildQueue: queueOut,
         craftingQueue: craftingQueueOut,
+        recruitmentQueue: recruitmentQueueOut,
         troopTrainingQueue: troopQueueOut,
         troopGroups: garrisonGroupsOut,
         troopCapacity: troopCapOut,
@@ -55948,7 +56038,17 @@ function projectOwnedCitiesSummary(simHostState, trustedContext) {
       y: c.y,
       level: c.level || 1,
       stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
-      storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c)))
+      storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
+      recruitmentQueue: (Array.isArray(c.recruitmentQueue) ? c.recruitmentQueue : []).map(function(rq) {
+        return {
+          queueItemId: rq.queueItemId || null,
+          itemKind: rq.itemKind || null,
+          unitType: rq.unitType || null,
+          expansionRole: rq.expansionRole || null,
+          cityId: rq.cityId || c.id,
+          status: rq.status || 'queued'
+        };
+      })
     };
   });
 
@@ -74628,11 +74728,17 @@ function _idemKey(prefix) {
   return prefix + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000000000);
 }
 
+let sessionProbeSeq = 0;
+let targetEpoch = 0;
+
 let adminAuthState = {
   checked: false,
   checking: false,
+  actionInFlight: false,
   authenticated: false,
   username: '',
+  reauthRequired: false,
+  reauthReason: '',
   notice: '',
   error: '',
   diagnostics: null,
@@ -74642,34 +74748,50 @@ let adminAuthState = {
   boundTargetKey: ''
 };
 
-// Clear stale diagnostics/target feedback whenever active player/campaign changes (AT-F04.2D.2)
-// Never clears the independent admin operator session cookie itself.
-function resetRemoteDevConsoleTargetState() {
-  adminAuthState.notice = '';
-  adminAuthState.error = '';
+function _clearCachedOperatorData() {
+  adminAuthState.reauthRequired = false;
+  adminAuthState.reauthReason = '';
   adminAuthState.diagnostics = null;
   adminAuthState.jobs = [];
   adminAuthState.audit = [];
   adminAuthState.overworldInspect = null;
+}
+
+// Clear stale diagnostics/target feedback whenever active player/campaign changes (AT-F04.2D.2 / AT-F04.3B.1)
+// Never clears the independent admin operator session cookie itself.
+function resetRemoteDevConsoleTargetState() {
+  targetEpoch += 1;
+  adminAuthState.checked = false;
+  adminAuthState.checking = false;
+  adminAuthState.actionInFlight = false;
+  adminAuthState.notice = '';
+  adminAuthState.error = '';
+  _clearCachedOperatorData();
   adminAuthState.boundTargetKey = '';
 }
 
 function checkAdminOperatorSession(remoteController, onRender) {
-  if (adminAuthState.checking) return Promise.resolve();
+  const mySeq = ++sessionProbeSeq;
+  const myEpoch = targetEpoch;
   adminAuthState.checking = true;
+  if (typeof onRender === 'function') onRender();
   return _adminFetch(remoteController, 'GET', '/api/admin/me').then(function(res) {
+    // Discard stale or superseded session probe responses
+    if (mySeq !== sessionProbeSeq || myEpoch !== targetEpoch) return;
     adminAuthState.checked = true;
     adminAuthState.checking = false;
-    const prevAuth = adminAuthState.authenticated;
-    const prevUser = adminAuthState.username;
     if (res.ok && res.json && res.json.ok && res.json.admin) {
       adminAuthState.authenticated = true;
       adminAuthState.username = res.json.admin.username || res.json.admin.actorIdentifier || res.json.admin.email || 'admin';
     } else {
       adminAuthState.authenticated = false;
       adminAuthState.username = '';
+      _clearCachedOperatorData();
+      if (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.error = 'Access revoked: ' + (res.json.reason || 'Administrator authorization required.');
+      }
     }
-    if ((adminAuthState.authenticated !== prevAuth || adminAuthState.username !== prevUser) && typeof onRender === 'function') {
+    if (typeof onRender === 'function') {
       onRender();
     }
   });
@@ -74775,15 +74897,34 @@ function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
     return '<option value="' + _rdcEsc(c.id) + '"' + sel + '>' + _rdcEsc(c.name) + ' (' + _rdcEsc(c.id) + ')</option>';
   }).join('');
 
+  const controlsBusy = Boolean(adminAuthState.checking || adminAuthState.actionInFlight);
+  const disAttr = controlsBusy ? ' disabled' : '';
+  const disCls = controlsBusy ? ' opacity-50 cursor-not-allowed' : ' cursor-pointer';
+
+  const reauthInlineHtml = (adminAuthState.authenticated && adminAuthState.reauthRequired)
+    ? (
+      '<div data-testid="dev-admin-reauth-box" class="p-2.5 rounded bg-[#271705] border border-[#f59e0b] space-y-2">' +
+        '<div class="text-[#fbbf24] font-bold">🔑 Fresh Admin Reauthentication Required</div>' +
+        '<div class="text-[10px] text-[#fde68a]">' + _rdcEsc(adminAuthState.reauthReason || 'Confirm your operator password to refresh your admin session. Review the target below and click your action again — no action is replayed automatically.') + '</div>' +
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<span class="text-[10px] text-[#cbd5e1]">Operator: <strong>' + _rdcEsc(adminAuthState.username) + '</strong></span>' +
+          '<input data-testid="dev-admin-reauth-password" data-dev-field="adminReauthPass" type="password" placeholder="operator password" autocomplete="current-password" class="px-2 py-1 rounded bg-[#080b11] border border-[#f59e0b]/60 text-[#e6edf3] w-40" />' +
+          '<button type="button" data-testid="dev-admin-reauth-submit" data-dev-remote-action="admin-reauth"' + disAttr + ' class="px-2.5 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold' + disCls + '">Reauthenticate</button>' +
+          '<button type="button" data-testid="dev-admin-reauth-dismiss" data-dev-remote-action="dismiss-reauth"' + disAttr + ' class="px-2 py-1 rounded bg-[#1e293b] text-[#cbd5e1]' + disCls + '">Dismiss</button>' +
+        '</div>' +
+      '</div>'
+    )
+    : '';
+
   const adminSection = !adminAuthState.authenticated
     ? (
       '<div data-testid="dev-admin-auth-box" class="p-3 rounded bg-[#0b111e] border border-[#f59e0b]/50 space-y-2">' +
-        '<div class="text-[#fbbf24] font-bold">🔐 Separate Admin Operator Authentication (Local Dev Only)</div>' +
+        '<div class="text-[#fbbf24] font-bold">🔐 Separate Admin Operator Authentication (Local Dev Only)' + (adminAuthState.checking ? ' <span class="text-[#94a3b8] font-normal">(Checking session…)</span>' : '') + '</div>' +
         '<div class="text-[10px] text-[#94a3b8]">Remote developer mutations require an independent system_admin session (separate from your player account). Denied in production.</div>' +
         '<div class="flex flex-wrap items-center gap-2">' +
           '<input data-testid="dev-admin-username" data-dev-field="adminUser" type="text" placeholder="admin username" autocomplete="username" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
           '<input data-testid="dev-admin-password" data-dev-field="adminPass" type="password" placeholder="password" autocomplete="current-password" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
-          '<button type="button" data-testid="dev-admin-login-btn" data-dev-remote-action="admin-login" class="px-3 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold cursor-pointer">Sign In as Admin Operator</button>' +
+          '<button type="button" data-testid="dev-admin-login-btn" data-dev-remote-action="admin-login"' + disAttr + ' class="px-3 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold' + disCls + '">Sign In as Admin Operator</button>' +
           '<a href="/admin.html" target="_blank" class="px-2 py-1 rounded bg-[#1e293b] text-[#7dd3fc] border border-[#38bdf8]/40">Open Admin Console ↗</a>' +
         '</div>' +
       '</div>'
@@ -74791,42 +74932,47 @@ function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
     : (
       '<div data-testid="dev-remote-tools-box" class="p-3 rounded bg-[#0b111e] border border-[#34d399]/50 space-y-2.5">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)</span>' +
+          '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)' + (adminAuthState.checking ? ' <span class="text-[#94a3b8] font-normal">(Verifying…)</span>' : '') + '</span>' +
           '<div class="flex items-center gap-1.5">' +
-            '<button type="button" data-testid="dev-remote-inspect-overworld" data-dev-remote-action="inspect-overworld" class="px-2 py-0.5 rounded bg-[#0f4c5c] text-[#cffafe] cursor-pointer">🗺️ Inspect Overworld</button>' +
-            '<button type="button" data-dev-remote-action="load-diagnostics" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Load Jobs &amp; Diagnostics</button>' +
-            '<button type="button" data-dev-remote-action="admin-logout" class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af] cursor-pointer">Admin Sign Out</button>' +
+            '<button type="button" data-testid="dev-remote-inspect-overworld" data-dev-remote-action="inspect-overworld"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#0f4c5c] text-[#cffafe]' + disCls + '">🗺️ Inspect Overworld</button>' +
+            '<button type="button" data-dev-remote-action="load-diagnostics"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe]' + disCls + '">Load Jobs &amp; Diagnostics</button>' +
+            '<button type="button" data-dev-remote-action="admin-logout"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af]' + disCls + '">Admin Sign Out</button>' +
           '</div>' +
         '</div>' +
+        reauthInlineHtml +
         '<div class="flex flex-wrap items-center gap-1.5">' +
           '<span class="text-[#94a3b8]">Target City:</span>' +
           '<select data-dev-field="remoteCitySel" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + cityOpts + '</select>' +
-          '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg" class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold cursor-pointer">⚡ Grant ACC-01 Package (88)</button>' +
-          '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources" class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white cursor-pointer">+1000 All Resources</button>' +
-          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp" class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white cursor-pointer">+200 General RP</button>' +
+          '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg"' + disAttr + ' class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold' + disCls + '">⚡ Grant ACC-01 Package (88)</button>' +
+          '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources"' + disAttr + ' class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white' + disCls + '">+1000 All Resources</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp"' + disAttr + ' class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white' + disCls + '">+200 General RP</button>' +
         '</div>' +
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Repeatable Remote Scenarios:</span>' +
-          '<button type="button" data-testid="dev-remote-scen-acc" data-dev-remote-action="scenario" data-preset="remote_acc_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#7dd3fc] border border-[#38bdf8]/40 cursor-pointer">ACC-01 + All Facilities Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_research_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#c084fc] border border-[#a855f7]/40 cursor-pointer">Research Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_smeltery_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fb923c] border border-[#f97316]/40 cursor-pointer">Smeltery Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_military_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fca5a5] border border-[#ef4444]/40 cursor-pointer">Military Ready</button>' +
+          '<button type="button" data-testid="dev-remote-scen-acc" data-dev-remote-action="scenario" data-preset="remote_acc_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#7dd3fc] border border-[#38bdf8]/40' + disCls + '">ACC-01 + All Facilities Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_research_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#c084fc] border border-[#a855f7]/40' + disCls + '">Research Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_smeltery_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fb923c] border border-[#f97316]/40' + disCls + '">Smeltery Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_military_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fca5a5] border border-[#ef4444]/40' + disCls + '">Military Ready</button>' +
+          '<button type="button" data-testid="dev-remote-scen-expansion" data-dev-remote-action="scenario" data-preset="remote_expansion_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fde047] border border-[#eab308]/40' + disCls + '">Expansion Ready</button>' +
         '</div>' +
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Quick Setup:</span>' +
           '<select data-dev-field="remoteBldSel" class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' +
             '<option value="arcane_academy">Arcane Academy</option><option value="smeltery">Smeltery</option><option value="barracks">Barracks</option><option value="fighter_camp">Fighter Camp</option><option value="archer_camp">Archer Camp</option><option value="warehouse">Warehouse</option>' +
           '</select>' +
-          '<button type="button" data-dev-remote-action="setup-building" class="px-2 py-0.5 rounded bg-[#334155] text-white cursor-pointer">Place Lv.1</button>' +
-          '<button type="button" data-dev-remote-action="grant-troops" class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca] cursor-pointer">+3 Infantry Lv.1</button>' +
-          '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler" class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0] cursor-pointer">🧭 Spawn Test Settler (Dev)</button>' +
+          '<button type="button" data-dev-remote-action="setup-building"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#334155] text-white' + disCls + '">Place Lv.1</button>' +
+          '<button type="button" data-testid="dev-remote-grant-troops" data-dev-remote-action="grant-troops"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca]' + disCls + '">+3 Infantry Lv.1</button>' +
+          '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0]' + disCls + '">🧭 Spawn Test Settler (Dev)</button>' +
         '</div>' +
         (adminAuthState.overworldInspect ? (
           '<div data-testid="dev-remote-overworld-inspect" class="text-[10px] text-[#cbd5e1] pt-1 border-t border-[#1e293b] space-y-0.5">' +
             '<div class="text-[#67e8f9] font-bold">🗺️ Overworld Support Inspection (Seed: ' + _rdcEsc(adminAuthState.overworldInspect.world ? adminAuthState.overworldInspect.world.seedCode : '') + ')</div>' +
             '<div>Units: ' + Number((adminAuthState.overworldInspect.units || []).length) +
               ' • Locations: ' + Number((adminAuthState.overworldInspect.locations || []).length) +
-              ' • Pending March Jobs: ' + Number((adminAuthState.overworldInspect.pendingMarchJobs || []).length) +
+              ' • Pending March: ' + Number((adminAuthState.overworldInspect.pendingMarchJobs || []).length) +
+              ' • Expansion Jobs: ' + Number((adminAuthState.overworldInspect.pendingExpansionJobs || []).length) +
+              ' • Claims: ' + Number((adminAuthState.overworldInspect.footprintClaims || []).length) +
+              ' • Recruit Q: ' + Number((adminAuthState.overworldInspect.recruitmentQueues || []).length) +
               ((adminAuthState.overworldInspect.visibilityDiagnostics && adminAuthState.overworldInspect.visibilityDiagnostics[0])
                 ? (' • Explored: ' + adminAuthState.overworldInspect.visibilityDiagnostics[0].exploredHexes + '/' + adminAuthState.overworldInspect.visibilityDiagnostics[0].totalHexes)
                 : '') +
@@ -74857,6 +75003,10 @@ function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
 }
 
 function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
+  if (adminAuthState.checking || adminAuthState.actionInFlight) {
+    return Promise.resolve();
+  }
+  const myEpoch = targetEpoch;
   adminAuthState.notice = '';
   adminAuthState.error = '';
   const activeHost = remoteController && remoteController.getActiveHost ? remoteController.getActiveHost() : null;
@@ -74868,21 +75018,91 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
   const cityId = (citySel && citySel.value) || (st && st.world && st.world.activeCityId) || '';
 
   function finish(res, okMsg) {
+    // Discard late responses if active player/campaign changed while request was in flight
+    if (myEpoch !== targetEpoch) {
+      return Promise.resolve();
+    }
+    adminAuthState.actionInFlight = false;
     if (res && res.ok) {
+      adminAuthState.reauthRequired = false;
+      adminAuthState.reauthReason = '';
       adminAuthState.notice = okMsg;
       if (remoteController && remoteController.handleRemoteRefresh) {
-        return remoteController.handleRemoteRefresh().then(function() { onRender(); });
+        return remoteController.handleRemoteRefresh().then(function() {
+          if (myEpoch === targetEpoch) onRender();
+        });
       }
     } else {
-      if (res && (res.status === 401 || (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN'))) {
+      const errCode = (res && res.json && res.json.code) || '';
+      const errReason = (res && res.json && (res.json.reason || res.json.code)) || 'Operation failed.';
+      if (res && res.status === 401) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Admin session expired or absent — sign in again to continue.';
+      } else if (res && res.status === 403 && errCode === 'REAUTH_REQUIRED') {
+        adminAuthState.reauthRequired = true;
+        adminAuthState.reauthReason = errReason;
+        adminAuthState.error = 'Recent authentication required: ' + errReason;
+      } else if (res && res.status === 403 && errCode === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + errReason;
+      } else if (res && res.status === 403 && errCode === 'ENVIRONMENT_FORBIDDEN') {
+        adminAuthState.reauthRequired = false;
+        adminAuthState.error = 'Environment restricted: ' + errReason;
+      } else {
+        adminAuthState.error = errReason;
       }
-      adminAuthState.error = (res && res.json && (res.json.reason || res.json.code)) || 'Operation failed.';
     }
     onRender();
     return Promise.resolve();
+  }
+
+  if (action === 'dismiss-reauth') {
+    const rpEl = typeof document !== 'undefined' ? document.querySelector('[data-dev-field="adminReauthPass"]') : null;
+    if (rpEl) rpEl.value = '';
+    adminAuthState.reauthRequired = false;
+    adminAuthState.reauthReason = '';
+    adminAuthState.notice = 'Reauthentication dismissed. No action was executed.';
+    onRender();
+    return Promise.resolve();
+  }
+
+  if (action === 'admin-reauth') {
+    const rpEl = typeof document !== 'undefined' ? document.querySelector('[data-dev-field="adminReauthPass"]') : null;
+    const password = rpEl ? rpEl.value : '';
+    if (rpEl) rpEl.value = '';
+    if (!password) {
+      adminAuthState.error = 'Enter your operator password to reauthenticate.';
+      onRender();
+      return Promise.resolve();
+    }
+    adminAuthState.actionInFlight = true;
+    onRender();
+    return _adminFetch(remoteController, 'POST', '/api/admin/auth/login', {
+      username: adminAuthState.username,
+      password: password
+    }).then(function(res) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
+      if (res.ok && res.json && res.json.ok) {
+        adminAuthState.authenticated = true;
+        adminAuthState.username = (res.json.admin && (res.json.admin.username || res.json.admin.email)) || adminAuthState.username;
+        adminAuthState.reauthRequired = false;
+        adminAuthState.reauthReason = '';
+        adminAuthState.notice = 'Operator reauthenticated for ' + campId + ' / ' + playerId + ' / ' + cityId + '. Click your action again to submit.';
+      } else if (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + (res.json.reason || 'Administrator authorization required.');
+      } else {
+        adminAuthState.error = (res.json && (res.json.reason || res.json.code)) || 'Reauthentication failed.';
+      }
+      onRender();
+    });
   }
 
   if (action === 'admin-login') {
@@ -74890,12 +75110,17 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
     const pEl = document.querySelector('[data-dev-field="adminPass"]');
     const username = uEl ? uEl.value.trim() : '';
     const password = pEl ? pEl.value : '';
+    if (pEl) pEl.value = '';
+    adminAuthState.actionInFlight = true;
+    onRender();
     return _adminFetch(remoteController, 'POST', '/api/admin/auth/login', { username: username, password: password }).then(function(res) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
       if (res.ok && res.json && res.json.ok) {
         adminAuthState.authenticated = true;
         adminAuthState.username = (res.json.admin && (res.json.admin.username || res.json.admin.email)) || username;
-        adminAuthState.notice = 'Signed in as authorized admin operator.';
-        if (pEl) pEl.value = '';
+        _clearCachedOperatorData();
+        adminAuthState.notice = 'Signed in as authorized admin operator for ' + campId + ' / ' + playerId + ' / ' + cityId + '.';
       } else {
         adminAuthState.error = (res.json && (res.json.reason || res.json.code)) || 'Admin login failed.';
       }
@@ -74904,7 +75129,10 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
   }
 
   if (action === 'admin-logout') {
+    adminAuthState.actionInFlight = true;
+    onRender();
     return _adminFetch(remoteController, 'POST', '/api/admin/auth/logout', {}).then(function() {
+      adminAuthState.actionInFlight = false;
       adminAuthState.authenticated = false;
       adminAuthState.username = '';
       resetRemoteDevConsoleTargetState();
@@ -74912,6 +75140,9 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
       onRender();
     });
   }
+
+  adminAuthState.actionInFlight = true;
+  onRender();
 
   if (action === 'grant-acc-pkg') {
     return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/players/' + encodeURIComponent(playerId) + '/accelerators/grant', {
@@ -74969,11 +75200,21 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
 
   if (action === 'inspect-overworld') {
     return _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/overworld?playerId=' + encodeURIComponent(playerId)).then(function(r) {
-      if (r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'))) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
+      if (r && r.status === 401) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
-        adminAuthState.error = (r.json && (r.json.reason || r.json.code)) || 'Admin session expired.';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Admin session expired or absent — sign in again to continue.';
+        onRender();
+        return;
+      }
+      if (r && r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + (r.json.reason || 'Administrator authorization required.');
         onRender();
         return;
       }
@@ -74993,14 +75234,18 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
       _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/jobs?limit=20'),
       _adminFetch(remoteController, 'GET', '/api/admin/audit?limit=10')
     ]).then(function(all) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
       const authFailed = all.find(function(r) {
         return r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'));
       });
       if (authFailed) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
-        adminAuthState.error = (authFailed.json && (authFailed.json.reason || authFailed.json.code)) || 'Admin session expired.';
+        _clearCachedOperatorData();
+        adminAuthState.error = authFailed.status === 401
+          ? 'Admin session expired or absent — sign in again to continue.'
+          : ('Access revoked: ' + ((authFailed.json && authFailed.json.reason) || 'Administrator authorization required.'));
         onRender();
         return;
       }
@@ -75017,6 +75262,8 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
     });
   }
 
+  adminAuthState.actionInFlight = false;
+  onRender();
   return Promise.resolve();
 }
 
@@ -75040,6 +75287,7 @@ function grantLocalAcceleratorPackage(simHost) {
 let dcpRemoteControllerRef = null;
 let dcpSimHostRef = null;
 let dcpAdminSessionCheckedOpen = false;
+let dcpLastRemoteTargetKey = '';
 
 function setDevConsolePanelRuntime(deps) {
   if (deps && deps.remoteController) dcpRemoteControllerRef = deps.remoteController;
@@ -75917,6 +76165,7 @@ function renderDevConsolePanel(devConsole) {
     drawer.classList.add('hidden');
     dcpRetireArmedHeroId = null;
     dcpAdminSessionCheckedOpen = false;
+    dcpLastRemoteTargetKey = '';
     return;
   }
   drawer.classList.remove('hidden');
@@ -75933,8 +76182,18 @@ function renderDevConsolePanel(devConsole) {
   if (isRemote && tabId !== 'server' && tabId !== 'commands' && tabId !== 'help') {
     devConsole.setTab('server');
   }
-  if (isRemote && !dcpAdminSessionCheckedOpen) {
+  const activeRemoteHost = (isRemote && dcpRemoteControllerRef && dcpRemoteControllerRef.getActiveHost) ? dcpRemoteControllerRef.getActiveHost() : null;
+  const activeRemoteMeta = (activeRemoteHost && activeRemoteHost.state && activeRemoteHost.state._remoteAuthority) || null;
+  const currentRemoteTargetKey = activeRemoteMeta
+    ? (String(activeRemoteMeta.campaignId || '') + ':' + String(activeRemoteMeta.playerId || ''))
+    : '';
+  const targetChangedWhileOpen = Boolean(currentRemoteTargetKey && dcpLastRemoteTargetKey && currentRemoteTargetKey !== dcpLastRemoteTargetKey);
+  if (isRemote && (!dcpAdminSessionCheckedOpen || targetChangedWhileOpen)) {
+    if (targetChangedWhileOpen) {
+      resetRemoteDevConsoleTargetState();
+    }
     dcpAdminSessionCheckedOpen = true;
+    dcpLastRemoteTargetKey = currentRemoteTargetKey;
     checkAdminOperatorSession(dcpRemoteControllerRef, function() {
       renderDevConsolePanel(devConsole);
     });
@@ -76288,6 +76547,13 @@ function createRemoteClientAdapter(options = {}) {
     activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
   }
 
+  function _nowPerfMs() {
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+      return performance.now();
+    }
+    return Date.now();
+  }
+
   function _createEmptyProjectionStore() {
     return {
       authenticated: false,
@@ -76308,6 +76574,8 @@ function createRemoteClientAdapter(options = {}) {
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
+      simTimeAnchoredPerfMs: 0,
+      clockSpeedMultiplier: 1,
       targetSimTimeMs: 0,
       catchUpPending: false,
       clockPaused: false,
@@ -76349,6 +76617,8 @@ function createRemoteClientAdapter(options = {}) {
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
+      simTimeAnchoredPerfMs: store.simTimeAnchoredPerfMs,
+      clockSpeedMultiplier: store.clockSpeedMultiplier,
       targetSimTimeMs: store.targetSimTimeMs,
       catchUpPending: store.catchUpPending,
       clockPaused: store.clockPaused,
@@ -76509,6 +76779,12 @@ function createRemoteClientAdapter(options = {}) {
       store.realmStockpile = null;
       store.playerVersion = 0;
       store.lastEventSeq = 0;
+      store.simTimeMs = 0;
+      store.simTimeAnchoredPerfMs = 0;
+      store.clockSpeedMultiplier = 1;
+      store.clockPaused = false;
+      store.targetSimTimeMs = 0;
+      store.catchUpPending = false;
       store.events = [];
       _emit();
     }
@@ -76524,12 +76800,23 @@ function createRemoteClientAdapter(options = {}) {
     if (incomingVersion > 0) {
       store.playerVersion = incomingVersion;
     }
-    if (typeof payload.simTimeMs === 'number' && (force || payload.simTimeMs >= store.simTimeMs)) {
-      store.simTimeMs = payload.simTimeMs;
+    const prevPaused = store.clockPaused;
+    const prevSpeed = store.clockSpeedMultiplier;
+    if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
+    if (typeof payload.clockSpeedMultiplier === 'number' && isFinite(payload.clockSpeedMultiplier) && payload.clockSpeedMultiplier > 0) {
+      store.clockSpeedMultiplier = payload.clockSpeedMultiplier;
+    }
+    const clockModeChanged = (store.clockPaused !== prevPaused) || (store.clockSpeedMultiplier !== prevSpeed);
+    if (typeof payload.simTimeMs === 'number') {
+      if (force || payload.simTimeMs > store.simTimeMs || store.simTimeAnchoredPerfMs === 0 || clockModeChanged) {
+        if (force || payload.simTimeMs >= store.simTimeMs) {
+          store.simTimeMs = payload.simTimeMs;
+        }
+        store.simTimeAnchoredPerfMs = _nowPerfMs();
+      }
     }
     if (typeof payload.targetSimTimeMs === 'number') store.targetSimTimeMs = payload.targetSimTimeMs;
     if (typeof payload.catchUpPending === 'boolean') store.catchUpPending = payload.catchUpPending;
-    if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
     if (typeof payload.lastEventSeq === 'number' && payload.lastEventSeq > store.lastEventSeq) {
       store.lastEventSeq = payload.lastEventSeq;
     }
@@ -76652,6 +76939,8 @@ function createRemoteClientAdapter(options = {}) {
       _applyVersionedProjection({
         playerVersion: d.playerVersion,
         simTimeMs: d.simTimeMs,
+        clockPaused: d.clockPaused,
+        clockSpeedMultiplier: d.clockSpeedMultiplier,
         lastEventSeq: d.lastEventSeq,
         overworld: d.overworldProjection || undefined
       });
@@ -76745,6 +77034,12 @@ function createRemoteClientAdapter(options = {}) {
     store.realmStockpile = null;
     store.playerVersion = 0;
     store.lastEventSeq = 0;
+    store.simTimeMs = 0;
+    store.simTimeAnchoredPerfMs = 0;
+    store.clockSpeedMultiplier = 1;
+    store.clockPaused = false;
+    store.targetSimTimeMs = 0;
+    store.catchUpPending = false;
     store.events = [];
     _emit();
   }
@@ -76798,6 +77093,15 @@ function buildRemoteDisplayState(snap, uiState) {
   const s = snap || {};
   const ui = uiState || {};
   const simTimeMs = Number(s.simTimeMs || 0);
+  const clockPaused = Boolean(s.clockPaused);
+  const speedMult = (typeof s.clockSpeedMultiplier === 'number' && isFinite(s.clockSpeedMultiplier) && s.clockSpeedMultiplier > 0)
+    ? s.clockSpeedMultiplier
+    : 1;
+  const anchoredPerfMs = Number(s.simTimeAnchoredPerfMs || 0);
+  const nowPerfMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+  const renderSimTimeMs = (clockPaused || anchoredPerfMs <= 0)
+    ? simTimeMs
+    : (simTimeMs + Math.max(0, nowPerfMs - anchoredPerfMs) * speedMult);
   const playerId = s.activePlayerId || 'player_1';
   const campaignId = s.activeCampaignId || 'remote_campaign';
   const activeCamp = (Array.isArray(s.campaigns) ? s.campaigns : []).find(function(c) {
@@ -76816,7 +77120,30 @@ function buildRemoteDisplayState(snap, uiState) {
     if (!sc || !sc.id) continue;
     const isDetailed = Boolean(activeCityDetail && activeCityDetail.id === sc.id);
     const src = isDetailed ? activeCityDetail : sc;
-    const plots = Array.isArray(src.plots) ? _cloneObj(src.plots, []) : [];
+    const cityBuildQueue = buildQueue.filter(function(q) { return q && q.cityId === sc.id; });
+    const qByPlot = {};
+    for (let qi = 0; qi < cityBuildQueue.length; qi++) {
+      const qItem = cityBuildQueue[qi];
+      if (qItem && typeof qItem.plotIndex === 'number') {
+        qByPlot[qItem.plotIndex] = qItem;
+      }
+    }
+    const plots = Array.isArray(src.plots) ? _cloneObj(src.plots, []).map(function(pl, idx) {
+      if (!pl || typeof pl !== 'object') return pl;
+      const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
+      const qMatch = qByPlot[pIdx] || null;
+      const stStr = pl.state || null;
+      pl.underConstruction = (stStr === 'under_construction') || Boolean(pl.underConstruction) || Boolean(qMatch && qMatch.type !== 'demolish' && qMatch.type !== 'move');
+      pl.demolishing = (stStr === 'demolishing') || Boolean(pl.demolishing) || Boolean(qMatch && qMatch.type === 'demolish');
+      pl.relocating = (stStr === 'relocating') || Boolean(pl.relocating) || Boolean(qMatch && qMatch.type === 'move');
+      if (pl.queueStatus === undefined || pl.queueStatus === null) {
+        pl.queueStatus = qMatch ? (qMatch.status || 'queued') : null;
+      }
+      if (!pl.buildingId && qMatch && qMatch.buildingId) {
+        pl.buildingId = qMatch.buildingId;
+      }
+      return pl;
+    }) : [];
     const buildings = _cloneObj(src.buildings, {});
     // Derive buildings map from plots if needed
     if (Object.keys(buildings).length === 0 && plots.length > 0) {
@@ -76827,7 +77154,6 @@ function buildRemoteDisplayState(snap, uiState) {
         }
       }
     }
-    const cityBuildQueue = buildQueue.filter(function(q) { return q && q.cityId === sc.id; });
     const craftQ = Array.isArray(src.craftingQueue) ? _cloneObj(src.craftingQueue, []).map(function(cq) {
       if (cq && typeof cq.remainingMs === 'number' && typeof cq.dueSimTimeMs !== 'number') {
         cq.dueSimTimeMs = simTimeMs + cq.remainingMs;
@@ -76840,6 +77166,12 @@ function buildRemoteDisplayState(snap, uiState) {
         tq.startSimTimeMs = tq.dueSimTimeMs - Math.max(1000, Number(tq.totalDurationMs || tq.remainingMs || 1000));
       }
       return tq;
+    }) : [];
+    const recQ = Array.isArray(src.recruitmentQueue) ? _cloneObj(src.recruitmentQueue, []).map(function(rq) {
+      if (rq && typeof rq.remainingMs === 'number' && typeof rq.dueSimTimeMs !== 'number' && rq.status === 'training') {
+        rq.dueSimTimeMs = simTimeMs + rq.remainingMs;
+      }
+      return rq;
     }) : [];
     const popObj = _cloneObj(src.population, { current: 5, max: 10, growthProgress: 0 });
     const cityObj = {
@@ -76861,6 +77193,8 @@ function buildRemoteDisplayState(snap, uiState) {
       population: popObj,
       buildQueue: cityBuildQueue,
       craftingQueue: craftQ,
+      recruitmentQueue: recQ,
+      maxRecruitQueueSlots: 3,
       troopTrainingQueue: troopQ,
       maxTroopQueueSlots: Number(src.maxTroopQueueSlots || 3),
       troopCapacity: _cloneObj(src.troopCapacity, { stationed: 0, queuedRecruit: 0, queuedUpgrade: 0, totalUsed: 0, maxCapacity: 0 }),
@@ -77015,7 +77349,29 @@ function buildRemoteDisplayState(snap, uiState) {
       };
     }
   }
-  const owUnits = (owSnap && Array.isArray(owSnap.units)) ? _cloneObj(owSnap.units, []) : [];
+  const owUnits = (owSnap && Array.isArray(owSnap.units)) ? _cloneObj(owSnap.units, []).map(function(u) {
+    if (u && u.unitType === 'settler') {
+      u.canFoundCity = true;
+      u.expansionRole = 'settler';
+    }
+    return u;
+  }) : [];
+  const footprintClaimsMap = {};
+  const rawEstClaims = (owSnap && Array.isArray(owSnap.establishmentClaims)) ? owSnap.establishmentClaims : [];
+  for (let ci = 0; ci < rawEstClaims.length; ci++) {
+    const cl = rawEstClaims[ci];
+    if (cl && typeof cl.x === 'number' && typeof cl.y === 'number') {
+      footprintClaimsMap[cl.x + ',' + cl.y] = {
+        claimKey: cl.x + ',' + cl.y,
+        x: cl.x,
+        y: cl.y,
+        unitId: cl.unitId || cl.claimId,
+        ownerPlayerId: cl.ownerPlayerId || null,
+        cityName: cl.cityName || null,
+        dueSimTimeMs: cl.dueSimTimeMs || null
+      };
+    }
+  }
   const ownedAliveUnits = owUnits.filter(function(u) { return u && u.isOwned && u.alive !== false; });
   let selectedUnitId = null;
   if (ui.selectedUnitId && ownedAliveUnits.some(function(u) { return u.id === ui.selectedUnitId; })) {
@@ -77075,12 +77431,15 @@ function buildRemoteDisplayState(snap, uiState) {
     _selectedTroopLevel: ui.selectedTroopLevel || {},
     _selectedTroopUpgradeQty: ui.selectedTroopUpgradeQty || {},
     _cityBuildMenuCategory: ui.cityBuildMenuCategory || 'all',
+    _settlerFeedback: ui.settlerFeedback || null,
+    _lastStrategicFeedback: ui.lastStrategicFeedback || null,
     _dirty: false,
     world: {
       campaignId: campaignId,
       name: campName,
       worldName: campName,
       houseName: houseLabel,
+      footprintClaims: footprintClaimsMap,
       seedCode: campaignId,
       canonicalPlayerId: playerId,
       player: {
@@ -77092,8 +77451,9 @@ function buildRemoteDisplayState(snap, uiState) {
       phase: CAMPAIGN_PHASES.CITY_FOUNDED,
       clock: {
         simTimeMs: simTimeMs,
-        speedMultiplier: 1,
-        paused: Boolean(s.clockPaused),
+        renderSimTimeMs: renderSimTimeMs,
+        speedMultiplier: speedMult,
+        paused: clockPaused,
         lastRealTimestamp: Date.now()
       },
       cities: citiesMap,
@@ -77204,6 +77564,9 @@ function createRemoteWorkspaceController(deps) {
   let remoteAdapter = null;
   let pollTimer = null;
   let pollInFlight = false;
+  let marchSyncTimer = null;
+  let marchSyncInFlight = false;
+  let marchSyncScheduledDueMs = 0;
   let statusNotice = '';
   let workspaceError = '';
 
@@ -77238,6 +77601,16 @@ function createRemoteWorkspaceController(deps) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (marchSyncTimer) {
+      clearTimeout(marchSyncTimer);
+      marchSyncTimer = null;
+    }
+    marchSyncInFlight = false;
+    marchSyncScheduledDueMs = 0;
+    if (visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityListener);
+      visibilityListener = null;
+    }
     pollInFlight = false;
   }
 
@@ -77261,6 +77634,8 @@ function createRemoteWorkspaceController(deps) {
     return status === 401 || code === 'UNAUTHENTICATED' || code === 'ACCOUNT_SESSION_MISMATCH';
   }
 
+  let visibilityListener = null;
+
   function _startPolling() {
     _stopPolling();
     pollTimer = setInterval(function() {
@@ -77274,6 +77649,12 @@ function createRemoteWorkspaceController(deps) {
           return null;
         }
         if (evRes && evRes.ok && Array.isArray(evRes.events) && evRes.events.length > 0) {
+          const onlyMarchSteps = remoteUiState.activeView === WARGAME_VIEWS.OVERWORLD && evRes.events.every(function(ev) {
+            return ev && ev.topic === 'unit.march.step';
+          });
+          if (onlyMarchSteps) {
+            return marchSyncInFlight ? null : remoteAdapter.loadOverworld(snap.activeCampaignId);
+          }
           return _refreshActiveCampaign();
         }
         return null;
@@ -77286,6 +77667,97 @@ function createRemoteWorkspaceController(deps) {
         }
       });
     }, 2000);
+    if (typeof document !== 'undefined' && !visibilityListener) {
+      visibilityListener = function() {
+        if (document.visibilityState === 'visible' && authorityMode === 'remote' && inRemoteWorkspace && !pollInFlight) {
+          handleRemoteRefresh();
+        }
+      };
+      document.addEventListener('visibilitychange', visibilityListener);
+    }
+  }
+
+  function _scheduleNextMarchBoundarySync() {
+    if (authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter || remoteUiState.activeView !== WARGAME_VIEWS.OVERWORLD) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    const snap = remoteAdapter.getSnapshot();
+    if (!snap.authenticated || !snap.activeCampaignId || snap.clockPaused || !snap.overworld || !Array.isArray(snap.overworld.units)) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    let earliestDueMs = Infinity;
+    for (let i = 0; i < snap.overworld.units.length; i++) {
+      const u = snap.overworld.units[i];
+      if (!u || !u.isOwned || u.alive === false) continue;
+      if ((u.status === 'marching' || u.status === 'returning') && u.marchPlan && typeof u.marchPlan.stepDueSimTimeMs === 'number') {
+        if (u.marchPlan.stepDueSimTimeMs < earliestDueMs) {
+          earliestDueMs = u.marchPlan.stepDueSimTimeMs;
+        }
+      }
+    }
+    if (!isFinite(earliestDueMs)) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    if (marchSyncTimer && marchSyncScheduledDueMs === earliestDueMs) {
+      return;
+    }
+    if (marchSyncTimer) {
+      clearTimeout(marchSyncTimer);
+      marchSyncTimer = null;
+    }
+    const speedMult = (typeof snap.clockSpeedMultiplier === 'number' && isFinite(snap.clockSpeedMultiplier) && snap.clockSpeedMultiplier > 0)
+      ? snap.clockSpeedMultiplier
+      : 1;
+    const nowPerf = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+    const anchoredPerf = Number(snap.simTimeAnchoredPerfMs || 0);
+    const estSimMs = anchoredPerf > 0
+      ? (Number(snap.simTimeMs || 0) + Math.max(0, nowPerf - anchoredPerf) * speedMult)
+      : Number(snap.simTimeMs || 0);
+    const delayMs = Math.max(25, Math.min(2000, Math.ceil((earliestDueMs - estSimMs) / speedMult) + 15));
+    marchSyncScheduledDueMs = earliestDueMs;
+    const campId = snap.activeCampaignId;
+
+    marchSyncTimer = setTimeout(function() {
+      marchSyncTimer = null;
+      marchSyncScheduledDueMs = 0;
+      if (authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter) return;
+      if (marchSyncInFlight) {
+        _scheduleNextMarchBoundarySync();
+        return;
+      }
+      marchSyncInFlight = true;
+      remoteAdapter.loadOverworld(campId).then(function(owRes) {
+        if (owRes && !owRes.ok && _isSessionInvalidError(owRes)) {
+          _handleRemoteSessionLost();
+          return;
+        }
+        if (authorityMode === 'remote' && inRemoteWorkspace) {
+          syncRemoteWorkspace();
+        }
+      }).catch(function() {
+        // Non-fatal; standard poll timer remains active as fallback
+      }).then(function() {
+        marchSyncInFlight = false;
+        if (authorityMode === 'remote' && inRemoteWorkspace) {
+          _scheduleNextMarchBoundarySync();
+        }
+      });
+    }, delayMs);
   }
 
   function _refreshActiveCampaign() {
@@ -77538,6 +78010,7 @@ function createRemoteWorkspaceController(deps) {
       renderResearchHubModal(remoteDisplayHost);
     }
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function enterRemoteMode(explicitApiBaseUrl) {
@@ -77737,12 +78210,15 @@ function createRemoteWorkspaceController(deps) {
     if (!snap.activeCampaignId) {
       return Promise.resolve({ ok: false, code: 'NO_CAMPAIGN', reason: 'No active online campaign.' });
     }
-    const isMovementCmd = (
+    const isOverworldCmd = (
       cmdType === COMMAND_TYPES.ORDER_UNIT_MARCH ||
       cmdType === COMMAND_TYPES.STEP_UNIT_ADJACENT ||
-      cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH
+      cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH ||
+      cmdType === COMMAND_TYPES.FOUND_CITY ||
+      cmdType === COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT ||
+      cmdType === COMMAND_TYPES.RESPAWN_SETTLER
     );
-    const cityId = isMovementCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
+    const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};
     statusNotice = '';
     workspaceError = '';
@@ -77776,6 +78252,7 @@ function createRemoteWorkspaceController(deps) {
     const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratorModal') : null;
     if (modal) modal.classList.remove('hidden');
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleCloseAcceleratorInventory() {
@@ -77798,6 +78275,7 @@ function createRemoteWorkspaceController(deps) {
     const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratePickerModal') : null;
     if (modal) modal.classList.remove('hidden');
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleCloseAccelPicker() {
@@ -77812,6 +78290,7 @@ function createRemoteWorkspaceController(deps) {
     accelPickerState.allowExcess = false;
     accelPickerState.errorMsg = '';
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleAdjustAccelQty(itemKey, delta) {
@@ -77821,12 +78300,14 @@ function createRemoteWorkspaceController(deps) {
     accelPickerState.allowExcess = false;
     accelPickerState.errorMsg = '';
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleToggleAccelAllowExcess(checked) {
     if (!accelPickerState) return;
     accelPickerState.allowExcess = Boolean(checked);
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleApplyAccelerators() {
@@ -79665,6 +80146,31 @@ function handleStepOverworld(dx, dy) {
 }
 
 function handleFoundCity(cityName) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const activeHost = remoteController.getActiveHost();
+    const selUnit = getSelectedOverworldUnit(activeHost.state);
+    if (!selUnit) return null;
+    const ownedCount = getOwnedCities(activeHost.state, getCanonicalPlayerId(activeHost.state)).length;
+    const reqName = (typeof cityName === 'string' && cityName.trim())
+      ? cityName.trim()
+      : (ownedCount === 0 ? 'Oakhaven Bastion' : undefined);
+    const payload = reqName ? { unitId: selUnit.id, cityName: reqName } : { unitId: selUnit.id };
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.FOUND_CITY, {}, payload).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      if (res && res.ok) {
+        if (res.data && res.data.establishing) {
+          uiState.lastStrategicFeedback = 'City establishment started (' + Math.round((res.data.durationMs || 3600000) / 60000) + 'm) at (' + res.data.x + ', ' + res.data.y + ').';
+        } else {
+          uiState.activeView = WARGAME_VIEWS.CITY;
+          uiState.lastStrategicFeedback = 'City founded successfully!';
+        }
+      } else if (res) {
+        uiState.lastStrategicFeedback = res.reason || res.error || 'City establishment failed.';
+      }
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return null;
   const ownedCount = getOwnedCities(simHost.state, getCanonicalPlayerId(simHost.state)).length;
@@ -79692,6 +80198,22 @@ function handleFoundCity(cityName) {
 }
 
 function handleCancelCityEstablishment(unitId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const activeHost = remoteController.getActiveHost();
+    const units = (activeHost.state && activeHost.state.world && activeHost.state.world.overworld && activeHost.state.world.overworld.units) || [];
+    const selUnit = unitId
+      ? units.find(function(u) { return u && u.id === unitId; })
+      : getSelectedOverworldUnit(activeHost.state);
+    if (!selUnit) return null;
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT, {}, { unitId: selUnit.id }).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.lastStrategicFeedback = (res && res.ok)
+        ? 'City establishment cancelled; footprint claim released.'
+        : ((res && (res.reason || res.error)) || 'Unable to cancel city establishment.');
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const selUnit = unitId
     ? ((simHost.state && simHost.state.world && simHost.state.world.overworld && simHost.state.world.overworld.units) || []).find(function(u) { return u && u.id === unitId; })
     : getSelectedOverworldUnit(simHost.state);
@@ -79711,6 +80233,16 @@ function handleCancelCityEstablishment(unitId) {
 }
 
 function handleRespawnSettler() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.RESPAWN_SETTLER, {}, {}).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.lastStrategicFeedback = (res && res.ok)
+        ? 'Pioneer Settler respawned on the Overworld.'
+        : ((res && (res.reason || res.error)) || 'Unable to respawn settler.');
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RESPAWN_SETTLER
   });
@@ -79975,6 +80507,16 @@ function handleCancelRecruitment(queueItemId, explicitCityId) {
   const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
     ? { cityId: explicitCityId.trim() }
     : _getSelectedCityScope();
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.CANCEL_RECRUITMENT, scope, { queueItemId: queueItemId }).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.settlerFeedback = (res && res.ok)
+        ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled Expansion Settler recruitment.' }
+        : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel settler recruitment.' };
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_RECRUITMENT,
     scope: scope,
@@ -79999,6 +80541,17 @@ function handleCancelRecruitment(queueItemId, explicitCityId) {
 
 function handleRecruitSettler() {
   const scope = _getSelectedCityScope();
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.RECRUIT_SETTLER, scope, {}).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      const qItem = res && res.ok && res.data ? res.data.queueItem : null;
+      uiState.settlerFeedback = (res && res.ok && qItem)
+        ? { cityId: scope.cityId || null, ok: true, text: 'Expansion Settler ' + (qItem.status === 'training' ? 'recruitment started' : 'queued') + ' (' + Math.round((qItem.durationMs || 14400000) / 60000) + 'm).' }
+        : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Settler recruitment failed.' };
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RECRUIT_SETTLER,
     scope: scope,
@@ -80499,7 +81052,8 @@ function handleAutoEquipHero() {
 }
 
 function _getSelectedCityScope() {
-  const city = getPrimaryCity(simHost.state);
+  const activeHost = remoteController.getActiveHost();
+  const city = getPrimaryCity(activeHost ? activeHost.state : simHost.state);
   return city ? { cityId: city.id } : {};
 }
 
@@ -82080,6 +82634,15 @@ function wargameMainLoop(timestamp) {
 
   if (remoteController.isRemoteMode()) {
     // Online Authoritative Mode: NEVER tick local simHost clock or write localStorage!
+    // Render display-only Overworld animation frames smoothly within server-confirmed segments.
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rHost = remoteController.getActiveHost();
+      const rUi = remoteController.getRemoteUiState();
+      if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
+        stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
+        renderWargameOverworldCanvas(rHost);
+      }
+    }
     requestAnimationFrame(wargameMainLoop);
     return;
   }
@@ -82114,13 +82677,6 @@ function wargameMainLoop(timestamp) {
         autoSaveAccumulatorMs = 0;
         simHost.save();
       }
-    }
-  } else if (remoteController.isRemoteWorkspaceActive()) {
-    const rHost = remoteController.getActiveHost();
-    const rUi = remoteController.getRemoteUiState();
-    if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
-      stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
-      renderWargameOverworldCanvas(rHost);
     }
   } else if (simHost.state.world && simHost.state.campaignPhase !== CAMPAIGN_PHASES.TITLE) {
     appContext.syncFromCampaignPhase();

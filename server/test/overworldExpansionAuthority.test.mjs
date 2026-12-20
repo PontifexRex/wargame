@@ -85,6 +85,7 @@ async function main() {
     advanceWallMs(deltaMs) { wallNow += Number(deltaMs || 0); }
   });
   const seed = await seedFixtures({ pool, auth, reset: true, nowMs: testClock.nowWallMs(), clockSpeedMultiplier: 1.0 });
+  await pool.query('DELETE FROM admin_idempotency_receipts WHERE idempotency_key LIKE $1', ['idem_%']);
 
   // Bootstrap test admin operator
   const adminUsername = 'ow_test_admin';

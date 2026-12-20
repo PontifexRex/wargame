@@ -21,6 +21,11 @@ import {
   countExploredHexesInBitmap,
   resolveCityVisionRadius
 } from './worldService.js';
+import {
+  SETTLER_RECRUIT_JOB_TYPE,
+  CITY_ESTABLISHMENT_JOB_TYPE,
+  buildPlayerExpansionSummaryFromRows
+} from './expansionService.js';
 
 const ALLOWED_RESOURCES = new Set(['food', 'water', 'wood', 'stone', 'ore', 'gold', 'ingots']);
 const MAX_RESOURCE_VALUE = 100000;
@@ -30,7 +35,8 @@ const ALLOWED_SCENARIOS = new Set([
   'remote_acc_ready',
   'remote_research_ready',
   'remote_smeltery_ready',
-  'remote_military_ready'
+  'remote_military_ready',
+  'remote_expansion_ready'
 ]);
 
 function _hashPayload(obj) {
@@ -66,6 +72,11 @@ async function _runAuditedDevTx({ pool, config, admin, correlationId, idempotenc
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Reconcile AT-F04.3A Finding #2: serialize concurrent identical admin idempotency-key replays
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
+      [String(admin.accountId || ''), idemKey]
+    );
     const recRes = await client.query(
       `SELECT operation, payload_sha256, http_status, response_json
          FROM admin_idempotency_receipts
@@ -393,7 +404,13 @@ export async function devApplyRemoteScenario({ pool, config, admin, correlationI
 
       function ensureBld(bKey, lvl) {
         if (bKey === 'meeting_hall') {
-          if (plots[0]) plots[0].level = Math.max(Number(plots[0].level || 1), lvl);
+          const mhPlot = plots.find((p) => p && p.buildingId === 'meeting_hall') || plots[27] || plots[0];
+          if (mhPlot) {
+            mhPlot.buildingId = 'meeting_hall';
+            mhPlot.level = Math.max(Number(mhPlot.level || 1), lvl);
+            mhPlot.underConstruction = false;
+            mhPlot.demolishing = false;
+          }
           buildings.meeting_hall = Math.max(Number(buildings.meeting_hall || 1), lvl);
           return;
         }
@@ -433,6 +450,28 @@ export async function devApplyRemoteScenario({ pool, config, admin, correlationI
         ensureBld('fighter_camp', 2);
         ensureBld('archer_camp', 1);
       }
+      const population = Object.assign(
+        { current: 5, max: 10, growthProgress: 0, starving: false, starveTicks: 0 },
+        locked.cityRow.population || {}
+      );
+      if (pId === 'remote_expansion_ready') {
+        ensureBld('meeting_hall', 5);
+        ensureBld('warehouse', 5);
+        ensureBld('house', 3);
+        for (const rk of ['food', 'water', 'wood', 'stone', 'gold']) {
+          stockpile[rk] = Math.max(Number(stockpile[rk] || 0), 10000);
+        }
+        population.current = Math.max(Number(population.current || 0), 10);
+        population.max = Math.max(Number(population.max || 10), 20);
+        if (!prog.researchProgress || typeof prog.researchProgress !== 'object') {
+          prog.researchProgress = {};
+        }
+        prog.researchProgress['player:' + playerId + ':CITY_EXPANSION_001'] = {
+          researchItemId: 'CITY_EXPANSION_001',
+          currentLevel: 1,
+          completedAtSimMs: simMs
+        };
+      }
 
       if (pId === 'remote_acc_ready') {
         const pkgItems = Array.isArray(DEFAULT_ACCELERATOR_STARTING_PACKAGE)
@@ -451,8 +490,8 @@ export async function devApplyRemoteScenario({ pool, config, admin, correlationI
       }
 
       await client.query(
-        'UPDATE cities SET plots = $2::jsonb, buildings = $3::jsonb, stockpile = $4::jsonb, version = version + 1 WHERE city_id = $1',
-        [cityId, JSON.stringify(plots), JSON.stringify(buildings), JSON.stringify(stockpile)]
+        'UPDATE cities SET plots = $2::jsonb, buildings = $3::jsonb, stockpile = $4::jsonb, population = $5::jsonb, version = version + 1 WHERE city_id = $1',
+        [cityId, JSON.stringify(plots), JSON.stringify(buildings), JSON.stringify(stockpile), JSON.stringify(population)]
       );
       await client.query(
         'UPDATE campaign_players SET progression = $3::jsonb, version = version + 1 WHERE campaign_id = $1 AND player_id = $2',
@@ -503,7 +542,7 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
     const worldRow = worldRes.rows[0];
 
     const playersRes = await client.query(
-      'SELECT player_id, account_id, house_name, status, realm_stockpile FROM campaign_players WHERE campaign_id = $1 ORDER BY player_id ASC',
+      'SELECT player_id, account_id, house_name, status, realm_stockpile, progression FROM campaign_players WHERE campaign_id = $1 ORDER BY player_id ASC',
       [campaignId]
     );
     const targetPlayerId = playerId ? String(playerId).trim() : null;
@@ -514,15 +553,15 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
 
     const citiesRes = await client.query(
       targetPlayerId
-        ? 'SELECT city_id, owner_player_id, name, x, y, level FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC'
-        : 'SELECT city_id, owner_player_id, name, x, y, level FROM cities WHERE campaign_id = $1 ORDER BY city_id ASC',
+        ? 'SELECT city_id, owner_player_id, name, x, y, level, buildings, plots, stockpile, population, recruitment_queue FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC'
+        : 'SELECT city_id, owner_player_id, name, x, y, level, buildings, plots, stockpile, population, recruitment_queue FROM cities WHERE campaign_id = $1 ORDER BY city_id ASC',
       targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
     );
 
     const unitsRes = await client.query(
       targetPlayerId
-        ? 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY unit_id ASC'
-        : 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan FROM world_units WHERE campaign_id = $1 ORDER BY unit_id ASC',
+        ? 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY unit_id ASC'
+        : 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan FROM world_units WHERE campaign_id = $1 ORDER BY unit_id ASC',
       targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
     );
 
@@ -555,7 +594,69 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
       targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
     );
 
+    const expJobsRes = await client.query(
+      targetPlayerId
+        ? `SELECT job_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND owner_player_id = $2 AND job_type IN ($3, $4) AND status = 'pending'
+           ORDER BY due_sim_time_ms ASC LIMIT 50`
+        : `SELECT job_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND job_type IN ($2, $3) AND status = 'pending'
+           ORDER BY due_sim_time_ms ASC LIMIT 50`,
+      targetPlayerId
+        ? [campaignId, targetPlayerId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+        : [campaignId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+    );
+
+    const claimsRes = await client.query(
+      targetPlayerId
+        ? `SELECT claim_id, claim_kind, owner_player_id, city_id, unit_id, center_x, center_y, footprint_radius, city_name, job_id, start_sim_time_ms, due_sim_time_ms
+           FROM world_footprint_claims WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY claim_id ASC`
+        : `SELECT claim_id, claim_kind, owner_player_id, city_id, unit_id, center_x, center_y, footprint_radius, city_name, job_id, start_sim_time_ms, due_sim_time_ms
+           FROM world_footprint_claims WHERE campaign_id = $1 ORDER BY claim_id ASC`,
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
+    const tilesCountRes = await client.query(
+      'SELECT COUNT(*)::int AS cnt FROM world_footprint_tiles WHERE campaign_id = $1',
+      [campaignId]
+    );
+
     await client.query('COMMIT');
+
+    const recruitmentQueues = [];
+    for (const c of citiesRes.rows) {
+      const rq = Array.isArray(c.recruitment_queue) ? c.recruitment_queue : [];
+      for (const item of rq) {
+        recruitmentQueues.push({
+          cityId: c.city_id,
+          cityName: c.name,
+          ownerPlayerId: c.owner_player_id,
+          queueItemId: item.queueItemId || null,
+          unitType: item.unitType || null,
+          unitName: item.unitName || null,
+          status: item.status || 'queued',
+          blockedReason: item.blockedReason || null,
+          paid: Boolean(item.paid),
+          dueSimTimeMs: item.dueSimTimeMs || null
+        });
+      }
+    }
+
+    const expansionByPlayer = {};
+    const targetPlayers = targetPlayerId
+      ? playersRes.rows.filter((p) => p.player_id === targetPlayerId)
+      : playersRes.rows;
+    for (const p of targetPlayers) {
+      const pCities = citiesRes.rows.filter((c) => c.owner_player_id === p.player_id);
+      const pUnits = unitsRes.rows.filter((u) => u.owner_player_id === p.player_id && u.alive);
+      expansionByPlayer[p.player_id] = buildPlayerExpansionSummaryFromRows({
+        campaignRow,
+        playerRow: p,
+        cityRows: pCities,
+        unitRows: pUnits,
+        simTimeMs: Number(campaignRow.clock_sim_anchor_ms || 0)
+      });
+    }
 
     const width = Number(worldRow.width);
     const height = Number(worldRow.height);
@@ -610,7 +711,8 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
           speedMultiplier: Number(u.speed_multiplier),
           targetX: u.march_plan ? u.march_plan.targetX : null,
           targetY: u.march_plan ? u.march_plan.targetY : null,
-          remainingSteps: (u.march_plan && Array.isArray(u.march_plan.remainingPath)) ? u.march_plan.remainingPath.length : 0
+          remainingSteps: (u.march_plan && Array.isArray(u.march_plan.remainingPath)) ? u.march_plan.remainingPath.length : 0,
+          establishmentPlan: u.establishment_plan || null
         })),
         locations: locsRes.rows.map(l => ({
           locationId: l.location_id,
@@ -631,7 +733,32 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
           dueSimTimeMs: Number(j.due_sim_time_ms),
           toX: j.payload ? j.payload.toX : null,
           toY: j.payload ? j.payload.toY : null
-        }))
+        })),
+        recruitmentQueues,
+        pendingExpansionJobs: expJobsRes.rows.map(j => ({
+          jobId: j.job_id,
+          jobType: j.job_type,
+          ownerPlayerId: j.owner_player_id,
+          cityId: j.city_id || null,
+          queueItemId: j.queue_item_id,
+          dueSimTimeMs: Number(j.due_sim_time_ms),
+          payload: j.payload || {}
+        })),
+        footprintClaims: claimsRes.rows.map(cl => ({
+          claimId: cl.claim_id,
+          claimKind: cl.claim_kind,
+          ownerPlayerId: cl.owner_player_id,
+          cityId: cl.city_id || null,
+          unitId: cl.unit_id || null,
+          x: Number(cl.center_x),
+          y: Number(cl.center_y),
+          footprintRadius: Number(cl.footprint_radius || 0),
+          cityName: cl.city_name || null,
+          jobId: cl.job_id || null,
+          dueSimTimeMs: cl.due_sim_time_ms ? Number(cl.due_sim_time_ms) : null
+        })),
+        footprintTilesCount: Number((tilesCountRes.rows[0] && tilesCountRes.rows[0].cnt) || 0),
+        expansionEligibility: expansionByPlayer
       }
     };
   } catch (err) {

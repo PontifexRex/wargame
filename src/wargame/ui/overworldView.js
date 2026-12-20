@@ -398,7 +398,9 @@ export function renderWargameOverworldCanvas(simHost) {
 
   const vp = ensureOverworldHexViewport(canvas);
   const z = vp.camera.zoom;
-  const simTimeMs = world.clock ? world.clock.simTimeMs : 0;
+  const simTimeMs = world.clock
+    ? (typeof world.clock.renderSimTimeMs === 'number' ? world.clock.renderSimTimeMs : world.clock.simTimeMs)
+    : 0;
   const selUnit = getSelectedOverworldUnit(state);
   const primaryCity = getPrimaryCity(state);
 
@@ -412,7 +414,8 @@ export function renderWargameOverworldCanvas(simHost) {
     focusX = selUnit.x;
     focusY = selUnit.y;
     const interp = getUnitInterpolatedPosition(selUnit, simTimeMs);
-    focusWorld = (selUnit.status === 'marching' && selUnit.marchPlan)
+    const selIsMoving = (selUnit.status === 'marching' || selUnit.status === 'returning') && selUnit.marchPlan;
+    focusWorld = selIsMoving
       ? interpolateHexSegment(selUnit.marchPlan.fromX, selUnit.marchPlan.fromY, selUnit.marchPlan.toX, selUnit.marchPlan.toY, interp.progress)
       : interpolateHexSegment(selUnit.x, selUnit.y, selUnit.x, selUnit.y, 0);
   } else if (primaryCity) {

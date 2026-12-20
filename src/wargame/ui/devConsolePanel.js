@@ -7,12 +7,14 @@ import {
   renderServerAndAccTabHtml,
   handleRemoteDevConsoleAction,
   grantLocalAcceleratorPackage,
-  checkAdminOperatorSession
+  checkAdminOperatorSession,
+  resetRemoteDevConsoleTargetState
 } from './remoteDevConsoleTab.js';
 
 let dcpRemoteControllerRef = null;
 let dcpSimHostRef = null;
 let dcpAdminSessionCheckedOpen = false;
+let dcpLastRemoteTargetKey = '';
 
 export function setDevConsolePanelRuntime(deps) {
   if (deps && deps.remoteController) dcpRemoteControllerRef = deps.remoteController;
@@ -890,6 +892,7 @@ export function renderDevConsolePanel(devConsole) {
     drawer.classList.add('hidden');
     dcpRetireArmedHeroId = null;
     dcpAdminSessionCheckedOpen = false;
+    dcpLastRemoteTargetKey = '';
     return;
   }
   drawer.classList.remove('hidden');
@@ -906,8 +909,18 @@ export function renderDevConsolePanel(devConsole) {
   if (isRemote && tabId !== 'server' && tabId !== 'commands' && tabId !== 'help') {
     devConsole.setTab('server');
   }
-  if (isRemote && !dcpAdminSessionCheckedOpen) {
+  const activeRemoteHost = (isRemote && dcpRemoteControllerRef && dcpRemoteControllerRef.getActiveHost) ? dcpRemoteControllerRef.getActiveHost() : null;
+  const activeRemoteMeta = (activeRemoteHost && activeRemoteHost.state && activeRemoteHost.state._remoteAuthority) || null;
+  const currentRemoteTargetKey = activeRemoteMeta
+    ? (String(activeRemoteMeta.campaignId || '') + ':' + String(activeRemoteMeta.playerId || ''))
+    : '';
+  const targetChangedWhileOpen = Boolean(currentRemoteTargetKey && dcpLastRemoteTargetKey && currentRemoteTargetKey !== dcpLastRemoteTargetKey);
+  if (isRemote && (!dcpAdminSessionCheckedOpen || targetChangedWhileOpen)) {
+    if (targetChangedWhileOpen) {
+      resetRemoteDevConsoleTargetState();
+    }
     dcpAdminSessionCheckedOpen = true;
+    dcpLastRemoteTargetKey = currentRemoteTargetKey;
     checkAdminOperatorSession(dcpRemoteControllerRef, function() {
       renderDevConsolePanel(devConsole);
     });

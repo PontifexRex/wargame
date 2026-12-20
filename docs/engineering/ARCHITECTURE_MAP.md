@@ -44,12 +44,13 @@ UI Action (wargameUiSync / progressionUi / acceleratorUi / cityIsoCanvas)
                               └─ PRIVILEGED ─► src/core/privilegedCommands.js
 ```
 
-- **Single source of truth for allowlists:** `src/core/commandContract.js` exports `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` (21 commands), `CITY_SCOPED_STRATEGY_COMMANDS`, and `normalizeAndValidateCommand()`. Both server (`server/services/commandExecutor.js`) and client (`src/core/remoteDisplayBridge.js`) import it directly so drift is structurally impossible.
+- **Single source of truth for allowlists:** `src/core/commandContract.js` exports `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` (29 commands), `CITY_SCOPED_STRATEGY_COMMANDS`, and `normalizeAndValidateCommand()`. Both server (`server/services/commandExecutor.js`) and client (`src/core/remoteDisplayBridge.js`) import it directly so drift is structurally impossible.
 - **Untrusted requests never supply identity:** `normalizeAndValidateCommand()` rejects requests containing forged authority keys (`actor`, `accountId`, `role`, `isAdmin`, etc.).
 
 ## 4. Server Authority, Shared Rules & Scheduler
 
-- **Shared Rules Layer (zero DB/HTTP imports):** `src/wargame/engine/economicRules.js`, `src/wargame/engine/queues.js`, `src/wargame/engine/commandBus.js`, `src/progression/queueService.js`, `src/progression/researchCatalog.js`, `src/wargame/data/{buildings,troops,accelerators}.js`.
+- **Shared Rules Layer (zero DB/HTTP imports):** `src/wargame/engine/economicRules.js`, `src/wargame/engine/expansionRules.js`, `src/wargame/engine/queues.js`, `src/wargame/engine/commandBus.js`, `src/progression/queueService.js`, `src/progression/researchCatalog.js`, `src/wargame/data/{buildings,troops,accelerators}.js`.
+- **Overworld & Expansion Authority (`server/services/worldService.js`, `server/services/overworldMovementService.js`, `server/services/expansionService.js`):** Handles shared deterministic geography, 3-tier per-player fog of war, D-01 shared/personal resource caches, authoritative settler movement (`UNIT_MARCH_STEP`), settler recruitment (`SETTLER_RECRUIT_COMPLETE`), and atomic territory-claimed city founding (`CITY_ESTABLISHMENT_COMPLETE`, `world_footprint_claims` + `world_footprint_tiles` PK).
 - **Hydration & Scoped Persistence (`server/services/hydration.js`):** Hydrates a minimal, player-scoped synthetic world object from PostgreSQL rows (`campaigns`, `campaign_players`, `cities`, `player_inventory_stacks`, `player_entitlements`, `scheduled_jobs`), runs shared engine logic inside a PostgreSQL transaction, and writes back only modified aggregates with version bumps.
 - **Deterministic Lock Order:** Transactions lock rows in canonical order (`campaigns` → `campaign_players` → `cities` ordered by `city_id` → `player_inventory_stacks` / `scheduled_jobs`) to prevent deadlocks under concurrent API + scheduler load.
 - **Game Clock (`server/services/clock.js`):** Continuous server time anchored by `clock_wall_anchor_ms`, `clock_sim_anchor_ms`, `clock_speed_multiplier`, `clock_paused`, and a monotonic `clock_high_water_wall_ms` backward-clock guard.

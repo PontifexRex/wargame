@@ -1,6 +1,6 @@
 # Aethelgard Administration Guide
 
-**Version 0.8 — 2026-12-16 — Validated Local Operations, Authoritative-First Entry, Independent Player/Admin Session Channels, Administration Console & Single Developer Console Guide (`AT-F04.1` + `ADM-01A/B/C` + `AT-F04.2A/B/D/D.1/D.2` + `ACC-01`)**
+**Version 0.10 — 2026-12-19 — Validated Local Operations, Authoritative Overworld, Fog of War, Settler Recruitment & City Founding (`AT-F04.1`–`AT-F04.3B` + `ADM-01A/B/C` + `ACC-01`)**
 
 ---
 

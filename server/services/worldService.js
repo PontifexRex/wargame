@@ -109,6 +109,53 @@ export function computeCurrentVisibilitySet({ width, height, ownedCities, ownedU
   return visSet;
 }
 
+export async function ensureCityFootprintClaimsBackfilled(client, campaignId) {
+  await client.query(
+    `INSERT INTO world_footprint_claims (
+       campaign_id, claim_id, claim_kind, owner_player_id, city_id,
+       center_x, center_y, footprint_radius, city_name, start_sim_time_ms
+     )
+     SELECT
+       c.campaign_id,
+       'claim_city_' || c.city_id,
+       'city',
+       c.owner_player_id,
+       c.city_id,
+       c.x,
+       c.y,
+       0,
+       c.name,
+       COALESCE(c.founded_at_sim_ms, 0)
+     FROM cities c
+     WHERE c.campaign_id = $1
+       AND NOT EXISTS (
+         SELECT 1 FROM world_footprint_claims wfc
+         WHERE wfc.campaign_id = c.campaign_id
+           AND wfc.claim_kind = 'city'
+           AND wfc.city_id = c.city_id
+       )
+     ON CONFLICT DO NOTHING`,
+    [campaignId]
+  );
+  await client.query(
+    `INSERT INTO world_footprint_tiles (campaign_id, x, y, claim_id, owner_player_id)
+     SELECT
+       c.campaign_id,
+       c.x,
+       c.y,
+       wfc.claim_id,
+       c.owner_player_id
+     FROM cities c
+     JOIN world_footprint_claims wfc
+       ON wfc.campaign_id = c.campaign_id
+      AND wfc.claim_kind = 'city'
+      AND wfc.city_id = c.city_id
+     WHERE c.campaign_id = $1
+     ON CONFLICT (campaign_id, x, y) DO NOTHING`,
+    [campaignId]
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 2. Deterministic Shared Campaign World Initialization & Safe Backfill
 // ---------------------------------------------------------------------------

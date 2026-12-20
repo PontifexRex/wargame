@@ -1692,8 +1692,11 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
     const expCost = (expAdm && expAdm.previewCost) ? expAdm.previewCost : computeSettlerRecruitmentCost(expCommit.total);
     const rawSetFb = simHost.state && simHost.state._settlerFeedback ? simHost.state._settlerFeedback : null;
     const setFb = (rawSetFb && (!rawSetFb.cityId || rawSetFb.cityId === city.id)) ? rawSetFb : null;
+    const _escSettlerHtml = function(v) {
+      return String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    };
     const setFbHtml = setFb
-      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${setFb.text}</div>`
+      ? `<div data-feedback="settler" class="text-[10px] font-mono px-2 py-1 rounded ${setFb.ok ? 'bg-[#064e3b]/50 text-[#6ee7b7] border border-[#34d399]/40' : 'bg-[#450a0a]/60 text-[#fca5a5] border border-[#f87171]/40'}">${_escSettlerHtml(setFb.text)}</div>`
       : '';
     const settlerJobs = (Array.isArray(city.recruitmentQueue) ? city.recruitmentQueue : []).filter(isExpansionRecruitmentJob);
     const simNowExp = (world && world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
@@ -1701,9 +1704,9 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
       const rem = sj.status === 'training' && typeof sj.dueSimTimeMs === 'number' ? Math.max(0, sj.dueSimTimeMs - simNowExp) : 0;
       const badge = sj.status === 'training' ? ('[RECRUITING ' + formatSimDuration(rem) + ']') : (sj.status === 'blocked' ? '[BLOCKED]' : '[QUEUED]');
       return `
-        <div data-settler-job-id="${sj.queueItemId}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
-          <span class="text-[#fbbf24]">${badge} Expansion Settler</span>
-          <button onclick="window.WargameApp.handleCancelRecruitment('${sj.queueItemId}', '${city.id}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
+        <div data-settler-job-id="${_escSettlerHtml(sj.queueItemId)}" class="flex items-center justify-between gap-2 p-1.5 rounded bg-[#111722] border border-[#fbbf24]/40 text-[10px] font-mono">
+          <span class="text-[#fbbf24]">${_escSettlerHtml(badge)} Expansion Settler</span>
+          <button onclick="window.WargameApp.handleCancelRecruitment('${_escSettlerHtml(sj.queueItemId)}', '${_escSettlerHtml(city.id)}')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-red-500/20 text-[#f87171] border border-red-500/40 cursor-pointer">Cancel</button>
         </div>
       `;
     }).join('') : '';
@@ -1717,10 +1720,10 @@ export function buildUnifiedBuildingStageHtml(simHost, bId, city) {
         <div class="text-[10px] font-mono text-[#cbd5e1]">
           Cost: <span class="text-[#fbbf24]">${resC.food || 0}F • ${resC.water || 0}Wa • ${resC.wood || 0}W • ${resC.stone || 0}S • ${resC.gold || 0}G</span> • <span class="text-[#38bdf8]">${expCost.populationCost || 2} Pop</span> • ⏱ ${formatSimDuration(expCost.durationMs || 14400000)}
         </div>
-        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${expAdm.reason}</div>` : ''}
+        ${!expAdm.eligible && expAdm.reason ? `<div class="text-[10px] font-mono text-[#fca5a5]">🔒 ${_escSettlerHtml(expAdm.reason)}</div>` : ''}
         ${setFbHtml}
         <div class="flex flex-wrap items-center gap-2">
-          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable')}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
+          <button data-action="recruit-settler" onclick="window.WargameApp.handleRecruitSettler()" ${!expAdm.eligible ? 'disabled' : ''} title="${_escSettlerHtml(expAdm.eligible ? 'Recruit Expansion Settler' : (expAdm.reason || 'Unavailable'))}" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold uppercase ${expAdm.eligible ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">
             🚩 Recruit Settler (4h)
           </button>
         </div>

@@ -88,6 +88,7 @@ export const campaigns = pgTable('campaigns', {
   clockHighWaterWallMs: bigint('clock_high_water_wall_ms', { mode: 'number' }).notNull(),
   clockSpeedMultiplier: doublePrecision('clock_speed_multiplier').notNull().default(1.0),
   clockPaused: boolean('clock_paused').notNull().default(false),
+  nextCitySeq: bigint('next_city_seq', { mode: 'number' }).notNull().default(1),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
@@ -313,7 +314,12 @@ export const worldLocations = pgTable('world_locations', {
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [
-  primaryKey({ columns: [t.campaignId, t.locationId] })
+  primaryKey({ columns: [t.campaignId, t.locationId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_world_locations_owner_player'
+  }).onDelete('cascade')
 ]);
 
 export const playerLocationGrants = pgTable('player_location_grants', {

@@ -399,6 +399,34 @@ export function projectCityView(simHostState, cityId, trustedContext) {
     ? JSON.parse(JSON.stringify(c.accountingLog.slice(-10)))
     : [];
 
+  const recruitmentQueueOut = (Array.isArray(c.recruitmentQueue) ? c.recruitmentQueue : []).map(function(rq) {
+    const dueMs = typeof rq.dueSimTimeMs === 'number' ? rq.dueSimTimeMs : null;
+    const isAct = rq.status === 'training';
+    const totalDur = Math.max(1, Number(rq.lockedDurationMs || rq.durationMs || 14400000));
+    const remMs = (isAct && dueMs !== null) ? Math.max(0, dueMs - simNow) : totalDur;
+    return {
+      queueItemId: rq.queueItemId || null,
+      itemKind: rq.itemKind || null,
+      unitType: rq.unitType || null,
+      expansionRole: rq.expansionRole || null,
+      cityId: rq.cityId || c.id,
+      ownerPlayerId: rq.ownerPlayerId || c.ownerPlayerId || null,
+      unitName: rq.unitName || rq.heroName || null,
+      classId: rq.classId || null,
+      status: rq.status || 'queued',
+      blockedReason: rq.blockedReason || null,
+      paid: Boolean(rq.paid),
+      populationConsumed: Number(rq.populationConsumed || 0),
+      lockedCost: rq.lockedCost ? JSON.parse(JSON.stringify(rq.lockedCost)) : null,
+      lockedDurationMs: totalDur,
+      durationMs: totalDur,
+      startSimTimeMs: typeof rq.startSimTimeMs === 'number' ? rq.startSimTimeMs : null,
+      dueSimTimeMs: dueMs,
+      remainingMs: remMs,
+      jobId: rq.jobId || null
+    };
+  });
+
   const econRates = computeCityEconomyRates(simHostState, c);
   const liveOverCap = detectLegacyOverCapacity(c);
   const popOut = c.population
@@ -480,6 +508,7 @@ export function projectCityView(simHostState, cityId, trustedContext) {
         plots: plotsOut,
         buildQueue: queueOut,
         craftingQueue: craftingQueueOut,
+        recruitmentQueue: recruitmentQueueOut,
         troopTrainingQueue: troopQueueOut,
         troopGroups: garrisonGroupsOut,
         troopCapacity: troopCapOut,
@@ -538,7 +567,17 @@ export function projectOwnedCitiesSummary(simHostState, trustedContext) {
       y: c.y,
       level: c.level || 1,
       stockpile: JSON.parse(JSON.stringify(c.stockpile || {})),
-      storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c)))
+      storageCaps: JSON.parse(JSON.stringify(computeCityStorageCaps(c))),
+      recruitmentQueue: (Array.isArray(c.recruitmentQueue) ? c.recruitmentQueue : []).map(function(rq) {
+        return {
+          queueItemId: rq.queueItemId || null,
+          itemKind: rq.itemKind || null,
+          unitType: rq.unitType || null,
+          expansionRole: rq.expansionRole || null,
+          cityId: rq.cityId || c.id,
+          status: rq.status || 'queued'
+        };
+      })
     };
   });
 

@@ -6,6 +6,11 @@
 import { hydrateScopedUnitOfWork } from './hydration.js';
 import { reconcileOverduePlayerJobsInUnitOfWork, persistUnitOfWorkChanges } from './commandExecutor.js';
 import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from './overworldMovementService.js';
+import {
+  reconcileDueExpansionJobsInTx,
+  SETTLER_RECRUIT_JOB_TYPE,
+  CITY_ESTABLISHMENT_JOB_TYPE
+} from './expansionService.js';
 
 export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, batchSize = 25, logger = null }) {
   let timer = null;
@@ -163,17 +168,21 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               marchCompletedCount = marchRes.completedCount || 0;
             }
 
-            // 2. Reconcile non-march city/progression/crafting/military jobs
-            const nonMarchJobs = jobsRes.rows.filter((j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE);
-            const hasDueNonMarch = nonMarchJobs.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
+            // 2. Reconcile non-march/non-expansion city/progression/crafting/military jobs
+            const nonOverworldJobs = jobsRes.rows.filter(
+              (j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE &&
+                j.job_type !== SETTLER_RECRUIT_JOB_TYPE &&
+                j.job_type !== CITY_ESTABLISHMENT_JOB_TYPE
+            );
+            const hasDueNonOverworld = nonOverworldJobs.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
             let uowMutated = false;
             let uowCompletedCount = 0;
-            if (hasDueNonMarch || needsBlockedWakeup) {
+            if (hasDueNonOverworld || needsBlockedWakeup) {
               const uow = hydrateScopedUnitOfWork({
                 campaignRow: freshCamp.rows[0],
                 playerRow,
                 cityRows: citiesRes.rows,
-                pendingJobRows: nonMarchJobs,
+                pendingJobRows: nonOverworldJobs,
                 inventoryRows: invRes.rows,
                 simTimeMs: freshSimMs,
                 wallNowMs
@@ -188,14 +197,41 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
                   uow,
                   completedJobIds: reconciled.completedJobIds
                 });
+                const refreshedPlayer = await client.query(
+                  'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+                  [campaignId, ownerPlayerId]
+                );
+                if (refreshedPlayer.rowCount > 0) Object.assign(playerRow, refreshedPlayer.rows[0]);
                 uowMutated = true;
                 uowCompletedCount = reconciled.completedCount;
               }
             }
 
-            if (marchCompletedCount > 0 || uowMutated) {
+            // 3. Reconcile due expansion jobs (SETTLER_RECRUIT_COMPLETE, CITY_ESTABLISHMENT_COMPLETE) & blocked settler heads (AT-F04.3B)
+            const freshCitiesForExp = uowMutated
+              ? (await client.query(`SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`, [campaignId, ownerPlayerId])).rows
+              : citiesRes.rows;
+            const hasDueExp = jobsRes.rows.some(
+              (j) => (j.job_type === SETTLER_RECRUIT_JOB_TYPE || j.job_type === CITY_ESTABLISHMENT_JOB_TYPE) &&
+                Number(j.due_sim_time_ms) <= freshSimMs
+            );
+            const hasBlockedSettler = freshCitiesForExp.some((c) => Array.isArray(c.recruitment_queue) && c.recruitment_queue.length > 0 && c.recruitment_queue[0] && c.recruitment_queue[0].status !== 'training');
+            let expCompletedCount = 0;
+            let expMutated = false;
+            if (hasDueExp || hasBlockedSettler) {
+              const expRes = await reconcileDueExpansionJobsInTx(client, {
+                campaignRow: freshCamp.rows[0],
+                playerRow,
+                cityRows: freshCitiesForExp,
+                simTimeMs: freshSimMs
+              });
+              expCompletedCount = expRes.completedCount || 0;
+              expMutated = Boolean(expRes.didMutate);
+            }
+
+            if (marchCompletedCount > 0 || uowMutated || expMutated) {
               await client.query('COMMIT');
-              const doneCount = marchCompletedCount + uowCompletedCount;
+              const doneCount = marchCompletedCount + uowCompletedCount + expCompletedCount;
               totalCompleted += doneCount;
               metrics.jobsCompleted += doneCount;
             } else {

@@ -58,6 +58,9 @@ export function createRemoteWorkspaceController(deps) {
   let remoteAdapter = null;
   let pollTimer = null;
   let pollInFlight = false;
+  let marchSyncTimer = null;
+  let marchSyncInFlight = false;
+  let marchSyncScheduledDueMs = 0;
   let statusNotice = '';
   let workspaceError = '';
 
@@ -92,6 +95,16 @@ export function createRemoteWorkspaceController(deps) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (marchSyncTimer) {
+      clearTimeout(marchSyncTimer);
+      marchSyncTimer = null;
+    }
+    marchSyncInFlight = false;
+    marchSyncScheduledDueMs = 0;
+    if (visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityListener);
+      visibilityListener = null;
+    }
     pollInFlight = false;
   }
 
@@ -115,6 +128,8 @@ export function createRemoteWorkspaceController(deps) {
     return status === 401 || code === 'UNAUTHENTICATED' || code === 'ACCOUNT_SESSION_MISMATCH';
   }
 
+  let visibilityListener = null;
+
   function _startPolling() {
     _stopPolling();
     pollTimer = setInterval(function() {
@@ -128,6 +143,12 @@ export function createRemoteWorkspaceController(deps) {
           return null;
         }
         if (evRes && evRes.ok && Array.isArray(evRes.events) && evRes.events.length > 0) {
+          const onlyMarchSteps = remoteUiState.activeView === WARGAME_VIEWS.OVERWORLD && evRes.events.every(function(ev) {
+            return ev && ev.topic === 'unit.march.step';
+          });
+          if (onlyMarchSteps) {
+            return marchSyncInFlight ? null : remoteAdapter.loadOverworld(snap.activeCampaignId);
+          }
           return _refreshActiveCampaign();
         }
         return null;
@@ -140,6 +161,97 @@ export function createRemoteWorkspaceController(deps) {
         }
       });
     }, 2000);
+    if (typeof document !== 'undefined' && !visibilityListener) {
+      visibilityListener = function() {
+        if (document.visibilityState === 'visible' && authorityMode === 'remote' && inRemoteWorkspace && !pollInFlight) {
+          handleRemoteRefresh();
+        }
+      };
+      document.addEventListener('visibilitychange', visibilityListener);
+    }
+  }
+
+  function _scheduleNextMarchBoundarySync() {
+    if (authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter || remoteUiState.activeView !== WARGAME_VIEWS.OVERWORLD) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    const snap = remoteAdapter.getSnapshot();
+    if (!snap.authenticated || !snap.activeCampaignId || snap.clockPaused || !snap.overworld || !Array.isArray(snap.overworld.units)) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    let earliestDueMs = Infinity;
+    for (let i = 0; i < snap.overworld.units.length; i++) {
+      const u = snap.overworld.units[i];
+      if (!u || !u.isOwned || u.alive === false) continue;
+      if ((u.status === 'marching' || u.status === 'returning') && u.marchPlan && typeof u.marchPlan.stepDueSimTimeMs === 'number') {
+        if (u.marchPlan.stepDueSimTimeMs < earliestDueMs) {
+          earliestDueMs = u.marchPlan.stepDueSimTimeMs;
+        }
+      }
+    }
+    if (!isFinite(earliestDueMs)) {
+      if (marchSyncTimer) {
+        clearTimeout(marchSyncTimer);
+        marchSyncTimer = null;
+        marchSyncScheduledDueMs = 0;
+      }
+      return;
+    }
+    if (marchSyncTimer && marchSyncScheduledDueMs === earliestDueMs) {
+      return;
+    }
+    if (marchSyncTimer) {
+      clearTimeout(marchSyncTimer);
+      marchSyncTimer = null;
+    }
+    const speedMult = (typeof snap.clockSpeedMultiplier === 'number' && isFinite(snap.clockSpeedMultiplier) && snap.clockSpeedMultiplier > 0)
+      ? snap.clockSpeedMultiplier
+      : 1;
+    const nowPerf = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+    const anchoredPerf = Number(snap.simTimeAnchoredPerfMs || 0);
+    const estSimMs = anchoredPerf > 0
+      ? (Number(snap.simTimeMs || 0) + Math.max(0, nowPerf - anchoredPerf) * speedMult)
+      : Number(snap.simTimeMs || 0);
+    const delayMs = Math.max(25, Math.min(2000, Math.ceil((earliestDueMs - estSimMs) / speedMult) + 15));
+    marchSyncScheduledDueMs = earliestDueMs;
+    const campId = snap.activeCampaignId;
+
+    marchSyncTimer = setTimeout(function() {
+      marchSyncTimer = null;
+      marchSyncScheduledDueMs = 0;
+      if (authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter) return;
+      if (marchSyncInFlight) {
+        _scheduleNextMarchBoundarySync();
+        return;
+      }
+      marchSyncInFlight = true;
+      remoteAdapter.loadOverworld(campId).then(function(owRes) {
+        if (owRes && !owRes.ok && _isSessionInvalidError(owRes)) {
+          _handleRemoteSessionLost();
+          return;
+        }
+        if (authorityMode === 'remote' && inRemoteWorkspace) {
+          syncRemoteWorkspace();
+        }
+      }).catch(function() {
+        // Non-fatal; standard poll timer remains active as fallback
+      }).then(function() {
+        marchSyncInFlight = false;
+        if (authorityMode === 'remote' && inRemoteWorkspace) {
+          _scheduleNextMarchBoundarySync();
+        }
+      });
+    }, delayMs);
   }
 
   function _refreshActiveCampaign() {
@@ -392,6 +504,7 @@ export function createRemoteWorkspaceController(deps) {
       renderResearchHubModal(remoteDisplayHost);
     }
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function enterRemoteMode(explicitApiBaseUrl) {
@@ -591,12 +704,15 @@ export function createRemoteWorkspaceController(deps) {
     if (!snap.activeCampaignId) {
       return Promise.resolve({ ok: false, code: 'NO_CAMPAIGN', reason: 'No active online campaign.' });
     }
-    const isMovementCmd = (
+    const isOverworldCmd = (
       cmdType === COMMAND_TYPES.ORDER_UNIT_MARCH ||
       cmdType === COMMAND_TYPES.STEP_UNIT_ADJACENT ||
-      cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH
+      cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH ||
+      cmdType === COMMAND_TYPES.FOUND_CITY ||
+      cmdType === COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT ||
+      cmdType === COMMAND_TYPES.RESPAWN_SETTLER
     );
-    const cityId = isMovementCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
+    const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};
     statusNotice = '';
     workspaceError = '';
@@ -630,6 +746,7 @@ export function createRemoteWorkspaceController(deps) {
     const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratorModal') : null;
     if (modal) modal.classList.remove('hidden');
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleCloseAcceleratorInventory() {
@@ -652,6 +769,7 @@ export function createRemoteWorkspaceController(deps) {
     const modal = typeof document !== 'undefined' ? document.getElementById('wgAcceleratePickerModal') : null;
     if (modal) modal.classList.remove('hidden');
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleCloseAccelPicker() {
@@ -666,6 +784,7 @@ export function createRemoteWorkspaceController(deps) {
     accelPickerState.allowExcess = false;
     accelPickerState.errorMsg = '';
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleAdjustAccelQty(itemKey, delta) {
@@ -675,12 +794,14 @@ export function createRemoteWorkspaceController(deps) {
     accelPickerState.allowExcess = false;
     accelPickerState.errorMsg = '';
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleToggleAccelAllowExcess(checked) {
     if (!accelPickerState) return;
     accelPickerState.allowExcess = Boolean(checked);
     syncAuthorityHeaderAndModals();
+    _scheduleNextMarchBoundarySync();
   }
 
   function handleApplyAccelerators() {

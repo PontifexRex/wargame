@@ -20,11 +20,17 @@ function _idemKey(prefix) {
   return prefix + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000000000);
 }
 
+let sessionProbeSeq = 0;
+let targetEpoch = 0;
+
 let adminAuthState = {
   checked: false,
   checking: false,
+  actionInFlight: false,
   authenticated: false,
   username: '',
+  reauthRequired: false,
+  reauthReason: '',
   notice: '',
   error: '',
   diagnostics: null,
@@ -34,34 +40,50 @@ let adminAuthState = {
   boundTargetKey: ''
 };
 
-// Clear stale diagnostics/target feedback whenever active player/campaign changes (AT-F04.2D.2)
-// Never clears the independent admin operator session cookie itself.
-export function resetRemoteDevConsoleTargetState() {
-  adminAuthState.notice = '';
-  adminAuthState.error = '';
+function _clearCachedOperatorData() {
+  adminAuthState.reauthRequired = false;
+  adminAuthState.reauthReason = '';
   adminAuthState.diagnostics = null;
   adminAuthState.jobs = [];
   adminAuthState.audit = [];
   adminAuthState.overworldInspect = null;
+}
+
+// Clear stale diagnostics/target feedback whenever active player/campaign changes (AT-F04.2D.2 / AT-F04.3B.1)
+// Never clears the independent admin operator session cookie itself.
+export function resetRemoteDevConsoleTargetState() {
+  targetEpoch += 1;
+  adminAuthState.checked = false;
+  adminAuthState.checking = false;
+  adminAuthState.actionInFlight = false;
+  adminAuthState.notice = '';
+  adminAuthState.error = '';
+  _clearCachedOperatorData();
   adminAuthState.boundTargetKey = '';
 }
 
 export function checkAdminOperatorSession(remoteController, onRender) {
-  if (adminAuthState.checking) return Promise.resolve();
+  const mySeq = ++sessionProbeSeq;
+  const myEpoch = targetEpoch;
   adminAuthState.checking = true;
+  if (typeof onRender === 'function') onRender();
   return _adminFetch(remoteController, 'GET', '/api/admin/me').then(function(res) {
+    // Discard stale or superseded session probe responses
+    if (mySeq !== sessionProbeSeq || myEpoch !== targetEpoch) return;
     adminAuthState.checked = true;
     adminAuthState.checking = false;
-    const prevAuth = adminAuthState.authenticated;
-    const prevUser = adminAuthState.username;
     if (res.ok && res.json && res.json.ok && res.json.admin) {
       adminAuthState.authenticated = true;
       adminAuthState.username = res.json.admin.username || res.json.admin.actorIdentifier || res.json.admin.email || 'admin';
     } else {
       adminAuthState.authenticated = false;
       adminAuthState.username = '';
+      _clearCachedOperatorData();
+      if (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.error = 'Access revoked: ' + (res.json.reason || 'Administrator authorization required.');
+      }
     }
-    if ((adminAuthState.authenticated !== prevAuth || adminAuthState.username !== prevUser) && typeof onRender === 'function') {
+    if (typeof onRender === 'function') {
       onRender();
     }
   });
@@ -167,15 +189,34 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
     return '<option value="' + _rdcEsc(c.id) + '"' + sel + '>' + _rdcEsc(c.name) + ' (' + _rdcEsc(c.id) + ')</option>';
   }).join('');
 
+  const controlsBusy = Boolean(adminAuthState.checking || adminAuthState.actionInFlight);
+  const disAttr = controlsBusy ? ' disabled' : '';
+  const disCls = controlsBusy ? ' opacity-50 cursor-not-allowed' : ' cursor-pointer';
+
+  const reauthInlineHtml = (adminAuthState.authenticated && adminAuthState.reauthRequired)
+    ? (
+      '<div data-testid="dev-admin-reauth-box" class="p-2.5 rounded bg-[#271705] border border-[#f59e0b] space-y-2">' +
+        '<div class="text-[#fbbf24] font-bold">🔑 Fresh Admin Reauthentication Required</div>' +
+        '<div class="text-[10px] text-[#fde68a]">' + _rdcEsc(adminAuthState.reauthReason || 'Confirm your operator password to refresh your admin session. Review the target below and click your action again — no action is replayed automatically.') + '</div>' +
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<span class="text-[10px] text-[#cbd5e1]">Operator: <strong>' + _rdcEsc(adminAuthState.username) + '</strong></span>' +
+          '<input data-testid="dev-admin-reauth-password" data-dev-field="adminReauthPass" type="password" placeholder="operator password" autocomplete="current-password" class="px-2 py-1 rounded bg-[#080b11] border border-[#f59e0b]/60 text-[#e6edf3] w-40" />' +
+          '<button type="button" data-testid="dev-admin-reauth-submit" data-dev-remote-action="admin-reauth"' + disAttr + ' class="px-2.5 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold' + disCls + '">Reauthenticate</button>' +
+          '<button type="button" data-testid="dev-admin-reauth-dismiss" data-dev-remote-action="dismiss-reauth"' + disAttr + ' class="px-2 py-1 rounded bg-[#1e293b] text-[#cbd5e1]' + disCls + '">Dismiss</button>' +
+        '</div>' +
+      '</div>'
+    )
+    : '';
+
   const adminSection = !adminAuthState.authenticated
     ? (
       '<div data-testid="dev-admin-auth-box" class="p-3 rounded bg-[#0b111e] border border-[#f59e0b]/50 space-y-2">' +
-        '<div class="text-[#fbbf24] font-bold">🔐 Separate Admin Operator Authentication (Local Dev Only)</div>' +
+        '<div class="text-[#fbbf24] font-bold">🔐 Separate Admin Operator Authentication (Local Dev Only)' + (adminAuthState.checking ? ' <span class="text-[#94a3b8] font-normal">(Checking session…)</span>' : '') + '</div>' +
         '<div class="text-[10px] text-[#94a3b8]">Remote developer mutations require an independent system_admin session (separate from your player account). Denied in production.</div>' +
         '<div class="flex flex-wrap items-center gap-2">' +
           '<input data-testid="dev-admin-username" data-dev-field="adminUser" type="text" placeholder="admin username" autocomplete="username" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
           '<input data-testid="dev-admin-password" data-dev-field="adminPass" type="password" placeholder="password" autocomplete="current-password" class="px-2 py-1 rounded bg-[#080b11] border border-[#334155] text-[#e6edf3] w-36" />' +
-          '<button type="button" data-testid="dev-admin-login-btn" data-dev-remote-action="admin-login" class="px-3 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold cursor-pointer">Sign In as Admin Operator</button>' +
+          '<button type="button" data-testid="dev-admin-login-btn" data-dev-remote-action="admin-login"' + disAttr + ' class="px-3 py-1 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-bold' + disCls + '">Sign In as Admin Operator</button>' +
           '<a href="/admin.html" target="_blank" class="px-2 py-1 rounded bg-[#1e293b] text-[#7dd3fc] border border-[#38bdf8]/40">Open Admin Console ↗</a>' +
         '</div>' +
       '</div>'
@@ -183,42 +224,47 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
     : (
       '<div data-testid="dev-remote-tools-box" class="p-3 rounded bg-[#0b111e] border border-[#34d399]/50 space-y-2.5">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)</span>' +
+          '<span class="text-[#34d399] font-bold">✅ Authorized Operator: ' + _rdcEsc(adminAuthState.username) + ' (Audited Local-Dev Tools)' + (adminAuthState.checking ? ' <span class="text-[#94a3b8] font-normal">(Verifying…)</span>' : '') + '</span>' +
           '<div class="flex items-center gap-1.5">' +
-            '<button type="button" data-testid="dev-remote-inspect-overworld" data-dev-remote-action="inspect-overworld" class="px-2 py-0.5 rounded bg-[#0f4c5c] text-[#cffafe] cursor-pointer">🗺️ Inspect Overworld</button>' +
-            '<button type="button" data-dev-remote-action="load-diagnostics" class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe] cursor-pointer">Load Jobs &amp; Diagnostics</button>' +
-            '<button type="button" data-dev-remote-action="admin-logout" class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af] cursor-pointer">Admin Sign Out</button>' +
+            '<button type="button" data-testid="dev-remote-inspect-overworld" data-dev-remote-action="inspect-overworld"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#0f4c5c] text-[#cffafe]' + disCls + '">🗺️ Inspect Overworld</button>' +
+            '<button type="button" data-dev-remote-action="load-diagnostics"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e3a5f] text-[#e0f2fe]' + disCls + '">Load Jobs &amp; Diagnostics</button>' +
+            '<button type="button" data-dev-remote-action="admin-logout"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#3f1d2e] text-[#fda4af]' + disCls + '">Admin Sign Out</button>' +
           '</div>' +
         '</div>' +
+        reauthInlineHtml +
         '<div class="flex flex-wrap items-center gap-1.5">' +
           '<span class="text-[#94a3b8]">Target City:</span>' +
           '<select data-dev-field="remoteCitySel" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + cityOpts + '</select>' +
-          '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg" class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold cursor-pointer">⚡ Grant ACC-01 Package (88)</button>' +
-          '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources" class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white cursor-pointer">+1000 All Resources</button>' +
-          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp" class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white cursor-pointer">+200 General RP</button>' +
+          '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg"' + disAttr + ' class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold' + disCls + '">⚡ Grant ACC-01 Package (88)</button>' +
+          '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources"' + disAttr + ' class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white' + disCls + '">+1000 All Resources</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp"' + disAttr + ' class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white' + disCls + '">+200 General RP</button>' +
         '</div>' +
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Repeatable Remote Scenarios:</span>' +
-          '<button type="button" data-testid="dev-remote-scen-acc" data-dev-remote-action="scenario" data-preset="remote_acc_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#7dd3fc] border border-[#38bdf8]/40 cursor-pointer">ACC-01 + All Facilities Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_research_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#c084fc] border border-[#a855f7]/40 cursor-pointer">Research Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_smeltery_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fb923c] border border-[#f97316]/40 cursor-pointer">Smeltery Ready</button>' +
-          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_military_ready" class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fca5a5] border border-[#ef4444]/40 cursor-pointer">Military Ready</button>' +
+          '<button type="button" data-testid="dev-remote-scen-acc" data-dev-remote-action="scenario" data-preset="remote_acc_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#7dd3fc] border border-[#38bdf8]/40' + disCls + '">ACC-01 + All Facilities Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_research_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#c084fc] border border-[#a855f7]/40' + disCls + '">Research Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_smeltery_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fb923c] border border-[#f97316]/40' + disCls + '">Smeltery Ready</button>' +
+          '<button type="button" data-dev-remote-action="scenario" data-preset="remote_military_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fca5a5] border border-[#ef4444]/40' + disCls + '">Military Ready</button>' +
+          '<button type="button" data-testid="dev-remote-scen-expansion" data-dev-remote-action="scenario" data-preset="remote_expansion_ready"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#fde047] border border-[#eab308]/40' + disCls + '">Expansion Ready</button>' +
         '</div>' +
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Quick Setup:</span>' +
           '<select data-dev-field="remoteBldSel" class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' +
             '<option value="arcane_academy">Arcane Academy</option><option value="smeltery">Smeltery</option><option value="barracks">Barracks</option><option value="fighter_camp">Fighter Camp</option><option value="archer_camp">Archer Camp</option><option value="warehouse">Warehouse</option>' +
           '</select>' +
-          '<button type="button" data-dev-remote-action="setup-building" class="px-2 py-0.5 rounded bg-[#334155] text-white cursor-pointer">Place Lv.1</button>' +
-          '<button type="button" data-dev-remote-action="grant-troops" class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca] cursor-pointer">+3 Infantry Lv.1</button>' +
-          '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler" class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0] cursor-pointer">🧭 Spawn Test Settler (Dev)</button>' +
+          '<button type="button" data-dev-remote-action="setup-building"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#334155] text-white' + disCls + '">Place Lv.1</button>' +
+          '<button type="button" data-testid="dev-remote-grant-troops" data-dev-remote-action="grant-troops"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca]' + disCls + '">+3 Infantry Lv.1</button>' +
+          '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0]' + disCls + '">🧭 Spawn Test Settler (Dev)</button>' +
         '</div>' +
         (adminAuthState.overworldInspect ? (
           '<div data-testid="dev-remote-overworld-inspect" class="text-[10px] text-[#cbd5e1] pt-1 border-t border-[#1e293b] space-y-0.5">' +
             '<div class="text-[#67e8f9] font-bold">🗺️ Overworld Support Inspection (Seed: ' + _rdcEsc(adminAuthState.overworldInspect.world ? adminAuthState.overworldInspect.world.seedCode : '') + ')</div>' +
             '<div>Units: ' + Number((adminAuthState.overworldInspect.units || []).length) +
               ' • Locations: ' + Number((adminAuthState.overworldInspect.locations || []).length) +
-              ' • Pending March Jobs: ' + Number((adminAuthState.overworldInspect.pendingMarchJobs || []).length) +
+              ' • Pending March: ' + Number((adminAuthState.overworldInspect.pendingMarchJobs || []).length) +
+              ' • Expansion Jobs: ' + Number((adminAuthState.overworldInspect.pendingExpansionJobs || []).length) +
+              ' • Claims: ' + Number((adminAuthState.overworldInspect.footprintClaims || []).length) +
+              ' • Recruit Q: ' + Number((adminAuthState.overworldInspect.recruitmentQueues || []).length) +
               ((adminAuthState.overworldInspect.visibilityDiagnostics && adminAuthState.overworldInspect.visibilityDiagnostics[0])
                 ? (' • Explored: ' + adminAuthState.overworldInspect.visibilityDiagnostics[0].exploredHexes + '/' + adminAuthState.overworldInspect.visibilityDiagnostics[0].totalHexes)
                 : '') +
@@ -249,6 +295,10 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
 }
 
 export function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
+  if (adminAuthState.checking || adminAuthState.actionInFlight) {
+    return Promise.resolve();
+  }
+  const myEpoch = targetEpoch;
   adminAuthState.notice = '';
   adminAuthState.error = '';
   const activeHost = remoteController && remoteController.getActiveHost ? remoteController.getActiveHost() : null;
@@ -260,21 +310,91 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
   const cityId = (citySel && citySel.value) || (st && st.world && st.world.activeCityId) || '';
 
   function finish(res, okMsg) {
+    // Discard late responses if active player/campaign changed while request was in flight
+    if (myEpoch !== targetEpoch) {
+      return Promise.resolve();
+    }
+    adminAuthState.actionInFlight = false;
     if (res && res.ok) {
+      adminAuthState.reauthRequired = false;
+      adminAuthState.reauthReason = '';
       adminAuthState.notice = okMsg;
       if (remoteController && remoteController.handleRemoteRefresh) {
-        return remoteController.handleRemoteRefresh().then(function() { onRender(); });
+        return remoteController.handleRemoteRefresh().then(function() {
+          if (myEpoch === targetEpoch) onRender();
+        });
       }
     } else {
-      if (res && (res.status === 401 || (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN'))) {
+      const errCode = (res && res.json && res.json.code) || '';
+      const errReason = (res && res.json && (res.json.reason || res.json.code)) || 'Operation failed.';
+      if (res && res.status === 401) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Admin session expired or absent — sign in again to continue.';
+      } else if (res && res.status === 403 && errCode === 'REAUTH_REQUIRED') {
+        adminAuthState.reauthRequired = true;
+        adminAuthState.reauthReason = errReason;
+        adminAuthState.error = 'Recent authentication required: ' + errReason;
+      } else if (res && res.status === 403 && errCode === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + errReason;
+      } else if (res && res.status === 403 && errCode === 'ENVIRONMENT_FORBIDDEN') {
+        adminAuthState.reauthRequired = false;
+        adminAuthState.error = 'Environment restricted: ' + errReason;
+      } else {
+        adminAuthState.error = errReason;
       }
-      adminAuthState.error = (res && res.json && (res.json.reason || res.json.code)) || 'Operation failed.';
     }
     onRender();
     return Promise.resolve();
+  }
+
+  if (action === 'dismiss-reauth') {
+    const rpEl = typeof document !== 'undefined' ? document.querySelector('[data-dev-field="adminReauthPass"]') : null;
+    if (rpEl) rpEl.value = '';
+    adminAuthState.reauthRequired = false;
+    adminAuthState.reauthReason = '';
+    adminAuthState.notice = 'Reauthentication dismissed. No action was executed.';
+    onRender();
+    return Promise.resolve();
+  }
+
+  if (action === 'admin-reauth') {
+    const rpEl = typeof document !== 'undefined' ? document.querySelector('[data-dev-field="adminReauthPass"]') : null;
+    const password = rpEl ? rpEl.value : '';
+    if (rpEl) rpEl.value = '';
+    if (!password) {
+      adminAuthState.error = 'Enter your operator password to reauthenticate.';
+      onRender();
+      return Promise.resolve();
+    }
+    adminAuthState.actionInFlight = true;
+    onRender();
+    return _adminFetch(remoteController, 'POST', '/api/admin/auth/login', {
+      username: adminAuthState.username,
+      password: password
+    }).then(function(res) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
+      if (res.ok && res.json && res.json.ok) {
+        adminAuthState.authenticated = true;
+        adminAuthState.username = (res.json.admin && (res.json.admin.username || res.json.admin.email)) || adminAuthState.username;
+        adminAuthState.reauthRequired = false;
+        adminAuthState.reauthReason = '';
+        adminAuthState.notice = 'Operator reauthenticated for ' + campId + ' / ' + playerId + ' / ' + cityId + '. Click your action again to submit.';
+      } else if (res.status === 403 && res.json && res.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + (res.json.reason || 'Administrator authorization required.');
+      } else {
+        adminAuthState.error = (res.json && (res.json.reason || res.json.code)) || 'Reauthentication failed.';
+      }
+      onRender();
+    });
   }
 
   if (action === 'admin-login') {
@@ -282,12 +402,17 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
     const pEl = document.querySelector('[data-dev-field="adminPass"]');
     const username = uEl ? uEl.value.trim() : '';
     const password = pEl ? pEl.value : '';
+    if (pEl) pEl.value = '';
+    adminAuthState.actionInFlight = true;
+    onRender();
     return _adminFetch(remoteController, 'POST', '/api/admin/auth/login', { username: username, password: password }).then(function(res) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
       if (res.ok && res.json && res.json.ok) {
         adminAuthState.authenticated = true;
         adminAuthState.username = (res.json.admin && (res.json.admin.username || res.json.admin.email)) || username;
-        adminAuthState.notice = 'Signed in as authorized admin operator.';
-        if (pEl) pEl.value = '';
+        _clearCachedOperatorData();
+        adminAuthState.notice = 'Signed in as authorized admin operator for ' + campId + ' / ' + playerId + ' / ' + cityId + '.';
       } else {
         adminAuthState.error = (res.json && (res.json.reason || res.json.code)) || 'Admin login failed.';
       }
@@ -296,7 +421,10 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
   }
 
   if (action === 'admin-logout') {
+    adminAuthState.actionInFlight = true;
+    onRender();
     return _adminFetch(remoteController, 'POST', '/api/admin/auth/logout', {}).then(function() {
+      adminAuthState.actionInFlight = false;
       adminAuthState.authenticated = false;
       adminAuthState.username = '';
       resetRemoteDevConsoleTargetState();
@@ -304,6 +432,9 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
       onRender();
     });
   }
+
+  adminAuthState.actionInFlight = true;
+  onRender();
 
   if (action === 'grant-acc-pkg') {
     return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/players/' + encodeURIComponent(playerId) + '/accelerators/grant', {
@@ -361,11 +492,21 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
 
   if (action === 'inspect-overworld') {
     return _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/overworld?playerId=' + encodeURIComponent(playerId)).then(function(r) {
-      if (r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'))) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
+      if (r && r.status === 401) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
-        adminAuthState.error = (r.json && (r.json.reason || r.json.code)) || 'Admin session expired.';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Admin session expired or absent — sign in again to continue.';
+        onRender();
+        return;
+      }
+      if (r && r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN') {
+        adminAuthState.authenticated = false;
+        adminAuthState.username = '';
+        _clearCachedOperatorData();
+        adminAuthState.error = 'Access revoked: ' + (r.json.reason || 'Administrator authorization required.');
         onRender();
         return;
       }
@@ -385,14 +526,18 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
       _adminFetch(remoteController, 'GET', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/jobs?limit=20'),
       _adminFetch(remoteController, 'GET', '/api/admin/audit?limit=10')
     ]).then(function(all) {
+      if (myEpoch !== targetEpoch) return;
+      adminAuthState.actionInFlight = false;
       const authFailed = all.find(function(r) {
         return r && (r.status === 401 || (r.status === 403 && r.json && r.json.code === 'ADMIN_FORBIDDEN'));
       });
       if (authFailed) {
         adminAuthState.authenticated = false;
         adminAuthState.username = '';
-        resetRemoteDevConsoleTargetState();
-        adminAuthState.error = (authFailed.json && (authFailed.json.reason || authFailed.json.code)) || 'Admin session expired.';
+        _clearCachedOperatorData();
+        adminAuthState.error = authFailed.status === 401
+          ? 'Admin session expired or absent — sign in again to continue.'
+          : ('Access revoked: ' + ((authFailed.json && authFailed.json.reason) || 'Administrator authorization required.'));
         onRender();
         return;
       }
@@ -409,6 +554,8 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
     });
   }
 
+  adminAuthState.actionInFlight = false;
+  onRender();
   return Promise.resolve();
 }
 

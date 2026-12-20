@@ -35,14 +35,19 @@ Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/cor
 | `CMD_ORDER_UNIT_MARCH` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` (`UNIT_MARCH_STEP`), `player_world_visibility`, `world_locations` | `test:overworld`, `remote-overworld-expansion.spec.js` |
 | `CMD_STEP_UNIT_ADJACENT` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` (`UNIT_MARCH_STEP`), `player_world_visibility` | `test:overworld`, `remote-overworld-expansion.spec.js` |
 | `CMD_CANCEL_UNIT_MARCH` | Overworld (`OVW-01`, Settlers) | `commandExecutor.js` → `overworldMovementService.js` | `world_units`, `scheduled_jobs` | `test:overworld`, `remote-overworld-expansion.spec.js` |
+| `CMD_RECRUIT_SETTLER` | Expansion (`OVW-01`, Settlers) | `commandExecutor.js` → `expansionService.js` / `expansionRules.js` | `cities.recruitment_queue`, `cities.stockpile`, `cities.population`, `scheduled_jobs` (`SETTLER_RECRUIT_COMPLETE`) | `test:expansion`, `remote-overworld-expansion.spec.js` |
+| `CMD_CANCEL_RECRUITMENT` | Expansion (`OVW-01`, Settlers) | `commandExecutor.js` → `expansionService.js` | `cities.recruitment_queue`, `cities.stockpile` (prorated, 0 pop refund), `scheduled_jobs` | `test:expansion`, `remote-overworld-expansion.spec.js` |
+| `CMD_FOUND_CITY` | Expansion (`OVW-01`, Founding) | `commandExecutor.js` → `expansionService.js` / `expansionRules.js` | `cities`, `world_units`, `world_footprint_claims`, `world_footprint_tiles`, `scheduled_jobs` (`CITY_ESTABLISHMENT_COMPLETE`), `player_entitlements`, `player_world_visibility` | `test:expansion`, `remote-overworld-expansion.spec.js` |
+| `CMD_CANCEL_CITY_ESTABLISHMENT` | Expansion (`OVW-01`, Founding) | `commandExecutor.js` → `expansionService.js` | `world_units`, `world_footprint_claims`, `world_footprint_tiles`, `scheduled_jobs` | `test:expansion`, `remote-overworld-expansion.spec.js` |
+| `CMD_RESPAWN_SETTLER` | Expansion (`OVW-01`, Recovery) | `commandExecutor.js` → `expansionService.js` | `world_units`, `player_world_visibility` | `test:expansion` |
 
-## 2. Legacy Local-Only Strategy Commands (52 of 76)
+## 2. Legacy Local-Only Strategy Commands (47 of 76)
 
 Handled exclusively in `src/wargame/engine/commandBus.js` via `src/core/appCommandRouter.js` (`?authority=local`). Rejected (`403` / `COMMAND_NOT_ALLOWED_REMOTE`) if sent to the HTTP server. Exact line locations are indexed in `docs/engineering/index/repo-index.json`.
 
 | Target Increment | Command Group | Commands |
 |---|---|---|
-| **`AT-F04.3B`** (Settler Expansion & Founding) | Settlers, Founding, View | `CMD_START_NEW_CAMPAIGN`, `CMD_FOUND_CITY`, `CMD_CANCEL_CITY_ESTABLISHMENT`, `CMD_RESPAWN_SETTLER`, `CMD_RECRUIT_SETTLER`, `CMD_CANCEL_RECRUITMENT`, `CMD_SELECT_CITY`, `CMD_SELECT_CITY_PLOT`, `CMD_SET_CITY_VIEW`, `CMD_SWITCH_VIEW`, `CMD_SET_CLOCK_SPEED`, `CMD_TOGGLE_PAUSE`, `CMD_TOGGLE_AUTOSAVE` |
+| **Local Client / View Controls** | Local View & Sim Controls | `CMD_START_NEW_CAMPAIGN`, `CMD_SELECT_CITY`, `CMD_SELECT_CITY_PLOT`, `CMD_SET_CITY_VIEW`, `CMD_SWITCH_VIEW`, `CMD_SET_CLOCK_SPEED`, `CMD_TOGGLE_PAUSE`, `CMD_TOGGLE_AUTOSAVE` |
 | **`AT-F04.4`** (Field Armies) | Army Deployment & Combat | `CMD_DEPLOY_ARMY`, `CMD_ORDER_ARMY_MOVE`, `CMD_CANCEL_ARMY_MISSION`, `CMD_ORDER_ARMY_RETURN` |
 | **`AT-F04.5`** (Heroes, Forge, Market, Vault, Tasks) | Heroes & Parties | `CMD_RECRUIT_HERO`, `CMD_DISMISS_HERO`, `CMD_SET_PARTY_LEADER`, `CMD_FORM_PARTY`, `CMD_DISBAND_PARTY`, `CMD_DEPLOY_PARTY`, `CMD_RECALL_PARTY`, `CMD_USE_STRATEGIC_ABILITY` |
 | **`AT-F04.5`** | Equipment, Vault, Forge, Apothecary, Market, Tasks | `CMD_EQUIP_HERO_ITEM`, `CMD_UNEQUIP_HERO_ITEM`, `CMD_AUTO_EQUIP_HERO`, `CMD_DEPOSIT_TO_CITY_STORAGE`, `CMD_WITHDRAW_FROM_CITY_STORAGE`, `CMD_DUMP_HERO_BAG_TO_CITY`, `CMD_SMELT_INGOTS` (legacy alias), `CMD_FORGE_EQUIPMENT`, `CMD_TEMPER_EQUIPMENT`, `CMD_PUNCH_SOCKET`, `CMD_SOCKET_CITY_GEM`, `CMD_UNSOCKET_CITY_GEM`, `CMD_BREW_PROVISION`, `CMD_TRANSFER_CITY_PROVISION`, `CMD_MARKET_TRADE`, `CMD_MARKET_BUY_EQUIPMENT`, `CMD_MARKET_LIQUIDATE_ITEM`, `CMD_TOGGLE_ITEM_LOCK`, `CMD_CLAIM_TASK` |

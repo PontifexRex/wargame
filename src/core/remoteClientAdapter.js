@@ -60,6 +60,13 @@ export function createRemoteClientAdapter(options = {}) {
     activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
   }
 
+  function _nowPerfMs() {
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+      return performance.now();
+    }
+    return Date.now();
+  }
+
   function _createEmptyProjectionStore() {
     return {
       authenticated: false,
@@ -80,6 +87,8 @@ export function createRemoteClientAdapter(options = {}) {
       playerVersion: 0,
       lastEventSeq: 0,
       simTimeMs: 0,
+      simTimeAnchoredPerfMs: 0,
+      clockSpeedMultiplier: 1,
       targetSimTimeMs: 0,
       catchUpPending: false,
       clockPaused: false,
@@ -121,6 +130,8 @@ export function createRemoteClientAdapter(options = {}) {
       playerVersion: store.playerVersion,
       lastEventSeq: store.lastEventSeq,
       simTimeMs: store.simTimeMs,
+      simTimeAnchoredPerfMs: store.simTimeAnchoredPerfMs,
+      clockSpeedMultiplier: store.clockSpeedMultiplier,
       targetSimTimeMs: store.targetSimTimeMs,
       catchUpPending: store.catchUpPending,
       clockPaused: store.clockPaused,
@@ -281,6 +292,12 @@ export function createRemoteClientAdapter(options = {}) {
       store.realmStockpile = null;
       store.playerVersion = 0;
       store.lastEventSeq = 0;
+      store.simTimeMs = 0;
+      store.simTimeAnchoredPerfMs = 0;
+      store.clockSpeedMultiplier = 1;
+      store.clockPaused = false;
+      store.targetSimTimeMs = 0;
+      store.catchUpPending = false;
       store.events = [];
       _emit();
     }
@@ -296,12 +313,23 @@ export function createRemoteClientAdapter(options = {}) {
     if (incomingVersion > 0) {
       store.playerVersion = incomingVersion;
     }
-    if (typeof payload.simTimeMs === 'number' && (force || payload.simTimeMs >= store.simTimeMs)) {
-      store.simTimeMs = payload.simTimeMs;
+    const prevPaused = store.clockPaused;
+    const prevSpeed = store.clockSpeedMultiplier;
+    if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
+    if (typeof payload.clockSpeedMultiplier === 'number' && isFinite(payload.clockSpeedMultiplier) && payload.clockSpeedMultiplier > 0) {
+      store.clockSpeedMultiplier = payload.clockSpeedMultiplier;
+    }
+    const clockModeChanged = (store.clockPaused !== prevPaused) || (store.clockSpeedMultiplier !== prevSpeed);
+    if (typeof payload.simTimeMs === 'number') {
+      if (force || payload.simTimeMs > store.simTimeMs || store.simTimeAnchoredPerfMs === 0 || clockModeChanged) {
+        if (force || payload.simTimeMs >= store.simTimeMs) {
+          store.simTimeMs = payload.simTimeMs;
+        }
+        store.simTimeAnchoredPerfMs = _nowPerfMs();
+      }
     }
     if (typeof payload.targetSimTimeMs === 'number') store.targetSimTimeMs = payload.targetSimTimeMs;
     if (typeof payload.catchUpPending === 'boolean') store.catchUpPending = payload.catchUpPending;
-    if (typeof payload.clockPaused === 'boolean') store.clockPaused = payload.clockPaused;
     if (typeof payload.lastEventSeq === 'number' && payload.lastEventSeq > store.lastEventSeq) {
       store.lastEventSeq = payload.lastEventSeq;
     }
@@ -424,6 +452,8 @@ export function createRemoteClientAdapter(options = {}) {
       _applyVersionedProjection({
         playerVersion: d.playerVersion,
         simTimeMs: d.simTimeMs,
+        clockPaused: d.clockPaused,
+        clockSpeedMultiplier: d.clockSpeedMultiplier,
         lastEventSeq: d.lastEventSeq,
         overworld: d.overworldProjection || undefined
       });
@@ -517,6 +547,12 @@ export function createRemoteClientAdapter(options = {}) {
     store.realmStockpile = null;
     store.playerVersion = 0;
     store.lastEventSeq = 0;
+    store.simTimeMs = 0;
+    store.simTimeAnchoredPerfMs = 0;
+    store.clockSpeedMultiplier = 1;
+    store.clockPaused = false;
+    store.targetSimTimeMs = 0;
+    store.catchUpPending = false;
     store.events = [];
     _emit();
   }

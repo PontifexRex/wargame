@@ -25,6 +25,15 @@ export function buildRemoteDisplayState(snap, uiState) {
   const s = snap || {};
   const ui = uiState || {};
   const simTimeMs = Number(s.simTimeMs || 0);
+  const clockPaused = Boolean(s.clockPaused);
+  const speedMult = (typeof s.clockSpeedMultiplier === 'number' && isFinite(s.clockSpeedMultiplier) && s.clockSpeedMultiplier > 0)
+    ? s.clockSpeedMultiplier
+    : 1;
+  const anchoredPerfMs = Number(s.simTimeAnchoredPerfMs || 0);
+  const nowPerfMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+  const renderSimTimeMs = (clockPaused || anchoredPerfMs <= 0)
+    ? simTimeMs
+    : (simTimeMs + Math.max(0, nowPerfMs - anchoredPerfMs) * speedMult);
   const playerId = s.activePlayerId || 'player_1';
   const campaignId = s.activeCampaignId || 'remote_campaign';
   const activeCamp = (Array.isArray(s.campaigns) ? s.campaigns : []).find(function(c) {
@@ -43,7 +52,30 @@ export function buildRemoteDisplayState(snap, uiState) {
     if (!sc || !sc.id) continue;
     const isDetailed = Boolean(activeCityDetail && activeCityDetail.id === sc.id);
     const src = isDetailed ? activeCityDetail : sc;
-    const plots = Array.isArray(src.plots) ? _cloneObj(src.plots, []) : [];
+    const cityBuildQueue = buildQueue.filter(function(q) { return q && q.cityId === sc.id; });
+    const qByPlot = {};
+    for (let qi = 0; qi < cityBuildQueue.length; qi++) {
+      const qItem = cityBuildQueue[qi];
+      if (qItem && typeof qItem.plotIndex === 'number') {
+        qByPlot[qItem.plotIndex] = qItem;
+      }
+    }
+    const plots = Array.isArray(src.plots) ? _cloneObj(src.plots, []).map(function(pl, idx) {
+      if (!pl || typeof pl !== 'object') return pl;
+      const pIdx = typeof pl.plotIndex === 'number' ? pl.plotIndex : idx;
+      const qMatch = qByPlot[pIdx] || null;
+      const stStr = pl.state || null;
+      pl.underConstruction = (stStr === 'under_construction') || Boolean(pl.underConstruction) || Boolean(qMatch && qMatch.type !== 'demolish' && qMatch.type !== 'move');
+      pl.demolishing = (stStr === 'demolishing') || Boolean(pl.demolishing) || Boolean(qMatch && qMatch.type === 'demolish');
+      pl.relocating = (stStr === 'relocating') || Boolean(pl.relocating) || Boolean(qMatch && qMatch.type === 'move');
+      if (pl.queueStatus === undefined || pl.queueStatus === null) {
+        pl.queueStatus = qMatch ? (qMatch.status || 'queued') : null;
+      }
+      if (!pl.buildingId && qMatch && qMatch.buildingId) {
+        pl.buildingId = qMatch.buildingId;
+      }
+      return pl;
+    }) : [];
     const buildings = _cloneObj(src.buildings, {});
     // Derive buildings map from plots if needed
     if (Object.keys(buildings).length === 0 && plots.length > 0) {
@@ -54,7 +86,6 @@ export function buildRemoteDisplayState(snap, uiState) {
         }
       }
     }
-    const cityBuildQueue = buildQueue.filter(function(q) { return q && q.cityId === sc.id; });
     const craftQ = Array.isArray(src.craftingQueue) ? _cloneObj(src.craftingQueue, []).map(function(cq) {
       if (cq && typeof cq.remainingMs === 'number' && typeof cq.dueSimTimeMs !== 'number') {
         cq.dueSimTimeMs = simTimeMs + cq.remainingMs;
@@ -67,6 +98,12 @@ export function buildRemoteDisplayState(snap, uiState) {
         tq.startSimTimeMs = tq.dueSimTimeMs - Math.max(1000, Number(tq.totalDurationMs || tq.remainingMs || 1000));
       }
       return tq;
+    }) : [];
+    const recQ = Array.isArray(src.recruitmentQueue) ? _cloneObj(src.recruitmentQueue, []).map(function(rq) {
+      if (rq && typeof rq.remainingMs === 'number' && typeof rq.dueSimTimeMs !== 'number' && rq.status === 'training') {
+        rq.dueSimTimeMs = simTimeMs + rq.remainingMs;
+      }
+      return rq;
     }) : [];
     const popObj = _cloneObj(src.population, { current: 5, max: 10, growthProgress: 0 });
     const cityObj = {
@@ -88,6 +125,8 @@ export function buildRemoteDisplayState(snap, uiState) {
       population: popObj,
       buildQueue: cityBuildQueue,
       craftingQueue: craftQ,
+      recruitmentQueue: recQ,
+      maxRecruitQueueSlots: 3,
       troopTrainingQueue: troopQ,
       maxTroopQueueSlots: Number(src.maxTroopQueueSlots || 3),
       troopCapacity: _cloneObj(src.troopCapacity, { stationed: 0, queuedRecruit: 0, queuedUpgrade: 0, totalUsed: 0, maxCapacity: 0 }),
@@ -242,7 +281,29 @@ export function buildRemoteDisplayState(snap, uiState) {
       };
     }
   }
-  const owUnits = (owSnap && Array.isArray(owSnap.units)) ? _cloneObj(owSnap.units, []) : [];
+  const owUnits = (owSnap && Array.isArray(owSnap.units)) ? _cloneObj(owSnap.units, []).map(function(u) {
+    if (u && u.unitType === 'settler') {
+      u.canFoundCity = true;
+      u.expansionRole = 'settler';
+    }
+    return u;
+  }) : [];
+  const footprintClaimsMap = {};
+  const rawEstClaims = (owSnap && Array.isArray(owSnap.establishmentClaims)) ? owSnap.establishmentClaims : [];
+  for (let ci = 0; ci < rawEstClaims.length; ci++) {
+    const cl = rawEstClaims[ci];
+    if (cl && typeof cl.x === 'number' && typeof cl.y === 'number') {
+      footprintClaimsMap[cl.x + ',' + cl.y] = {
+        claimKey: cl.x + ',' + cl.y,
+        x: cl.x,
+        y: cl.y,
+        unitId: cl.unitId || cl.claimId,
+        ownerPlayerId: cl.ownerPlayerId || null,
+        cityName: cl.cityName || null,
+        dueSimTimeMs: cl.dueSimTimeMs || null
+      };
+    }
+  }
   const ownedAliveUnits = owUnits.filter(function(u) { return u && u.isOwned && u.alive !== false; });
   let selectedUnitId = null;
   if (ui.selectedUnitId && ownedAliveUnits.some(function(u) { return u.id === ui.selectedUnitId; })) {
@@ -302,12 +363,15 @@ export function buildRemoteDisplayState(snap, uiState) {
     _selectedTroopLevel: ui.selectedTroopLevel || {},
     _selectedTroopUpgradeQty: ui.selectedTroopUpgradeQty || {},
     _cityBuildMenuCategory: ui.cityBuildMenuCategory || 'all',
+    _settlerFeedback: ui.settlerFeedback || null,
+    _lastStrategicFeedback: ui.lastStrategicFeedback || null,
     _dirty: false,
     world: {
       campaignId: campaignId,
       name: campName,
       worldName: campName,
       houseName: houseLabel,
+      footprintClaims: footprintClaimsMap,
       seedCode: campaignId,
       canonicalPlayerId: playerId,
       player: {
@@ -319,8 +383,9 @@ export function buildRemoteDisplayState(snap, uiState) {
       phase: CAMPAIGN_PHASES.CITY_FOUNDED,
       clock: {
         simTimeMs: simTimeMs,
-        speedMultiplier: 1,
-        paused: Boolean(s.clockPaused),
+        renderSimTimeMs: renderSimTimeMs,
+        speedMultiplier: speedMult,
+        paused: clockPaused,
         lastRealTimestamp: Date.now()
       },
       cities: citiesMap,

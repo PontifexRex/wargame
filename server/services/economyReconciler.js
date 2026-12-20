@@ -52,6 +52,8 @@ export function computeHasBlockedQueueHead(uow, playerId) {
     if (Array.isArray(cq) && cq.some((item) => item && item.status === 'blocked')) return true;
     const tq = cities[cIds[i]] && cities[cIds[i]].troopTrainingQueue;
     if (Array.isArray(tq) && tq.some((item) => item && item.status === 'blocked')) return true;
+    const recQ = cities[cIds[i]] && cities[cIds[i]].recruitmentQueue;
+    if (Array.isArray(recQ) && recQ.some((item) => item && item.status === 'blocked')) return true;
   }
   if (world.progression) {
     const rq = getPlayerResearchQueue(world.progression, playerId, playerId);

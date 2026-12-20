@@ -1818,6 +1818,31 @@ export function handleStepOverworld(dx, dy) {
 }
 
 export function handleFoundCity(cityName) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const activeHost = remoteController.getActiveHost();
+    const selUnit = getSelectedOverworldUnit(activeHost.state);
+    if (!selUnit) return null;
+    const ownedCount = getOwnedCities(activeHost.state, getCanonicalPlayerId(activeHost.state)).length;
+    const reqName = (typeof cityName === 'string' && cityName.trim())
+      ? cityName.trim()
+      : (ownedCount === 0 ? 'Oakhaven Bastion' : undefined);
+    const payload = reqName ? { unitId: selUnit.id, cityName: reqName } : { unitId: selUnit.id };
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.FOUND_CITY, {}, payload).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      if (res && res.ok) {
+        if (res.data && res.data.establishing) {
+          uiState.lastStrategicFeedback = 'City establishment started (' + Math.round((res.data.durationMs || 3600000) / 60000) + 'm) at (' + res.data.x + ', ' + res.data.y + ').';
+        } else {
+          uiState.activeView = WARGAME_VIEWS.CITY;
+          uiState.lastStrategicFeedback = 'City founded successfully!';
+        }
+      } else if (res) {
+        uiState.lastStrategicFeedback = res.reason || res.error || 'City establishment failed.';
+      }
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const selUnit = getSelectedOverworldUnit(simHost.state);
   if (!selUnit) return null;
   const ownedCount = getOwnedCities(simHost.state, getCanonicalPlayerId(simHost.state)).length;
@@ -1845,6 +1870,22 @@ export function handleFoundCity(cityName) {
 }
 
 export function handleCancelCityEstablishment(unitId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const activeHost = remoteController.getActiveHost();
+    const units = (activeHost.state && activeHost.state.world && activeHost.state.world.overworld && activeHost.state.world.overworld.units) || [];
+    const selUnit = unitId
+      ? units.find(function(u) { return u && u.id === unitId; })
+      : getSelectedOverworldUnit(activeHost.state);
+    if (!selUnit) return null;
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT, {}, { unitId: selUnit.id }).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.lastStrategicFeedback = (res && res.ok)
+        ? 'City establishment cancelled; footprint claim released.'
+        : ((res && (res.reason || res.error)) || 'Unable to cancel city establishment.');
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const selUnit = unitId
     ? ((simHost.state && simHost.state.world && simHost.state.world.overworld && simHost.state.world.overworld.units) || []).find(function(u) { return u && u.id === unitId; })
     : getSelectedOverworldUnit(simHost.state);
@@ -1864,6 +1905,16 @@ export function handleCancelCityEstablishment(unitId) {
 }
 
 export function handleRespawnSettler() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.RESPAWN_SETTLER, {}, {}).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.lastStrategicFeedback = (res && res.ok)
+        ? 'Pioneer Settler respawned on the Overworld.'
+        : ((res && (res.reason || res.error)) || 'Unable to respawn settler.');
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RESPAWN_SETTLER
   });
@@ -2128,6 +2179,16 @@ export function handleCancelRecruitment(queueItemId, explicitCityId) {
   const scope = (typeof explicitCityId === 'string' && explicitCityId.trim())
     ? { cityId: explicitCityId.trim() }
     : _getSelectedCityScope();
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.CANCEL_RECRUITMENT, scope, { queueItemId: queueItemId }).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      uiState.settlerFeedback = (res && res.ok)
+        ? { cityId: scope.cityId || null, ok: true, text: 'Cancelled Expansion Settler recruitment.' }
+        : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Could not cancel settler recruitment.' };
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CANCEL_RECRUITMENT,
     scope: scope,
@@ -2152,6 +2213,17 @@ export function handleCancelRecruitment(queueItemId, explicitCityId) {
 
 export function handleRecruitSettler() {
   const scope = _getSelectedCityScope();
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.RECRUIT_SETTLER, scope, {}).then(function(res) {
+      const uiState = remoteController.getRemoteUiState();
+      const qItem = res && res.ok && res.data ? res.data.queueItem : null;
+      uiState.settlerFeedback = (res && res.ok && qItem)
+        ? { cityId: scope.cityId || null, ok: true, text: 'Expansion Settler ' + (qItem.status === 'training' ? 'recruitment started' : 'queued') + ' (' + Math.round((qItem.durationMs || 14400000) / 60000) + 'm).' }
+        : { cityId: scope.cityId || null, ok: false, text: (res && (res.reason || res.error)) || 'Settler recruitment failed.' };
+      remoteController.syncRemoteWorkspace();
+      return res;
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RECRUIT_SETTLER,
     scope: scope,
@@ -2652,7 +2724,8 @@ export function handleAutoEquipHero() {
 }
 
 function _getSelectedCityScope() {
-  const city = getPrimaryCity(simHost.state);
+  const activeHost = remoteController.getActiveHost();
+  const city = getPrimaryCity(activeHost ? activeHost.state : simHost.state);
   return city ? { cityId: city.id } : {};
 }
 
@@ -4233,6 +4306,15 @@ function wargameMainLoop(timestamp) {
 
   if (remoteController.isRemoteMode()) {
     // Online Authoritative Mode: NEVER tick local simHost clock or write localStorage!
+    // Render display-only Overworld animation frames smoothly within server-confirmed segments.
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rHost = remoteController.getActiveHost();
+      const rUi = remoteController.getRemoteUiState();
+      if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
+        stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
+        renderWargameOverworldCanvas(rHost);
+      }
+    }
     requestAnimationFrame(wargameMainLoop);
     return;
   }
@@ -4267,13 +4349,6 @@ function wargameMainLoop(timestamp) {
         autoSaveAccumulatorMs = 0;
         simHost.save();
       }
-    }
-  } else if (remoteController.isRemoteWorkspaceActive()) {
-    const rHost = remoteController.getActiveHost();
-    const rUi = remoteController.getRemoteUiState();
-    if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
-      stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
-      renderWargameOverworldCanvas(rHost);
     }
   } else if (simHost.state.world && simHost.state.campaignPhase !== CAMPAIGN_PHASES.TITLE) {
     appContext.syncFromCampaignPhase();

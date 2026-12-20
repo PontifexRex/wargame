@@ -172,6 +172,18 @@ function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
   const cy = c.sy;
   const id = bDef.id;
 
+  const isNewConstruction = Boolean(plot.underConstruction && (plot.level || 0) === 0);
+
+  // New Lv 1 construction shows scaffolding placeholder instead of a finished building sprite
+  if (isNewConstruction) {
+    ctx.fillStyle = 'rgba(10, 16, 24, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    drawConstructionScaffolding(ctx, cx, cy, z);
+    return;
+  }
+
   // 0. Check AssetRegistry for future Tier 2 production isometric sprite override
   const spriteId = 'city_bldg_' + id + '_lv' + lvl + '_idle';
   const prodImg = getCachedImage(spriteId, onRepaint);
@@ -187,11 +199,6 @@ function drawArchitecturalBuilding(ctx, vp, coord, bDef, plot, onRepaint) {
   ctx.beginPath();
   ctx.ellipse(cx + 5 * z, cy + 4 * z, 28 * z, 13 * z, 0, 0, Math.PI * 2);
   ctx.fill();
-
-  if (plot.underConstruction) {
-    drawConstructionScaffolding(ctx, cx, cy, z);
-    return;
-  }
 
   // 1. GARDEN: Sunlit plowed earth crop furrows + fence + thatched toolshed
   if (id === 'garden') {
@@ -505,10 +512,21 @@ export function renderCityIsoCanvas(simHost) {
     const isMoveSource = plot.plotIndex === moveSourceIdx;
     const isHovered = Boolean(hoveredPlotCoord && hoveredPlotCoord.x === cell.x && hoveredPlotCoord.y === cell.y);
     const bDef = plot.buildingId ? CITY_BUILDINGS_CATALOG[plot.buildingId] : null;
+    const cityQ = Array.isArray(city.buildQueue) ? city.buildQueue : [];
+    const plotQ = cityQ.find(function(q) { return q && q.plotIndex === plot.plotIndex; }) || null;
+    const qStatus = plot.queueStatus || (plotQ ? plotQ.status : null);
 
     // Ground tile: carved cobblestone plaza if built, sunlit meadow turf if empty
     let tileFill = bDef ? '#8c857b' : (((cell.x + cell.y) % 2 === 0) ? '#5e8c59' : '#53804f');
-    if (plot.underConstruction) tileFill = '#7c6a53';
+    if (plot.underConstruction) {
+      if (qStatus === 'blocked') tileFill = '#6b2d2d';
+      else if (qStatus === 'queued') tileFill = '#526071';
+      else tileFill = '#7c6a53';
+    } else if (plot.demolishing) {
+      tileFill = '#7c2d12';
+    } else if (plot.relocating) {
+      tileFill = '#1e3a5f';
+    }
     if (isHovered && !isSelected) tileFill = bDef ? '#a59e93' : '#74a86e';
 
     let strokeColor = bDef ? 'rgba(40, 36, 32, 0.45)' : 'rgba(20, 40, 24, 0.28)';
@@ -534,14 +552,45 @@ export function renderCityIsoCanvas(simHost) {
     if (bDef) {
       drawArchitecturalBuilding(ctx, vp, cell, bDef, plot, repaintFn);
 
+      // Persistent status badge for active/queued/blocked construction, upgrades, demolition & relocation
+      if (plot.underConstruction || plot.demolishing || plot.relocating) {
+        const centerBadge = vp.tileToScreen(cell);
+        let badgeText = '';
+        let badgeColor = '#fbbf24';
+        if (plot.demolishing) {
+          badgeText = plot.demolishingAwaitingConfirm ? 'CONFIRM DEMOLISH' : 'DEMOLISHING';
+          badgeColor = '#f87171';
+        } else if (plot.relocating) {
+          badgeText = 'MOVING';
+          badgeColor = '#38bdf8';
+        } else if ((plot.level || 0) >= 1) {
+          const tgtLvl = plot.upgradingToLevel || (plotQ && plotQ.targetLevel) || ((plot.level || 1) + 1);
+          badgeText = qStatus === 'blocked' ? ('BLOCKED Lv' + tgtLvl) : (qStatus === 'queued' ? ('QUEUED Lv' + tgtLvl) : ('UPGRADING Lv' + tgtLvl));
+          badgeColor = qStatus === 'blocked' ? '#f87171' : (qStatus === 'queued' ? '#38bdf8' : '#fbbf24');
+        } else {
+          badgeText = qStatus === 'blocked' ? 'BLOCKED' : (qStatus === 'queued' ? 'QUEUED' : 'BUILDING');
+          badgeColor = qStatus === 'blocked' ? '#f87171' : (qStatus === 'queued' ? '#38bdf8' : '#fbbf24');
+        }
+        pendingLabels.push({
+          sx: centerBadge.sx,
+          sy: centerBadge.sy - 24 * z,
+          label: badgeText,
+          isSelected: false,
+          badgeColor: badgeColor
+        });
+      }
+
       // Defer building name pills to a dedicated top overlay pass AFTER all ground tiles & buildings
       // so foreground terrain never occludes the label (D04 fix).
       if (isSelected || isHovered) {
         const center = vp.tileToScreen(cell);
+        const lvlLabel = (plot.underConstruction && (plot.level || 0) === 0)
+          ? (bDef.name + ' (Lv 1 ' + (qStatus === 'blocked' ? 'Blocked' : (qStatus === 'queued' ? 'Queued' : 'Building')) + ')')
+          : (bDef.name + ' Lv ' + (plot.level || 1));
         pendingLabels.push({
           sx: center.sx,
           sy: center.sy,
-          label: bDef.name + ' Lv ' + (plot.level || 1),
+          label: lvlLabel,
           isSelected: isSelected
         });
       }
@@ -552,22 +601,23 @@ export function renderCityIsoCanvas(simHost) {
   for (let li = 0; li < pendingLabels.length; li++) {
     const item = pendingLabels[li];
     ctx.save();
-    const fontSize = Math.max(13, Math.round(14 * z));
+    const fontSize = Math.max(11, Math.round((item.badgeColor ? 11 : 14) * z));
     ctx.font = 'bold ' + fontSize + 'px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
     const measured = typeof ctx.measureText === 'function' ? ctx.measureText(item.label).width : (item.label.length * 8.2 * z);
-    const pillW = Math.max(96 * z, measured + 18 * z);
-    const pillH = Math.max(22, Math.round(23 * z));
+    const pillW = Math.max((item.badgeColor ? 64 : 96) * z, measured + 14 * z);
+    const pillH = Math.max(18, Math.round((item.badgeColor ? 18 : 23) * z));
     // Anchor cleanly below the building base and clamp strictly inside the canvas viewport
     const rawX = item.sx - pillW * 0.5;
     const rawY = item.sy + 8 * z;
     const bx = Math.max(8, Math.min(w - pillW - 8, rawX));
     const by = Math.max(8, Math.min(h - pillH - 8, rawY));
+    const accent = item.badgeColor || (item.isSelected ? '#fbbf24' : '#fef08a');
     ctx.fillStyle = 'rgba(8, 11, 17, 0.94)';
     ctx.fillRect(bx, by, pillW, pillH);
-    ctx.strokeStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(bx, by, pillW, pillH);
-    ctx.fillStyle = item.isSelected ? '#fbbf24' : '#fef08a';
+    ctx.fillStyle = accent;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(item.label, bx + pillW * 0.5, by + pillH * 0.5 + 0.5);
