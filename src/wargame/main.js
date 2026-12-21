@@ -2399,19 +2399,20 @@ export function handleDisbandTroopsByLevel(troopDefId, level, quantity) {
 }
 
 export function handleOpenDeployArmyModal(targetX, targetY, targetId, formationType) {
-  if (!simHost.state || !simHost.state.world) return;
-  const city = getPrimaryCity(simHost.state);
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  if (!st || !st.world) return;
+  const city = getPrimaryCity(st);
   if (!city) return;
-  const ow = simHost.state.world.overworld;
-  const target = targetId ? getMilitaryTargetById(ow, targetId) : null;
+  const ow = st.world.overworld;
+  const target = (!isRemote && targetId) ? getMilitaryTargetById(ow, targetId) : null;
   const defX = target ? target.x : ((typeof targetX === 'number' && !isNaN(targetX)) ? targetX : Math.min((ow.width || 56) - 1, city.x + 1));
   const defY = target ? target.y : ((typeof targetY === 'number' && !isNaN(targetY)) ? targetY : city.y);
-  const heroParties = (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
+  const heroParties = isRemote ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
   // PF-05: Default explicitly to 'army' (Barracks Field Army), NEVER blindly defaulting to Hero Team
-  const resolvedType = target ? 'army' : (formationType === 'hero_party' && heroParties.length > 0 ? 'hero_party' : 'army');
-  simHost.state._pickingDeployHex = false;
-  simHost.state._deployArmyModalOpen = true;
-  simHost.state._deployArmyDraft = {
+  const resolvedType = (isRemote || target) ? 'army' : (formationType === 'hero_party' && heroParties.length > 0 ? 'hero_party' : 'army');
+  const draft = {
+    homeCityId: city.id,
     formationType: resolvedType,
     heroPartyId: heroParties[0] ? heroParties[0].id : null,
     targetId: target ? target.id : null,
@@ -2420,11 +2421,30 @@ export function handleOpenDeployArmyModal(targetX, targetY, targetId, formationT
     stayDeployed: false,
     qtyByKey: {}
   };
+  if (isRemote) {
+    const ui = remoteController.getRemoteUiState();
+    ui.pickingDeployHex = false;
+    ui.deployArmyModalOpen = true;
+    ui.deployArmyDraft = draft;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
+  simHost.state._pickingDeployHex = false;
+  simHost.state._deployArmyModalOpen = true;
+  simHost.state._deployArmyDraft = draft;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
 
 export function handleSetDeployFormationType(formationType) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    if (!ui.deployArmyDraft) return;
+    // Hero Team deployment is deferred to AT-F04.5 in remote mode
+    ui.deployArmyDraft.formationType = 'army';
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state || !simHost.state._deployArmyDraft) return;
   if (simHost.state._deployArmyDraft.targetId) return; // Military targets require a Field Army
   simHost.state._deployArmyDraft.formationType = (formationType === 'hero_party') ? 'hero_party' : 'army';
@@ -2433,6 +2453,7 @@ export function handleSetDeployFormationType(formationType) {
 }
 
 export function handleSelectDeployHeroParty(unitId) {
+  if (remoteController.isRemoteWorkspaceActive()) return;
   if (!simHost.state || !simHost.state._deployArmyDraft) return;
   simHost.state._deployArmyDraft.heroPartyId = unitId || null;
   simHost.state._dirty = true;
@@ -2440,6 +2461,14 @@ export function handleSelectDeployHeroParty(unitId) {
 }
 
 export function handleStartPickDeployHex() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    if (!ui.deployArmyDraft) return;
+    ui.pickingDeployHex = true;
+    ui.deployArmyModalOpen = false;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state || !simHost.state._deployArmyDraft) return;
   simHost.state._pickingDeployHex = true;
   simHost.state._deployArmyModalOpen = false;
@@ -2470,12 +2499,19 @@ export function handleLocateOverworldHex(x, y, targetId) {
 }
 
 export function handleInspectMilitaryTarget(targetId) {
-  if (!simHost.state || !simHost.state.world || !simHost.state.world.overworld) return;
-  const ow = simHost.state.world.overworld;
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  if (!st || !st.world || !st.world.overworld) return;
+  const ow = st.world.overworld;
   const mt = getMilitaryTargetById(ow, targetId);
   if (!mt) return;
   const isDisc = Boolean(mt.discovered || (ow.explored[mt.y] && ow.explored[mt.y][mt.x]));
   if (!isDisc) return;
+  if (isRemote) {
+    remoteController.getRemoteUiState().selectedMilitaryTargetId = mt.id;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   simHost.state._selectedMilitaryTargetId = mt.id;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
@@ -2490,6 +2526,11 @@ export function handleDismissBattleResultsPopup() {
 }
 
 export function handleCloseMilitaryTargetInspector() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.getRemoteUiState().selectedMilitaryTargetId = null;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state) return;
   simHost.state._selectedMilitaryTargetId = null;
   simHost.state._dirty = true;
@@ -2497,6 +2538,9 @@ export function handleCloseMilitaryTargetInspector() {
 }
 
 export function handleAssignArmyToTarget(armyId, targetId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return { ok: false, code: 'COMBAT_DEFERRED', reason: 'Military target combat is deferred to AT-F04.4B.' };
+  }
   if (!simHost.state || !simHost.state.world) return { ok: false };
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.REDIRECT_ARMY,
@@ -2509,6 +2553,13 @@ export function handleAssignArmyToTarget(armyId, targetId) {
 }
 
 export function handleCloseDeployArmyModal() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    ui.deployArmyModalOpen = false;
+    ui.pickingDeployHex = false;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state) return;
   simHost.state._deployArmyModalOpen = false;
   simHost.state._dirty = true;
@@ -2516,36 +2567,60 @@ export function handleCloseDeployArmyModal() {
 }
 
 export function handleSetDeployTargetCoord(axis, rawVal) {
-  if (!simHost.state || !simHost.state._deployArmyDraft) return;
   const v = Math.floor(Number(rawVal));
   if (!isFinite(v) || v < 0) return;
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    if (!ui.deployArmyDraft) return;
+    if (axis === 'x') ui.deployArmyDraft.targetX = v;
+    else if (axis === 'y') ui.deployArmyDraft.targetY = v;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
+  if (!simHost.state || !simHost.state._deployArmyDraft) return;
   if (axis === 'x') simHost.state._deployArmyDraft.targetX = v;
   else if (axis === 'y') simHost.state._deployArmyDraft.targetY = v;
   syncWargameUI(simHost);
 }
 
 export function handleSetDeployTroopQty(troopDefId, level, rawVal) {
-  if (!simHost.state || !simHost.state.world || !simHost.state._deployArmyDraft) return;
-  const city = getPrimaryCity(simHost.state);
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  const draft = isRemote ? remoteController.getRemoteUiState().deployArmyDraft : (st && st._deployArmyDraft);
+  if (!st || !st.world || !draft) return;
+  const city = (draft.homeCityId && st.world.cities && st.world.cities[draft.homeCityId]) || getPrimaryCity(st);
   if (!city) return;
-  const maxAvail = getCityTroopCountAtLevel(simHost.state.world, city.id, troopDefId, level);
+  const maxAvail = getCityTroopCountAtLevel(st.world, city.id, troopDefId, level);
   const parsed = Math.floor(Number(rawVal));
   const clamped = isFinite(parsed) ? Math.max(0, Math.min(maxAvail, parsed)) : 0;
-  simHost.state._deployArmyDraft.qtyByKey[troopDefId + ':' + level] = clamped;
+  draft.qtyByKey[troopDefId + ':' + level] = clamped;
+  if (isRemote) {
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   syncWargameUI(simHost);
 }
 
 export function handleToggleDeployStayDeployed(checked) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    if (!ui.deployArmyDraft) return;
+    ui.deployArmyDraft.stayDeployed = Boolean(checked);
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state || !simHost.state._deployArmyDraft) return;
   simHost.state._deployArmyDraft.stayDeployed = Boolean(checked);
   syncWargameUI(simHost);
 }
 
 export function handleConfirmDeployArmy() {
-  if (!simHost.state || !simHost.state.world || !simHost.state._deployArmyDraft) return { ok: false };
-  const city = getPrimaryCity(simHost.state);
-  const draft = simHost.state._deployArmyDraft;
-  const formationType = draft.targetId ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  const draft = isRemote ? remoteController.getRemoteUiState().deployArmyDraft : (st && st._deployArmyDraft);
+  if (!st || !st.world || !draft) return { ok: false };
+  const city = (draft.homeCityId && st.world.cities && st.world.cities[draft.homeCityId]) || getPrimaryCity(st);
+  const formationType = (isRemote || draft.targetId) ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
 
   if (formationType === 'hero_party') {
     const resHero = appCommandRouter.dispatchAsPlayer({
@@ -2574,6 +2649,32 @@ export function handleConfirmDeployArmy() {
     const parts = keys[i].split(':');
     troops.push({ troopDefId: parts[0], level: parseInt(parts[1], 10) || 1, quantity: qty });
   }
+  if (isRemote) {
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.DEPLOY_ARMY,
+      city ? { cityId: city.id } : {},
+      {
+        homeCityId: city ? city.id : null,
+        targetX: draft.targetX,
+        targetY: draft.targetY,
+        stayDeployed: Boolean(draft.stayDeployed),
+        troops: troops
+      }
+    ).then(function(res) {
+      if (res && res.ok) {
+        const ui = remoteController.getRemoteUiState();
+        ui.deployArmyModalOpen = false;
+        ui.pickingDeployHex = false;
+        ui.deployArmyDraft = null;
+        if (res.data && res.data.armyId) {
+          remoteController.setRemoteSelectedUnitId(res.data.armyId);
+        } else {
+          remoteController.syncRemoteWorkspace();
+        }
+      }
+      return res;
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.DEPLOY_ARMY,
     payload: {
@@ -2596,6 +2697,10 @@ export function handleConfirmDeployArmy() {
 }
 
 export function handleSelectOverworldUnit(unitId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    remoteController.setRemoteSelectedUnitId(unitId);
+    return;
+  }
   if (!simHost.state || !simHost.state.world || !simHost.state.world.overworld) return;
   const ow = simHost.state.world.overworld;
   const found = (ow.units || []).find(function(u) { return u && u.alive && u.id === unitId; });
@@ -2607,6 +2712,9 @@ export function handleSelectOverworldUnit(unitId) {
 }
 
 export function handleReturnArmyHome(armyId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.RETURN_ARMY_HOME, {}, { armyId: armyId });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.RETURN_ARMY_HOME,
     payload: { armyId: armyId }
@@ -2618,6 +2726,12 @@ export function handleReturnArmyHome(armyId) {
 }
 
 export function handleSetArmyReturnPolicy(armyId, stayDeployed) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    return remoteController.dispatchRemoteCommand(COMMAND_TYPES.SET_ARMY_RETURN_POLICY, {}, {
+      armyId: armyId,
+      stayDeployed: Boolean(stayDeployed)
+    });
+  }
   const res = appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.SET_ARMY_RETURN_POLICY,
     payload: { armyId: armyId, stayDeployed: Boolean(stayDeployed) }
@@ -3964,20 +4078,46 @@ function setupWargameListeners() {
         if (off.x < 0 || off.x >= ow.width || off.y < 0 || off.y >= ow.height) return;
 
         if (isRemote) {
+          const rUi = remoteController.getRemoteUiState();
+          if (rUi.pickingDeployHex && rUi.deployArmyDraft) {
+            rUi.pickingDeployHex = false;
+            rUi.deployArmyDraft.targetX = off.x;
+            rUi.deployArmyDraft.targetY = off.y;
+            rUi.deployArmyDraft.targetId = null;
+            rUi.deployArmyModalOpen = true;
+            remoteController.syncRemoteWorkspace();
+            return;
+          }
+          const tappedTargetR = getMilitaryTargetAtHex(ow, off.x, off.y);
+          if (tappedTargetR && (tappedTargetR.discovered || (ow.explored[tappedTargetR.y] && ow.explored[tappedTargetR.y][tappedTargetR.x]))) {
+            rUi.selectedMilitaryTargetId = tappedTargetR.id;
+            remoteController.syncRemoteWorkspace();
+            return;
+          }
           const tappedOwnedUnit = (ow.units || []).find(function(u) {
-            return u && u.isOwned && u.alive !== false && u.x === off.x && u.y === off.y;
+            return u && u.isOwned && u.alive !== false && !u.reintegrated && u.x === off.x && u.y === off.y;
           });
           const selUnit = getSelectedOverworldUnit(st);
           if (tappedOwnedUnit && (!selUnit || tappedOwnedUnit.id !== selUnit.id)) {
+            rUi.selectedMilitaryTargetId = null;
             remoteController.setRemoteSelectedUnitId(tappedOwnedUnit.id);
             return;
           }
-          if (selUnit && selUnit.alive !== false) {
-            remoteController.dispatchRemoteCommand(COMMAND_TYPES.ORDER_UNIT_MARCH, {}, {
-              unitId: selUnit.id,
-              targetX: off.x,
-              targetY: off.y
-            });
+          rUi.selectedMilitaryTargetId = null;
+          if (selUnit && selUnit.alive !== false && !selUnit.reintegrated) {
+            if (selUnit.unitType === 'army') {
+              remoteController.dispatchRemoteCommand(COMMAND_TYPES.REDIRECT_ARMY, {}, {
+                armyId: selUnit.id,
+                targetX: off.x,
+                targetY: off.y
+              });
+            } else {
+              remoteController.dispatchRemoteCommand(COMMAND_TYPES.ORDER_UNIT_MARCH, {}, {
+                unitId: selUnit.id,
+                targetX: off.x,
+                targetY: off.y
+              });
+            }
             return;
           }
           const cMap = st.world.cities || {};

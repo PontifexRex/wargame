@@ -1864,7 +1864,9 @@ export function renderLeftCommandSidebar(simHost) {
   const selUnit = getSelectedOverworldUnit(state);
   const unitCardEl = document.getElementById('wgSelectedUnitCard');
   if (unitCardEl) {
-    const activeArmies = (ow.units || []).filter(function(u) { return u && u.alive && !u.reintegrated && u.unitType === 'army'; });
+    const activeArmies = (ow.units || []).filter(function(u) {
+      return u && u.alive && !u.reintegrated && u.unitType === 'army' && (!state._isRemoteDisplay || u.isOwned !== false);
+    });
     const armiesStripHtml = activeArmies.length > 0 ? `
       <div class="pb-2 mb-2 border-b border-[#283347] space-y-1">
         <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">🛡️ Deployed Armies (${activeArmies.length})</div>
@@ -2113,7 +2115,11 @@ export function renderLeftCommandSidebar(simHost) {
           <div class="text-[10px] font-mono text-[#94a3b8]">(${inspectedTarget.x}, ${inspectedTarget.y}) • ${isClearedMt ? '<span class="text-[#34d399] font-bold">CLEARED</span>' : ('<span class="text-[#f87171] font-bold">ACTIVE THREAT</span> • Threat Power ' + inspectedTarget.enemyPower)}</div>
           <div class="text-[10px] text-[#cbd5e1]">${inspectedTarget.desc || ''}</div>
           <div class="text-[10px] font-mono ${isClearedMt ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isClearedMt ? 'Unlocked Access:' : 'Blocks Access:'} <strong>${blocksText}</strong></div>
-          ${!isClearedMt ? `
+          ${!isClearedMt ? (state._isRemoteDisplay ? `
+            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono text-[#94a3b8]">
+              Military target combat is deferred to <strong>AT-F04.4B</strong>. You may deploy armies to patrol passable hexes.
+            </div>
+          ` : `
             <div class="flex flex-col gap-1 pt-1">
               ${hasTrainedBarracks ? `
                 <button data-action="deploy-to-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleOpenDeployArmyModal(${inspectedTarget.x}, ${inspectedTarget.y}, '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">🛡️ Deploy Army to Target</button>
@@ -2122,7 +2128,7 @@ export function renderLeftCommandSidebar(simHost) {
                 <button data-action="assign-army-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleAssignArmyToTarget('${selArmyForAssign.id}', '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fecaca] border border-[#f87171]/50 font-mono font-bold text-[10px] uppercase cursor-pointer">⚔️ Assign ${selArmyForAssign.shortName} (Pwr ${selArmyPower} vs ${inspectedTarget.enemyPower})</button>
               ` : ''}
             </div>
-          ` : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
+          `) : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
         </div>
       `;
     }
@@ -3314,18 +3320,19 @@ export function renderDeployArmyModal(simHost) {
   if (!isOpen) return;
 
   const world = state.world;
-  const city = getPrimaryCity(state);
+  const draft = state._deployArmyDraft || {};
+  const city = (draft.homeCityId && world.cities && world.cities[draft.homeCityId]) || getPrimaryCity(state);
   if (!city) {
     modal.classList.add('hidden');
     return;
   }
 
   const ow = world.overworld;
-  const draft = state._deployArmyDraft || {};
-  const militaryTarget = draft.targetId ? getMilitaryTargetById(ow, draft.targetId) : null;
+  const isRemoteModal = Boolean(state._isRemoteDisplay);
+  const militaryTarget = (!isRemoteModal && draft.targetId) ? getMilitaryTargetById(ow, draft.targetId) : null;
   // PF-05: Explicit formation type ('army' | 'hero_party'), NEVER defaulting blindly to Hero Team
-  const formationType = militaryTarget ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
-  const heroParties = (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
+  const formationType = (isRemoteModal || militaryTarget) ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
+  const heroParties = isRemoteModal ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
   const selectedHeroPartyId = draft.heroPartyId || (heroParties[0] ? heroParties[0].id : null);
   const targetX = militaryTarget ? militaryTarget.x : (typeof draft.targetX === 'number' ? draft.targetX : Math.min((ow.width || 56) - 1, city.x + 1));
   const targetY = militaryTarget ? militaryTarget.y : (typeof draft.targetY === 'number' ? draft.targetY : city.y);
@@ -3369,7 +3376,7 @@ export function renderDeployArmyModal(simHost) {
         <div class="text-[10px] uppercase text-[#94a3b8] font-bold">Formation Type</div>
         <div class="grid grid-cols-2 gap-1.5">
           <button data-formation-type="army" onclick="window.WargameApp.handleSetDeployFormationType('army')" class="py-1.5 px-2 rounded font-bold text-[11px] cursor-pointer ${formationType === 'army' ? 'bg-[#f87171] text-[#080b11]' : 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232]'}">🛡️ Field Army (Barracks)</button>
-          <button data-formation-type="hero_party" onclick="window.WargameApp.handleSetDeployFormationType('hero_party')" ${heroParties.length === 0 ? 'disabled' : ''} class="py-1.5 px-2 rounded font-bold text-[11px] ${formationType === 'hero_party' ? 'bg-[#60a5fa] text-[#080b11] cursor-pointer' : (heroParties.length > 0 ? 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232] cursor-pointer' : 'bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed')}">⚔️ Hero Team (${heroParties.length})</button>
+          <button data-formation-type="hero_party" onclick="window.WargameApp.handleSetDeployFormationType('hero_party')" ${(isRemoteModal || heroParties.length === 0) ? 'disabled' : ''} title="${isRemoteModal ? 'Hero Team deployment is deferred to AT-F04.5' : ''}" class="py-1.5 px-2 rounded font-bold text-[11px] ${formationType === 'hero_party' ? 'bg-[#60a5fa] text-[#080b11] cursor-pointer' : ((!isRemoteModal && heroParties.length > 0) ? 'bg-[#111722] text-[#cbd5e1] border border-[#283347] hover:bg-[#1a2232] cursor-pointer' : 'bg-[#111722] text-[#475569] border border-[#1e293b] cursor-not-allowed')}">${isRemoteModal ? '⚔️ Hero Team (AT-F04.5)' : ('⚔️ Hero Team (' + heroParties.length + ')')}</button>
         </div>
       </div>
   ` : '';

@@ -4,7 +4,7 @@
 
 ## 1. Current Accepted Baseline
 
-- **Accepted Baseline:** `AT-F04.3B` + `AT-F04.3B.1` (owner-accepted; preceding `origin/main` checkpoint `4d70483f2a0b383947fc21941b771dc518eea6a9`)
+- **Accepted Baseline:** `AT-F04.4A` (owner-accepted; preceding `origin/main` checkpoint `73b633ed167b9346afc9ce0d2aaf02ae39f46dbe`)
 - **Accepted Increments:**
   - `AT-F04.1` — PostgreSQL + Fastify + Better Auth authoritative backend foundation
   - `ADM-01A` / `ADM-01A.1` — Local Environment Manager & Windows Launcher (`Aethelgard-Manager.cmd`)
@@ -18,13 +18,14 @@
   - `ENG-01` — Engineering Knowledge Base, deterministic static repository indexer (`repo-index.json`), and read-only `--staged` pre-commit index freshness gate
   - `AT-F04.3A` + `AT-F04.3A.1` — Shared deterministic Overworld (`0010`), 3-tier per-player fog with persisted `last_known_*` snapshots, D-01 world/personal resource caches & late-entrant seeding, authoritative settler movement (`UNIT_MARCH_STEP`), production-allowed read-only support inspection vs. local-dev settler setup, and remote city plot-selection / zero-title-flash fixes
   - `AT-F04.3B` + `AT-F04.3B.1` — Authoritative settler recruitment (`SETTLER_RECRUIT_COMPLETE`), prorated cancellation with atomic overflow accounting (`accounting_log` + `RESOURCE_ACCOUNTING`, 0 pop refund), starter first-city founding (+ one-time ACC-01), scheduled 1h expansion city founding (`CITY_ESTABLISHMENT_COMPLETE`), atomic `world_footprint_tiles` PK overlap guard, 0-city `CMD_RESPAWN_SETTLER`, migration `0011` reconciling all 3 carried `AT-F04.3A` findings, smooth RAF remote march interpolation with targeted hex-boundary sync, operator session/reauth recovery, remote construction placeholders & upgrade continuity, multi-city commitment parity, and exact `has_blocked_queue_head` cleanup
-- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 2/2, `test:adm` 9/9, prod-preview Playwright 28/28, `index:engineering:check` OK.
+  - `AT-F04.4A` — Authoritative Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return), additive migration `0012_field_armies.sql`, Barracks capacity conservation across deployed armies, durable `UNIT_MARCH_STEP` + `ARMY_OBJECTIVE_COMPLETE` patrol processing, safe-halt on unavailable home city with idempotent rejected receipts, coalesced multi-unit boundary sync with `workspaceEpoch` isolation & error backoff, and read-only admin overworld army diagnostics
+- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `test:armies` 6/6, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 2/2, `test:adm` 9/9, prod-preview Playwright 29/29, `index:engineering:check` OK.
 
 ## 2. Active Authoritative Migration Roadmap (Not Started)
 
 | Sequence | Increment | Scope |
 |---|---|---|
-| 1 | **`AT-F04.4`** | Authoritative Field Armies, Hostile/Military Targets & Overworld Combat |
+| 1 | **`AT-F04.4B`** | Authoritative Hostile Military Targets, Timed Round Combat, Reports & Contention |
 | 2 | **`AT-F04.5`** | Authoritative Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks |
 | 3 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
 | 4 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
@@ -33,6 +34,7 @@
 
 ## 3. Known Technical Debt (Carried Forward)
 
+- **`MIG-TD-01` (Required Before Next Schema Migration `0013` / `AT-F04.4B`):** Harden `server/db/migrate.js` (`runMigrations`) to fail closed on invalid/unrecognized option shapes (e.g., rejecting a raw `pg.Pool` instead of silently falling back to `aethelgard_dev`), require an explicit target option, and assert `current_database()` before executing DDL. Recorded following the `AT-F04.4A` migration `0012` sequencing incident (where `0012` applied to `aethelgard_dev` before the `pre_0012` dump with zero data loss; dump renamed to `aethelgard_dev_post_0012_snapshot.sql`, true pre-`0012` recovery point is `aethelgard_dev_pre_0011.sql`).
 - **`ADM-TD-01`..`ADM-TD-03`:** Admin console technical debt carried from `ADM-01B`/`ADM-01C` (including admin list pagination and diagnostics query bounds).
 - **Clock High-Water Window:** `clock_high_water_wall_ms` monotonicity window refinement for multi-node/clock-skew resilience (deferred to `AT-F04.2C` / production hardening).
 - **Large Vite Chunk Warning:** `dist-web/assets/wargame-*.js` exceeds 500 kB minified; code-splitting deferred until post-migration optimization.

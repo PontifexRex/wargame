@@ -560,8 +560,8 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
 
     const unitsRes = await client.query(
       targetPlayerId
-        ? 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY unit_id ASC'
-        : 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan FROM world_units WHERE campaign_id = $1 ORDER BY unit_id ASC',
+        ? 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan, display_number, stay_deployed, troop_groups, objective, reintegrated FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY unit_id ASC'
+        : 'SELECT unit_id, owner_player_id, origin_city_id, unit_type, is_expansion_unit, name, x, y, status, alive, vision_radius, speed_multiplier, march_plan, establishment_plan, display_number, stay_deployed, troop_groups, objective, reintegrated FROM world_units WHERE campaign_id = $1 ORDER BY unit_id ASC',
       targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
     );
 
@@ -585,11 +585,11 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
 
     const marchJobsRes = await client.query(
       targetPlayerId
-        ? `SELECT job_id, owner_player_id, queue_item_id, due_sim_time_ms, status, payload
-           FROM scheduled_jobs WHERE campaign_id = $1 AND owner_player_id = $2 AND job_type = 'UNIT_MARCH_STEP' AND status = 'pending'
+        ? `SELECT job_id, owner_player_id, job_type, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND owner_player_id = $2 AND job_type IN ('UNIT_MARCH_STEP', 'ARMY_OBJECTIVE_COMPLETE') AND status = 'pending'
            ORDER BY due_sim_time_ms ASC LIMIT 50`
-        : `SELECT job_id, owner_player_id, queue_item_id, due_sim_time_ms, status, payload
-           FROM scheduled_jobs WHERE campaign_id = $1 AND job_type = 'UNIT_MARCH_STEP' AND status = 'pending'
+        : `SELECT job_id, owner_player_id, job_type, queue_item_id, due_sim_time_ms, status, payload
+           FROM scheduled_jobs WHERE campaign_id = $1 AND job_type IN ('UNIT_MARCH_STEP', 'ARMY_OBJECTIVE_COMPLETE') AND status = 'pending'
            ORDER BY due_sim_time_ms ASC LIMIT 50`,
       targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
     );
@@ -697,23 +697,33 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
           y: Number(c.y),
           level: Number(c.level || 1)
         })),
-        units: unitsRes.rows.map(u => ({
-          unitId: u.unit_id,
-          ownerPlayerId: u.owner_player_id,
-          unitType: u.unit_type,
-          isExpansionUnit: Boolean(u.is_expansion_unit),
-          name: u.name,
-          x: Number(u.x),
-          y: Number(u.y),
-          status: u.status,
-          alive: Boolean(u.alive),
-          visionRadius: Number(u.vision_radius),
-          speedMultiplier: Number(u.speed_multiplier),
-          targetX: u.march_plan ? u.march_plan.targetX : null,
-          targetY: u.march_plan ? u.march_plan.targetY : null,
-          remainingSteps: (u.march_plan && Array.isArray(u.march_plan.remainingPath)) ? u.march_plan.remainingPath.length : 0,
-          establishmentPlan: u.establishment_plan || null
-        })),
+        units: unitsRes.rows.map(u => {
+          const tg = Array.isArray(u.troop_groups) ? u.troop_groups : [];
+          const troopCount = tg.reduce((sum, g) => sum + Math.max(0, Number((g && g.count) || 0)), 0);
+          return {
+            unitId: u.unit_id,
+            ownerPlayerId: u.owner_player_id,
+            homeCityId: u.origin_city_id || null,
+            unitType: u.unit_type,
+            isExpansionUnit: Boolean(u.is_expansion_unit),
+            displayNumber: u.display_number !== null && u.display_number !== undefined ? Number(u.display_number) : null,
+            name: u.name,
+            x: Number(u.x),
+            y: Number(u.y),
+            status: u.status,
+            alive: Boolean(u.alive),
+            reintegrated: Boolean(u.reintegrated),
+            stayDeployed: Boolean(u.stay_deployed),
+            troopCount,
+            objective: u.objective || null,
+            visionRadius: Number(u.vision_radius),
+            speedMultiplier: Number(u.speed_multiplier),
+            targetX: u.march_plan ? u.march_plan.targetX : null,
+            targetY: u.march_plan ? u.march_plan.targetY : null,
+            remainingSteps: (u.march_plan && Array.isArray(u.march_plan.remainingPath)) ? u.march_plan.remainingPath.length : 0,
+            establishmentPlan: u.establishment_plan || null
+          };
+        }),
         locations: locsRes.rows.map(l => ({
           locationId: l.location_id,
           scope: l.location_scope,

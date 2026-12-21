@@ -739,11 +739,13 @@ export async function buildAuthoritativeOverworldProjection(client, {
   // 5d. Units: owned alive units (full state) + foreign alive units STRICTLY on currently visible tiles (public exterior ONLY!)
   const unitsOut = [];
   for (const u of ownedUnitsRes.rows) {
-    unitsOut.push({
+    if (u.reintegrated) continue;
+    const baseUnit = {
       id: u.unit_id,
       ownerPlayerId: u.owner_player_id,
       isOwned: true,
       originCityId: u.origin_city_id || null,
+      homeCityId: u.origin_city_id || null,
       unitType: u.unit_type,
       isExpansionUnit: Boolean(u.is_expansion_unit),
       name: u.name,
@@ -758,10 +760,18 @@ export async function buildAuthoritativeOverworldProjection(client, {
       alive: true,
       marchPlan: u.march_plan || null,
       establishmentPlan: u.establishment_plan || null
-    });
+    };
+    if (u.unit_type === 'army') {
+      baseUnit.displayNumber = u.display_number !== null && u.display_number !== undefined ? Number(u.display_number) : null;
+      baseUnit.stayDeployed = Boolean(u.stay_deployed);
+      baseUnit.troopGroups = Array.isArray(u.troop_groups) ? u.troop_groups : [];
+      baseUnit.objective = u.objective || null;
+      baseUnit.reintegrated = Boolean(u.reintegrated);
+    }
+    unitsOut.push(baseUnit);
   }
   const foreignUnitsRes = await client.query(
-    'SELECT unit_id, owner_player_id, unit_type, name, short_name, x, y, status FROM world_units WHERE campaign_id = $1 AND owner_player_id <> $2 AND alive = TRUE ORDER BY unit_id ASC',
+    'SELECT unit_id, owner_player_id, unit_type, name, short_name, x, y, status FROM world_units WHERE campaign_id = $1 AND owner_player_id <> $2 AND alive = TRUE AND reintegrated = FALSE ORDER BY unit_id ASC',
     [campaignId, playerId]
   );
   for (const fu of foreignUnitsRes.rows) {

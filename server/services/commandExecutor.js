@@ -36,6 +36,11 @@ import {
   executeAuthoritativeExpansionCommandInTx,
   buildPlayerExpansionSummaryFromRows
 } from './expansionService.js';
+import {
+  ARMY_COMMAND_TYPES,
+  ARMY_OBJECTIVE_JOB_TYPE,
+  executeArmyCommandInTx
+} from './armyService.js';
 import { buildAuthoritativeOverworldProjection } from './worldService.js';
 
 export const REMOTE_HTTP_CONSTRUCTION_ALLOWLIST = REMOTE_HTTP_AUTHORITATIVE_COMMANDS;
@@ -78,7 +83,11 @@ const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.CANCEL_RECRUITMENT]: new Set(['cityId', 'queueItemId']),
   [COMMAND_TYPES.FOUND_CITY]: new Set(['unitId', 'cityName']),
   [COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT]: new Set(['unitId']),
-  [COMMAND_TYPES.RESPAWN_SETTLER]: new Set([])
+  [COMMAND_TYPES.RESPAWN_SETTLER]: new Set([]),
+  [COMMAND_TYPES.DEPLOY_ARMY]: new Set(['homeCityId', 'targetX', 'targetY', 'stayDeployed', 'troops', 'targetId']),
+  [COMMAND_TYPES.REDIRECT_ARMY]: new Set(['armyId', 'targetX', 'targetY', 'stayDeployed', 'targetId']),
+  [COMMAND_TYPES.RETURN_ARMY_HOME]: new Set(['armyId']),
+  [COMMAND_TYPES.SET_ARMY_RETURN_POLICY]: new Set(['armyId', 'stayDeployed'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -483,6 +492,16 @@ export async function executeAuthoritativeCommand({
       );
       const cityRows = citiesRes.rows;
 
+      // Lock actor's active deployed field armies in deterministic unit_id ASC order (canonical lock order: cities -> world_units)
+      const activeArmiesRes = await client.query(
+        `SELECT * FROM world_units
+         WHERE campaign_id = $1 AND owner_player_id = $2
+           AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+         ORDER BY unit_id ASC
+         FOR UPDATE`,
+        [campaignId, playerId]
+      );
+
       // Lock actor's inventory stacks in deterministic item_key ASC order (Lock Order Step 4)
       const invRes = await client.query(
         `SELECT * FROM player_inventory_stacks
@@ -498,14 +517,14 @@ export async function executeAuthoritativeCommand({
       );
 
       // Lock actor's pending scheduled_jobs in deterministic order (Lock Order Step 5)
-      // Exclude UNIT_MARCH_STEP and expansion jobs from city/progression UoW hydration
+      // Exclude UNIT_MARCH_STEP, ARMY_OBJECTIVE_COMPLETE, and expansion jobs from city/progression UoW hydration
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
          WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
-           AND job_type NOT IN ($3, $4, $5)
+           AND job_type NOT IN ($3, $4, $5, $6)
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+        [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
       );
       const pendingJobRows = jobsRes.rows;
 
@@ -518,6 +537,7 @@ export async function executeAuthoritativeCommand({
         pendingJobRows,
         inventoryRows: invRes.rows,
         entitlementRows: entRes.rows,
+        activeArmyRows: activeArmiesRes.rows,
         simTimeMs,
         wallNowMs
       });
@@ -548,7 +568,7 @@ export async function executeAuthoritativeCommand({
             }
           };
         }
-        if (OVERWORLD_MOVEMENT_COMMANDS.has(val.type) || EXPANSION_COMMANDS.has(val.type)) {
+        if (OVERWORLD_MOVEMENT_COMMANDS.has(val.type) || EXPANSION_COMMANDS.has(val.type) || ARMY_COMMAND_TYPES.has(val.type)) {
           const freshOw = await buildAuthoritativeOverworldProjection(client, { campaignRow, playerId, simTimeMs });
           const freshUnitsRes = await client.query(
             'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
@@ -614,6 +634,159 @@ export async function executeAuthoritativeCommand({
               playerBuildQueue: freshQueue,
               accelerators: (freshInvProj && freshInvProj.ok && freshInvProj.data) ? freshInvProj.data.accelerators : []
             },
+            lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+          })
+        };
+      }
+
+      // Branch: Authoritative Field Army Commands (AT-F04.4A: Deploy, Redirect, Return Home, Return Policy)
+      if (ARMY_COMMAND_TYPES.has(val.type)) {
+        if (val.scope.cityId && !cityRows.some(c => c && c.city_id === val.scope.cityId)) {
+          await client.query('ROLLBACK');
+          return {
+            httpStatus: 403,
+            body: {
+              ok: false,
+              code: COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH,
+              reason: 'Target city does not exist or is not owned by the authenticated player in this campaign.',
+              data: null
+            }
+          };
+        }
+        if (!campaignRow.clock_paused) {
+          const catchRes = await reconcileDueMarchJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows,
+            simTimeMs
+          });
+          if (catchRes && catchRes.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Multi-step army/movement catch-up batch persisted; retry command to complete reconciliation.',
+                data: { completedSteps: catchRes.completedCount }
+              }
+            };
+          }
+        }
+        const armyRes = await executeArmyCommandInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows,
+          cmdType: val.type,
+          payload: val.payload,
+          simTimeMs
+        });
+        if (!armyRes.ok) {
+          const errCode = armyRes.code || COMMAND_ERROR_CODES.EXECUTION_REJECTED;
+          const errReason = armyRes.reason || 'Field army command rejected.';
+          const status = (errCode === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || errCode === COMMAND_ERROR_CODES.PRIVILEGE_DENIED) ? 403 : 400;
+          if (armyRes.commitOnReject) {
+            const rejCmdId = 'cmd_' + crypto.randomBytes(6).toString('hex');
+            const rejResponseBase = {
+              ok: false,
+              code: errCode,
+              reason: errReason,
+              commandId: rejCmdId,
+              type: val.type,
+              data: null,
+              events: armyRes.events || []
+            };
+            await client.query(
+              `INSERT INTO command_receipts (
+                 campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+                 payload_sha256, status, outcome_code, response_json
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'rejected', $8, $9::jsonb)`,
+              [campaignId, accountId, playerId, val.idempotencyKey, rejCmdId, val.type, payloadHash, errCode, JSON.stringify(rejResponseBase)]
+            );
+            await client.query('COMMIT');
+            return {
+              httpStatus: status,
+              body: Object.assign({}, rejResponseBase, {
+                idempotentReplay: false,
+                playerVersion: Number(playerRow.version || 1),
+                simTimeMs,
+                lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+              })
+            };
+          }
+          await client.query('ROLLBACK');
+          return {
+            httpStatus: status,
+            body: {
+              ok: false,
+              code: errCode,
+              reason: errReason,
+              data: null
+            }
+          };
+        }
+        if (typeof injectFailureBeforeCommit === 'function') {
+          injectFailureBeforeCommit();
+        }
+        const commandId = 'cmd_' + crypto.randomBytes(6).toString('hex');
+        const overworldProjection = await buildAuthoritativeOverworldProjection(client, {
+          campaignRow,
+          playerId,
+          simTimeMs
+        });
+        const reloadedCitiesRes = await client.query(
+          `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC`,
+          [campaignId, playerId]
+        );
+        const reloadedArmiesRes = await client.query(
+          `SELECT * FROM world_units
+           WHERE campaign_id = $1 AND owner_player_id = $2 AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+           ORDER BY unit_id ASC`,
+          [campaignId, playerId]
+        );
+        const postUow = hydrateScopedUnitOfWork({
+          campaignRow,
+          playerRow,
+          cityRows: reloadedCitiesRes.rows,
+          pendingJobRows,
+          inventoryRows: invRes.rows,
+          entitlementRows: entRes.rows,
+          activeArmyRows: reloadedArmiesRes.rows,
+          simTimeMs,
+          wallNowMs
+        });
+        const affectedCityId = (armyRes.result && armyRes.result.homeCityId) || val.payload.homeCityId || val.scope.cityId || null;
+        const freshCitiesProj = projectOwnedCitiesSummary(postUow.state, trustedCtx);
+        const freshCityProj = affectedCityId ? projectCityView(postUow.state, affectedCityId, trustedCtx) : null;
+        const responseBase = {
+          ok: true,
+          code: COMMAND_ERROR_CODES.OK,
+          reason: null,
+          commandId,
+          type: val.type,
+          cityId: affectedCityId,
+          data: armyRes.result || null,
+          events: armyRes.events || []
+        };
+        await client.query(
+          `INSERT INTO command_receipts (
+             campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+             payload_sha256, status, outcome_code, response_json
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9::jsonb)`,
+          [campaignId, accountId, playerId, val.idempotencyKey, commandId, val.type, payloadHash, COMMAND_ERROR_CODES.OK, JSON.stringify(responseBase)]
+        );
+        await client.query('COMMIT');
+        return {
+          httpStatus: 200,
+          body: Object.assign({}, responseBase, {
+            idempotentReplay: false,
+            playerVersion: Number(playerRow.version || 1),
+            simTimeMs,
+            clockPaused: Boolean(campaignRow.clock_paused),
+            clockSpeedMultiplier: Number(campaignRow.clock_speed_multiplier || 1),
+            overworldProjection,
+            cityProjection: (freshCityProj && freshCityProj.ok) ? freshCityProj.data : null,
+            ownedCitiesProjection: (freshCitiesProj && freshCitiesProj.ok) ? freshCitiesProj.data : null,
             lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
           })
         };
@@ -923,6 +1096,57 @@ export async function executeAuthoritativeCommand({
             data: null
           }
         };
+      }
+
+      // If military Barracks command, reconcile due march/army jobs first so returning armies restore troops & capacity
+      if (!campaignRow.clock_paused && (
+        val.type === COMMAND_TYPES.TRAIN_TROOPS ||
+        val.type === COMMAND_TYPES.UPGRADE_TROOPS ||
+        val.type === COMMAND_TYPES.DISBAND_TROOPS
+      )) {
+        const milMarchRes = await reconcileDueMarchJobsInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows,
+          simTimeMs
+        });
+        if (milMarchRes && milMarchRes.reachedTarget === false) {
+          await client.query('COMMIT');
+          return {
+            httpStatus: 409,
+            body: {
+              ok: false,
+              code: 'CATCHUP_IN_PROGRESS',
+              reason: 'Multi-step army/movement catch-up batch persisted; retry command to complete reconciliation.',
+              data: { completedSteps: milMarchRes.completedCount }
+            }
+          };
+        }
+        if (milMarchRes && milMarchRes.didMutate) {
+          const reCities = await client.query(
+            `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
+            [campaignId, playerId]
+          );
+          cityRows.splice(0, cityRows.length, ...reCities.rows);
+          const reArmies = await client.query(
+            `SELECT * FROM world_units
+             WHERE campaign_id = $1 AND owner_player_id = $2 AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+             ORDER BY unit_id ASC FOR UPDATE`,
+            [campaignId, playerId]
+          );
+          const freshUow = hydrateScopedUnitOfWork({
+            campaignRow,
+            playerRow,
+            cityRows,
+            pendingJobRows,
+            inventoryRows: invRes.rows,
+            entitlementRows: entRes.rows,
+            activeArmyRows: reArmies.rows,
+            simTimeMs,
+            wallNowMs
+          });
+          Object.assign(uow, freshUow);
+        }
       }
 
       // 4. Reconcile overdue economy ticks & pending jobs for this player before applying new command (respect pause!)

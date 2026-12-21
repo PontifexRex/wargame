@@ -25,12 +25,13 @@
 | **Remote Dev Tools Authority** | `npm.cmd run test:devtools` | 2 | Anonymous/player/prod-env (`403 ENVIRONMENT_FORBIDDEN`) denial, invalid/cross-city denial, authorized local-dev resources/RP/building/troops/scenario, idempotency & append-only audit | `server/test/devToolsAuthority.test.mjs` |
 | **Overworld, Fog, Caches & Settler Movement** | `npm.cmd run test:overworld` | 5 | Shared deterministic world + backfill, 3-tier per-player fog & persisted last-known foreign cities, D-01 shared/personal caches & 0-city credit, settler march/cancel/redirect/pause/catch-up/ambush, support inspection (dev+prod) vs dev-only settler setup | `server/test/overworldExpansionAuthority.test.mjs` |
 | **Settler Expansion & City Founding** | `npm.cmd run test:expansion` | 7 | Reconciled 3A findings (`0011` FK/claims/advisory lock), 0-city respawn & starter first-city + one-time ACC-01, settler recruit/escalating cost/prorated cancel/0 pop refund, offline completion & restart recovery, concurrent overlapping founding contention & cross-player isolation, capped refund overflow accounting + idempotent retry, multi-city commitment parity & exact `has_blocked_queue_head` cleanup | `server/test/expansionFoundingAuthority.test.mjs` |
+| **Field Army Round Trip** | `npm.cmd run test:armies` | 6 | Two accounts & multi-city deploy/redirect/return/policy, forged/combat-deferred/invalid stack rejection, simultaneous last-stack race, Barracks capacity conservation vs `CMD_TRAIN_TROOPS`, pause/resume, offline catch-up & worker restart mid-march/patrol/return, fog/event privacy, read-only admin army diagnostics, unavailable home city safe-halt + idempotent rejected receipt, zero cache/target side effects | `server/test/fieldArmiesAuthority.test.mjs` |
 | **Environment Manager & Launcher** | `npm.cmd run test:adm` | 9 | Secret redaction, prerequisite diagnostics, atomic lifecycle lock, stale PID safety, `PORT_CONFLICT` rollback, full start/restart/stop lifecycle, external PG adoption, arbitrary CWD, PowerShell menu Option 4 status output | `scripts/test-env-manager.mjs` |
 
 ## 3. Browser E2E Suites (Playwright Chromium)
 
 > **Commands:**
-> - Full Production-Preview (isolated port `4173`, **23 tests**): `npx playwright test --config=playwright.prod.config.js --retries=0`
+> - Full Production-Preview (isolated port `4173`, **29 tests**): `npx playwright test --config=playwright.prod.config.js --retries=0`
 > - Targeted Dev-Mode (isolated port `PW_DEV_PORT=5174`, preserves live `5173`): `PW_DEV_PORT=5174 npx playwright test <spec> --retries=0`
 
 | Spec File (`tests/e2e/`) | Tests | Mode / Authority | Covered Workflows |
@@ -42,6 +43,7 @@
 | `remote-progression-military.spec.js` | 1 | Server Normal Workspace | Consolidated Dev Console (separate admin auth) remote setup, Research, Smeltery & GD09-11 Military in `#wgCampaignWorkspace`, reload |
 | `remote-overworld-expansion.spec.js` | 2 | Server Normal Workspace | Two-account shared world, independent 3-tier fog, Dev Console Overworld inspection/settler setup, normal Overworld march & reload + normal-UI settler recruitment/cancel & expansion city establishment/cancel |
 | `remote-expansion-polish.spec.js` | 3 | Server Normal Workspace | Operator idle expiry + player switch recovery on `+3 Infantry Lv.1` & genuine `REAUTH_REQUIRED` inline recovery, remote construction placeholders & upgrade continuity on canvas, full isolated player flow (recruit → 4h spawn → smooth RAF march → 1h founding → new city switch & reload) |
+| `remote-field-armies.spec.js` | 1 | Server Normal Workspace | Secondary-city Barracks deploy, Hero Team/combat deferral UI guards, patrol & policy toggle, recall, city switch before return without selection hijack, reload verification of exact home-city restoration & coalesced staggered sync |
 | `campaign-city.spec.js` | 1 | Legacy Local (`?authority=local`) | New campaign, city founding, view switching, reload |
 | `city-expansion-founding.spec.js` | 1 | Legacy Local | Settler recruitment, 4h spawn, 1h overworld founding, atomic 2nd city |
 | `command-boundary.spec.js` | 1 | Legacy Local | Dev Console scenarios, privileged commands, fail-closed player denial |

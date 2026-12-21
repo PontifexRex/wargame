@@ -23,6 +23,12 @@ import {
   isHexExploredInBitmap
 } from './worldService.js';
 
+import {
+  ARMY_OBJECTIVE_JOB_TYPE,
+  handleArmyArrivalInTx,
+  resolveArmyObjectiveJobInTx
+} from './armyService.js';
+
 export const UNIT_MARCH_STEP_JOB_TYPE = 'UNIT_MARCH_STEP';
 
 export const OVERWORLD_MOVEMENT_COMMANDS = new Set([
@@ -67,15 +73,15 @@ export async function reconcileDueMarchJobsInTx(client, {
   const campaignId = campaignRow.campaign_id;
   const playerId = playerRow.player_id;
 
-  // Quick check: does this player have any pending UNIT_MARCH_STEP jobs due now?
+  // Quick check: does this player have any pending UNIT_MARCH_STEP or ARMY_OBJECTIVE_COMPLETE jobs due now?
   const initialDueRes = await client.query(
     `SELECT * FROM scheduled_jobs
      WHERE campaign_id = $1 AND owner_player_id = $2
-       AND job_type = $3 AND status = 'pending'
-       AND due_sim_time_ms <= $4
+       AND job_type IN ($3, $4) AND status = 'pending'
+       AND due_sim_time_ms <= $5
      ORDER BY due_sim_time_ms ASC, seq ASC
      FOR UPDATE`,
-    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
   );
   if (initialDueRes.rowCount === 0) {
     return { didMutate: false, completedCount: 0, completedJobIds: [], events: [] };
@@ -101,7 +107,7 @@ export async function reconcileDueMarchJobsInTx(client, {
   for (const u of ownedUnitsRes.rows) unitsById.set(u.unit_id, u);
 
   const nextEventSeqRef = { value: Number(playerRow.next_event_seq || 1) };
-  let nextJobSeq = Number(playerRow.next_job_seq || 1);
+  const nextJobSeqRef = { value: Number(playerRow.next_job_seq || 1) };
   let realmStockpile = Object.assign(
     { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 },
     playerRow.realm_stockpile || {}
@@ -112,26 +118,26 @@ export async function reconcileDueMarchJobsInTx(client, {
   const completedJobIds = [];
   let stepsProcessed = 0;
 
-  // Bounded catch-up loop: process due step jobs and chain next steps that are also due <= simTimeMs
+  // Bounded catch-up loop: process due UNIT_MARCH_STEP and ARMY_OBJECTIVE_COMPLETE jobs in strict simulation-time order
   while (stepsProcessed < maxStepsPerPass) {
     const dueRes = await client.query(
       `SELECT * FROM scheduled_jobs
        WHERE campaign_id = $1 AND owner_player_id = $2
-         AND job_type = $3 AND status = 'pending'
-         AND due_sim_time_ms <= $4
+         AND job_type IN ($3, $4) AND status = 'pending'
+         AND due_sim_time_ms <= $5
        ORDER BY due_sim_time_ms ASC, seq ASC
        LIMIT 1
        FOR UPDATE`,
-      [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+      [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
     );
     if (dueRes.rowCount === 0) break;
 
     const job = dueRes.rows[0];
     const dueMs = Number(job.due_sim_time_ms);
     const p = job.payload || {};
-    const unitId = p.unitId || job.queue_item_id;
+    const unitId = p.unitId || p.armyId || job.queue_item_id;
 
-    // Mark current step job completed
+    // Mark current job completed
     await client.query(
       `UPDATE scheduled_jobs SET status = 'completed', completed_at_sim_ms = $2 WHERE job_id = $1`,
       [job.job_id, Math.floor(dueMs)]
@@ -140,6 +146,26 @@ export async function reconcileDueMarchJobsInTx(client, {
     stepsProcessed += 1;
 
     const unit = unitsById.get(unitId);
+    if (job.job_type === ARMY_OBJECTIVE_JOB_TYPE) {
+      if (!unit || !unit.alive || unit.reintegrated || unit.unit_type !== 'army') continue;
+      const objRes = await resolveArmyObjectiveJobInTx(client, {
+        campaignId,
+        playerId,
+        job,
+        armyRow: unit,
+        cityRows,
+        worldRow,
+        campaignRow,
+        ownedUnits: Array.from(unitsById.values()),
+        nextEventSeqRef,
+        nextJobSeqRef
+      });
+      if (objRes && Array.isArray(objRes.events)) {
+        for (const ev of objRes.events) events.push(ev);
+      }
+      continue;
+    }
+
     if (!unit || !unit.alive || !unit.march_plan) continue;
     const mp = unit.march_plan;
     if (mp.activeJobId && mp.activeJobId !== job.job_id) continue;
@@ -196,14 +222,16 @@ export async function reconcileDueMarchJobsInTx(client, {
       }
     }
 
-    // Atomic resource cache collection (D-01: world_consumable & player_consumable)
-    const collectedCaches = await collectResourceCacheAtUnitHexInTx(client, {
-      campaignId,
-      playerId,
-      x: targetX,
-      y: targetY,
-      simTimeMs: dueMs
-    });
+    // Atomic resource cache collection (D-01: world_consumable & player_consumable; non-army units only!)
+    const collectedCaches = unit.unit_type !== 'army'
+      ? await collectResourceCacheAtUnitHexInTx(client, {
+        campaignId,
+        playerId,
+        x: targetX,
+        y: targetY,
+        simTimeMs: dueMs
+      })
+      : [];
     for (const cache of collectedCaches) {
       const resMap = cache.resources || {};
       const resKeys = Object.keys(resMap);
@@ -286,9 +314,10 @@ export async function reconcileDueMarchJobsInTx(client, {
       const stepDur = _computeStepDurationMs(nextStep.stepDurationMs, speedMult);
       const nextDueMs = dueMs + stepDur;
       const nextJobId = 'march_' + unit.unit_id + '_' + crypto.randomBytes(6).toString('hex');
-      const seq = nextJobSeq;
-      nextJobSeq += 1;
+      const seq = nextJobSeqRef.value;
+      nextJobSeqRef.value += 1;
 
+      const nextStatus = (mp.intent === 'return_home' || mp.intent === 'return_city') ? 'returning' : 'marching';
       mp.activeJobId = nextJobId;
       mp.stepStartSimTimeMs = dueMs;
       mp.stepDueSimTimeMs = nextDueMs;
@@ -296,7 +325,7 @@ export async function reconcileDueMarchJobsInTx(client, {
       mp.fromY = targetY;
       mp.toX = Number(nextStep.x);
       mp.toY = Number(nextStep.y);
-      unit.status = 'marching';
+      unit.status = nextStatus;
       unit.march_plan = mp;
 
       await client.query(
@@ -326,9 +355,9 @@ export async function reconcileDueMarchJobsInTx(client, {
 
       await client.query(
         `UPDATE world_units
-         SET x = $3, y = $4, status = 'marching', march_plan = $5::jsonb, version = version + 1
+         SET x = $3, y = $4, status = $5, march_plan = $6::jsonb, version = version + 1
          WHERE campaign_id = $1 AND unit_id = $2`,
-        [campaignId, unit.unit_id, targetX, targetY, JSON.stringify(mp)]
+        [campaignId, unit.unit_id, targetX, targetY, nextStatus, JSON.stringify(mp)]
       );
     } else {
       const completedIntent = mp.intent || 'move';
@@ -340,6 +369,31 @@ export async function reconcileDueMarchJobsInTx(client, {
          WHERE campaign_id = $1 AND unit_id = $2`,
         [campaignId, unit.unit_id, targetX, targetY]
       );
+      if (unit.unit_type === 'army') {
+        const arrRes = await handleArmyArrivalInTx(client, {
+          campaignId,
+          playerId,
+          armyRow: unit,
+          cityRows,
+          simTimeMs: dueMs,
+          nextEventSeqRef,
+          nextJobSeqRef
+        });
+        if (arrRes && Array.isArray(arrRes.events)) {
+          for (const ev of arrRes.events) events.push(ev);
+        }
+        // Refresh visibility after retirement so lost army vision clears cleanly
+        if (arrRes && arrRes.reintegrated) {
+          await refreshPlayerVisibilityInTx(client, {
+            campaignRow,
+            playerId,
+            worldRow,
+            ownedCities: cityRows,
+            ownedUnits: Array.from(unitsById.values()),
+            simTimeMs: dueMs
+          });
+        }
+      }
       events.push(await _appendPlayerEvent(client, {
         campaignId,
         playerId,
@@ -366,7 +420,7 @@ export async function reconcileDueMarchJobsInTx(client, {
   }
 
   playerRow.next_event_seq = nextEventSeqRef.value;
-  playerRow.next_job_seq = nextJobSeq;
+  playerRow.next_job_seq = nextJobSeqRef.value;
   if (realmStockpileDirty) {
     playerRow.realm_stockpile = realmStockpile;
   }
@@ -379,7 +433,7 @@ export async function reconcileDueMarchJobsInTx(client, {
          version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
-    [campaignId, playerId, nextEventSeqRef.value, nextJobSeq, JSON.stringify(realmStockpile)]
+    [campaignId, playerId, nextEventSeqRef.value, nextJobSeqRef.value, JSON.stringify(realmStockpile)]
   );
   if (updRes.rowCount > 0) {
     playerRow.version = Number(updRes.rows[0].version);
@@ -388,10 +442,10 @@ export async function reconcileDueMarchJobsInTx(client, {
   const stillDueRes = await client.query(
     `SELECT 1 FROM scheduled_jobs
      WHERE campaign_id = $1 AND owner_player_id = $2
-       AND job_type = $3 AND status = 'pending'
-       AND due_sim_time_ms <= $4
+       AND job_type IN ($3, $4) AND status = 'pending'
+       AND due_sim_time_ms <= $5
      LIMIT 1`,
-    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, Math.floor(simTimeMs)]
+    [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
   );
 
   return {
@@ -481,7 +535,7 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
   }
 
   const nextEventSeqRef = { value: Number(playerRow.next_event_seq || 1) };
-  let nextJobSeq = Number(playerRow.next_job_seq || 1);
+  const nextJobSeqRef = { value: Number(playerRow.next_job_seq || 1) };
   const owView = {
     width: Number(worldRow.width),
     height: Number(worldRow.height),
@@ -637,8 +691,8 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
   const firstStepDur = _computeStepDurationMs(firstStep.stepDurationMs, speedMult);
   const firstDueMs = Math.floor(simTimeMs) + firstStepDur;
   const firstJobId = 'march_' + unit.unit_id + '_' + crypto.randomBytes(6).toString('hex');
-  const seq = nextJobSeq;
-  nextJobSeq += 1;
+  const seq = nextJobSeqRef.value;
+  nextJobSeqRef.value += 1;
 
   const marchPlan = {
     intent: 'move',
@@ -710,11 +764,11 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
      SET next_event_seq = $3, next_job_seq = $4, version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
-    [campaignId, playerId, nextEventSeqRef.value, nextJobSeq]
+    [campaignId, playerId, nextEventSeqRef.value, nextJobSeqRef.value]
   );
   if (updMarch.rowCount > 0) playerRow.version = Number(updMarch.rows[0].version);
   playerRow.next_event_seq = nextEventSeqRef.value;
-  playerRow.next_job_seq = nextJobSeq;
+  playerRow.next_job_seq = nextJobSeqRef.value;
 
   return {
     ok: true,

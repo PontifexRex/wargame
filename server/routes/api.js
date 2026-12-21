@@ -16,6 +16,7 @@ import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/comma
 import { registerAdminRoutes } from './adminApi.js';
 import { buildAuthoritativeOverworldProjection } from '../services/worldService.js';
 import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from '../services/overworldMovementService.js';
+import { ARMY_OBJECTIVE_JOB_TYPE } from '../services/armyService.js';
 import {
   reconcileDueExpansionJobsInTx,
   buildPlayerExpansionSummaryFromRows,
@@ -98,14 +99,29 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
          WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
-           AND job_type NOT IN ($3, $4, $5)
+           AND job_type NOT IN ($3, $4, $5, $6)
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
       );
 
       const wallNowMs = serverClock.nowWallMs();
       const simTimeMs = serverClock.computeCampaignSimTimeMs(campaignRow, wallNowMs);
+      if (!campaignRow.clock_paused) {
+        await reconcileDueMarchJobsInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows: citiesRes.rows,
+          simTimeMs
+        });
+      }
+      const activeArmiesRes = await client.query(
+        `SELECT * FROM world_units
+         WHERE campaign_id = $1 AND owner_player_id = $2
+           AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+         ORDER BY unit_id ASC`,
+        [campaignId, playerRow.player_id]
+      );
       const uow = hydrateScopedUnitOfWork({
         campaignRow,
         playerRow,
@@ -113,6 +129,7 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         pendingJobRows: jobsRes.rows,
         inventoryRows: invRes.rows,
         entitlementRows: entRes.rows,
+        activeArmyRows: activeArmiesRes.rows,
         simTimeMs,
         wallNowMs
       });
@@ -173,9 +190,9 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
           const reloadedJobs = await client.query(
             `SELECT * FROM scheduled_jobs
              WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
-               AND job_type NOT IN ($3, $4, $5)
+               AND job_type NOT IN ($3, $4, $5, $6)
              ORDER BY due_sim_time_ms ASC, seq ASC`,
-            [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+            [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
           );
           const pLatest = reloadedPlayer.rows[0] || playerRow;
           Object.assign(playerRow, pLatest);
@@ -186,6 +203,7 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
             pendingJobRows: reloadedJobs.rows,
             inventoryRows: invRes.rows,
             entitlementRows: entRes.rows,
+            activeArmyRows: activeArmiesRes.rows,
             simTimeMs,
             wallNowMs
           });

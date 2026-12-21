@@ -89,6 +89,7 @@ export const campaigns = pgTable('campaigns', {
   clockSpeedMultiplier: doublePrecision('clock_speed_multiplier').notNull().default(1.0),
   clockPaused: boolean('clock_paused').notNull().default(false),
   nextCitySeq: bigint('next_city_seq', { mode: 'number' }).notNull().default(1),
+  nextArmySeq: bigint('next_army_seq', { mode: 'number' }).notNull().default(1),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
@@ -374,6 +375,11 @@ export const worldUnits = pgTable('world_units', {
   alive: boolean('alive').notNull().default(true),
   marchPlan: jsonb('march_plan'),
   establishmentPlan: jsonb('establishment_plan'),
+  displayNumber: integer('display_number'),
+  stayDeployed: boolean('stay_deployed').notNull().default(false),
+  troopGroups: jsonb('troop_groups').notNull().default([]),
+  objective: jsonb('objective'),
+  reintegrated: boolean('reintegrated').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [

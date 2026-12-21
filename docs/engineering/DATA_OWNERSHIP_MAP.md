@@ -1,7 +1,7 @@
 # Aethelgard — Data Ownership & Persistence Map (ENG-01D)
 
 > Maps every major domain entity to its owner, source of truth, persistence location, access boundary, and server-migration status.
-> Authoritative schema file: `server/db/schema.js` (24 tables, migrations `server/db/migrations/0001..0010`).
+> Authoritative schema file: `server/db/schema.js` (24 tables, migrations `server/db/migrations/0001..0012`).
 
 ## 1. Server-Authoritative Entities (PostgreSQL)
 
@@ -21,7 +21,7 @@
 | **Scheduled Jobs** | Campaign / Player / City (`job_id`) | PostgreSQL | `scheduled_jobs` (`job_type`, `queue_item_id`, `due_sim_time_ms`, `seq`, `status`, `payload`, `completed_at_sim_ms`) | Internal scheduler; read-only admin view via `GET /api/admin/campaigns/:id/jobs` | `server/services/hydration.js`, `schedulerWorker.js` |
 | **Command Receipts & Player Events** | Campaign + Player | PostgreSQL | `command_receipts` (idempotency + payload SHA-256), `player_events` (`event_seq`, `topic`, `sim_time_ms`, `payload`) | Recipient-only via `GET .../events?afterSeq=` | `server/services/commandExecutor.js`, `schedulerWorker.js` |
 | **Shared Campaign World & Locations** | Campaign (`campaign_id`) | PostgreSQL | `campaign_worlds` (`terrain_grid`, `world_gen_version`), `world_locations` (`world_consumable` / `player_consumable` / `persistent_shared`), `player_location_grants`, `world_threats` | Filtered strictly by player visibility & ownership (`player_consumable` strictly `owner_player_id`) | `server/services/worldService.js`, `overworldMovementService.js` |
-| **World Units (Settlers), Recruitment & Footprints** | Player (`campaign_id`, `owner_player_id`) | PostgreSQL | `world_units` (`march_plan`, `establishment_plan`), `cities.recruitment_queue`, `world_footprint_claims`, `world_footprint_tiles` (PK `(campaign_id, x, y)`) | Owner sees full unit/plan/queue; rivals see public exterior & active claims strictly under current vision | `server/services/overworldMovementService.js`, `server/services/expansionService.js`, `devToolsService.js` |
+| **World Units (Settlers & Field Armies), Recruitment & Footprints** | Player (`campaign_id`, `owner_player_id`) | PostgreSQL | `world_units` (`origin_city_id` = `homeCityId`, `march_plan`, `establishment_plan`, `display_number`, `stay_deployed`, `troop_groups`, `objective`, `reintegrated`), `cities.recruitment_queue`, `world_footprint_claims`, `world_footprint_tiles` (PK `(campaign_id, x, y)`) | Owner sees full unit/plan/troops/queue; rivals see public exterior & active claims strictly under current vision | `server/services/overworldMovementService.js`, `server/services/expansionService.js`, `server/services/armyService.js`, `devToolsService.js` |
 | **Per-Player Fog & Last-Known State** | Player (`campaign_id`, `player_id`) | PostgreSQL | `player_world_visibility` (`explored_bitmap` BYTEA, `last_known_cities`, `last_known_locations`, `last_known_threats`, `version`) | Strictly player-scoped; foreign updates outside current vision never leaked | `server/services/worldService.js`, `overworldMovementService.js` |
 
 ## 2. Legacy Local-Only Entities (NOT Yet Migrated to Server)
@@ -30,7 +30,7 @@
 
 | Entity | Owner (Local) | Local State Location | Target Migration |
 |---|---|---|---|
-| **Field Armies, Hostile Targets & Overworld Combat** | Player / World | `world.armies`, `world.militaryTargets`, `world.combats` | **`AT-F04.4`** |
+| **Hostile Military Target Combat & Battle History** | Player / World | `world.overworld.militaryTargets`, `world.battleHistory` *(Field Army deployment/patrol/return migrated in `AT-F04.4A`)* | **`AT-F04.4B`** |
 | **Heroes & Hero Roster** | Player | `world.heroes`, `world.heroRecruitmentQueue` | **`AT-F04.5`** |
 | **Parties & Overworld Party Deployment** | Player | `world.parties` | **`AT-F04.5`** |
 | **Hero Equipment, City Vault Storage, Blacksmith & Apothecary** | Hero / City | `hero.equipment`, `hero.carriedBag`, `city.storage`, `city.provisions` | **`AT-F04.5`** |
@@ -43,4 +43,4 @@
 
 1. **No cross-authority leakage:** Authoritative mode (`wargame.html`) never reads or writes `localStorage` campaign saves as gameplay authority.
 2. **Scoped hydration only:** `server/services/hydration.js` loads only the acting player's `campaign_players` row, owned `cities`, `player_inventory_stacks`, `player_entitlements`, and pending `scheduled_jobs` — never other players' private state.
-3. **Immutable migrations:** Existing SQL files `0001`–`0011` in `server/db/migrations/` are immutable once applied; all future entity migrations (`AT-F04.4`+) must be additive (`0012+`) and mirrored in `server/db/schema.js`.
+3. **Immutable migrations:** Existing SQL files `0001`–`0012` in `server/db/migrations/` are immutable once applied; all future entity migrations (`AT-F04.4B`+) must be additive (`0013+`) and mirrored in `server/db/schema.js`.

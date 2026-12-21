@@ -23,6 +23,7 @@ export function hydrateScopedUnitOfWork({
   pendingJobRows,
   inventoryRows = [],
   entitlementRows = [],
+  activeArmyRows = [],
   simTimeMs,
   wallNowMs
 }) {
@@ -114,6 +115,37 @@ export function hydrateScopedUnitOfWork({
     };
   }
 
+  // Hydrate active owned deployed field armies & their troop groups so getCityTroopCapacityUsage
+  // counts deployed troops once against their homeCityId across all reads and writes (AT-F04.4A).
+  const hydratedArmyUnits = [];
+  const armiesArr = Array.isArray(activeArmyRows) ? activeArmyRows : [];
+  for (let ai = 0; ai < armiesArr.length; ai++) {
+    const ar = armiesArr[ai];
+    if (!ar || !ar.alive || ar.reintegrated || ar.unit_type !== 'army') continue;
+    hydratedArmyUnits.push({
+      id: ar.unit_id,
+      ownerPlayerId: ar.owner_player_id,
+      unitType: 'army',
+      homeCityId: ar.origin_city_id || null,
+      alive: true,
+      reintegrated: false,
+      status: ar.status || 'idle',
+      stayDeployed: Boolean(ar.stay_deployed)
+    });
+    const aGroups = _clone(ar.troop_groups || []);
+    if (Array.isArray(aGroups)) {
+      for (let gi = 0; gi < aGroups.length; gi++) {
+        const ag = aGroups[gi];
+        if (ag && (ag.count || 0) > 0) {
+          troopGroups.push(Object.assign({}, ag, {
+            locationType: 'army',
+            locationId: ar.unit_id
+          }));
+        }
+      }
+    }
+  }
+
   const constructionQueues = {};
   constructionQueues[playerId] = _clone(playerRow.construction_queue || []);
 
@@ -189,7 +221,7 @@ export function hydrateScopedUnitOfWork({
         height: 40,
         tiles: [],
         explored: [],
-        units: [],
+        units: hydratedArmyUnits,
         pois: [],
         hostiles: [],
         militaryTargets: []

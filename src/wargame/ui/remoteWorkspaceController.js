@@ -61,6 +61,9 @@ export function createRemoteWorkspaceController(deps) {
   let marchSyncTimer = null;
   let marchSyncInFlight = false;
   let marchSyncScheduledDueMs = 0;
+  let marchSyncLastBoundaryDueMs = 0;
+  let marchSyncOverdueRetries = 0;
+  let workspaceEpoch = 0;
   let statusNotice = '';
   let workspaceError = '';
 
@@ -75,8 +78,26 @@ export function createRemoteWorkspaceController(deps) {
     selectedTroopQty: {},
     selectedTroopLevel: {},
     selectedTroopUpgradeQty: {},
-    cityBuildMenuCategory: 'all'
+    cityBuildMenuCategory: 'all',
+    deployArmyModalOpen: false,
+    deployArmyDraft: null,
+    pickingDeployHex: false,
+    selectedMilitaryTargetId: null
   };
+
+  function _resetTransientArmyUiState() {
+    remoteUiState.deployArmyModalOpen = false;
+    remoteUiState.deployArmyDraft = null;
+    remoteUiState.pickingDeployHex = false;
+    remoteUiState.selectedMilitaryTargetId = null;
+    remoteUiState.selectedTroopQty = {};
+    remoteUiState.selectedTroopLevel = {};
+    remoteUiState.selectedTroopUpgradeQty = {};
+    if (typeof document !== 'undefined') {
+      const m = document.getElementById('wgDeployArmyModal');
+      if (m) m.classList.add('hidden');
+    }
+  }
 
   let accelInventoryOpen = false;
   let accelPickerState = null;
@@ -91,6 +112,7 @@ export function createRemoteWorkspaceController(deps) {
   }
 
   function _stopPolling() {
+    workspaceEpoch += 1;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -101,6 +123,8 @@ export function createRemoteWorkspaceController(deps) {
     }
     marchSyncInFlight = false;
     marchSyncScheduledDueMs = 0;
+    marchSyncLastBoundaryDueMs = 0;
+    marchSyncOverdueRetries = 0;
     if (visibilityListener && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', visibilityListener);
       visibilityListener = null;
@@ -115,6 +139,7 @@ export function createRemoteWorkspaceController(deps) {
     inRemoteWorkspace = false;
     remoteUiState.activeView = WARGAME_VIEWS.CITY;
     remoteUiState.selectedUnitId = null;
+    _resetTransientArmyUiState();
     workspaceError = '';
     accelInventoryOpen = false;
     accelPickerState = null;
@@ -136,8 +161,10 @@ export function createRemoteWorkspaceController(deps) {
       if (authorityMode !== 'remote' || !inRemoteWorkspace || pollInFlight || !remoteAdapter) return;
       const snap = remoteAdapter.getSnapshot();
       if (!snap.authenticated || !snap.activeCampaignId) return;
+      const myEpoch = workspaceEpoch;
       pollInFlight = true;
       remoteAdapter.pollEvents(snap.activeCampaignId).then(function(evRes) {
+        if (myEpoch !== workspaceEpoch) return null;
         if (evRes && !evRes.ok && _isSessionInvalidError(evRes)) {
           _handleRemoteSessionLost();
           return null;
@@ -155,6 +182,7 @@ export function createRemoteWorkspaceController(deps) {
       }).catch(function() {
         // Non-fatal background poll error surfaced via adapter state
       }).then(function() {
+        if (myEpoch !== workspaceEpoch) return;
         pollInFlight = false;
         if (authorityMode === 'remote' && inRemoteWorkspace) {
           syncRemoteWorkspace();
@@ -192,10 +220,15 @@ export function createRemoteWorkspaceController(deps) {
     let earliestDueMs = Infinity;
     for (let i = 0; i < snap.overworld.units.length; i++) {
       const u = snap.overworld.units[i];
-      if (!u || !u.isOwned || u.alive === false) continue;
+      if (!u || !u.isOwned || u.alive === false || u.reintegrated) continue;
       if ((u.status === 'marching' || u.status === 'returning') && u.marchPlan && typeof u.marchPlan.stepDueSimTimeMs === 'number') {
         if (u.marchPlan.stepDueSimTimeMs < earliestDueMs) {
           earliestDueMs = u.marchPlan.stepDueSimTimeMs;
+        }
+      }
+      if (u.status === 'objective_in_progress' && u.objective && typeof u.objective.dueSimTimeMs === 'number') {
+        if (u.objective.dueSimTimeMs < earliestDueMs) {
+          earliestDueMs = u.objective.dueSimTimeMs;
         }
       }
     }
@@ -205,7 +238,13 @@ export function createRemoteWorkspaceController(deps) {
         marchSyncTimer = null;
         marchSyncScheduledDueMs = 0;
       }
+      marchSyncLastBoundaryDueMs = 0;
+      marchSyncOverdueRetries = 0;
       return;
+    }
+    if (earliestDueMs !== marchSyncLastBoundaryDueMs) {
+      marchSyncLastBoundaryDueMs = earliestDueMs;
+      marchSyncOverdueRetries = 0;
     }
     if (marchSyncTimer && marchSyncScheduledDueMs === earliestDueMs) {
       return;
@@ -222,30 +261,82 @@ export function createRemoteWorkspaceController(deps) {
     const estSimMs = anchoredPerf > 0
       ? (Number(snap.simTimeMs || 0) + Math.max(0, nowPerf - anchoredPerf) * speedMult)
       : Number(snap.simTimeMs || 0);
-    const delayMs = Math.max(25, Math.min(2000, Math.ceil((earliestDueMs - estSimMs) / speedMult) + 15));
+    const rawDeltaMs = Math.ceil((earliestDueMs - estSimMs) / speedMult) + 15;
+    const backoffFloorMs = marchSyncOverdueRetries > 0
+      ? Math.min(1500, 40 * Math.pow(2, Math.min(5, marchSyncOverdueRetries - 1)))
+      : 25;
+    const delayMs = Math.max(backoffFloorMs, Math.min(2000, rawDeltaMs));
+    const shouldJustRearm = rawDeltaMs > 2050;
     marchSyncScheduledDueMs = earliestDueMs;
     const campId = snap.activeCampaignId;
+    const myEpoch = workspaceEpoch;
 
     marchSyncTimer = setTimeout(function() {
       marchSyncTimer = null;
       marchSyncScheduledDueMs = 0;
-      if (authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter) return;
+      if (myEpoch !== workspaceEpoch || authorityMode !== 'remote' || !inRemoteWorkspace || !remoteAdapter) return;
+      if (shouldJustRearm) {
+        _scheduleNextMarchBoundarySync();
+        return;
+      }
       if (marchSyncInFlight) {
         _scheduleNextMarchBoundarySync();
         return;
       }
+      const preSnap = remoteAdapter.getSnapshot();
+      const preArmyIds = (preSnap && preSnap.overworld && Array.isArray(preSnap.overworld.units))
+        ? preSnap.overworld.units.filter(function(u) { return u && u.isOwned && u.unitType === 'army' && u.alive !== false && !u.reintegrated; }).map(function(u) { return u.id; })
+        : [];
       marchSyncInFlight = true;
       remoteAdapter.loadOverworld(campId).then(function(owRes) {
+        if (myEpoch !== workspaceEpoch) return null;
         if (owRes && !owRes.ok && _isSessionInvalidError(owRes)) {
           _handleRemoteSessionLost();
-          return;
+          return null;
         }
-        if (authorityMode === 'remote' && inRemoteWorkspace) {
+        const postSnap = remoteAdapter.getSnapshot();
+        const postArmyIds = (postSnap && postSnap.overworld && Array.isArray(postSnap.overworld.units))
+          ? postSnap.overworld.units.filter(function(u) { return u && u.isOwned && u.unitType === 'army' && u.alive !== false && !u.reintegrated; }).map(function(u) { return u.id; })
+          : [];
+        // Check if same boundary remained overdue (bounded retry backoff)
+        let postEarliest = Infinity;
+        const postUnits = (postSnap && postSnap.overworld && Array.isArray(postSnap.overworld.units)) ? postSnap.overworld.units : [];
+        for (let pi = 0; pi < postUnits.length; pi++) {
+          const pu = postUnits[pi];
+          if (!pu || !pu.isOwned || pu.alive === false || pu.reintegrated) continue;
+          if ((pu.status === 'marching' || pu.status === 'returning') && pu.marchPlan && typeof pu.marchPlan.stepDueSimTimeMs === 'number') {
+            if (pu.marchPlan.stepDueSimTimeMs < postEarliest) postEarliest = pu.marchPlan.stepDueSimTimeMs;
+          }
+          if (pu.status === 'objective_in_progress' && pu.objective && typeof pu.objective.dueSimTimeMs === 'number') {
+            if (pu.objective.dueSimTimeMs < postEarliest) postEarliest = pu.objective.dueSimTimeMs;
+          }
+        }
+        if (postEarliest === earliestDueMs) {
+          marchSyncOverdueRetries = Math.min(6, marchSyncOverdueRetries + 1);
+        } else {
+          marchSyncOverdueRetries = 0;
+        }
+        // If any army reintegrated on this boundary, refresh cities & current city view WITHOUT changing activeCityId
+        const armyReintegrated = preArmyIds.some(function(id) { return postArmyIds.indexOf(id) === -1; });
+        if (armyReintegrated && myEpoch === workspaceEpoch && authorityMode === 'remote' && inRemoteWorkspace) {
+          const activeCityId = postSnap.activeCityId || null;
+          const tasks = [remoteAdapter.loadCities(campId)];
+          if (activeCityId) tasks.push(remoteAdapter.loadCityView(campId, activeCityId));
+          return Promise.all(tasks).then(function() {
+            if (myEpoch === workspaceEpoch && authorityMode === 'remote' && inRemoteWorkspace) syncRemoteWorkspace();
+          });
+        }
+        if (myEpoch === workspaceEpoch && authorityMode === 'remote' && inRemoteWorkspace) {
           syncRemoteWorkspace();
         }
+        return null;
       }).catch(function() {
-        // Non-fatal; standard poll timer remains active as fallback
+        // Back off on network / 5xx errors instead of hammering every 25ms
+        if (myEpoch === workspaceEpoch) {
+          marchSyncOverdueRetries = Math.min(6, marchSyncOverdueRetries + 1);
+        }
       }).then(function() {
+        if (myEpoch !== workspaceEpoch) return;
         marchSyncInFlight = false;
         if (authorityMode === 'remote' && inRemoteWorkspace) {
           _scheduleNextMarchBoundarySync();
@@ -594,6 +685,7 @@ export function createRemoteWorkspaceController(deps) {
     inRemoteWorkspace = false;
     remoteUiState.activeView = WARGAME_VIEWS.CITY;
     remoteUiState.selectedUnitId = null;
+    _resetTransientArmyUiState();
     statusNotice = '';
     workspaceError = '';
     accelInventoryOpen = false;
@@ -617,6 +709,7 @@ export function createRemoteWorkspaceController(deps) {
     inRemoteWorkspace = false;
     remoteUiState.activeView = WARGAME_VIEWS.CITY;
     remoteUiState.selectedUnitId = null;
+    _resetTransientArmyUiState();
     statusNotice = '';
     workspaceError = '';
     accelInventoryOpen = false;
@@ -649,6 +742,7 @@ export function createRemoteWorkspaceController(deps) {
     resetRemoteDevConsoleTargetState();
     authorityMode = 'local';
     inRemoteWorkspace = false;
+    _resetTransientArmyUiState();
     statusNotice = '';
     workspaceError = '';
     accelInventoryOpen = false;
@@ -686,6 +780,7 @@ export function createRemoteWorkspaceController(deps) {
     remoteUiState.openFacilityId = null;
     remoteUiState.moveBuildingSourcePlot = null;
     remoteUiState.pendingDemolishPlot = null;
+    _resetTransientArmyUiState();
     return remoteAdapter.loadCityView(snap.activeCampaignId, cityId).then(function() {
       syncRemoteWorkspace();
     });
@@ -710,9 +805,12 @@ export function createRemoteWorkspaceController(deps) {
       cmdType === COMMAND_TYPES.CANCEL_UNIT_MARCH ||
       cmdType === COMMAND_TYPES.FOUND_CITY ||
       cmdType === COMMAND_TYPES.CANCEL_CITY_ESTABLISHMENT ||
-      cmdType === COMMAND_TYPES.RESPAWN_SETTLER
+      cmdType === COMMAND_TYPES.RESPAWN_SETTLER ||
+      cmdType === COMMAND_TYPES.REDIRECT_ARMY ||
+      cmdType === COMMAND_TYPES.RETURN_ARMY_HOME ||
+      cmdType === COMMAND_TYPES.SET_ARMY_RETURN_POLICY
     );
-    const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && payload.cityId) || snap.activeCityId || null);
+    const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && (payload.homeCityId || payload.cityId)) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};
     statusNotice = '';
     workspaceError = '';

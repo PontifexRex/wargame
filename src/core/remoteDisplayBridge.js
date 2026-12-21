@@ -286,6 +286,20 @@ export function buildRemoteDisplayState(snap, uiState) {
       u.canFoundCity = true;
       u.expansionRole = 'settler';
     }
+    if (u && u.isOwned && u.unitType === 'army' && u.alive !== false && !u.reintegrated) {
+      if (!u.homeCityId && u.originCityId) u.homeCityId = u.originCityId;
+      if (Array.isArray(u.troopGroups)) {
+        for (let gi = 0; gi < u.troopGroups.length; gi++) {
+          const ag = u.troopGroups[gi];
+          if (ag && (ag.count || 0) > 0) {
+            allTroopGroups.push(Object.assign({}, ag, {
+              locationType: 'army',
+              locationId: u.id
+            }));
+          }
+        }
+      }
+    }
     return u;
   }) : [];
   const footprintClaimsMap = {};
@@ -363,6 +377,10 @@ export function buildRemoteDisplayState(snap, uiState) {
     _selectedTroopLevel: ui.selectedTroopLevel || {},
     _selectedTroopUpgradeQty: ui.selectedTroopUpgradeQty || {},
     _cityBuildMenuCategory: ui.cityBuildMenuCategory || 'all',
+    _deployArmyModalOpen: Boolean(ui.deployArmyModalOpen),
+    _deployArmyDraft: ui.deployArmyDraft || null,
+    _pickingDeployHex: Boolean(ui.pickingDeployHex),
+    _selectedMilitaryTargetId: ui.selectedMilitaryTargetId || null,
     _settlerFeedback: ui.settlerFeedback || null,
     _lastStrategicFeedback: ui.lastStrategicFeedback || null,
     _dirty: false,

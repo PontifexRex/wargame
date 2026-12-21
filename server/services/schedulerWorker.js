@@ -6,6 +6,7 @@
 import { hydrateScopedUnitOfWork } from './hydration.js';
 import { reconcileOverduePlayerJobsInUnitOfWork, persistUnitOfWorkChanges } from './commandExecutor.js';
 import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from './overworldMovementService.js';
+import { ARMY_OBJECTIVE_JOB_TYPE } from './armyService.js';
 import {
   reconcileDueExpansionJobsInTx,
   SETTLER_RECRUIT_JOB_TYPE,
@@ -155,8 +156,11 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               continue;
             }
 
-            // 1. Reconcile due overworld UNIT_MARCH_STEP jobs (AT-F04.3A)
-            const hasDueMarch = jobsRes.rows.some((j) => j.job_type === UNIT_MARCH_STEP_JOB_TYPE && Number(j.due_sim_time_ms) <= freshSimMs);
+            // 1. Reconcile due overworld UNIT_MARCH_STEP & ARMY_OBJECTIVE_COMPLETE jobs (AT-F04.3A / AT-F04.4A)
+            const hasDueMarch = jobsRes.rows.some(
+              (j) => (j.job_type === UNIT_MARCH_STEP_JOB_TYPE || j.job_type === ARMY_OBJECTIVE_JOB_TYPE) &&
+                Number(j.due_sim_time_ms) <= freshSimMs
+            );
             let marchCompletedCount = 0;
             if (hasDueMarch) {
               const marchRes = await reconcileDueMarchJobsInTx(client, {
@@ -171,6 +175,7 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             // 2. Reconcile non-march/non-expansion city/progression/crafting/military jobs
             const nonOverworldJobs = jobsRes.rows.filter(
               (j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE &&
+                j.job_type !== ARMY_OBJECTIVE_JOB_TYPE &&
                 j.job_type !== SETTLER_RECRUIT_JOB_TYPE &&
                 j.job_type !== CITY_ESTABLISHMENT_JOB_TYPE
             );
@@ -178,12 +183,20 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             let uowMutated = false;
             let uowCompletedCount = 0;
             if (hasDueNonOverworld || needsBlockedWakeup) {
+              const activeArmiesRes = await client.query(
+                `SELECT * FROM world_units
+                 WHERE campaign_id = $1 AND owner_player_id = $2
+                   AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+                 ORDER BY unit_id ASC`,
+                [campaignId, ownerPlayerId]
+              );
               const uow = hydrateScopedUnitOfWork({
                 campaignRow: freshCamp.rows[0],
                 playerRow,
                 cityRows: citiesRes.rows,
                 pendingJobRows: nonOverworldJobs,
                 inventoryRows: invRes.rows,
+                activeArmyRows: activeArmiesRes.rows,
                 simTimeMs: freshSimMs,
                 wallNowMs
               });

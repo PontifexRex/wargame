@@ -15,21 +15,21 @@
       "test-results"
     ],
     "counts": {
-      "modules": 171,
+      "modules": 174,
       "strategyCommands": 76,
-      "serverAuthoritativeCommands": 29,
+      "serverAuthoritativeCommands": 33,
       "dungeonCommands": 20,
       "privilegedCommands": 25,
       "routes": 43,
       "tables": 24,
-      "migrations": 11,
-      "testFiles": 32
+      "migrations": 12,
+      "testFiles": 34
     }
   },
   "commands": {
     "summary": {
       "strategyTotal": 76,
-      "strategyServerAuthoritative": 29,
+      "strategyServerAuthoritative": 33,
       "strategyRemoteSafeFlagged": 32,
       "dungeonTotal": 20,
       "privilegedTotal": 25
@@ -47,6 +47,7 @@
         "CMD_CANCEL_UNIT_MARCH",
         "CMD_CONFIRM_DEMOLISH_COMPLETION",
         "CMD_DEMOLISH_BUILDING",
+        "CMD_DEPLOY_ARMY",
         "CMD_DISBAND_TROOPS",
         "CMD_FOUND_CITY",
         "CMD_MOVE_BUILDING",
@@ -55,11 +56,14 @@
         "CMD_QUEUE_BUILDING",
         "CMD_QUEUE_CRAFTING",
         "CMD_RECRUIT_SETTLER",
+        "CMD_REDIRECT_ARMY",
         "CMD_REORDER_BUILDING_QUEUE",
         "CMD_REORDER_CRAFTING_QUEUE",
         "CMD_REORDER_RESEARCH_QUEUE",
         "CMD_RESPAWN_SETTLER",
         "CMD_RESUME_RESEARCH",
+        "CMD_RETURN_ARMY_HOME",
+        "CMD_SET_ARMY_RETURN_POLICY",
         "CMD_START_RESEARCH",
         "CMD_STEP_UNIT_ADJACENT",
         "CMD_TRAIN_TROOPS",
@@ -309,7 +313,7 @@
         "constant": "COMMAND_TYPES.DEPLOY_ARMY",
         "domain": "strategy",
         "cityScoped": true,
-        "serverAuthoritative": false,
+        "serverAuthoritative": true,
         "remoteSafeFlagged": false,
         "localHandler": "src/wargame/engine/commandBus.js:2415"
       },
@@ -534,7 +538,7 @@
         "constant": "COMMAND_TYPES.REDIRECT_ARMY",
         "domain": "strategy",
         "cityScoped": false,
-        "serverAuthoritative": false,
+        "serverAuthoritative": true,
         "remoteSafeFlagged": false,
         "localHandler": "src/wargame/engine/commandBus.js:2621"
       },
@@ -624,7 +628,7 @@
         "constant": "COMMAND_TYPES.RETURN_ARMY_HOME",
         "domain": "strategy",
         "cityScoped": false,
-        "serverAuthoritative": false,
+        "serverAuthoritative": true,
         "remoteSafeFlagged": false,
         "localHandler": "src/wargame/engine/commandBus.js:2749"
       },
@@ -651,7 +655,7 @@
         "constant": "COMMAND_TYPES.SET_ARMY_RETURN_POLICY",
         "domain": "strategy",
         "cityScoped": false,
-        "serverAuthoritative": false,
+        "serverAuthoritative": true,
         "remoteSafeFlagged": false,
         "localHandler": "src/wargame/engine/commandBus.js:2765"
       },
@@ -1383,70 +1387,70 @@
       "method": "GET",
       "path": "/api/campaigns/:campaignId/cities",
       "file": "server/routes/api.js",
-      "line": 483,
+      "line": 501,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/cities/:cityId",
       "file": "server/routes/api.js",
-      "line": 624,
+      "line": 642,
       "channel": "player_or_public"
     },
     {
       "method": "POST",
       "path": "/api/campaigns/:campaignId/commands",
       "file": "server/routes/api.js",
-      "line": 791,
+      "line": 809,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/events",
       "file": "server/routes/api.js",
-      "line": 828,
+      "line": 846,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/inventory",
       "file": "server/routes/api.js",
-      "line": 530,
+      "line": 548,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/overworld",
       "file": "server/routes/api.js",
-      "line": 682,
+      "line": 700,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/progression",
       "file": "server/routes/api.js",
-      "line": 570,
+      "line": 588,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/health",
       "file": "server/routes/api.js",
-      "line": 417,
+      "line": 435,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/me/campaigns",
       "file": "server/routes/api.js",
-      "line": 451,
+      "line": 469,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/ready",
       "file": "server/routes/api.js",
-      "line": 426,
+      "line": 444,
       "channel": "player_or_public"
     }
   ],
@@ -1478,7 +1482,7 @@
       {
         "table": "account_controls",
         "drizzleExport": "accountControls",
-        "schemaLine": 203,
+        "schemaLine": 204,
         "columnCount": 7,
         "columns": [
           "account_id",
@@ -1493,7 +1497,7 @@
       {
         "table": "admin_audit_log",
         "drizzleExport": "adminAuditLog",
-        "schemaLine": 224,
+        "schemaLine": 225,
         "columnCount": 11,
         "columns": [
           "audit_seq",
@@ -1512,7 +1516,7 @@
       {
         "table": "admin_grants",
         "drizzleExport": "adminGrants",
-        "schemaLine": 213,
+        "schemaLine": 214,
         "columnCount": 8,
         "columns": [
           "grant_id",
@@ -1528,7 +1532,7 @@
       {
         "table": "admin_idempotency_receipts",
         "drizzleExport": "adminIdempotencyReceipts",
-        "schemaLine": 238,
+        "schemaLine": 239,
         "columnCount": 7,
         "columns": [
           "actor_account_id",
@@ -1543,7 +1547,7 @@
       {
         "table": "campaign_players",
         "drizzleExport": "campaignPlayers",
-        "schemaLine": 96,
+        "schemaLine": 97,
         "columnCount": 18,
         "columns": [
           "campaign_id",
@@ -1569,7 +1573,7 @@
       {
         "table": "campaign_worlds",
         "drizzleExport": "campaignWorlds",
-        "schemaLine": 288,
+        "schemaLine": 289,
         "columnCount": 9,
         "columns": [
           "campaign_id",
@@ -1587,7 +1591,7 @@
         "table": "campaigns",
         "drizzleExport": "campaigns",
         "schemaLine": 80,
-        "columnCount": 13,
+        "columnCount": 14,
         "columns": [
           "campaign_id",
           "name",
@@ -1600,6 +1604,7 @@
           "clock_speed_multiplier",
           "clock_paused",
           "next_city_seq",
+          "next_army_seq",
           "version",
           "created_at"
         ]
@@ -1607,7 +1612,7 @@
       {
         "table": "cities",
         "drizzleExport": "cities",
-        "schemaLine": 120,
+        "schemaLine": 121,
         "columnCount": 22,
         "columns": [
           "campaign_id",
@@ -1637,7 +1642,7 @@
       {
         "table": "command_receipts",
         "drizzleExport": "commandReceipts",
-        "schemaLine": 152,
+        "schemaLine": 153,
         "columnCount": 11,
         "columns": [
           "campaign_id",
@@ -1656,7 +1661,7 @@
       {
         "table": "player_entitlements",
         "drizzleExport": "playerEntitlements",
-        "schemaLine": 269,
+        "schemaLine": 270,
         "columnCount": 6,
         "columns": [
           "campaign_id",
@@ -1670,7 +1675,7 @@
       {
         "table": "player_events",
         "drizzleExport": "playerEvents",
-        "schemaLine": 183,
+        "schemaLine": 184,
         "columnCount": 7,
         "columns": [
           "campaign_id",
@@ -1685,7 +1690,7 @@
       {
         "table": "player_inventory_stacks",
         "drizzleExport": "playerInventoryStacks",
-        "schemaLine": 251,
+        "schemaLine": 252,
         "columnCount": 8,
         "columns": [
           "campaign_id",
@@ -1701,7 +1706,7 @@
       {
         "table": "player_location_grants",
         "drizzleExport": "playerLocationGrants",
-        "schemaLine": 325,
+        "schemaLine": 326,
         "columnCount": 6,
         "columns": [
           "campaign_id",
@@ -1715,7 +1720,7 @@
       {
         "table": "player_world_visibility",
         "drizzleExport": "playerWorldVisibility",
-        "schemaLine": 427,
+        "schemaLine": 433,
         "columnCount": 8,
         "columns": [
           "campaign_id",
@@ -1731,7 +1736,7 @@
       {
         "table": "scheduled_jobs",
         "drizzleExport": "scheduledJobs",
-        "schemaLine": 168,
+        "schemaLine": 169,
         "columnCount": 12,
         "columns": [
           "job_id",
@@ -1797,7 +1802,7 @@
       {
         "table": "world_footprint_claims",
         "drizzleExport": "worldFootprintClaims",
-        "schemaLine": 388,
+        "schemaLine": 394,
         "columnCount": 14,
         "columns": [
           "campaign_id",
@@ -1819,7 +1824,7 @@
       {
         "table": "world_footprint_tiles",
         "drizzleExport": "worldFootprintTiles",
-        "schemaLine": 412,
+        "schemaLine": 418,
         "columnCount": 5,
         "columns": [
           "campaign_id",
@@ -1832,7 +1837,7 @@
       {
         "table": "world_locations",
         "drizzleExport": "worldLocations",
-        "schemaLine": 300,
+        "schemaLine": 301,
         "columnCount": 15,
         "columns": [
           "campaign_id",
@@ -1855,7 +1860,7 @@
       {
         "table": "world_threats",
         "drizzleExport": "worldThreats",
-        "schemaLine": 341,
+        "schemaLine": 342,
         "columnCount": 12,
         "columns": [
           "campaign_id",
@@ -1875,8 +1880,8 @@
       {
         "table": "world_units",
         "drizzleExport": "worldUnits",
-        "schemaLine": 358,
-        "columnCount": 20,
+        "schemaLine": 359,
+        "columnCount": 25,
         "columns": [
           "campaign_id",
           "unit_id",
@@ -1896,12 +1901,17 @@
           "alive",
           "march_plan",
           "establishment_plan",
+          "display_number",
+          "stay_deployed",
+          "troop_groups",
+          "objective",
+          "reintegrated",
           "version",
           "created_at"
         ]
       }
     ],
-    "migrationCount": 11,
+    "migrationCount": 12,
     "migrations": [
       {
         "file": "server/db/migrations/0001_initial.sql",
@@ -2011,6 +2021,15 @@
           "campaigns",
           "world_locations"
         ]
+      },
+      {
+        "file": "server/db/migrations/0012_field_armies.sql",
+        "lines": 21,
+        "createdTables": [],
+        "alteredTables": [
+          "campaigns",
+          "world_units"
+        ]
       }
     ]
   },
@@ -2031,6 +2050,10 @@
       {
         "name": "test:admin",
         "command": "node server/test/adminAuthority.test.mjs"
+      },
+      {
+        "name": "test:armies",
+        "command": "node server/test/fieldArmiesAuthority.test.mjs"
       },
       {
         "name": "test:devtools",
@@ -2141,6 +2164,12 @@
         "kind": "backend_integration",
         "lines": 776,
         "staticCaseCount": 7
+      },
+      {
+        "path": "server/test/fieldArmiesAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 650,
+        "staticCaseCount": 6
       },
       {
         "path": "server/test/overworldExpansionAuthority.test.mjs",
@@ -2267,6 +2296,12 @@
         "kind": "playwright_e2e",
         "lines": 405,
         "staticCaseCount": 3
+      },
+      {
+        "path": "tests/e2e/remote-field-armies.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 254,
+        "staticCaseCount": 1
       },
       {
         "path": "tests/e2e/remote-overworld-expansion.spec.js",
@@ -2521,8 +2556,8 @@
     },
     {
       "path": "server/db/schema.js",
-      "lines": 444,
-      "bytes": 20882,
+      "lines": 450,
+      "bytes": 21233,
       "imports": [
         "drizzle-orm/pg-core"
       ],
@@ -2610,11 +2645,12 @@
     },
     {
       "path": "server/routes/api.js",
-      "lines": 895,
-      "bytes": 36819,
+      "lines": 913,
+      "bytes": 37553,
       "imports": [
         "server/auth/auth.js",
         "server/routes/adminApi.js",
+        "server/services/armyService.js",
         "server/services/commandExecutor.js",
         "server/services/expansionService.js",
         "server/services/hydration.js",
@@ -2657,6 +2693,32 @@
       ]
     },
     {
+      "path": "server/services/armyService.js",
+      "lines": 1289,
+      "bytes": 45093,
+      "imports": [
+        "node:crypto",
+        "server/services/worldService.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/data/troops.js",
+        "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/hexSpatial.js",
+        "src/wargame/engine/pathfinding.js"
+      ],
+      "exports": [
+        "ARMY_COMMAND_TYPES",
+        "ARMY_OBJECTIVE_JOB_TYPE",
+        "UNIT_MARCH_STEP_JOB_TYPE",
+        "cancelPendingArmyJobsInTx",
+        "executeArmyCommandInTx",
+        "handleArmyArrivalInTx",
+        "reintegrateArmyIntoBarracksInTx",
+        "resolveArmyObjectiveJobInTx",
+        "startArmyReturnHomeInTx"
+      ]
+    },
+    {
       "path": "server/services/campaignAdminService.js",
       "lines": 878,
       "bytes": 35549,
@@ -2689,10 +2751,11 @@
     },
     {
       "path": "server/services/commandExecutor.js",
-      "lines": 1086,
-      "bytes": 51578,
+      "lines": 1310,
+      "bytes": 61023,
       "imports": [
         "node:crypto",
+        "server/services/armyService.js",
         "server/services/economyReconciler.js",
         "server/services/expansionService.js",
         "server/services/hydration.js",
@@ -2716,8 +2779,8 @@
     },
     {
       "path": "server/services/devToolsService.js",
-      "lines": 895,
-      "bytes": 40953,
+      "lines": 905,
+      "bytes": 41753,
       "imports": [
         "node:crypto",
         "server/auth/adminAuth.js",
@@ -2794,8 +2857,8 @@
     },
     {
       "path": "server/services/hydration.js",
-      "lines": 317,
-      "bytes": 12884,
+      "lines": 349,
+      "bytes": 14056,
       "imports": [
         "node:crypto",
         "src/core/hostRuntime.js",
@@ -2814,10 +2877,11 @@
     },
     {
       "path": "server/services/overworldMovementService.js",
-      "lines": 731,
-      "bytes": 24433,
+      "lines": 785,
+      "bytes": 26394,
       "imports": [
         "node:crypto",
+        "server/services/armyService.js",
         "server/services/worldService.js",
         "src/core/commandContract.js",
         "src/wargame/constants.js",
@@ -2834,9 +2898,10 @@
     },
     {
       "path": "server/services/schedulerWorker.js",
-      "lines": 337,
-      "bytes": 14360,
+      "lines": 350,
+      "bytes": 15009,
       "imports": [
+        "server/services/armyService.js",
         "server/services/commandExecutor.js",
         "server/services/expansionService.js",
         "server/services/hydration.js",
@@ -2848,8 +2913,8 @@
     },
     {
       "path": "server/services/worldService.js",
-      "lines": 920,
-      "bytes": 35220,
+      "lines": 930,
+      "bytes": 35761,
       "imports": [
         "src/engine/rng.js",
         "src/wargame/constants.js",
@@ -2981,6 +3046,28 @@
         "src/wargame/data/accelerators.js",
         "src/wargame/data/terrain.js",
         "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/hexSpatial.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/fieldArmiesAuthority.test.mjs",
+      "lines": 650,
+      "bytes": 34870,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "server/auth/auth.js",
+        "server/cli/adminBootstrap.js",
+        "server/config.js",
+        "server/db/migrate.js",
+        "server/db/pool.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/schedulerWorker.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
         "src/wargame/engine/hexSpatial.js"
       ],
       "exports": []
@@ -3181,8 +3268,8 @@
     },
     {
       "path": "src/core/commandContract.js",
-      "lines": 566,
-      "bytes": 20285,
+      "lines": 570,
+      "bytes": 20419,
       "imports": [
         "src/core/canonicalIdentity.js",
         "src/wargame/constants.js"
@@ -3374,8 +3461,8 @@
     },
     {
       "path": "src/core/remoteDisplayBridge.js",
-      "lines": 443,
-      "bytes": 19216,
+      "lines": 461,
+      "bytes": 19972,
       "imports": [
         "src/core/commandContract.js",
         "src/progression/currencyService.js",
@@ -5499,8 +5586,8 @@
     },
     {
       "path": "src/wargame/main.js",
-      "lines": 4757,
-      "bytes": 203964,
+      "lines": 4897,
+      "bytes": 209316,
       "imports": [
         "src/constants.js",
         "src/core/abilityEngine.js",
@@ -5976,8 +6063,8 @@
     },
     {
       "path": "src/wargame/ui/remoteWorkspaceController.js",
-      "lines": 918,
-      "bytes": 35861,
+      "lines": 1016,
+      "bytes": 40925,
       "imports": [
         "src/core/remoteClientAdapter.js",
         "src/core/remoteDisplayBridge.js",
@@ -5991,8 +6078,8 @@
     },
     {
       "path": "src/wargame/ui/wargameUiSync.js",
-      "lines": 3676,
-      "bytes": 238770,
+      "lines": 3683,
+      "bytes": 239503,
       "imports": [
         "src/constants.js",
         "src/core/abilityEngine.js",
@@ -6208,6 +6295,22 @@
         "src/wargame/constants.js",
         "src/wargame/data/terrain.js",
         "src/wargame/engine/expansionRules.js",
+        "src/wargame/engine/hexSpatial.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/remote-field-armies.spec.js",
+      "lines": 254,
+      "bytes": 13537,
+      "imports": [
+        "@playwright/test",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/schedulerWorker.js",
+        "src/wargame/data/terrain.js",
         "src/wargame/engine/hexSpatial.js"
       ],
       "exports": []
