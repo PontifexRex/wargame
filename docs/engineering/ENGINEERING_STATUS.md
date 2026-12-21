@@ -34,7 +34,7 @@
 
 ## 3. Known Technical Debt (Carried Forward)
 
-- **`MIG-TD-01` (Required Before Next Schema Migration `0013` / `AT-F04.4B`):** Harden `server/db/migrate.js` (`runMigrations`) to fail closed on invalid/unrecognized option shapes (e.g., rejecting a raw `pg.Pool` instead of silently falling back to `aethelgard_dev`), require an explicit target option, and assert `current_database()` before executing DDL. Recorded following the `AT-F04.4A` migration `0012` sequencing incident (where `0012` applied to `aethelgard_dev` before the `pre_0012` dump with zero data loss; dump renamed to `aethelgard_dev_post_0012_snapshot.sql`, true pre-`0012` recovery point is `aethelgard_dev_pre_0011.sql`).
+- **`MIG-TD-01` (Resolved pre-`AT-F04.4B`):** `server/db/migrate.js` (`runMigrations`) now fails closed on invalid/unrecognized option shapes (rejecting raw `pg.Pool`/missing targets), requires an explicit target (`{ useTestDb: true }`, `{ migrationUrl }`, or `{ allowDevDb: true }`), and asserts `SELECT current_database()` before executing DDL; paired with sanctioned `scripts/verify-migration.mjs` (`npm.cmd run verify:migration`). Historical note retained: `aethelgard_dev_post_0012_snapshot.sql` is a post-`0012` snapshot and `aethelgard_dev_pre_0011.sql` is the prior pre-`0012` recovery point.
 - **`ADM-TD-01`..`ADM-TD-03`:** Admin console technical debt carried from `ADM-01B`/`ADM-01C` (including admin list pagination and diagnostics query bounds).
 - **Clock High-Water Window:** `clock_high_water_wall_ms` monotonicity window refinement for multi-node/clock-skew resilience (deferred to `AT-F04.2C` / production hardening).
 - **Large Vite Chunk Warning:** `dist-web/assets/wargame-*.js` exceeds 500 kB minified; code-splitting deferred until post-migration optimization.

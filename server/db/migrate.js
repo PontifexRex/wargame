@@ -12,13 +12,75 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 
+const ALLOWED_MIGRATION_OPTION_KEYS = new Set([
+  'useTestDb',
+  'migrationUrl',
+  'allowDevDb',
+  'expectedDatabase',
+  'appRole'
+]);
+
+function extractDatabaseNameFromUrl(connStr) {
+  try {
+    const parsed = new URL(connStr);
+    const dbName = decodeURIComponent(String(parsed.pathname || '').replace(/^\/+/, ''));
+    return dbName || null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function validateMigrationOptions(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new Error('runMigrations() requires a plain options object with an explicit target ({ useTestDb: true }, { migrationUrl }, or { allowDevDb: true }).');
+  }
+  const proto = Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error('runMigrations() rejected non-plain options object (do not pass a pg.Pool or pg.Client instance).');
+  }
+  if (typeof options.query === 'function' || typeof options.connect === 'function') {
+    throw new Error('runMigrations() rejected pool/client-like object; pass { useTestDb: true } or { migrationUrl }.');
+  }
+  for (const key of Object.keys(options)) {
+    if (!ALLOWED_MIGRATION_OPTION_KEYS.has(key)) {
+      throw new Error(`runMigrations() received unrecognized option key "${key}". Allowed keys: ${Array.from(ALLOWED_MIGRATION_OPTION_KEYS).join(', ')}`);
+    }
+  }
+  const hasExplicitUrl = typeof options.migrationUrl === 'string' && options.migrationUrl.trim().length > 0;
+  const hasExplicitTest = options.useTestDb === true;
+  const hasExplicitDev = options.allowDevDb === true;
+  if (!hasExplicitUrl && !hasExplicitTest && !hasExplicitDev) {
+    throw new Error('runMigrations() requires an explicit target: { useTestDb: true }, { migrationUrl: "..." }, or { allowDevDb: true }.');
+  }
+  if (hasExplicitTest && hasExplicitDev && !hasExplicitUrl) {
+    throw new Error('runMigrations() cannot set both useTestDb: true and allowDevDb: true.');
+  }
+}
+
 export async function runMigrations(options) {
-  const cfg = getServerConfig(options);
-  const connStr = (options && options.migrationUrl) || cfg.migrationUrl;
+  validateMigrationOptions(options);
+  const cfg = getServerConfig(options.useTestDb === true ? { useTestDb: true } : {});
+  const connStr = (options.migrationUrl && options.migrationUrl.trim()) || cfg.migrationUrl;
+  if (!connStr) {
+    throw new Error('runMigrations() could not resolve a PostgreSQL migration connection string.');
+  }
+  const urlDbName = extractDatabaseNameFromUrl(connStr);
+  if (!urlDbName) {
+    throw new Error('runMigrations() could not parse target database name from connection string.');
+  }
+  const expectedDb = options.expectedDatabase ? String(options.expectedDatabase).trim() : urlDbName;
+  if (expectedDb !== urlDbName) {
+    throw new Error(`runMigrations() expectedDatabase "${expectedDb}" does not match URL database "${urlDbName}".`);
+  }
+  if (options.useTestDb === true && expectedDb === 'aethelgard_dev') {
+    throw new Error('runMigrations() refused to run against aethelgard_dev when useTestDb: true was requested.');
+  }
+
   const appRole = (options && options.appRole) || 'aethelgard_app';
   const { pool } = createDbPool(connStr, { max: 2 });
 
   const applied = [];
+  let actualDb = null;
   try {
     const files = fs.readdirSync(MIGRATIONS_DIR)
       .filter((f) => f.endsWith('.sql'))
@@ -26,6 +88,12 @@ export async function runMigrations(options) {
 
     const client = await pool.connect();
     try {
+      const dbRes = await client.query('SELECT current_database() AS db');
+      actualDb = dbRes.rows[0] && dbRes.rows[0].db ? String(dbRes.rows[0].db) : null;
+      if (actualDb !== expectedDb) {
+        throw new Error(`runMigrations() target mismatch: connected to "${actualDb}", expected "${expectedDb}". Aborting before DDL.`);
+      }
+
       await client.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
           version TEXT PRIMARY KEY,
@@ -70,15 +138,15 @@ export async function runMigrations(options) {
   } finally {
     await pool.end();
   }
-  return { ok: true, applied };
+  return { ok: true, database: actualDb, applied };
 }
 
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isCli) {
   const useTestDb = process.argv.includes('--test');
-  runMigrations({ useTestDb })
+  runMigrations(useTestDb ? { useTestDb: true } : { allowDevDb: true })
     .then((res) => {
-      console.log('Migrations complete (' + (useTestDb ? 'test' : 'dev') + '):', res.applied.length > 0 ? res.applied.join(', ') : 'up to date');
+      console.log('Migrations complete (' + res.database + '):', res.applied.length > 0 ? res.applied.join(', ') : 'up to date');
     })
     .catch((err) => {
       console.error('Migration failed:', err.message);

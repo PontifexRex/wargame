@@ -40,7 +40,7 @@
 ## 5. Essential Engineering Rules
 
 - **ES2017 & Static Contract Gates:** All `src/` modules must avoid optional chaining (`?.`), nullish coalescing (`??`), `export default`, cross-file top-level helper name collisions, and unreferenced DOM IDs. Never use `window.alert`/`confirm`/`prompt`.
-- **Immutable Applied Migrations & Mandatory Target Verification:** Never edit `server/db/migrations/0001..0012`. Always add repeat-safe additive migrations and keep `server/db/schema.js` synchronized. **Mandatory before every future migration:** explicitly verify `SELECT current_database()`, pass an explicit `{ migrationUrl }` or `{ useTestDb: true }` option, and complete isolated backup/restore validation before touching `aethelgard_dev` (see `MIG-TD-01` in `ENGINEERING_STATUS.md`).
+- **Immutable Applied Migrations & Mandatory Target Verification:** Never edit `server/db/migrations/0001..0012`. Always add repeat-safe additive migrations and keep `server/db/schema.js` synchronized. `server/db/migrate.js` (`runMigrations`) enforces fail-closed option validation and `SELECT current_database()` matching before DDL; run `npm.cmd run verify:migration` (with `--backup-dev-out <path>` before touching `aethelgard_dev`) for every new migration.
 - **No Silent Authority Fallback:** Remote mode must fail closed on server errors or `401`/`409 ACCOUNT_SESSION_MISMATCH` and never fall back to local simulation or `localStorage`.
 - **Test Isolation:** Never mutate live `gameState` in self-tests; never reset `aethelgard_dev` or disrupt live ports `5432`/`3001`/`5173`. Use `aethelgard_test` and isolated Playwright ports (`4173` / `PW_DEV_PORT=5174`).
 - **No Unapproved Edits to `Game Design/`:** Owner-maintained design documents are read-only for engineering agents.
@@ -49,11 +49,12 @@
 
 | Purpose | Command |
 |---|---|
-| Fast rules + static contracts (146 tests) | `npm.cmd run verify:fast` |
-| Legacy ChakraCore bundle parity (146 tests) | `npm.cmd run verify:parity` |
+| Fast rules + static contracts (146 tests) | `npm.cmd run verify:fast -- --summary` |
+| Legacy ChakraCore bundle parity (146 tests) | `npm.cmd run verify:parity -- --summary` |
 | Vite production build | `npm.cmd run build` |
-| Backend PostgreSQL suites | `npm.cmd run test:server`, `test:admin`, `test:economy`, `test:progression`, `test:devtools`, `test:overworld`, `test:expansion`, `test:armies`, `test:adm` |
-| Full prod-preview E2E (29 tests) | `npx playwright test --config=playwright.prod.config.js --retries=0` |
+| All 9 Backend PostgreSQL & ops suites (summary) | `npm.cmd run verify:backend` (or `-- --only test:armies`) |
+| Migration guardrails + backup/restore validation | `npm.cmd run verify:migration` |
+| Full prod-preview E2E (29 tests) | `npx playwright test --config=playwright.prod.config.js --retries=0 --reporter=line` |
 | Regenerate / check engineering index | `npm.cmd run index:engineering` / `npm.cmd run index:engineering:check` |
 | Live dev environment status | `npm.cmd run game:status` |
 

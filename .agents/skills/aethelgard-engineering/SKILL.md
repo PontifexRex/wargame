@@ -33,6 +33,7 @@ Concise, project-local engineering principles for **Aethelgard: The Starfall Vau
 
 ## 4. Governance & Checkpoint Discipline
 
+- **Context Hygiene & Increment Slicing:** Start a fresh chat window for each new increment (relying on `docs/engineering/ENGINEERING_CONTEXT.md` + `ENGINEERING_STATUS.md` + `repo-index.json` for fast orientation; remind the owner at increment closure if continuing in the same thread). Split an increment into A/B sub-increments only when distinct risks or unresolved design decisions justify it; for straightforward domains where local rules already exist, keep Gate 1 as a tight delta packet against `ENG-01` instead of re-auditing settled architecture.
 - Use existing Operating Model v1.0 gates (review -> authorization -> implementation -> verification -> owner acceptance -> checkpoint); never invent parallel governance pipelines.
 - **No unapproved side effects:** Do not run Git writes (`add`, `commit`, `push`, `reset`, `clean`, `tag`), install packages, spend money, reset owner saves, edit `Game Design/`, or expand scope without explicit authorization. *(Operating Model v1.0's explicit-authorization rule supersedes legacy `AGENTS.md` §5 standing Git authorization.)*
 - Owner owns milestone acceptance and commits; Coordinator owns cross-workstream prioritization and canonical doc reconciliation.
@@ -49,17 +50,19 @@ Explicitly state the primary model/effort and reviewer count/model/effort on sub
 | Security, auth/authority, persistence, transactions, resource/inventory integrity | Mandatory independent review; stronger model/higher effort when warranted |
 | Major decisions or critical unresolved findings | Consider independent Claude or Grok perspective if useful/available (owner approval for extra spend/workflow change) |
 
-**Reviewer Handoff Rules:** Pass the exact changed-file list, invariants, known risks, prior evidence, and precise review objective (avoid full repo re-scans). Require concrete findings with severity, file/line evidence, failure mode, and disposition. Remediate in-scope findings and re-run affected tests. Reviewer sign-off is **not** a substitute for independent test execution. If mandatory review is unavailable, disclose it and do not mark the gate satisfied. Escalate unresolved material findings rather than trading correctness for tokens.
+**Reviewer Handoff Rules:** Pass the exact changed-file list (`git diff`), invariants, known risks, prior evidence, and precise review objective focused on backend/security/concurrency files (avoid full repo re-scans). Run the targeted independent review **before** the final full regression sweep so P0/P1 fixes land first and the full regression suite runs once on final unchanged code. Require concrete findings with severity, file/line evidence, failure mode, and disposition. Remediate in-scope findings and re-run affected tests. Reviewer sign-off is **not** a substitute for independent test execution. If mandatory review is unavailable, disclose it and do not mark the gate satisfied. Escalate unresolved material findings rather than trading correctness for tokens.
 
 ## 6. Consolidated Verification & Milestone Receipts
 
-Run via `npm.cmd` on Windows PowerShell (do not alter global execution policy):
+Run via `npm.cmd` on Windows PowerShell (do not alter global execution policy). During active implementation, run **only targeted suites** (`--only` / single Playwright spec with `--reporter=line`), then run the full regression sweep **once** on final unchanged code after review fixes:
 
 | Command | Scope | Notes |
 |---|---|---|
-| `npm.cmd run verify:fast` | Native Node rules + smoke + fuzzer + static gates (`121` named tests) | Fast inner loop; **not** full acceptance |
-| `npm.cmd run verify:all` | `verify:fast` -> Vite `build` (`dist-web/`) -> Playwright Dev (`8/8`) -> Playwright Prod (`8/8`) | Standard modern full gate; does **not** touch tracked `dist/*.js` |
-| `npm.cmd run verify:parity` | Legacy Chakra parity (`scripts/test.ps1 -Chakra` + `scripts/test-wargame.ps1`) | Rebuilds tracked `dist/bundle.js` & `dist/wargame-bundle.js` |
-| `npm.cmd run verify:full` | `verify:all` + `verify:parity` | Full milestone acceptance including legacy Chakra parity |
+| `npm.cmd run verify:fast -- --summary` | Native Node rules + smoke + fuzzer + static gates (146 tests) | Fast inner loop; compact 1-line summary; **not** full acceptance |
+| `npm.cmd run verify:backend` | All 9 PostgreSQL & ops suites sequentially (`test:server`..`test:adm`) | 1-line-per-suite summary; dumps full log only on failure; supports `--only` |
+| `npm.cmd run verify:migration` | Fail-closed `runMigrations()` guardrails + fresh install + backup/restore/idempotent rerun | Isolated temp DBs; never mutates `aethelgard_dev`; supports `--backup-dev-out <path>` |
+| `npm.cmd run verify:all -- --summary` | `verify:fast` -> Vite `build` (`dist-web/`) -> Playwright Dev -> Playwright Prod | Standard modern full gate; does **not** touch tracked `dist/*.js` |
+| `npm.cmd run verify:parity -- --summary` | Legacy Chakra parity (`scripts/test.ps1 -Chakra` + `scripts/test-wargame.ps1`) | Rebuilds tracked `dist/bundle.js` & `dist/wargame-bundle.js` |
+| `npm.cmd run verify:full -- --summary` | `verify:all` + `verify:parity` | Full milestone acceptance including legacy Chakra parity |
 
 Each run writes machine-readable JSON (`test-results/receipts/latest-receipt.json`) and concise Markdown (`test-results/receipts/latest-receipt.md`) plus per-step logs under gitignored `test-results/receipts/logs/`. Never infer pass status from stale logs or fabricate manual fields (reviewer, owner acceptance, commit status). Keep all receipts out of tracked source and `dist-web/`.

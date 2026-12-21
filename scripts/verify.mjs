@@ -21,6 +21,7 @@ const VALID_MODES = ['fast', 'all', 'parity', 'full', 'synthetic-fail'];
 function parseArgs(argv) {
   const opts = {
     mode: 'all',
+    summary: false,
     milestone: 'not_recorded',
     primaryModel: 'not_recorded',
     reviewerModel: 'not_recorded',
@@ -35,6 +36,7 @@ function parseArgs(argv) {
     const arg = argv[i];
     const next = argv[i + 1];
     if (arg === '--mode' && next) { opts.mode = next; i++; }
+    else if (arg === '--summary' || arg === '--quiet') { opts.summary = true; }
     else if (arg === '--milestone' && next) { opts.milestone = next; i++; }
     else if (arg === '--primary-model' && next) { opts.primaryModel = next; i++; }
     else if (arg === '--reviewer-model' && next) { opts.reviewerModel = next; i++; }
@@ -45,7 +47,8 @@ function parseArgs(argv) {
     else if (arg === '--docs-impact' && next) { opts.docsImpact = next; i++; }
     else if (arg === '--next-action' && next) { opts.nextAction = next; i++; }
     else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/verify.mjs --mode <fast|all|parity|full|synthetic-fail> [metadata flags]');
+      console.log('Usage: node scripts/verify.mjs --mode <fast|all|parity|full|synthetic-fail> [--summary] [metadata flags]');
+      console.log('  --summary / --quiet: compact 1-line-per-step output; dumps failing tail on error.');
       console.log('Optional manual metadata flags (default "not_recorded", never fabricated):');
       console.log('  --milestone, --primary-model, --reviewer-model, --reviewer-status,');
       console.log('  --owner-acceptance, --commit-status, --pending-bypasses, --docs-impact, --next-action');
@@ -383,9 +386,14 @@ async function main() {
       }
     }
 
-    console.log('\n[verify:' + opts.mode + '] Running ' + step.label + (portNote ? ' (' + portNote + ')' : '') + '...');
+    if (!opts.summary) {
+      console.log('\n[verify:' + opts.mode + '] Running ' + step.label + (portNote ? ' (' + portNote + ')' : '') + '...');
+    }
+    const stepArgs = (opts.summary && (step.id === 'e2e_dev' || step.id === 'e2e_prod'))
+      ? step.args.concat(['--reporter=line'])
+      : step.args;
     const startedAt = Date.now();
-    const res = spawnSync(step.exe, step.args, {
+    const res = spawnSync(step.exe, stepArgs, {
       cwd: ROOT_DIR,
       env: stepEnv,
       encoding: 'utf8',
@@ -409,6 +417,10 @@ async function main() {
       console.log('[verify:' + opts.mode + '] PASS ' + step.id + ' (' + (durationMs / 1000).toFixed(2) + 's)' + (summary ? ' — ' + summary : ''));
     } else {
       console.error('[verify:' + opts.mode + '] FAIL ' + step.id + ' (exit ' + exitCode + ', ' + (durationMs / 1000).toFixed(2) + 's) — see ' + relLogPath);
+      if (opts.summary && combined.trim()) {
+        const tail = combined.trim().split(/\r?\n/).slice(-40).join('\n');
+        console.error(tail);
+      }
       haltedByFailure = true;
       finalExitCode = exitCode !== 0 ? exitCode : 1;
     }
@@ -484,8 +496,12 @@ async function main() {
 
   const relJson = path.posix.join('test-results', 'receipts', baseName + '.json');
   const relMd = path.posix.join('test-results', 'receipts', baseName + '.md');
-  console.log('\n[verify:' + opts.mode + '] Receipt written: ' + relJson + ' & ' + relMd);
-  console.log('[verify:' + opts.mode + '] Overall: ' + receipt.overallStatus + ' (exit ' + finalExitCode + ')');
+  if (opts.summary) {
+    console.log('[verify:' + opts.mode + '] Overall: ' + receipt.overallStatus + ' (exit ' + finalExitCode + ') | receipt: ' + relMd);
+  } else {
+    console.log('\n[verify:' + opts.mode + '] Receipt written: ' + relJson + ' & ' + relMd);
+    console.log('[verify:' + opts.mode + '] Overall: ' + receipt.overallStatus + ' (exit ' + finalExitCode + ')');
+  }
   process.exit(finalExitCode);
 }
 

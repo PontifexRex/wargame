@@ -4,8 +4,7 @@ import { createAethelgardServer } from '../../server/index.js';
 import { createServerClock } from '../../server/services/clock.js';
 import { createDurableSchedulerWorker } from '../../server/services/schedulerWorker.js';
 import { seedFixtures, SEED_FIXTURE_ACCOUNTS, SEED_CAMPAIGNS } from '../../server/fixtures/seed.js';
-import { OVERWORLD_TERRAIN_DEFS } from '../../src/wargame/data/terrain.js';
-import { getHexDistance } from '../../src/wargame/engine/hexSpatial.js';
+import { loginRemotePlayer, findPassableHexNear } from './helpers/remoteAuth.js';
 
 const ARMIES_E2E_PORT = 3358;
 
@@ -14,22 +13,6 @@ let apiBaseUrl = `http://127.0.0.1:${ARMIES_E2E_PORT}`;
 let wallNow = Date.now() + 60_000;
 let testClock = null;
 let worker = null;
-
-function findPassableHexNear(ow, cx, cy, minDist, maxDist, avoidSet) {
-  const avoid = avoidSet || new Set();
-  for (let r = minDist; r <= maxDist; r++) {
-    for (let y = 1; y < ow.height - 1; y++) {
-      for (let x = 1; x < ow.width - 1; x++) {
-        if (getHexDistance(cx, cy, x, y) !== r) continue;
-        if (avoid.has(x + ',' + y)) continue;
-        const tId = ow.tiles[y] && ow.tiles[y][x];
-        const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-        if (tDef && tDef.passable) return { x, y };
-      }
-    }
-  }
-  return null;
-}
 
 test.describe('AT-F04.4A Authoritative Field Army Normal-UI Round Trip & Coalesced Sync', () => {
   test.beforeAll(async () => {
@@ -68,14 +51,7 @@ test.describe('AT-F04.4A Authoritative Field Army Normal-UI Round Trip & Coalesc
     const alice = SEED_FIXTURE_ACCOUNTS.accountA;
 
     // 1. Login as Player A and enter campaign alpha via normal title screen
-    await page.goto(`/wargame.html?api=${encodeURIComponent(apiBaseUrl)}`);
-    await page.getByTestId('remote-login-email').fill(alice.email);
-    await page.getByTestId('remote-login-password').fill(alice.password);
-    await page.getByTestId('remote-login-submit').click();
-    await expect(page.locator('#wgRemoteCampaignPicker')).toBeVisible({ timeout: 15000 });
-    await page.getByTestId('remote-campaign-select').selectOption(campId);
-    await page.getByTestId('remote-enter-campaign-btn').click();
-    await expect(page.locator('#wgCampaignWorkspace')).toBeVisible({ timeout: 15000 });
+    await loginRemotePlayer(page, apiBaseUrl, alice, campId);
 
     // Switch to Overworld once so campaign_worlds is initialized, then seed secondary city & legitimate Barracks troops
     await page.locator('#wgCityMapDock button').first().click();

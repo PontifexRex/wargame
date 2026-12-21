@@ -7,14 +7,15 @@
 
 | Suite | Command | Count | Covered Features & Boundaries | Files | Notes / Limitations |
 |---|---|---|---|---|---|
-| **Fast Rules + Static Gates** | `npm.cmd run verify:fast` | 146 (44 RL + 102 WG) | Roguelike & Wargame engine rules, ES2017 syntax, DOM ID contracts, `window.Aethelgard`/`WargameApp` export contracts, command boundary, local economy/queues/expansion/abilities/quick-slots | `scripts/verify.mjs`, `src/test/selfTest.js`, `src/wargame/test/wargameSelfTest.js` | Fast (~10s). Runs in sandbox; does not exercise PostgreSQL or real browser DOM rendering. |
-| **Legacy ChakraCore Parity** | `npm.cmd run verify:parity` | 146 (44 RL + 102 WG) | Rebuilds `dist/bundle.js` and `dist/wargame-bundle.js` and runs both self-test suites under ChakraCore (`file://` fallback parity) | `scripts/build.ps1`, `scripts/verify.mjs` | Required whenever `src/` ES6 modules change; catches ES2017/bundler issues. |
+| **Fast Rules + Static Gates** | `npm.cmd run verify:fast` (supports `-- --summary`) | 146 (44 RL + 102 WG) | Roguelike & Wargame engine rules, ES2017 syntax, DOM ID contracts, `window.Aethelgard`/`WargameApp` export contracts, command boundary, local economy/queues/expansion/abilities/quick-slots | `scripts/verify.mjs`, `src/test/selfTest.js`, `src/wargame/test/wargameSelfTest.js` | Fast (~10s). Runs in sandbox; does not exercise PostgreSQL or real browser DOM rendering. |
+| **Legacy ChakraCore Parity** | `npm.cmd run verify:parity` (supports `-- --summary`) | 146 (44 RL + 102 WG) | Rebuilds `dist/bundle.js` and `dist/wargame-bundle.js` and runs both self-test suites under ChakraCore (`file://` fallback parity) | `scripts/build.ps1`, `scripts/verify.mjs` | Required whenever `src/` ES6 modules change; catches ES2017/bundler issues. |
 | **Production Vite Build** | `npm.cmd run build` | — | Verifies Vite 8 bundling of `wargame.html`, `index.html`, `admin.html` into `dist-web/` and asset exclusion guards | `vite.config.js` | Required before `test:e2e:prod`. |
 | **Engineering Index Freshness** | `npm.cmd run index:engineering:check` | — | Verifies `docs/engineering/index/*` is deterministic/up-to-date and zero backticked file refs in `docs/engineering/*.md` are broken | `scripts/generate-engineering-index.mjs` | Pure static read-only check (<1s); no DB or network required. |
 
 ## 2. Backend & Operations Integration Suites (Real PostgreSQL Required)
 
 > **Environment:** Require local PostgreSQL 17.12 (`127.0.0.1:5432`) and run against isolated `aethelgard_test` (never `aethelgard_dev`). Run **sequentially** to avoid `aethelgard_test` lock/reset contention.
+> **Summary & Migration Runners:** Use `npm.cmd run verify:backend` (supports `-- --only test:armies,test:overworld`) to run all 9 backend/ops suites sequentially with 1-line-per-suite summary output (full logs saved under `test-results/receipts/logs/` and printed only on failure). Use `npm.cmd run verify:migration` (`scripts/verify-migration.mjs`) to validate `runMigrations()` guardrails, fresh install, and `pg_dump`/restore/idempotent rerun on isolated temp DBs. Shared backend harness lives in `server/test/helpers/authorityTestHarness.mjs`.
 
 | Suite | Command | Count | Covered Features & Boundaries | File |
 |---|---|---|---|---|
@@ -31,8 +32,9 @@
 ## 3. Browser E2E Suites (Playwright Chromium)
 
 > **Commands:**
-> - Full Production-Preview (isolated port `4173`, **29 tests**): `npx playwright test --config=playwright.prod.config.js --retries=0`
-> - Targeted Dev-Mode (isolated port `PW_DEV_PORT=5174`, preserves live `5173`): `PW_DEV_PORT=5174 npx playwright test <spec> --retries=0`
+> - Full Production-Preview (isolated port `4173`, **29 tests**): `npx playwright test --config=playwright.prod.config.js --retries=0 --reporter=line`
+> - Targeted Dev-Mode (isolated port `PW_DEV_PORT=5174`, preserves live `5173`): `PW_DEV_PORT=5174 npx playwright test <spec> --retries=0 --reporter=line`
+> - Shared remote auth helper: `tests/e2e/helpers/remoteAuth.js` (`loginRemotePlayer`, `findPassableHexNear`)
 
 | Spec File (`tests/e2e/`) | Tests | Mode / Authority | Covered Workflows |
 |---|---:|---|---|

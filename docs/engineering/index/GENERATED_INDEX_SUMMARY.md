@@ -7,7 +7,7 @@
 
 | Category | Count | Source |
 |---|---:|---|
-| Indexed JS/MJS modules | 174 | `src/`, `server/`, `scripts/`, `tests/` |
+| Indexed JS/MJS modules | 178 | `src/`, `server/`, `scripts/`, `tests/` |
 | Strategy commands (`COMMAND_TYPES`) | 76 | `src/wargame/constants.js` |
 | Server-authoritative HTTP commands | 33 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
 | Dungeon commands (`DUNGEON_COMMAND_TYPES`) | 20 | `src/core/commandContract.js` |
@@ -15,14 +15,14 @@
 | Fastify HTTP routes | 43 | `server/routes/api.js`, `server/routes/adminApi.js` |
 | PostgreSQL tables (Drizzle schema) | 24 | `server/db/schema.js` |
 | SQL migrations | 12 | `server/db/migrations/*.sql` |
-| Registered test/verify npm scripts | 23 | `package.json` |
-| Test / runner files | 34 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
+| Registered test/verify npm scripts | 25 | `package.json` |
+| Test / runner files | 36 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
 
 ## Module Distribution by Directory
 
 | Directory Group | Modules |
 |---|---:|
-| `scripts` | 6 |
+| `scripts` | 8 |
 | `server` | 2 |
 | `server/auth` | 3 |
 | `server/cli` | 1 |
@@ -30,7 +30,7 @@
 | `server/fixtures` | 1 |
 | `server/routes` | 2 |
 | `server/services` | 12 |
-| `server/test` | 8 |
+| `server/test` | 9 |
 | `src` | 2 |
 | `src/admin` | 2 |
 | `src/core` | 17 |
@@ -40,7 +40,7 @@
 | `src/test` | 3 |
 | `src/ui` | 19 |
 | `src/wargame` | 34 |
-| `tests/e2e` | 20 |
+| `tests/e2e` | 21 |
 
 ## Server-Authoritative HTTP Command Allowlist (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`)
 

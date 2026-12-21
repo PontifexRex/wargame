@@ -3,18 +3,16 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { getServerConfig } from '../config.js';
-import { createDbPool } from '../db/pool.js';
-import { runMigrations } from '../db/migrate.js';
-import { createAuthInstance } from '../auth/auth.js';
-import { seedFixtures, SEED_FIXTURE_ACCOUNTS, SEED_CAMPAIGNS } from '../fixtures/seed.js';
-import { bootstrapAdminAccount } from '../cli/adminBootstrap.js';
-import { createAethelgardServer } from '../index.js';
-import { createServerClock, setCampaignClockPaused } from '../services/clock.js';
+import { setCampaignClockPaused } from '../services/clock.js';
 import { createDurableSchedulerWorker } from '../services/schedulerWorker.js';
 import { COMMAND_TYPES, STREAM_TOPICS, ARMY_PATROL_DURATION_MS } from '../../src/wargame/constants.js';
-import { OVERWORLD_TERRAIN_DEFS } from '../../src/wargame/data/terrain.js';
-import { getHexNeighbors, getHexDistance } from '../../src/wargame/engine/hexSpatial.js';
+import {
+  bootAuthorityTestEnv,
+  findPassableHexNear,
+  sumTroops,
+  SEED_FIXTURE_ACCOUNTS,
+  SEED_CAMPAIGNS
+} from './helpers/authorityTestHarness.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -31,125 +29,22 @@ async function runTest(name, fn) {
   }
 }
 
-function extractCookie(setCookieHeader, namePrefix) {
-  const arr = Array.isArray(setCookieHeader) ? setCookieHeader : (setCookieHeader ? [setCookieHeader] : []);
-  for (const c of arr) {
-    const part = String(c).split(';')[0].trim();
-    if (part.startsWith(namePrefix + '=')) return part;
-  }
-  return null;
-}
-
-async function signInPlayer(server, email, password) {
-  const res = await server.inject({
-    method: 'POST',
-    url: '/api/auth/sign-in/email',
-    headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:5173' },
-    payload: { email, password }
-  });
-  assert.equal(res.statusCode, 200, `Player sign-in failed for ${email}: ${res.body}`);
-  const cookie = extractCookie(res.headers['set-cookie'], 'better-auth.session_token');
-  assert.ok(cookie, 'Session cookie missing');
-  return cookie;
-}
-
-async function signInAdmin(server, username, password) {
-  const res = await server.inject({
-    method: 'POST',
-    url: '/api/admin/auth/login',
-    headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:5173' },
-    payload: { username, password }
-  });
-  assert.equal(res.statusCode, 200, `Admin sign-in failed: ${res.body}`);
-  const cookie = extractCookie(res.headers['set-cookie'], 'aethelgard-admin.session_token');
-  assert.ok(cookie, 'Admin cookie missing');
-  return cookie;
-}
-
-async function sendCmd(server, cookie, campaignId, { type, scope = {}, payload = {}, idempotencyKey }) {
-  const res = await server.inject({
-    method: 'POST',
-    url: `/api/campaigns/${campaignId}/commands`,
-    headers: {
-      'content-type': 'application/json',
-      cookie,
-      origin: 'http://127.0.0.1:5173'
-    },
-    payload: {
-      idempotencyKey: idempotencyKey || ('key_' + crypto.randomBytes(6).toString('hex')),
-      type,
-      scope,
-      payload
-    }
-  });
-  return { status: res.statusCode, body: JSON.parse(res.body) };
-}
-
-function findPassableHexNear(ow, cx, cy, minDist, maxDist, avoidSet) {
-  const avoid = avoidSet || new Set();
-  for (let r = minDist; r <= maxDist; r++) {
-    for (let y = 1; y < ow.height - 1; y++) {
-      for (let x = 1; x < ow.width - 1; x++) {
-        if (getHexDistance(cx, cy, x, y) !== r) continue;
-        if (avoid.has(x + ',' + y)) continue;
-        const tId = ow.tiles[y] && ow.tiles[y][x];
-        const tDef = OVERWORLD_TERRAIN_DEFS[tId];
-        if (tDef && tDef.passable) return { x, y };
-      }
-    }
-  }
-  return null;
-}
-
-function sumTroops(groups, troopDefId, level) {
-  let s = 0;
-  for (const g of (groups || [])) {
-    if (!g) continue;
-    if (troopDefId && g.troopDefId !== troopDefId) continue;
-    if (level !== undefined && Number(g.level || 1) !== level) continue;
-    s += Math.max(0, Number(g.count || 0));
-  }
-  return s;
-}
-
 async function main() {
   console.log('\n=== AT-F04.4A Authoritative Field Army Round-Trip Suite ===');
-  const cfg = getServerConfig({ useTestDb: true });
-  await runMigrations({ useTestDb: true });
-
-  const { pool } = createDbPool(cfg.databaseUrl, { max: 8 });
-  const auth = createAuthInstance({ pool, config: cfg });
-
-  await seedFixtures({ pool, auth, reset: true });
-  let virtualWallMs = Date.now() + 60_000;
-  const clock = createServerClock(() => virtualWallMs);
-
-  await bootstrapAdminAccount({
-    pool,
-    auth,
-    config: cfg,
-    username: 'army_test_admin',
-    password: 'AdminTestPassword123!',
-    name: 'Army Test Admin'
+  const env = await bootAuthorityTestEnv({
+    adminUsername: 'army_test_admin',
+    adminPassword: 'AdminTestPassword123!',
+    adminName: 'Army Test Admin'
   });
-
-  const serverBundle = await createAethelgardServer({
-    config: cfg,
-    pool,
-    auth,
-    serverClock: clock,
-    enableScheduler: false,
-    logger: false
-  });
-  const server = serverBundle.fastify;
-  const worker = createDurableSchedulerWorker({ pool, serverClock: clock, pollMs: 1000 });
+  const { pool, server, worker, clock, signInPlayer, signInAdmin } = env;
+  const sendCmd = (_srv, cookie, campaignId, opts) => env.sendCmd(cookie, campaignId, opts);
 
   const campId = SEED_CAMPAIGNS.alpha;
   const camp2Id = SEED_CAMPAIGNS.beta;
 
-  const cookieA = await signInPlayer(server, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
-  const cookieB = await signInPlayer(server, SEED_FIXTURE_ACCOUNTS.accountB.email, SEED_FIXTURE_ACCOUNTS.accountB.password);
-  const adminCookie = await signInAdmin(server, 'army_test_admin', 'AdminTestPassword123!');
+  const cookieA = await signInPlayer(SEED_FIXTURE_ACCOUNTS.accountA);
+  const cookieB = await signInPlayer(SEED_FIXTURE_ACCOUNTS.accountB);
+  const adminCookie = await signInAdmin();
 
   // Initialize overworld for Player A & B
   const initOwA = await server.inject({ method: 'GET', url: `/api/campaigns/${campId}/overworld`, headers: { cookie: cookieA } });
@@ -397,7 +292,7 @@ async function main() {
       // Pause campaign cleanly via authoritative setCampaignClockPaused: advancing wall time while paused must NOT move the army
       await setCampaignClockPaused(pool, campId, true, clock);
       const prePauseU = (await pool.query('SELECT x, y, status FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, deployedArmyId])).rows[0];
-      virtualWallMs += 60000;
+      clock.advanceWallMs(60000);
       await worker.processDueJobsOnce();
       const postPauseU = (await pool.query('SELECT x, y, status FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, deployedArmyId])).rows[0];
       assert.equal(postPauseU.x, prePauseU.x);
@@ -406,7 +301,7 @@ async function main() {
 
       // Resume campaign cleanly & advance wall time so march arrives AND patrol completes (stayDeployed = true -> stays idle at target hex!)
       await setCampaignClockPaused(pool, campId, false, clock);
-      virtualWallMs += 45000;
+      clock.advanceWallMs(45000);
       await worker.processDueJobsOnce();
 
       const afterPatrolU = (await pool.query('SELECT x, y, status, objective, alive, reintegrated FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, deployedArmyId])).rows[0];
@@ -425,7 +320,7 @@ async function main() {
       assert.equal(redirRes.status, 200);
 
       // Advance time enough for march + patrol + auto-return march home (simulating offline completion + restart!)
-      virtualWallMs += 60000;
+      clock.advanceWallMs(60000);
       await worker.processDueJobsOnce();
 
       const finalU = (await pool.query('SELECT alive, reintegrated, status, troop_groups FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, deployedArmyId])).rows[0];
@@ -545,7 +440,7 @@ async function main() {
         payload: { armyId: army2Id }
       });
       assert.equal(retRestored.status, 200);
-      virtualWallMs += 20000;
+      clock.advanceWallMs(20000);
       await worker.processDueJobsOnce();
       const cA2Final = (await pool.query('SELECT troop_groups FROM cities WHERE campaign_id = $1 AND city_id = $2', [campId, cityA2Id])).rows[0];
       assert.equal(sumTroops(cA2Final.troop_groups, 'infantry', 1), 8, 'City A2 Infantry restored');
@@ -570,7 +465,7 @@ async function main() {
           payload: { homeCityId: cityA1.id, targetX: Number(cache.x), targetY: Number(cache.y), stayDeployed: false, troops: [{ troopDefId: 'infantry', level: 1, quantity: 2 }] }
         });
         if (depCache.status === 200) {
-          virtualWallMs += 60000;
+          clock.advanceWallMs(60000);
           await worker.processDueJobsOnce();
           const cacheAfter = (await pool.query('SELECT depleted FROM world_locations WHERE campaign_id = $1 AND location_id = $2', [campId, cache.location_id])).rows[0];
           assert.equal(cacheAfter.depleted, false, 'Field army must NEVER harvest resource caches');
@@ -583,7 +478,7 @@ async function main() {
           payload: { homeCityId: cityA1.id, targetX: Number(mt.x), targetY: Number(mt.y), stayDeployed: false, troops: [{ troopDefId: 'infantry', level: 1, quantity: 2 }] }
         });
         if (depMt.status === 200) {
-          virtualWallMs += 120000;
+          clock.advanceWallMs(120000);
           await worker.processDueJobsOnce();
           const mtAfter = (await pool.query('SELECT status FROM world_threats WHERE campaign_id = $1 AND threat_id = $2', [campId, mt.threat_id])).rows[0];
           assert.equal(mtAfter.status, 'active', 'Hex patrol order must NEVER clear a military target');
@@ -603,14 +498,14 @@ async function main() {
       const armyRId = depR.body.data.armyId;
 
       // Advance 1 step (mid-march), instantiate a fresh scheduler worker (simulating backend restart!), and process
-      virtualWallMs += 3500;
+      clock.advanceWallMs(3500);
       const restartedWorker1 = createDurableSchedulerWorker({ pool, serverClock: clock, pollMs: 1000 });
       await restartedWorker1.processDueJobsOnce();
       const midMarch = (await pool.query('SELECT status, x, y FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, armyRId])).rows[0];
       assert.ok(midMarch.status === 'marching' || midMarch.status === 'objective_in_progress');
 
       // Advance until patrol starts (mid-patrol), then recall racing the due patrol job!
-      virtualWallMs += 12000;
+      clock.advanceWallMs(12000);
       const retRace = await sendCmd(server, cookieA, campId, {
         type: COMMAND_TYPES.RETURN_ARMY_HOME,
         payload: { armyId: armyRId }
@@ -624,7 +519,7 @@ async function main() {
       assert.ok(pendingJobsAfterRace <= 1, 'Superseded jobs must be cancelled (at most 1 pending job per army)');
 
       // Simulate restart mid-return and complete full reintegration
-      virtualWallMs += 60000;
+      clock.advanceWallMs(60000);
       const restartedWorker2 = createDurableSchedulerWorker({ pool, serverClock: clock, pollMs: 1000 });
       await restartedWorker2.processDueJobsOnce();
       const finalR = (await pool.query('SELECT alive, reintegrated, status FROM world_units WHERE campaign_id = $1 AND unit_id = $2', [campId, armyRId])).rows[0];
@@ -635,8 +530,7 @@ async function main() {
       assert.equal(sumTroops(cA1AfterR.troop_groups, 'infantry', 1), 12, 'Exact Lv1 Infantry conserved across restart & race');
     });
   } finally {
-    await serverBundle.close();
-    await pool.end();
+    await env.close();
   }
 
   console.log(`\nResult: ${passed}/${passed + failed} passed.`);

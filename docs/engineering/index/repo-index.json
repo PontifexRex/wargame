@@ -15,7 +15,7 @@
       "test-results"
     ],
     "counts": {
-      "modules": 174,
+      "modules": 178,
       "strategyCommands": 76,
       "serverAuthoritativeCommands": 33,
       "dungeonCommands": 20,
@@ -23,7 +23,7 @@
       "routes": 43,
       "tables": 24,
       "migrations": 12,
-      "testFiles": 34
+      "testFiles": 36
     }
   },
   "commands": {
@@ -2116,12 +2116,20 @@
         "command": "node scripts/verify.mjs --mode all"
       },
       {
+        "name": "verify:backend",
+        "command": "node scripts/verify-backend.mjs"
+      },
+      {
         "name": "verify:fast",
         "command": "node scripts/verify.mjs --mode fast"
       },
       {
         "name": "verify:full",
         "command": "node scripts/verify.mjs --mode full"
+      },
+      {
+        "name": "verify:migration",
+        "command": "node scripts/verify-migration.mjs"
       },
       {
         "name": "verify:parity",
@@ -2168,8 +2176,14 @@
       {
         "path": "server/test/fieldArmiesAuthority.test.mjs",
         "kind": "backend_integration",
-        "lines": 650,
+        "lines": 544,
         "staticCaseCount": 6
+      },
+      {
+        "path": "server/test/helpers/authorityTestHarness.mjs",
+        "kind": "helper_or_runner",
+        "lines": 173,
+        "staticCaseCount": "not_reliably_inferred"
       },
       {
         "path": "server/test/overworldExpansionAuthority.test.mjs",
@@ -2256,6 +2270,12 @@
         "staticCaseCount": "not_reliably_inferred"
       },
       {
+        "path": "tests/e2e/helpers/remoteAuth.js",
+        "kind": "helper_or_runner",
+        "lines": 39,
+        "staticCaseCount": "not_reliably_inferred"
+      },
+      {
         "path": "tests/e2e/multi-city-economic-rules.spec.js",
         "kind": "playwright_e2e",
         "lines": 162,
@@ -2300,7 +2320,7 @@
       {
         "path": "tests/e2e/remote-field-armies.spec.js",
         "kind": "playwright_e2e",
-        "lines": 254,
+        "lines": 230,
         "staticCaseCount": 1
       },
       {
@@ -2428,9 +2448,38 @@
       "exports": []
     },
     {
+      "path": "scripts/verify-backend.mjs",
+      "lines": 133,
+      "bytes": 5105,
+      "imports": [
+        "node:child_process",
+        "node:fs",
+        "node:path",
+        "node:url"
+      ],
+      "exports": []
+    },
+    {
+      "path": "scripts/verify-migration.mjs",
+      "lines": 162,
+      "bytes": 7279,
+      "imports": [
+        "node:assert/strict",
+        "node:child_process",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "node:url",
+        "pg",
+        "server/config.js",
+        "server/db/migrate.js"
+      ],
+      "exports": []
+    },
+    {
       "path": "scripts/verify.mjs",
-      "lines": 493,
-      "bytes": 20093,
+      "lines": 509,
+      "bytes": 20830,
       "imports": [
         "node:child_process",
         "node:fs",
@@ -2528,8 +2577,8 @@
     },
     {
       "path": "server/db/migrate.js",
-      "lines": 88,
-      "bytes": 3492,
+      "lines": 156,
+      "bytes": 6715,
       "imports": [
         "node:fs",
         "node:path",
@@ -3052,8 +3101,22 @@
     },
     {
       "path": "server/test/fieldArmiesAuthority.test.mjs",
-      "lines": 650,
-      "bytes": 34870,
+      "lines": 544,
+      "bytes": 31021,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "server/services/clock.js",
+        "server/services/schedulerWorker.js",
+        "server/test/helpers/authorityTestHarness.mjs",
+        "src/wargame/constants.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "server/test/helpers/authorityTestHarness.mjs",
+      "lines": 173,
+      "bytes": 6006,
       "imports": [
         "node:assert/strict",
         "node:crypto",
@@ -3066,11 +3129,17 @@
         "server/index.js",
         "server/services/clock.js",
         "server/services/schedulerWorker.js",
-        "src/wargame/constants.js",
         "src/wargame/data/terrain.js",
         "src/wargame/engine/hexSpatial.js"
       ],
-      "exports": []
+      "exports": [
+        "SEED_CAMPAIGNS",
+        "SEED_FIXTURE_ACCOUNTS",
+        "bootAuthorityTestEnv",
+        "extractCookie",
+        "findPassableHexNear",
+        "sumTroops"
+      ]
     },
     {
       "path": "server/test/overworldExpansionAuthority.test.mjs",
@@ -6221,6 +6290,20 @@
       ]
     },
     {
+      "path": "tests/e2e/helpers/remoteAuth.js",
+      "lines": 39,
+      "bytes": 1675,
+      "imports": [
+        "@playwright/test",
+        "src/wargame/data/terrain.js",
+        "src/wargame/engine/hexSpatial.js"
+      ],
+      "exports": [
+        "findPassableHexNear",
+        "loginRemotePlayer"
+      ]
+    },
+    {
       "path": "tests/e2e/multi-city-economic-rules.spec.js",
       "lines": 162,
       "bytes": 8834,
@@ -6301,8 +6384,8 @@
     },
     {
       "path": "tests/e2e/remote-field-armies.spec.js",
-      "lines": 254,
-      "bytes": 13537,
+      "lines": 230,
+      "bytes": 12395,
       "imports": [
         "@playwright/test",
         "server/config.js",
@@ -6310,8 +6393,7 @@
         "server/index.js",
         "server/services/clock.js",
         "server/services/schedulerWorker.js",
-        "src/wargame/data/terrain.js",
-        "src/wargame/engine/hexSpatial.js"
+        "tests/e2e/helpers/remoteAuth.js"
       ],
       "exports": []
     },
