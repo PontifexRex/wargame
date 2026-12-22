@@ -26,6 +26,7 @@
     "admin:bootstrap": "node server/cli/adminBootstrap.js",
     "admin:bootstrap:test": "node server/cli/adminBootstrap.js --test",
     "server:migrate": "node server/db/migrate.js",
+    "server:migrate:dev": "node server/db/migrate.js --dev",
     "server:migrate:test": "node server/db/migrate.js --test",
     "server:seed": "node server/fixtures/seed.js",
     "server:seed:test": "node server/fixtures/seed.js --test --reset",

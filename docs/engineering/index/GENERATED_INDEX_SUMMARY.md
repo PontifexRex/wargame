@@ -7,7 +7,7 @@
 
 | Category | Count | Source |
 |---|---:|---|
-| Indexed JS/MJS modules | 178 | `src/`, `server/`, `scripts/`, `tests/` |
+| Indexed JS/MJS modules | 179 | `src/`, `server/`, `scripts/`, `tests/` |
 | Strategy commands (`COMMAND_TYPES`) | 76 | `src/wargame/constants.js` |
 | Server-authoritative HTTP commands | 33 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
 | Dungeon commands (`DUNGEON_COMMAND_TYPES`) | 20 | `src/core/commandContract.js` |
@@ -16,7 +16,7 @@
 | PostgreSQL tables (Drizzle schema) | 24 | `server/db/schema.js` |
 | SQL migrations | 12 | `server/db/migrations/*.sql` |
 | Registered test/verify npm scripts | 25 | `package.json` |
-| Test / runner files | 36 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
+| Test / runner files | 37 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
 
 ## Module Distribution by Directory
 
@@ -30,7 +30,7 @@
 | `server/fixtures` | 1 |
 | `server/routes` | 2 |
 | `server/services` | 12 |
-| `server/test` | 9 |
+| `server/test` | 10 |
 | `src` | 2 |
 | `src/admin` | 2 |
 | `src/core` | 17 |

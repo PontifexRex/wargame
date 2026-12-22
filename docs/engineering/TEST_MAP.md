@@ -15,7 +15,7 @@
 ## 2. Backend & Operations Integration Suites (Real PostgreSQL Required)
 
 > **Environment:** Require local PostgreSQL 17.12 (`127.0.0.1:5432`) and run against isolated `aethelgard_test` (never `aethelgard_dev`). Run **sequentially** to avoid `aethelgard_test` lock/reset contention.
-> **Summary & Migration Runners:** Use `npm.cmd run verify:backend` (supports `-- --only test:armies,test:overworld`) to run all 9 backend/ops suites sequentially with 1-line-per-suite summary output (full logs saved under `test-results/receipts/logs/` and printed only on failure). Use `npm.cmd run verify:migration` (`scripts/verify-migration.mjs`) to validate `runMigrations()` guardrails, fresh install, and `pg_dump`/restore/idempotent rerun on isolated temp DBs. Shared backend harness lives in `server/test/helpers/authorityTestHarness.mjs`.
+> **Summary & Migration Runners:** Use `npm.cmd run verify:backend` (supports `-- --only test:armies,test:overworld`) to run all 9 backend/ops suites sequentially with 1-line-per-suite summary output (full logs saved under `test-results/receipts/logs/` and printed only on failure). Use `npm.cmd run verify:migration` (`scripts/verify-migration.mjs` + `server/test/migrationGuardrails.test.mjs`) to validate fail-closed `runMigrations()` option/CLI/identity guardrails, scratch-DB collision safety, fresh install, current-schema restore, earlier-schema upgrade, and idempotent rerun on isolated scratch DBs. Shared backend harness lives in `server/test/helpers/authorityTestHarness.mjs`.
 
 | Suite | Command | Count | Covered Features & Boundaries | File |
 |---|---|---|---|---|

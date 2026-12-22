@@ -15,7 +15,7 @@
       "test-results"
     ],
     "counts": {
-      "modules": 178,
+      "modules": 179,
       "strategyCommands": 76,
       "serverAuthoritativeCommands": 33,
       "dungeonCommands": 20,
@@ -23,7 +23,7 @@
       "routes": 43,
       "tables": 24,
       "migrations": 12,
-      "testFiles": 36
+      "testFiles": 37
     }
   },
   "commands": {
@@ -2186,6 +2186,12 @@
         "staticCaseCount": "not_reliably_inferred"
       },
       {
+        "path": "server/test/migrationGuardrails.test.mjs",
+        "kind": "backend_integration",
+        "lines": 432,
+        "staticCaseCount": 0
+      },
+      {
         "path": "server/test/overworldExpansionAuthority.test.mjs",
         "kind": "backend_integration",
         "lines": 556,
@@ -2461,20 +2467,28 @@
     },
     {
       "path": "scripts/verify-migration.mjs",
-      "lines": 162,
-      "bytes": 7279,
+      "lines": 390,
+      "bytes": 18837,
       "imports": [
         "node:assert/strict",
         "node:child_process",
+        "node:crypto",
         "node:fs",
         "node:os",
         "node:path",
         "node:url",
         "pg",
         "server/config.js",
-        "server/db/migrate.js"
+        "server/db/migrate.js",
+        "server/test/migrationGuardrails.test.mjs"
       ],
-      "exports": []
+      "exports": [
+        "assertScratchDbName",
+        "cleanupScratchDatabases",
+        "createScratchDatabase",
+        "reserveBackupFilePath",
+        "verifyServerIdentityRow"
+      ]
     },
     {
       "path": "scripts/verify.mjs",
@@ -2577,8 +2591,8 @@
     },
     {
       "path": "server/db/migrate.js",
-      "lines": 156,
-      "bytes": 6715,
+      "lines": 335,
+      "bytes": 14473,
       "imports": [
         "node:fs",
         "node:path",
@@ -2587,7 +2601,13 @@
         "server/db/pool.js"
       ],
       "exports": [
-        "runMigrations"
+        "APPROVED_CUSTOM_DB_PATTERN",
+        "DEV_DATABASE_NAME",
+        "TEST_DATABASE_NAME",
+        "parseMigrationCliArgs",
+        "redactConnectionCredentials",
+        "runMigrations",
+        "runMigrationsWithDeps"
       ]
     },
     {
@@ -3139,6 +3159,26 @@
         "extractCookie",
         "findPassableHexNear",
         "sumTroops"
+      ]
+    },
+    {
+      "path": "server/test/migrationGuardrails.test.mjs",
+      "lines": 432,
+      "bytes": 20013,
+      "imports": [
+        "node:assert/strict",
+        "node:child_process",
+        "node:crypto",
+        "node:fs",
+        "node:os",
+        "node:path",
+        "node:url",
+        "pg",
+        "scripts/verify-migration.mjs",
+        "server/db/migrate.js"
+      ],
+      "exports": [
+        "runMigrationGuardrailSuite"
       ]
     },
     {

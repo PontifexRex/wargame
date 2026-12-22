@@ -14,7 +14,7 @@
 6. **Concurrent Two-Player Testing:** Browser tabs in the same browser profile share one player session cookie (`127.0.0.1:3001`). Switching accounts in one tab invalidates stale tabs via `409 ACCOUNT_SESSION_MISMATCH`. To play two accounts simultaneously on one machine, open a second browser profile or an Incognito/InPrivate window.
 7. First-time administrator setup (CLI only — never over HTTP):
    ```powershell
-   npm.cmd run server:migrate
+   npm.cmd run server:migrate:dev
    npm.cmd run admin:bootstrap
    ```
 8. Press **`8` (Exit Manager)** to close the menu window **without stopping** running game services. Press **`2` (Stop Environment)** for clean shutdown when finished.
@@ -40,7 +40,7 @@ npm.cmd run game:stop
   - Authoritative City Economy, Construction Lifecycle & `ACC-01` Construction Accelerators (`AT-F04.2A`, `e93190d`).
   - Authoritative Academy Passive RP & Active Study, Player Research Queue, Smeltery Crafting, `GD09-11` Atomic Ordinary Military Batches (recruitment, upgrade, disband, lossless legacy partial-batch migration), and `ACC-01` extension to `research` & `military_training` (`AT-F04.2B`).
   - Normal Game Online Integration, Authoritative-First Entry, Independent Player/Admin Session Channels & Single Consolidated Developer Console (`AT-F04.2D` + `AT-F04.2D.1` + `AT-F04.2D.2`): Bare `/wargame.html` opens authoritative server sign-in by default (temporary Legacy Offline Prototype via `?authority=local`); fresh sign-in always presents account/campaign confirmation; persistent identity header + `Switch Account` / `Switch Campaign` / `Sign Out` with full cache/request invalidation and `409 ACCOUNT_SESSION_MISMATCH` stale-tab protection; cryptographically isolated `/api/admin` session channel (`aethelgard-admin` cookie); normal ACC-01 inventory/pickers, `REORDER_RESEARCH_QUEUE` UI, GD09-11 atomic batch display, single authority-aware Developer Console (`>_ Console` / `` ` ``), retirement of `devPortal.js` & `remoteCityMode.js`, and additive migrations `0008` + `0009`.
-  - **Applied-Migration Immutability & Backup Restore Note:** Never edit already-applied SQL migrations (`0001`–`0009`); add repeat-safe additive migrations verified via fresh install, upgrade, and actual `psql` restore. When restoring a `--no-owner --no-privileges` `pg_dump` backup into a clean `public` schema, run `GRANT USAGE ON SCHEMA public TO aethelgard_app;` (followed by `npm.cmd run server:migrate` if needed) so the non-superuser app role can resolve tables.
+  - **Applied-Migration Immutability & Backup Restore Note:** Never edit already-applied SQL migrations (`0001`–`0009`); add repeat-safe additive migrations verified via fresh install, upgrade, and actual `psql` restore. When restoring a `--no-owner --no-privileges` `pg_dump` backup into a clean `public` schema, run `GRANT USAGE ON SCHEMA public TO aethelgard_app;` (followed by `npm.cmd run server:migrate:dev` if needed) so the non-superuser app role can resolve tables.
 - **Planned / Deferred (Not Yet Implemented):**
   - `AT-F04.2C`: Multi-day simulation optimization and 100-player scale hardening.
   - Later increments: Field armies, combat resolution, heroes, dungeons, market trading, overworld movement, and live push transport.
@@ -96,7 +96,7 @@ npm.cmd run game:stop
 
 ### Database Migrations (`0001_initial.sql` .. `0008_reconcile_progression_cutover.sql`)
 ```powershell
-npm.cmd run server:migrate   # Non-destructive additive migrations on aethelgard_dev
+npm.cmd run server:migrate:dev   # Explicit non-destructive additive migrations on aethelgard_dev (bare server:migrate fails closed)
 ```
 - **Never run migrations or seeding as routine startup steps.** Always back up `aethelgard_dev` before schema changes.
 - `0002_admin_console.sql` adds `account_controls`, `admin_grants`, `admin_audit_log`, and `admin_idempotency_receipts`.
