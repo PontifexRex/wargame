@@ -255,6 +255,7 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
           '<button type="button" data-dev-remote-action="setup-building"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#334155] text-white' + disCls + '">Place Lv.1</button>' +
           '<button type="button" data-testid="dev-remote-grant-troops" data-dev-remote-action="grant-troops"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca]' + disCls + '">+3 Infantry Lv.1</button>' +
           '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0]' + disCls + '">🧭 Spawn Test Settler (Dev)</button>' +
+          '<button type="button" data-testid="dev-remote-spawn-target" data-dev-remote-action="spawn-target"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7c2d12] text-[#fed7aa]' + disCls + '">⚔️ Spawn Test Target (Dev)</button>' +
         '</div>' +
         (adminAuthState.overworldInspect ? (
           '<div data-testid="dev-remote-overworld-inspect" class="text-[10px] text-[#cbd5e1] pt-1 border-t border-[#1e293b] space-y-0.5">' +
@@ -488,6 +489,15 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
       isExpansionUnit: false,
       reason: 'Dev Console AT-F04.3A test settler'
     }, { 'X-Idempotency-Key': _idemKey('dev_set') }).then(function(r) { return finish(r, 'Spawned test Settler for ' + playerId + '.'); });
+  }
+
+  if (action === 'spawn-target') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/military-target', {
+      playerId: playerId,
+      cityId: cityId,
+      enemyPower: 100,
+      reason: 'Dev Console AT-F04.4B test military target'
+    }, { 'X-Idempotency-Key': _idemKey('dev_mt') }).then(function(r) { return finish(r, 'Spawned test Military Target (Pwr 100) near ' + (cityId || playerId) + '.'); });
   }
 
   if (action === 'inspect-overworld') {

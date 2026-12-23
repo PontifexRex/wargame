@@ -34046,7 +34046,7 @@ let owFloatingCombatTexts = []; // CB-02: Presentation-only floating casualty nu
 
 const OVERWORLD_EDGE_SCROLL_ZONE_PX = 44;
 const OVERWORLD_EDGE_SCROLL_MAX_SPEED_PX = 360;
-const COMBAT_FLOATER_DURATION_MS = 1600;
+const COMBAT_FLOATER_DURATION_MS = 2200;
 
 // CB-02: Spawn floating casualty numbers strictly from authoritative round results (zero losses -> no floater)
 function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
@@ -34057,11 +34057,11 @@ function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
   const round = roundPayload.round || 1;
   const created = [];
 
-  // Stagger vertical offset if other floaters are already active at this hex so numbers never overlap excessively
+  // Stagger vertical offset if other floaters are already active at this hex so numbers never overlap
   const activeAtHex = owFloatingCombatTexts.filter(function(f) {
     return f.x === x && f.y === y && (t0 - f.createdAtMs) < f.durationMs;
   }).length;
-  const staggerY = (activeAtHex % 3) * 14;
+  const staggerY = (activeAtHex % 3) * 18;
 
   if ((roundPayload.friendlyLosses || 0) > 0) {
     const fObj = {
@@ -34069,11 +34069,12 @@ function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
       side: 'friendly',
       x: x,
       y: y,
-      ox: -18,
+      ox: 0,
       oy: -10 - staggerY,
-      text: '-' + roundPayload.friendlyLosses + ' Troops',
-      color: '#fb923c',
-      bg: 'rgba(69, 10, 10, 0.88)',
+      text: '🛡️ -' + roundPayload.friendlyLosses + (roundPayload.friendlyLosses === 1 ? ' Troop' : ' Troops'),
+      color: '#fecaca',
+      bg: 'rgba(69, 10, 10, 0.94)',
+      border: '#f87171',
       createdAtMs: t0,
       durationMs: COMBAT_FLOATER_DURATION_MS
     };
@@ -34087,11 +34088,12 @@ function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
       side: 'enemy',
       x: x,
       y: y,
-      ox: 18,
-      oy: -14 - staggerY,
-      text: '-' + roundPayload.enemyPowerLost + ' Threat',
+      ox: 0,
+      oy: -32 - staggerY,
+      text: '⚔ -' + roundPayload.enemyPowerLost + ' Threat',
       color: '#fef08a',
-      bg: 'rgba(127, 29, 29, 0.90)',
+      bg: 'rgba(127, 29, 29, 0.92)',
+      border: '#facc15',
       createdAtMs: t0,
       durationMs: COMBAT_FLOATER_DURATION_MS
     };
@@ -34712,6 +34714,36 @@ function renderWargameOverworldCanvas(simHost) {
     ctx.arc(s.sx, s.sy + 5 * z, 9 * z, 0, Math.PI * 2);
     ctx.fill();
 
+    // Pulsing combat clash ring & round badge when an army is actively fighting a military target
+    const isFightingTarget = Boolean(
+      u.unitType === 'army' &&
+      u.status === 'objective_in_progress' &&
+      u.objective &&
+      u.objective.type === 'engage_target'
+    );
+    if (isFightingTarget) {
+      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248, 113, 113, ' + (0.45 + 0.5 * pulse).toFixed(2) + ')';
+      ctx.lineWidth = (2 + 1.5 * pulse) * z;
+      ctx.beginPath();
+      ctx.arc(s.sx, s.sy, (14 + 3 * pulse) * z, 0, Math.PI * 2);
+      ctx.stroke();
+      const actBattle = u.objective.battle || null;
+      const rTxt = actBattle
+        ? ('⚔ R' + Math.min(actBattle.plannedRounds || 1, (actBattle.currentRound || 0) + 1) + '/' + (actBattle.plannedRounds || 1))
+        : '⚔ Combat';
+      ctx.font = 'bold ' + Math.max(9, Math.round(9 * z)) + 'px monospace';
+      const rw = Math.max(44, rTxt.length * 6) * z;
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+      ctx.fillRect(s.sx - rw * 0.5, s.sy - 26 * z, rw, 12 * z);
+      ctx.fillStyle = '#fef08a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rTxt, s.sx, s.sy - 20 * z);
+      ctx.restore();
+    }
+
     // Unit Heraldic Shield Medallion
     ctx.fillStyle = u.unitType === 'army' ? '#991b1b' : (u.unitType === 'hero_party' ? '#1e3a8a' : '#065f46');
     ctx.beginPath();
@@ -34744,10 +34776,15 @@ function renderWargameOverworldCanvas(simHost) {
     ctx.font = 'bold ' + Math.max(10, Math.round(11 * z)) + 'px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const boxW = Math.max(58, fl.text.length * 6.8) * z;
-    const boxH = 15 * z;
+    const boxW = Math.max(66, fl.text.length * 7.2) * z;
+    const boxH = 17 * z;
     ctx.fillStyle = fl.bg || 'rgba(15, 23, 42, 0.88)';
     ctx.fillRect(drawX - boxW * 0.5, drawY - boxH * 0.5, boxW, boxH);
+    if (fl.border) {
+      ctx.strokeStyle = fl.border;
+      ctx.lineWidth = Math.max(1, 1.2 * z);
+      ctx.strokeRect(drawX - boxW * 0.5, drawY - boxH * 0.5, boxW, boxH);
+    }
     ctx.fillStyle = fl.color || '#f87171';
     ctx.fillText(fl.text, drawX, drawY);
     ctx.restore();
@@ -49907,6 +49944,13 @@ function renderLeftCommandSidebar(simHost) {
                 <span>${roundLabel}</span>
                 <span>Enemy Threat: ${activeBattle.finalStrengths ? activeBattle.finalStrengths.enemyPower : activeBattle.initialStrengths.enemyPower}</span>
               </div>
+              ${Array.isArray(activeBattle.rounds) && activeBattle.rounds.length > 0 ? `
+                <div class="pt-1 border-t border-[#283347]/80 space-y-0.5 text-[10px] font-mono">
+                  ${activeBattle.rounds.map(function(rd) {
+                    return '<div class="flex items-center justify-between text-[#cbd5e1]"><span>R' + rd.round + '</span><span><span class="text-[#fb923c]">-' + (rd.friendlyLosses || 0) + ' Troops</span> • <span class="text-[#fef08a]">-' + (rd.enemyPowerLost || 0) + ' Threat</span></span></div>';
+                  }).join('')}
+                </div>
+              ` : ''}
             ` : `<div class="text-[10px] text-[#8b949e]">Location: (${selUnit.x}, ${selUnit.y})</div>`}
           </div>
         `;
@@ -50061,11 +50105,7 @@ function renderLeftCommandSidebar(simHost) {
           <div class="text-[10px] font-mono text-[#94a3b8]">(${inspectedTarget.x}, ${inspectedTarget.y}) • ${isClearedMt ? '<span class="text-[#34d399] font-bold">CLEARED</span>' : ('<span class="text-[#f87171] font-bold">ACTIVE THREAT</span> • Threat Power ' + inspectedTarget.enemyPower)}</div>
           <div class="text-[10px] text-[#cbd5e1]">${inspectedTarget.desc || ''}</div>
           <div class="text-[10px] font-mono ${isClearedMt ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isClearedMt ? 'Unlocked Access:' : 'Blocks Access:'} <strong>${blocksText}</strong></div>
-          ${!isClearedMt ? (state._isRemoteDisplay ? `
-            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono text-[#94a3b8]">
-              Military target combat is deferred to <strong>AT-F04.4B</strong>. You may deploy armies to patrol passable hexes.
-            </div>
-          ` : `
+          ${!isClearedMt ? `
             <div class="flex flex-col gap-1 pt-1">
               ${hasTrainedBarracks ? `
                 <button data-action="deploy-to-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleOpenDeployArmyModal(${inspectedTarget.x}, ${inspectedTarget.y}, '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">🛡️ Deploy Army to Target</button>
@@ -50074,7 +50114,7 @@ function renderLeftCommandSidebar(simHost) {
                 <button data-action="assign-army-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleAssignArmyToTarget('${selArmyForAssign.id}', '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fecaca] border border-[#f87171]/50 font-mono font-bold text-[10px] uppercase cursor-pointer">⚔️ Assign ${selArmyForAssign.shortName} (Pwr ${selArmyPower} vs ${inspectedTarget.enemyPower})</button>
               ` : ''}
             </div>
-          `) : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
+          ` : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
         </div>
       `;
     }
@@ -50463,9 +50503,21 @@ function renderOverworldHudBar(simHost) {
           </div>
         `;
       }).join('');
+      const lastRpt = (state.world && state.world.lastMilitaryCombatReport) || null;
+      const lastRptHtml = lastRpt ? `
+        <div id="wgLastBattleSummaryBar" class="mt-1.5 flex items-center justify-between gap-2 px-2 py-1.5 rounded ${lastRpt.victory ? 'bg-[#064e3b]/35 border border-[#34d399]/50' : 'bg-[#450a0a]/35 border border-[#f87171]/50'} text-[10px] font-mono">
+          <div class="min-w-0 truncate">
+            <span class="${lastRpt.victory ? 'text-[#34d399]' : 'text-[#f87171]'} font-bold">${lastRpt.victory ? '✓ Last Battle Victory:' : '✕ Last Battle Defeat:'}</span>
+            <span class="text-[#e6edf3]">${lastRpt.armyName || 'Field Army'} vs ${lastRpt.targetName || 'Target'}</span>
+            <span class="text-[#94a3b8]">(${lastRpt.roundCount || 1}r • -${lastRpt.totalLosses || 0} lost • ${lastRpt.survivingTroops || 0} survived)</span>
+          </div>
+          <button data-action="open-last-battle-report" onclick="window.WargameApp.handleOpenLastBattleReport()" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer shrink-0">Report</button>
+        </div>
+      ` : '';
       setHtmlIfChanged(mtBarEl, `
         <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Discovered Military Threats (${discoveredTargets.length})</div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${mtCardsHtml}</div>
+        ${lastRptHtml}
       `);
     }
   }
@@ -51275,7 +51327,7 @@ function renderDeployArmyModal(simHost) {
 
   const ow = world.overworld;
   const isRemoteModal = Boolean(state._isRemoteDisplay);
-  const militaryTarget = (!isRemoteModal && draft.targetId) ? getMilitaryTargetById(ow, draft.targetId) : null;
+  const militaryTarget = draft.targetId ? getMilitaryTargetById(ow, draft.targetId) : null;
   // PF-05: Explicit formation type ('army' | 'hero_party'), NEVER defaulting blindly to Hero Team
   const formationType = (isRemoteModal || militaryTarget) ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
   const heroParties = isRemoteModal ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
@@ -51619,6 +51671,14 @@ function renderBattleFeedbackOverlays(simHost) {
           <div class="flex justify-between"><span class="text-[#8b949e]">Losses:</span><span class="text-[#f87171] font-bold">${rpt.enemyLosses !== undefined ? rpt.enemyLosses : (isWin ? (rpt.enemyPower || 0) : 0)}</span></div>
         </div>
       </div>
+      ${Array.isArray(rpt.rounds) && rpt.rounds.length > 0 ? `
+        <div class="p-2 rounded bg-[#080b11] border border-[#283347] space-y-1 text-[10px] font-mono">
+          <div class="text-[10px] uppercase text-[#94a3b8] font-bold">Round-by-Round Damage</div>
+          ${rpt.rounds.map(function(rd) {
+            return '<div class="flex items-center justify-between text-[#cbd5e1]"><span>Round ' + rd.round + '</span><span><span class="text-[#fb923c]">-' + (rd.friendlyLosses || 0) + ' Troops</span> • <span class="text-[#fef08a]">-' + (rd.enemyPowerLost || 0) + ' Threat</span></span></div>';
+          }).join('')}
+        </div>
+      ` : ''}
       ${rewardsHtml}
       <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider cursor-pointer ${isWin ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]'}">Continue</button>
     </div>
@@ -74974,6 +75034,7 @@ function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
           '<button type="button" data-dev-remote-action="setup-building"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#334155] text-white' + disCls + '">Place Lv.1</button>' +
           '<button type="button" data-testid="dev-remote-grant-troops" data-dev-remote-action="grant-troops"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca]' + disCls + '">+3 Infantry Lv.1</button>' +
           '<button type="button" data-testid="dev-remote-spawn-settler" data-dev-remote-action="spawn-settler"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#065f46] text-[#a7f3d0]' + disCls + '">🧭 Spawn Test Settler (Dev)</button>' +
+          '<button type="button" data-testid="dev-remote-spawn-target" data-dev-remote-action="spawn-target"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7c2d12] text-[#fed7aa]' + disCls + '">⚔️ Spawn Test Target (Dev)</button>' +
         '</div>' +
         (adminAuthState.overworldInspect ? (
           '<div data-testid="dev-remote-overworld-inspect" class="text-[10px] text-[#cbd5e1] pt-1 border-t border-[#1e293b] space-y-0.5">' +
@@ -75207,6 +75268,15 @@ function handleRemoteDevConsoleAction(action, btn, remoteController, onRender) {
       isExpansionUnit: false,
       reason: 'Dev Console AT-F04.3A test settler'
     }, { 'X-Idempotency-Key': _idemKey('dev_set') }).then(function(r) { return finish(r, 'Spawned test Settler for ' + playerId + '.'); });
+  }
+
+  if (action === 'spawn-target') {
+    return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/military-target', {
+      playerId: playerId,
+      cityId: cityId,
+      enemyPower: 100,
+      reason: 'Dev Console AT-F04.4B test military target'
+    }, { 'X-Idempotency-Key': _idemKey('dev_mt') }).then(function(r) { return finish(r, 'Spawned test Military Target (Pwr 100) near ' + (cityId || playerId) + '.'); });
   }
 
   if (action === 'inspect-overworld') {
@@ -77460,6 +77530,8 @@ function buildRemoteDisplayState(snap, uiState) {
     _deployArmyDraft: ui.deployArmyDraft || null,
     _pickingDeployHex: Boolean(ui.pickingDeployHex),
     _selectedMilitaryTargetId: ui.selectedMilitaryTargetId || null,
+    _battleOutcomeBanner: ui.battleOutcomeBanner || null,
+    _battleResultsPopup: ui.battleResultsPopup || null,
     _settlerFeedback: ui.settlerFeedback || null,
     _lastStrategicFeedback: ui.lastStrategicFeedback || null,
     _dirty: false,
@@ -77492,6 +77564,8 @@ function buildRemoteDisplayState(snap, uiState) {
       progression: progDisplay,
       acceleratorsByPlayer: accByPlayer,
       troopGroups: allTroopGroups,
+      battleHistory: (owSnap && Array.isArray(owSnap.battleHistory)) ? _cloneObj(owSnap.battleHistory, []) : [],
+      lastMilitaryCombatReport: (owSnap && owSnap.lastMilitaryCombatReport) ? _cloneObj(owSnap.lastMilitaryCombatReport, null) : null,
       heroes: [],
       parties: [],
       tasks: {},
@@ -77584,6 +77658,7 @@ function createRemoteWorkspaceController(deps) {
   const syncWargameUI = deps.syncWargameUI;
   const renderCityIsoCanvas = deps.renderCityIsoCanvas;
   const renderWargameOverworldCanvas = deps.renderWargameOverworldCanvas;
+  const spawnOverworldCasualtyFloaters = deps.spawnOverworldCasualtyFloaters;
   const renderResearchHubModal = deps.renderResearchHubModal;
   const getLocalSimHost = deps.getLocalSimHost;
   const dispatchLocalCommand = deps.dispatchLocalCommand;
@@ -77617,20 +77692,171 @@ function createRemoteWorkspaceController(deps) {
     deployArmyModalOpen: false,
     deployArmyDraft: null,
     pickingDeployHex: false,
-    selectedMilitaryTargetId: null
+    selectedMilitaryTargetId: null,
+    battleOutcomeBanner: null,
+    battleResultsPopup: null
   };
 
+  let battleBannerTimer = null;
+  let seenBattleIds = {};
+  let seenCombatRounds = {};
+  let initialBattleIdsSeeded = false;
+
+  function _clearBattleBannerTimer() {
+    if (battleBannerTimer) {
+      clearTimeout(battleBannerTimer);
+      battleBannerTimer = null;
+    }
+  }
+
+  function _spawnRoundFloaterIfUnseen(battleId, roundPayload) {
+    if (!battleId || !roundPayload || typeof roundPayload.round !== 'number') return;
+    const key = String(battleId) + ':' + String(roundPayload.round);
+    if (seenCombatRounds[key]) return;
+    seenCombatRounds[key] = true;
+    if (typeof spawnOverworldCasualtyFloaters === 'function') {
+      spawnOverworldCasualtyFloaters(roundPayload);
+    }
+  }
+
+  function _seedSeenBattlesFromSnapshot(snap) {
+    const ow = snap && snap.overworld;
+    if (!ow) return;
+    if (Array.isArray(ow.battleHistory)) {
+      for (let i = 0; i < ow.battleHistory.length; i++) {
+        const b = ow.battleHistory[i];
+        if (b && b.battleId) {
+          seenBattleIds[b.battleId] = true;
+          if (Array.isArray(b.rounds)) {
+            for (let ri = 0; ri < b.rounds.length; ri++) {
+              if (b.rounds[ri] && typeof b.rounds[ri].round === 'number') {
+                seenCombatRounds[String(b.battleId) + ':' + String(b.rounds[ri].round)] = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (ow.lastMilitaryCombatReport && ow.lastMilitaryCombatReport.battleId) {
+      seenBattleIds[ow.lastMilitaryCombatReport.battleId] = true;
+    }
+    if (Array.isArray(ow.units)) {
+      for (let ui = 0; ui < ow.units.length; ui++) {
+        const u = ow.units[ui];
+        const b = u && u.objective && u.objective.battle;
+        if (b && b.battleId && Array.isArray(b.rounds)) {
+          for (let ri = 0; ri < b.rounds.length; ri++) {
+            if (b.rounds[ri] && typeof b.rounds[ri].round === 'number') {
+              seenCombatRounds[String(b.battleId) + ':' + String(b.rounds[ri].round)] = true;
+            }
+          }
+        }
+      }
+    }
+    initialBattleIdsSeeded = true;
+  }
+
+  function _presentNewBattleReportIfUnseen(report) {
+    if (!report || !report.battleId) return;
+    if (Array.isArray(report.rounds)) {
+      for (let ri = 0; ri < report.rounds.length; ri++) {
+        const r = report.rounds[ri];
+        if (r && typeof r.round === 'number') {
+          _spawnRoundFloaterIfUnseen(report.battleId, {
+            x: typeof report.x === 'number' ? report.x : 0,
+            y: typeof report.y === 'number' ? report.y : 0,
+            round: r.round,
+            friendlyLosses: r.friendlyLosses || 0,
+            enemyPowerLost: r.enemyPowerLost || 0
+          });
+        }
+      }
+    }
+    if (seenBattleIds[report.battleId]) return;
+    seenBattleIds[report.battleId] = true;
+    _clearBattleBannerTimer();
+    const myEpoch = workspaceEpoch;
+    // Brief 600ms beat so final-round friendly/enemy floating casualty numbers are visible before the banner overlays the map
+    battleBannerTimer = setTimeout(function() {
+      battleBannerTimer = null;
+      if (myEpoch !== workspaceEpoch || authorityMode !== 'remote' || !inRemoteWorkspace) return;
+      remoteUiState.battleOutcomeBanner = {
+        battleId: report.battleId,
+        victory: Boolean(report.victory),
+        armyName: report.armyName || 'Field Army',
+        targetName: report.targetName || 'Military Target',
+        report: report,
+        expiresAtRealMs: Date.now() + 1800
+      };
+      remoteUiState.battleResultsPopup = null;
+      syncRemoteWorkspace();
+      battleBannerTimer = setTimeout(function() {
+        battleBannerTimer = null;
+        if (myEpoch !== workspaceEpoch || authorityMode !== 'remote' || !inRemoteWorkspace) return;
+        if (remoteUiState.battleOutcomeBanner && remoteUiState.battleOutcomeBanner.battleId === report.battleId) {
+          remoteUiState.battleResultsPopup = remoteUiState.battleOutcomeBanner.report || report;
+          remoteUiState.battleOutcomeBanner = null;
+          syncRemoteWorkspace();
+        }
+      }, 1800);
+    }, 600);
+  }
+
+  function _checkSnapshotForNewBattleReport(snap) {
+    const ow = snap && snap.overworld;
+    if (!ow) return;
+    if (!initialBattleIdsSeeded) {
+      _seedSeenBattlesFromSnapshot(snap);
+      return;
+    }
+    // Spawn floating casualty numbers for any newly completed in-progress battle rounds immediately on sync
+    if (Array.isArray(ow.units)) {
+      for (let ui = 0; ui < ow.units.length; ui++) {
+        const u = ow.units[ui];
+        const b = u && u.objective && u.objective.battle;
+        if (!b || !b.battleId || !Array.isArray(b.rounds)) continue;
+        const bx = (b.location && typeof b.location.x === 'number') ? b.location.x : Number(u.x || 0);
+        const by = (b.location && typeof b.location.y === 'number') ? b.location.y : Number(u.y || 0);
+        for (let ri = 0; ri < b.rounds.length; ri++) {
+          const r = b.rounds[ri];
+          if (r && typeof r.round === 'number') {
+            _spawnRoundFloaterIfUnseen(b.battleId, {
+              x: bx,
+              y: by,
+              round: r.round,
+              friendlyLosses: r.friendlyLosses || 0,
+              enemyPowerLost: r.enemyPowerLost || 0
+            });
+          }
+        }
+      }
+    }
+    if (ow.lastMilitaryCombatReport && ow.lastMilitaryCombatReport.battleId && !seenBattleIds[ow.lastMilitaryCombatReport.battleId]) {
+      _presentNewBattleReportIfUnseen(ow.lastMilitaryCombatReport);
+    }
+  }
+
   function _resetTransientArmyUiState() {
+    _clearBattleBannerTimer();
+    seenBattleIds = {};
+    seenCombatRounds = {};
+    initialBattleIdsSeeded = false;
     remoteUiState.deployArmyModalOpen = false;
     remoteUiState.deployArmyDraft = null;
     remoteUiState.pickingDeployHex = false;
     remoteUiState.selectedMilitaryTargetId = null;
+    remoteUiState.battleOutcomeBanner = null;
+    remoteUiState.battleResultsPopup = null;
     remoteUiState.selectedTroopQty = {};
     remoteUiState.selectedTroopLevel = {};
     remoteUiState.selectedTroopUpgradeQty = {};
     if (typeof document !== 'undefined') {
       const m = document.getElementById('wgDeployArmyModal');
       if (m) m.classList.add('hidden');
+      const bm = document.getElementById('wgBattleResultsModal');
+      if (bm) bm.classList.add('hidden');
+      const bb = document.getElementById('wgBattleOutcomeBanner');
+      if (bb) bb.classList.add('hidden');
     }
   }
 
@@ -77705,6 +77931,14 @@ function createRemoteWorkspaceController(deps) {
           return null;
         }
         if (evRes && evRes.ok && Array.isArray(evRes.events) && evRes.events.length > 0) {
+          for (let ei = 0; ei < evRes.events.length; ei++) {
+            const ev = evRes.events[ei];
+            if (ev && ev.topic === 'army.combat.round.resolved' && ev.payload) {
+              _spawnRoundFloaterIfUnseen(ev.payload.battleId || ev.payload.armyId, ev.payload);
+            } else if (ev && ev.topic === 'army.combat.resolved' && ev.payload) {
+              _presentNewBattleReportIfUnseen(ev.payload);
+            }
+          }
           const onlyMarchSteps = remoteUiState.activeView === WARGAME_VIEWS.OVERWORLD && evRes.events.every(function(ev) {
             return ev && ev.topic === 'unit.march.step';
           });
@@ -77830,6 +78064,7 @@ function createRemoteWorkspaceController(deps) {
           return null;
         }
         const postSnap = remoteAdapter.getSnapshot();
+        _checkSnapshotForNewBattleReport(postSnap);
         const postArmyIds = (postSnap && postSnap.overworld && Array.isArray(postSnap.overworld.units))
           ? postSnap.overworld.units.filter(function(u) { return u && u.isOwned && u.unitType === 'army' && u.alive !== false && !u.reintegrated; }).map(function(u) { return u.id; })
           : [];
@@ -77907,6 +78142,7 @@ function createRemoteWorkspaceController(deps) {
     }).then(function() {
       if (!inRemoteWorkspace) return;
       const cur = remoteAdapter.getSnapshot();
+      _checkSnapshotForNewBattleReport(cur);
       const errObj = cur.lastError || cur.error || null;
       if (_isSessionInvalidError(errObj)) {
         _handleRemoteSessionLost();
@@ -80860,7 +81096,7 @@ function handleOpenDeployArmyModal(targetX, targetY, targetId, formationType) {
   const city = getPrimaryCity(st);
   if (!city) return;
   const ow = st.world.overworld;
-  const target = (!isRemote && targetId) ? getMilitaryTargetById(ow, targetId) : null;
+  const target = targetId ? getMilitaryTargetById(ow, targetId) : null;
   const defX = target ? target.x : ((typeof targetX === 'number' && !isNaN(targetX)) ? targetX : Math.min((ow.width || 56) - 1, city.x + 1));
   const defY = target ? target.y : ((typeof targetY === 'number' && !isNaN(targetY)) ? targetY : city.y);
   const heroParties = isRemote ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
@@ -80973,9 +81209,34 @@ function handleInspectMilitaryTarget(targetId) {
 }
 
 function handleDismissBattleResultsPopup() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    ui.battleResultsPopup = null;
+    ui.battleOutcomeBanner = null;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state) return;
   simHost.state._battleResultsPopup = null;
   simHost.state._battleOutcomeBanner = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+function handleOpenLastBattleReport() {
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  const rpt = st && st.world && st.world.lastMilitaryCombatReport ? st.world.lastMilitaryCombatReport : null;
+  if (!rpt) return;
+  if (isRemote) {
+    const ui = remoteController.getRemoteUiState();
+    ui.battleOutcomeBanner = null;
+    ui.battleResultsPopup = rpt;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
+  simHost.state._battleOutcomeBanner = null;
+  simHost.state._battleResultsPopup = rpt;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
@@ -80994,7 +81255,18 @@ function handleCloseMilitaryTargetInspector() {
 
 function handleAssignArmyToTarget(armyId, targetId) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'COMBAT_DEFERRED', reason: 'Military target combat is deferred to AT-F04.4B.' };
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.REDIRECT_ARMY,
+      {},
+      { armyId: armyId, targetId: targetId }
+    ).then(function(res) {
+      if (res && res.ok) {
+        remoteController.setRemoteSelectedUnitId(armyId);
+      } else {
+        remoteController.syncRemoteWorkspace();
+      }
+      return res;
+    });
   }
   if (!simHost.state || !simHost.state.world) return { ok: false };
   const res = appCommandRouter.dispatchAsPlayer({
@@ -81110,6 +81382,7 @@ function handleConfirmDeployArmy() {
       city ? { cityId: city.id } : {},
       {
         homeCityId: city ? city.id : null,
+        targetId: draft.targetId || null,
         targetX: draft.targetX,
         targetY: draft.targetY,
         stayDeployed: Boolean(draft.stayDeployed),
@@ -81370,6 +81643,7 @@ const remoteController = createRemoteWorkspaceController({
   syncWargameUI: syncWargameUI,
   renderCityIsoCanvas: renderCityIsoCanvas,
   renderWargameOverworldCanvas: renderWargameOverworldCanvas,
+  spawnOverworldCasualtyFloaters: spawnOverworldCasualtyFloaters,
   renderResearchHubModal: function(host) { renderProgressionModals(host); },
   getLocalSimHost: function() { return simHost; },
   dispatchLocalCommand: function(req) { return _rawDispatchAsPlayer(req); }
@@ -83038,6 +83312,7 @@ const WargameApp = {
   handleInspectMilitaryTarget: handleInspectMilitaryTarget,
   handleCloseMilitaryTargetInspector: handleCloseMilitaryTargetInspector,
   handleDismissBattleResultsPopup: handleDismissBattleResultsPopup,
+  handleOpenLastBattleReport: handleOpenLastBattleReport,
   handleAssignArmyToTarget: handleAssignArmyToTarget,
   handleSetDeployTargetCoord: handleSetDeployTargetCoord,
   handleSetDeployTroopQty: handleSetDeployTroopQty,

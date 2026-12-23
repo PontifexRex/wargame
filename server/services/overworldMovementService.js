@@ -26,7 +26,8 @@ import {
 import {
   ARMY_OBJECTIVE_JOB_TYPE,
   handleArmyArrivalInTx,
-  resolveArmyObjectiveJobInTx
+  resolveArmyObjectiveJobInTx,
+  reconcileEnRouteArmyHiddenClearOnStepInTx
 } from './armyService.js';
 
 export const UNIT_MARCH_STEP_JOB_TYPE = 'UNIT_MARCH_STEP';
@@ -73,13 +74,22 @@ export async function reconcileDueMarchJobsInTx(client, {
   const campaignId = campaignRow.campaign_id;
   const playerId = playerRow.player_id;
 
+  // Lock actor's world_units BEFORE scheduled_jobs (canonical lock order: cities -> world_units -> scheduled_jobs)
+  const ownedUnitsRes = await client.query(
+    `SELECT * FROM world_units
+     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
+     ORDER BY unit_id ASC
+     FOR UPDATE`,
+    [campaignId, playerId]
+  );
+
   // Quick check: does this player have any pending UNIT_MARCH_STEP or ARMY_OBJECTIVE_COMPLETE jobs due now?
   const initialDueRes = await client.query(
     `SELECT * FROM scheduled_jobs
      WHERE campaign_id = $1 AND owner_player_id = $2
        AND job_type IN ($3, $4) AND status = 'pending'
        AND due_sim_time_ms <= $5
-     ORDER BY due_sim_time_ms ASC, seq ASC
+     ORDER BY due_sim_time_ms ASC, seq ASC, job_id ASC
      FOR UPDATE`,
     [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
   );
@@ -88,13 +98,6 @@ export async function reconcileDueMarchJobsInTx(client, {
   }
 
   const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
-  const ownedUnitsRes = await client.query(
-    `SELECT * FROM world_units
-     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
-     ORDER BY unit_id ASC
-     FOR UPDATE`,
-    [campaignId, playerId]
-  );
   await ensurePlayerWorldInitialized(client, {
     campaignRow,
     playerId,
@@ -125,7 +128,7 @@ export async function reconcileDueMarchJobsInTx(client, {
        WHERE campaign_id = $1 AND owner_player_id = $2
          AND job_type IN ($3, $4) AND status = 'pending'
          AND due_sim_time_ms <= $5
-       ORDER BY due_sim_time_ms ASC, seq ASC
+       ORDER BY due_sim_time_ms ASC, seq ASC, job_id ASC
        LIMIT 1
        FOR UPDATE`,
       [campaignId, playerId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
@@ -176,7 +179,7 @@ export async function reconcileDueMarchJobsInTx(client, {
     unit.y = targetY;
 
     // Refresh per-player visibility at the new hex (updates explored_bitmap & last-known snapshots)
-    await refreshPlayerVisibilityInTx(client, {
+    const stepVis = await refreshPlayerVisibilityInTx(client, {
       campaignRow,
       playerId,
       worldRow,
@@ -309,6 +312,26 @@ export async function reconcileDueMarchJobsInTx(client, {
     }));
 
     if (remaining.length > 0) {
+      // D-02: If this army is en route to a military target that has now entered authorized vision
+      // and was already cleared, reconcile cleanly without continuing the march!
+      if (unit.unit_type === 'army' && stepVis && stepVis.currentVis) {
+        const hiddenClearRes = await reconcileEnRouteArmyHiddenClearOnStepInTx(client, {
+          campaignId,
+          playerId,
+          armyRow: unit,
+          cityRows,
+          worldRow,
+          currentVis: stepVis.currentVis,
+          simTimeMs: dueMs,
+          nextEventSeqRef,
+          nextJobSeqRef
+        });
+        if (hiddenClearRes && hiddenClearRes.reconciled) {
+          for (const ev of (hiddenClearRes.events || [])) events.push(ev);
+          continue;
+        }
+      }
+
       const nextStep = remaining[0];
       const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit));
       const stepDur = _computeStepDurationMs(nextStep.stepDurationMs, speedMult);
@@ -375,6 +398,9 @@ export async function reconcileDueMarchJobsInTx(client, {
           playerId,
           armyRow: unit,
           cityRows,
+          worldRow,
+          campaignRow,
+          ownedUnits: Array.from(unitsById.values()),
           simTimeMs: dueMs,
           nextEventSeqRef,
           nextJobSeqRef

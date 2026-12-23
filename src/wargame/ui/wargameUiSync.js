@@ -1961,6 +1961,13 @@ export function renderLeftCommandSidebar(simHost) {
                 <span>${roundLabel}</span>
                 <span>Enemy Threat: ${activeBattle.finalStrengths ? activeBattle.finalStrengths.enemyPower : activeBattle.initialStrengths.enemyPower}</span>
               </div>
+              ${Array.isArray(activeBattle.rounds) && activeBattle.rounds.length > 0 ? `
+                <div class="pt-1 border-t border-[#283347]/80 space-y-0.5 text-[10px] font-mono">
+                  ${activeBattle.rounds.map(function(rd) {
+                    return '<div class="flex items-center justify-between text-[#cbd5e1]"><span>R' + rd.round + '</span><span><span class="text-[#fb923c]">-' + (rd.friendlyLosses || 0) + ' Troops</span> • <span class="text-[#fef08a]">-' + (rd.enemyPowerLost || 0) + ' Threat</span></span></div>';
+                  }).join('')}
+                </div>
+              ` : ''}
             ` : `<div class="text-[10px] text-[#8b949e]">Location: (${selUnit.x}, ${selUnit.y})</div>`}
           </div>
         `;
@@ -2115,11 +2122,7 @@ export function renderLeftCommandSidebar(simHost) {
           <div class="text-[10px] font-mono text-[#94a3b8]">(${inspectedTarget.x}, ${inspectedTarget.y}) • ${isClearedMt ? '<span class="text-[#34d399] font-bold">CLEARED</span>' : ('<span class="text-[#f87171] font-bold">ACTIVE THREAT</span> • Threat Power ' + inspectedTarget.enemyPower)}</div>
           <div class="text-[10px] text-[#cbd5e1]">${inspectedTarget.desc || ''}</div>
           <div class="text-[10px] font-mono ${isClearedMt ? 'text-[#34d399]' : 'text-[#fbbf24]'}">${isClearedMt ? 'Unlocked Access:' : 'Blocks Access:'} <strong>${blocksText}</strong></div>
-          ${!isClearedMt ? (state._isRemoteDisplay ? `
-            <div class="p-1.5 rounded bg-[#111722] border border-[#283347] text-[10px] font-mono text-[#94a3b8]">
-              Military target combat is deferred to <strong>AT-F04.4B</strong>. You may deploy armies to patrol passable hexes.
-            </div>
-          ` : `
+          ${!isClearedMt ? `
             <div class="flex flex-col gap-1 pt-1">
               ${hasTrainedBarracks ? `
                 <button data-action="deploy-to-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleOpenDeployArmyModal(${inspectedTarget.x}, ${inspectedTarget.y}, '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] font-mono font-bold text-[10px] uppercase cursor-pointer">🛡️ Deploy Army to Target</button>
@@ -2128,7 +2131,7 @@ export function renderLeftCommandSidebar(simHost) {
                 <button data-action="assign-army-target" data-target-id="${inspectedTarget.id}" onclick="window.WargameApp.handleAssignArmyToTarget('${selArmyForAssign.id}', '${inspectedTarget.id}')" class="w-full py-1.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fecaca] border border-[#f87171]/50 font-mono font-bold text-[10px] uppercase cursor-pointer">⚔️ Assign ${selArmyForAssign.shortName} (Pwr ${selArmyPower} vs ${inspectedTarget.enemyPower})</button>
               ` : ''}
             </div>
-          `) : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
+          ` : `<div class="text-[10px] font-mono text-[#6ee7b7]">Threat permanently cleared. Heroes may now access ${blocksText}.</div>`}
         </div>
       `;
     }
@@ -2517,9 +2520,21 @@ export function renderOverworldHudBar(simHost) {
           </div>
         `;
       }).join('');
+      const lastRpt = (state.world && state.world.lastMilitaryCombatReport) || null;
+      const lastRptHtml = lastRpt ? `
+        <div id="wgLastBattleSummaryBar" class="mt-1.5 flex items-center justify-between gap-2 px-2 py-1.5 rounded ${lastRpt.victory ? 'bg-[#064e3b]/35 border border-[#34d399]/50' : 'bg-[#450a0a]/35 border border-[#f87171]/50'} text-[10px] font-mono">
+          <div class="min-w-0 truncate">
+            <span class="${lastRpt.victory ? 'text-[#34d399]' : 'text-[#f87171]'} font-bold">${lastRpt.victory ? '✓ Last Battle Victory:' : '✕ Last Battle Defeat:'}</span>
+            <span class="text-[#e6edf3]">${lastRpt.armyName || 'Field Army'} vs ${lastRpt.targetName || 'Target'}</span>
+            <span class="text-[#94a3b8]">(${lastRpt.roundCount || 1}r • -${lastRpt.totalLosses || 0} lost • ${lastRpt.survivingTroops || 0} survived)</span>
+          </div>
+          <button data-action="open-last-battle-report" onclick="window.WargameApp.handleOpenLastBattleReport()" class="px-2 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] text-[#fbbf24] border border-[#fbbf24]/40 font-bold text-[10px] uppercase cursor-pointer shrink-0">Report</button>
+        </div>
+      ` : '';
       setHtmlIfChanged(mtBarEl, `
         <div class="text-[10px] font-mono uppercase text-[#f87171] font-bold">⚔️ Discovered Military Threats (${discoveredTargets.length})</div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${mtCardsHtml}</div>
+        ${lastRptHtml}
       `);
     }
   }
@@ -3329,7 +3344,7 @@ export function renderDeployArmyModal(simHost) {
 
   const ow = world.overworld;
   const isRemoteModal = Boolean(state._isRemoteDisplay);
-  const militaryTarget = (!isRemoteModal && draft.targetId) ? getMilitaryTargetById(ow, draft.targetId) : null;
+  const militaryTarget = draft.targetId ? getMilitaryTargetById(ow, draft.targetId) : null;
   // PF-05: Explicit formation type ('army' | 'hero_party'), NEVER defaulting blindly to Hero Team
   const formationType = (isRemoteModal || militaryTarget) ? 'army' : (draft.formationType === 'hero_party' ? 'hero_party' : 'army');
   const heroParties = isRemoteModal ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
@@ -3673,6 +3688,14 @@ export function renderBattleFeedbackOverlays(simHost) {
           <div class="flex justify-between"><span class="text-[#8b949e]">Losses:</span><span class="text-[#f87171] font-bold">${rpt.enemyLosses !== undefined ? rpt.enemyLosses : (isWin ? (rpt.enemyPower || 0) : 0)}</span></div>
         </div>
       </div>
+      ${Array.isArray(rpt.rounds) && rpt.rounds.length > 0 ? `
+        <div class="p-2 rounded bg-[#080b11] border border-[#283347] space-y-1 text-[10px] font-mono">
+          <div class="text-[10px] uppercase text-[#94a3b8] font-bold">Round-by-Round Damage</div>
+          ${rpt.rounds.map(function(rd) {
+            return '<div class="flex items-center justify-between text-[#cbd5e1]"><span>Round ' + rd.round + '</span><span><span class="text-[#fb923c]">-' + (rd.friendlyLosses || 0) + ' Troops</span> • <span class="text-[#fef08a]">-' + (rd.enemyPowerLost || 0) + ' Threat</span></span></div>';
+          }).join('')}
+        </div>
+      ` : ''}
       ${rewardsHtml}
       <button data-action="dismiss-battle-results" onclick="window.WargameApp.handleDismissBattleResultsPopup()" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider cursor-pointer ${isWin ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11]' : 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11]'}">Continue</button>
     </div>

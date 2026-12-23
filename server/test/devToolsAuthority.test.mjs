@@ -9,7 +9,7 @@ import { getServerConfig } from '../config.js';
 import { seedFixtures, SEED_FIXTURE_ACCOUNTS, SEED_CAMPAIGNS } from '../fixtures/seed.js';
 import { bootstrapAdminAccount } from '../cli/adminBootstrap.js';
 import { createServerClock } from '../services/clock.js';
-import { devAdjustCityResources } from '../services/devToolsService.js';
+import { devAdjustCityResources, devSpawnMilitaryTarget } from '../services/devToolsService.js';
 
 const ORIGIN_OK = 'http://127.0.0.1:5173';
 let passed = 0;
@@ -245,6 +245,84 @@ async function main() {
       assert.ok(ops.includes('admin.dev.building'));
       assert.ok(ops.includes('admin.dev.troops'));
       assert.ok(ops.includes('admin.dev.scenario'));
+    });
+
+    await runTest('3. AT-F04.4B Spawn Test Target (Dev): local-dev success, idempotent retry/conflict, unauthorized rejection & production prohibition', async () => {
+      await resetTestDb(pool, auth, virtualWallNow);
+      await bootstrapAdminAccount({ pool, auth, username: ADMIN_USER, name: 'Dev Admin', password: ADMIN_PASS, recover: true });
+      const pA = await signInPlayer(baseUrl, SEED_FIXTURE_ACCOUNTS.accountA.email, SEED_FIXTURE_ACCOUNTS.accountA.password);
+      const adm = await signInAdmin(baseUrl, ADMIN_USER, ADMIN_PASS);
+
+      // 1) Unauthorized rejection: anonymous (401) & normal player session (401/403)
+      const anonMt = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/dev/military-target`, {
+        headers: { 'X-Idempotency-Key': uid('mt_anon') },
+        body: { playerId: 'player_a', cityId: 'city_a1', enemyPower: 100 }
+      });
+      assert.equal(anonMt.status, 401);
+
+      const playerMt = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/dev/military-target`, {
+        cookie: pA.cookie,
+        headers: { 'X-Idempotency-Key': uid('mt_plyr') },
+        body: { playerId: 'player_a', cityId: 'city_a1', enemyPower: 100 }
+      });
+      assert.ok(playerMt.status === 401 || playerMt.status === 403, `Normal player must be rejected (got ${playerMt.status})`);
+
+      // 2) Production prohibition: fail-closed 403 ENVIRONMENT_FORBIDDEN with zero rows inserted
+      const beforeCount = (await pool.query(`SELECT COUNT(*)::int AS c FROM world_threats WHERE campaign_id = $1 AND threat_id LIKE 'mtarget_dev_%'`, [SEED_CAMPAIGNS.alpha])).rows[0].c;
+      const prodMt = await devSpawnMilitaryTarget({
+        pool,
+        config: { nodeEnv: 'production', host: '127.0.0.1' },
+        admin: { accountId: 'adm_1', username: ADMIN_USER },
+        correlationId: 'corr_prod_mt',
+        idempotencyKey: uid('mt_prod'),
+        campaignId: SEED_CAMPAIGNS.alpha,
+        playerId: 'player_a',
+        cityId: 'city_a1',
+        enemyPower: 100,
+        reason: 'prod prohibition test'
+      });
+      assert.equal(prodMt.httpStatus, 403);
+      assert.equal(prodMt.body.code, 'ENVIRONMENT_FORBIDDEN');
+      const afterProdCount = (await pool.query(`SELECT COUNT(*)::int AS c FROM world_threats WHERE campaign_id = $1 AND threat_id LIKE 'mtarget_dev_%'`, [SEED_CAMPAIGNS.alpha])).rows[0].c;
+      assert.equal(afterProdCount, beforeCount, 'Production rejection must not create any world_threats row');
+
+      // 3) Local developer success + idempotent retry + payload conflict (409)
+      const idemMt = uid('mt_ok');
+      const mt1 = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/dev/military-target`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemMt },
+        body: { playerId: 'player_a', cityId: 'city_a1', enemyPower: 120, reason: 'closeout test' }
+      });
+      assert.equal(mt1.status, 200, 'Authorized local-dev spawn must succeed: ' + mt1.rawText);
+      assert.ok(mt1.json && mt1.json.target && mt1.json.target.targetId);
+      assert.equal(mt1.json.target.enemyPower, 120);
+      const spawnedId = mt1.json.target.targetId;
+
+      const mtReplay = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/dev/military-target`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemMt },
+        body: { playerId: 'player_a', cityId: 'city_a1', enemyPower: 120, reason: 'closeout test' }
+      });
+      assert.equal(mtReplay.status, 200);
+      assert.equal(mtReplay.json.idempotentReplay, true);
+      assert.equal(mtReplay.json.target.targetId, spawnedId);
+
+      // Verify exactly 1 dev target row was created (no duplicate on retry)
+      const afterReplayCount = (await pool.query(`SELECT COUNT(*)::int AS c FROM world_threats WHERE campaign_id = $1 AND threat_id LIKE 'mtarget_dev_%'`, [SEED_CAMPAIGNS.alpha])).rows[0].c;
+      assert.equal(afterReplayCount, beforeCount + 1, 'Idempotent retry must not duplicate target');
+
+      const mtConflict = await httpReq(baseUrl, 'POST', `/api/admin/campaigns/${SEED_CAMPAIGNS.alpha}/dev/military-target`, {
+        cookie: adm.cookie,
+        headers: { 'X-Idempotency-Key': idemMt },
+        body: { playerId: 'player_a', cityId: 'city_a1', enemyPower: 200, reason: 'different payload' }
+      });
+      assert.equal(mtConflict.status, 409);
+
+      // Verify append-only audit log recorded the spawn
+      const mtAudit = await pool.query(
+        `SELECT operation FROM admin_audit_log WHERE operation = 'dev.overworld.spawn_military_target'`
+      );
+      assert.ok(mtAudit.rowCount >= 1, 'Spawn Test Target must be recorded in admin_audit_log');
     });
   } finally {
     await server.close();

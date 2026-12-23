@@ -7,7 +7,7 @@
 
 **Aethelgard: The Starfall Vaults** is a hybrid real-time macro strategy wargame (`wargame.html`) and turn-based tactical grid dungeon roguelike (`index.html`), paired with a secure web Administration Console (`admin.html`).
 
-- **Accepted Baseline:** `AT-F04.4A` (Authoritative Field Army Round Trip; preceding checkpoint `73b633ed167b9346afc9ce0d2aaf02ae39f46dbe`)
+- **Accepted Baseline:** `AT-F04.4B` (Authoritative Military Target Combat; preceding checkpoint `9d61b38216290229b4c3e2be397cd3cc7140f4d2`)
 - **Live Local Ports:** PostgreSQL `127.0.0.1:5432` (`aethelgard_dev`), Fastify API `127.0.0.1:3001`, Vite frontend `127.0.0.1:5173`. Isolated tests use `aethelgard_test`, Playwright prod-preview port `4173`, or `PW_DEV_PORT=5174`.
 
 ## 2. Technology Stack
@@ -16,7 +16,7 @@
 |---|---|
 | Frontend | Vanilla ES6 modules (ES2017 syntax target for ChakraCore parity), HTML5 Canvas 2D + Three.js (`three`), Tailwind CSS + Fontsource fonts (bundled locally, zero external runtime requests), Vite 8 (`vite.config.js`) |
 | Backend | Node.js ESM, Fastify 5 (`server/index.js`), Better Auth 1.7 (`server/auth/auth.js`), Drizzle ORM (`server/db/schema.js`) + `pg` pool (`server/db/pool.js`) |
-| Database | Local portable PostgreSQL 17.12 (`G:\aethelgard-pg`), 24 tables, 12 additive SQL migrations (`server/db/migrations/0001..0012`) |
+| Database | Local portable PostgreSQL 17.12 (`G:\aethelgard-pg`), 25 tables, 13 additive SQL migrations (`server/db/migrations/0001..0013`) |
 | Testing | Native Node self-test runners (44 Roguelike + 102 Wargame), legacy ChakraCore parity (`dist/bundle.js`, `dist/wargame-bundle.js`), PostgreSQL backend/admin/devtools integration suites, Playwright Chromium E2E |
 
 ## 3. Major Application Boundaries
@@ -30,9 +30,8 @@
 ## 4. Authoritative Server Architecture & Legacy Migration Status
 
 - **Shared Rules, Server Authority:** Core deterministic rules live in shared ES6 modules (`src/wargame/engine/queues.js`, `src/wargame/engine/commandBus.js`, `src/wargame/engine/economicRules.js`, `src/progression/queueService.js`). The server hydrates scoped PostgreSQL aggregates (`server/services/hydration.js`), advances authoritative economy/RP (`server/services/economyReconciler.js`), executes allowlisted commands inside locked transactions (`server/services/commandExecutor.js`), and persists durable due-time jobs (`server/services/schedulerWorker.js`).
-- **Migrated to Server Authority (33 of 76 strategy commands):** City construction (queue/cancel/reorder/move/demolish/confirm), `ACC-01` accelerators (construction/research/military), Academy passive RP & study, player research queue, Smeltery crafting queue, `GD09-11` atomic ordinary military recruitment/upgrade/disband, shared Overworld settler movement (march/step/cancel), multi-city expansion (settler recruit/cancel, starter & scheduled expansion city founding/cancel, zero-city respawn), and `AT-F04.4A` Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return).
+- **Migrated to Server Authority (33 of 76 strategy commands):** City construction (queue/cancel/reorder/move/demolish/confirm), `ACC-01` accelerators (construction/research/military), Academy passive RP & study, player research queue, Smeltery crafting queue, `GD09-11` atomic ordinary military recruitment/upgrade/disband, shared Overworld settler movement (march/step/cancel), multi-city expansion (settler recruit/cancel, starter & scheduled expansion city founding/cancel, zero-city respawn), `AT-F04.4A` Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return), and `AT-F04.4B` Authoritative Military Target Combat (timed rounds, scoped `battle_reports`, D-01 one-time campaign clears, D-02 contention & fog-safe hidden clear reconciliation).
 - **Remaining Authoritative Migration Roadmap (not yet started):**
-  - `AT-F04.4B`: Hostile Military Targets, Timed Round Combat, Reports & Contention
   - `AT-F04.5`: Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks
   - `AT-F04.6`: Hero Training, Practice Hall & Integrated Dungeon Delving
   - Later: Offline Mode Retirement Gate → `AT-F04.2C` (100-player scale) → `ADM-02` (Dev Console overhaul).
@@ -40,7 +39,7 @@
 ## 5. Essential Engineering Rules
 
 - **ES2017 & Static Contract Gates:** All `src/` modules must avoid optional chaining (`?.`), nullish coalescing (`??`), `export default`, cross-file top-level helper name collisions, and unreferenced DOM IDs. Never use `window.alert`/`confirm`/`prompt`.
-- **Immutable Applied Migrations & Mandatory Target Verification:** Never edit `server/db/migrations/0001..0012`. Always add repeat-safe additive migrations and keep `server/db/schema.js` synchronized. `server/db/migrate.js` (`runMigrations`) enforces mutually exclusive target modes (`{ useTestDb: true }`, `{ allowDevDb: true, expectedDatabase: 'aethelgard_dev' }`, or approved isolated `{ migrationUrl, expectedDatabase }`), fail-closed CLI flags (`server:migrate:dev` / `server:migrate:test`; bare `server:migrate` exits non-zero), and same-connection `SELECT current_database()` + port verification before DDL; run `npm.cmd run verify:migration` (and `--backup-dev-out <path>` before touching `aethelgard_dev`) for every new migration.
+- **Immutable Applied Migrations & Mandatory Target Verification:** Never edit `server/db/migrations/0001..0013`. Always add repeat-safe additive migrations and keep `server/db/schema.js` synchronized. `server/db/migrate.js` (`runMigrations`) enforces mutually exclusive target modes (`{ useTestDb: true }`, `{ allowDevDb: true, expectedDatabase: 'aethelgard_dev' }`, or approved isolated `{ migrationUrl, expectedDatabase }`), fail-closed CLI flags (`server:migrate:dev` / `server:migrate:test`; bare `server:migrate` exits non-zero), and same-connection `SELECT current_database()` + port verification before DDL; run `npm.cmd run verify:migration` (and `--backup-dev-out <path>` before touching `aethelgard_dev`) for every new migration.
 - **No Silent Authority Fallback:** Remote mode must fail closed on server errors or `401`/`409 ACCOUNT_SESSION_MISMATCH` and never fall back to local simulation or `localStorage`.
 - **Test Isolation:** Never mutate live `gameState` in self-tests; never reset `aethelgard_dev` or disrupt live ports `5432`/`3001`/`5173`. Use `aethelgard_test` and isolated Playwright ports (`4173` / `PW_DEV_PORT=5174`).
 - **No Unapproved Edits to `Game Design/`:** Owner-maintained design documents are read-only for engineering agents.
@@ -54,7 +53,7 @@
 | Vite production build | `npm.cmd run build` |
 | All 9 Backend PostgreSQL & ops suites (summary) | `npm.cmd run verify:backend` (or `-- --only test:armies`) |
 | Migration guardrails + backup/restore validation | `npm.cmd run verify:migration` |
-| Full prod-preview E2E (29 tests) | `npx playwright test --config=playwright.prod.config.js --retries=0 --reporter=line` |
+| Full prod-preview E2E (30 tests) | `npx playwright test --config=playwright.prod.config.js --retries=0 --reporter=line` |
 | Regenerate / check engineering index | `npm.cmd run index:engineering` / `npm.cmd run index:engineering:check` |
 | Live dev environment status | `npm.cmd run game:status` |
 

@@ -40,7 +40,7 @@ let owFloatingCombatTexts = []; // CB-02: Presentation-only floating casualty nu
 
 export const OVERWORLD_EDGE_SCROLL_ZONE_PX = 44;
 export const OVERWORLD_EDGE_SCROLL_MAX_SPEED_PX = 360;
-export const COMBAT_FLOATER_DURATION_MS = 1600;
+export const COMBAT_FLOATER_DURATION_MS = 2200;
 
 // CB-02: Spawn floating casualty numbers strictly from authoritative round results (zero losses -> no floater)
 export function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
@@ -51,11 +51,11 @@ export function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
   const round = roundPayload.round || 1;
   const created = [];
 
-  // Stagger vertical offset if other floaters are already active at this hex so numbers never overlap excessively
+  // Stagger vertical offset if other floaters are already active at this hex so numbers never overlap
   const activeAtHex = owFloatingCombatTexts.filter(function(f) {
     return f.x === x && f.y === y && (t0 - f.createdAtMs) < f.durationMs;
   }).length;
-  const staggerY = (activeAtHex % 3) * 14;
+  const staggerY = (activeAtHex % 3) * 18;
 
   if ((roundPayload.friendlyLosses || 0) > 0) {
     const fObj = {
@@ -63,11 +63,12 @@ export function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
       side: 'friendly',
       x: x,
       y: y,
-      ox: -18,
+      ox: 0,
       oy: -10 - staggerY,
-      text: '-' + roundPayload.friendlyLosses + ' Troops',
-      color: '#fb923c',
-      bg: 'rgba(69, 10, 10, 0.88)',
+      text: '🛡️ -' + roundPayload.friendlyLosses + (roundPayload.friendlyLosses === 1 ? ' Troop' : ' Troops'),
+      color: '#fecaca',
+      bg: 'rgba(69, 10, 10, 0.94)',
+      border: '#f87171',
       createdAtMs: t0,
       durationMs: COMBAT_FLOATER_DURATION_MS
     };
@@ -81,11 +82,12 @@ export function spawnOverworldCasualtyFloaters(roundPayload, nowMs) {
       side: 'enemy',
       x: x,
       y: y,
-      ox: 18,
-      oy: -14 - staggerY,
-      text: '-' + roundPayload.enemyPowerLost + ' Threat',
+      ox: 0,
+      oy: -32 - staggerY,
+      text: '⚔ -' + roundPayload.enemyPowerLost + ' Threat',
       color: '#fef08a',
-      bg: 'rgba(127, 29, 29, 0.90)',
+      bg: 'rgba(127, 29, 29, 0.92)',
+      border: '#facc15',
       createdAtMs: t0,
       durationMs: COMBAT_FLOATER_DURATION_MS
     };
@@ -706,6 +708,36 @@ export function renderWargameOverworldCanvas(simHost) {
     ctx.arc(s.sx, s.sy + 5 * z, 9 * z, 0, Math.PI * 2);
     ctx.fill();
 
+    // Pulsing combat clash ring & round badge when an army is actively fighting a military target
+    const isFightingTarget = Boolean(
+      u.unitType === 'army' &&
+      u.status === 'objective_in_progress' &&
+      u.objective &&
+      u.objective.type === 'engage_target'
+    );
+    if (isFightingTarget) {
+      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248, 113, 113, ' + (0.45 + 0.5 * pulse).toFixed(2) + ')';
+      ctx.lineWidth = (2 + 1.5 * pulse) * z;
+      ctx.beginPath();
+      ctx.arc(s.sx, s.sy, (14 + 3 * pulse) * z, 0, Math.PI * 2);
+      ctx.stroke();
+      const actBattle = u.objective.battle || null;
+      const rTxt = actBattle
+        ? ('⚔ R' + Math.min(actBattle.plannedRounds || 1, (actBattle.currentRound || 0) + 1) + '/' + (actBattle.plannedRounds || 1))
+        : '⚔ Combat';
+      ctx.font = 'bold ' + Math.max(9, Math.round(9 * z)) + 'px monospace';
+      const rw = Math.max(44, rTxt.length * 6) * z;
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+      ctx.fillRect(s.sx - rw * 0.5, s.sy - 26 * z, rw, 12 * z);
+      ctx.fillStyle = '#fef08a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rTxt, s.sx, s.sy - 20 * z);
+      ctx.restore();
+    }
+
     // Unit Heraldic Shield Medallion
     ctx.fillStyle = u.unitType === 'army' ? '#991b1b' : (u.unitType === 'hero_party' ? '#1e3a8a' : '#065f46');
     ctx.beginPath();
@@ -738,10 +770,15 @@ export function renderWargameOverworldCanvas(simHost) {
     ctx.font = 'bold ' + Math.max(10, Math.round(11 * z)) + 'px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const boxW = Math.max(58, fl.text.length * 6.8) * z;
-    const boxH = 15 * z;
+    const boxW = Math.max(66, fl.text.length * 7.2) * z;
+    const boxH = 17 * z;
     ctx.fillStyle = fl.bg || 'rgba(15, 23, 42, 0.88)';
     ctx.fillRect(drawX - boxW * 0.5, drawY - boxH * 0.5, boxW, boxH);
+    if (fl.border) {
+      ctx.strokeStyle = fl.border;
+      ctx.lineWidth = Math.max(1, 1.2 * z);
+      ctx.strokeRect(drawX - boxW * 0.5, drawY - boxH * 0.5, boxW, boxH);
+    }
     ctx.fillStyle = fl.color || '#f87171';
     ctx.fillText(fl.text, drawX, drawY);
     ctx.restore();

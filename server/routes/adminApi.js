@@ -37,7 +37,8 @@ import {
   devGrantCityTroops,
   devApplyRemoteScenario,
   inspectAdminCampaignOverworld,
-  devSetupOverworldSettler
+  devSetupOverworldSettler,
+  devSpawnMilitaryTarget
 } from '../services/devToolsService.js';
 
 function _createRateLimiter(windowMs, maxRequests) {
@@ -757,6 +758,28 @@ export function registerAdminRoutes(fastify, { pool, auth, config, serverClock, 
       y: body.y !== undefined ? body.y : null,
       isExpansionUnit: Boolean(body.isExpansionUnit),
       unitName: body.unitName || null,
+      reason: body.reason || ''
+    });
+    return reply.code(res.httpStatus).send(res.body);
+  });
+
+  // Minimal local-dev/test military target spawn (fail-closed 403 ENVIRONMENT_FORBIDDEN in production)
+  fastify.post('/api/admin/campaigns/:campaignId/dev/military-target', async (req, reply) => {
+    const ctx = await requireAdmin(req, reply, ADMIN_CAPABILITIES.DEV_TOOLS);
+    if (!ctx) return;
+    if (!checkSensitiveRate('dev:' + ctx.admin.accountId)) {
+      return reply.code(429).send({ ok: false, code: 'RATE_LIMITED', reason: 'Too many dev tool requests.' });
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const bad = Object.keys(body).filter((k) => !['playerId', 'cityId', 'enemyPower', 'targetName', 'reason'].includes(k));
+    if (bad.length > 0) return reply.code(400).send({ ok: false, code: 'INVALID_PAYLOAD', reason: 'Unexpected fields in dev military-target request.' });
+    const res = await devSpawnMilitaryTarget({
+      pool, config, admin: ctx.admin, correlationId: ctx.correlationId, idempotencyKey: _getIdempotencyKey(req),
+      campaignId: String(req.params.campaignId || '').trim(),
+      playerId: String(body.playerId || '').trim(),
+      cityId: body.cityId ? String(body.cityId).trim() : null,
+      enemyPower: body.enemyPower !== undefined ? body.enemyPower : 100,
+      targetName: body.targetName || null,
       reason: body.reason || ''
     });
     return reply.code(res.httpStatus).send(res.body);

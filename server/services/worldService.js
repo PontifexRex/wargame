@@ -321,7 +321,15 @@ export async function ensureCampaignWorldInitialized(client, campaignRow) {
         mt.name,
         mt.x,
         mt.y,
-        JSON.stringify({ icon: mt.icon, accentColor: mt.accentColor, enemyPower: mt.enemyPower, enemyLabel: mt.enemyLabel })
+        JSON.stringify({
+          icon: mt.icon || '⚔️',
+          accentColor: mt.accentColor || '#ef4444',
+          clearedColor: mt.clearedColor || '#34d399',
+          enemyPower: mt.enemyPower || 100,
+          enemyLabel: mt.enemyLabel || 'Hostile Force',
+          desc: mt.desc || '',
+          blocksAccess: Array.isArray(mt.blocksAccess) ? mt.blocksAccess : []
+        })
       ]
     );
   }
@@ -539,6 +547,57 @@ export async function refreshPlayerVisibilityInTx(client, {
     }
   }
 
+  // Update persisted last-known military targets ONLY when their tile is currently visible (D-01 / D-02)
+  // Never store clearing player/army identity in last_known_threats; only authorized observed state.
+  const mThreatsRes = await client.query(
+    `SELECT threat_id, threat_kind, archetype_id, name, x, y, status, alive, cleared_at_sim_ms, metadata
+     FROM world_threats
+     WHERE campaign_id = $1 AND threat_kind = 'military_target'
+     ORDER BY threat_id ASC`,
+    [campaignId]
+  );
+  for (let i = 0; i < mThreatsRes.rows.length; i++) {
+    const th = mThreatsRes.rows[i];
+    const key = Number(th.x) + ',' + Number(th.y);
+    if (!currentVis.has(key)) continue;
+    const meta = th.metadata || {};
+    const blocksAccess = Array.isArray(meta.blocksAccess) ? meta.blocksAccess : [];
+    const snap = {
+      id: th.threat_id,
+      threatKind: 'military_target',
+      archetypeId: th.archetype_id,
+      name: th.name,
+      icon: meta.icon || '⚔️',
+      accentColor: meta.accentColor || '#ef4444',
+      clearedColor: meta.clearedColor || '#34d399',
+      enemyPower: Number(meta.enemyPower || 100),
+      enemyLabel: meta.enemyLabel || 'Hostile Force',
+      desc: meta.desc || '',
+      blocksAccess,
+      status: th.status || 'active',
+      x: Number(th.x),
+      y: Number(th.y),
+      clearedAtSimMs: (th.status === 'cleared' && th.cleared_at_sim_ms !== null && th.cleared_at_sim_ms !== undefined)
+        ? Number(th.cleared_at_sim_ms)
+        : null,
+      observedAtSimMs: Number(simTimeMs || 0)
+    };
+    const prev = lastKnownThreats[th.threat_id];
+    const prevBlocksJson = prev ? JSON.stringify(prev.blocksAccess || []) : '';
+    const nextBlocksJson = JSON.stringify(blocksAccess);
+    if (
+      !prev ||
+      prev.status !== snap.status ||
+      prev.name !== snap.name ||
+      prev.enemyPower !== snap.enemyPower ||
+      prev.desc !== snap.desc ||
+      prevBlocksJson !== nextBlocksJson
+    ) {
+      lastKnownThreats[th.threat_id] = snap;
+      dirty = true;
+    }
+  }
+
   let version = Number(visRow.version || 1);
   if (dirty) {
     version += 1;
@@ -605,7 +664,7 @@ export async function buildAuthoritativeOverworldProjection(client, {
   const width = Number(worldRow.width);
   const height = Number(worldRow.height);
   const terrainGrid = worldRow.terrain_grid;
-  const { bitmap, currentVis, lastKnownCities, lastKnownLocations, version: visibilityVersion } = visState;
+  const { bitmap, currentVis, lastKnownCities, lastKnownLocations, lastKnownThreats, version: visibilityVersion } = visState;
 
   // 5a. 3-tier redacted tile grid (unexplored -> terrainId: null)
   const tiles = [];
@@ -765,7 +824,8 @@ export async function buildAuthoritativeOverworldProjection(client, {
       baseUnit.displayNumber = u.display_number !== null && u.display_number !== undefined ? Number(u.display_number) : null;
       baseUnit.stayDeployed = Boolean(u.stay_deployed);
       baseUnit.troopGroups = Array.isArray(u.troop_groups) ? u.troop_groups : [];
-      baseUnit.objective = u.objective || null;
+      baseUnit.objective = sanitizeArmyObjectiveForClient(u.objective);
+      baseUnit.lastCombatResult = u.last_combat_result || null;
       baseUnit.reintegrated = Boolean(u.reintegrated);
     }
     unitsOut.push(baseUnit);
@@ -790,17 +850,23 @@ export async function buildAuthoritativeOverworldProjection(client, {
     });
   }
 
-  // 5e. Threats (hostiles & military targets): STRICTLY currently visible tiles only!
+  // 5e. Threats: wandering hostiles (visible & active only) + military targets (visible live OR explored last-known!)
   const threatsRes = await client.query(
-    'SELECT threat_id, threat_kind, archetype_id, name, x, y, status, alive, metadata FROM world_threats WHERE campaign_id = $1 AND alive = TRUE AND status <> \'cleared\' ORDER BY threat_id ASC',
+    `SELECT threat_id, threat_kind, archetype_id, name, x, y, status, alive, cleared_at_sim_ms, metadata
+     FROM world_threats
+     WHERE campaign_id = $1
+     ORDER BY threat_id ASC`,
     [campaignId]
   );
   const hostilesOut = [];
   const militaryTargetsOut = [];
+  const emittedMilitaryTargetIds = new Set();
   for (const th of threatsRes.rows) {
-    if (!currentVis.has(Number(th.x) + ',' + Number(th.y))) continue;
+    const key = Number(th.x) + ',' + Number(th.y);
     const meta = th.metadata || {};
     if (th.threat_kind === 'hostile') {
+      if (!th.alive || th.status === 'cleared') continue;
+      if (!currentVis.has(key)) continue;
       hostilesOut.push({
         id: th.threat_id,
         archetypeId: th.archetype_id,
@@ -813,22 +879,72 @@ export async function buildAuthoritativeOverworldProjection(client, {
         y: Number(th.y),
         alive: true
       });
-    } else {
+    } else if (th.threat_kind === 'military_target') {
+      if (!currentVis.has(key)) continue;
+      emittedMilitaryTargetIds.add(th.threat_id);
       militaryTargetsOut.push({
         id: th.threat_id,
         archetypeId: th.archetype_id,
         name: th.name,
         icon: meta.icon || '⚔️',
         accentColor: meta.accentColor || '#ef4444',
+        clearedColor: meta.clearedColor || '#34d399',
         enemyPower: Number(meta.enemyPower || 100),
         enemyLabel: meta.enemyLabel || 'Hostile Force',
-        status: th.status,
+        desc: meta.desc || '',
+        blocksAccess: Array.isArray(meta.blocksAccess) ? meta.blocksAccess : [],
+        status: th.status || 'active',
         x: Number(th.x),
         y: Number(th.y),
+        clearedAtSimMs: (th.status === 'cleared' && th.cleared_at_sim_ms !== null && th.cleared_at_sim_ms !== undefined)
+          ? Number(th.cleared_at_sim_ms)
+          : null,
+        visibility: 'visible',
         discovered: true
       });
     }
   }
+  // Emit persisted last-known military targets on explored (non-visible) hexes — NEVER leak live fog clears!
+  const lkThreats = lastKnownThreats || {};
+  for (const lkId of Object.keys(lkThreats)) {
+    if (emittedMilitaryTargetIds.has(lkId)) continue;
+    const lk = lkThreats[lkId];
+    if (!lk || (lk.threatKind && lk.threatKind !== 'military_target')) continue;
+    if (isHexExploredInBitmap(bitmap, width, Number(lk.x), Number(lk.y))) {
+      militaryTargetsOut.push({
+        id: lk.id,
+        archetypeId: lk.archetypeId || 'raider_blockade',
+        name: lk.name,
+        icon: lk.icon || '⚔️',
+        accentColor: lk.accentColor || '#ef4444',
+        clearedColor: lk.clearedColor || '#34d399',
+        enemyPower: Number(lk.enemyPower || 100),
+        enemyLabel: lk.enemyLabel || 'Hostile Force',
+        desc: lk.desc || '',
+        blocksAccess: Array.isArray(lk.blocksAccess) ? lk.blocksAccess : [],
+        status: lk.status || 'active',
+        x: Number(lk.x),
+        y: Number(lk.y),
+        clearedAtSimMs: lk.status === 'cleared' && lk.clearedAtSimMs !== undefined ? lk.clearedAtSimMs : null,
+        visibility: 'explored',
+        discovered: true,
+        observedAtSimMs: Number(lk.observedAtSimMs || 0)
+      });
+    }
+  }
+  militaryTargetsOut.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+  // 5e-2. Strictly recipient-scoped battle history & last battle report (AT-F04.4B)
+  const battleReportsRes = await client.query(
+    `SELECT battle_id, report_json
+     FROM battle_reports
+     WHERE campaign_id = $1 AND owner_player_id = $2
+     ORDER BY ended_at_sim_ms DESC, battle_id DESC
+     LIMIT 20`,
+    [campaignId, playerId]
+  );
+  const battleHistoryOut = battleReportsRes.rows.map((r) => r.report_json).filter(Boolean);
+  const lastMilitaryCombatReportOut = battleHistoryOut.length > 0 ? battleHistoryOut[0] : null;
 
   // 5f. Active establishment claims: own claims + foreign claims STRICTLY under current vision (D-03)
   const claimsRes = await client.query(
@@ -875,8 +991,48 @@ export async function buildAuthoritativeOverworldProjection(client, {
     units: unitsOut,
     hostiles: hostilesOut,
     militaryTargets: militaryTargetsOut,
-    establishmentClaims: establishmentClaimsOut
+    establishmentClaims: establishmentClaimsOut,
+    battleHistory: battleHistoryOut,
+    lastMilitaryCombatReport: lastMilitaryCombatReportOut
   };
+}
+
+// Sanitize active/completed battle state before projecting to clients:
+// NEVER expose planned outcomes (expectedVictory) or future losses (planned*LossesRemaining)
+// or pre-computed victory rewards while combat is still in progress.
+export function sanitizeBattleForClientProjection(battle) {
+  if (!battle || typeof battle !== 'object') return null;
+  const isResolved = Boolean(battle.outcome);
+  return {
+    battleId: battle.battleId || null,
+    participants: battle.participants || null,
+    location: battle.location || null,
+    targetId: battle.targetId || null,
+    targetName: battle.targetName || null,
+    startedAtSimMs: battle.startedAtSimMs !== undefined ? Number(battle.startedAtSimMs) : null,
+    endedAtSimMs: isResolved && battle.endedAtSimMs !== undefined && battle.endedAtSimMs !== null ? Number(battle.endedAtSimMs) : null,
+    roundDurationMs: battle.roundDurationMs !== undefined ? Number(battle.roundDurationMs) : null,
+    currentRound: Number(battle.currentRound || 0),
+    maxRounds: Number(battle.maxRounds || 10),
+    plannedRounds: Number(battle.plannedRounds || 1),
+    initialStrengths: battle.initialStrengths || null,
+    finalStrengths: battle.finalStrengths || null,
+    friendlyTotalLosses: Number(battle.friendlyTotalLosses || 0),
+    enemyTotalLosses: Number(battle.enemyTotalLosses || 0),
+    outcome: isResolved ? battle.outcome : null,
+    rounds: Array.isArray(battle.rounds) ? battle.rounds : [],
+    casualtyEvents: Array.isArray(battle.casualtyEvents) ? battle.casualtyEvents : [],
+    rewards: isResolved ? (battle.rewards || { unlockedLabels: [] }) : null
+  };
+}
+
+export function sanitizeArmyObjectiveForClient(objective) {
+  if (!objective || typeof objective !== 'object') return null;
+  const copy = Object.assign({}, objective);
+  if (copy.battle) {
+    copy.battle = sanitizeBattleForClientProjection(copy.battle);
+  }
+  return copy;
 }
 
 // ---------------------------------------------------------------------------

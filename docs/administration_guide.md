@@ -266,3 +266,16 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
   1. **Never hot-downgrade** an active `AT-F04.4A` database to a pre-`AT-F04.4A` backend binary: older binaries ignore `world_units.troop_groups` during `hydrateScopedUnitOfWork`, allowing players to train past Barracks capacity, and cannot reconcile `ARMY_OBJECTIVE_COMPLETE` or reintegrate returning armies.
   2. To halt new deployments safely in an emergency, deploy a **forward-fix** that rejects only `CMD_DEPLOY_ARMY` (e.g., returning `503 FEATURE_DISABLED`) while keeping `CMD_RETURN_ARMY_HOME`, `CMD_REDIRECT_ARMY`, `CMD_SET_ARMY_RETURN_POLICY`, `UNIT_MARCH_STEP`, `ARMY_OBJECTIVE_COMPLETE`, and `hydrateScopedUnitOfWork`'s `activeArmyRows` capacity accounting active.
   3. Existing deployed armies can then finish patrolling or be recalled and cleanly reintegrated into their home city Barracks with zero troop loss or capacity drift. Full database rollback requires separate owner approval and restore from a validated pre-`0012` `pg_dump` backup (accepting loss of post-backup activity).
+
+---
+
+## 16. Authoritative Military Target Combat, Migration `0013` & Safe Engagement Disable Procedure (`AT-F04.4B` — v0.11)
+
+- **Migration `0013_military_target_combat.sql`:** Additive, repeat-safe migration preserving `0001`–`0012` unchanged. Adds `world_units.last_combat_result`, `world_threats.cleared_at_sim_ms` / `cleared_by_player_id` / `cleared_by_army_id`, repeat-safe `blocksAccess` / `desc` / `clearedColor` metadata backfill on `world_threats` (`threat_kind = 'military_target'`), and recipient-scoped `battle_reports` table + recent-reports index.
+- **Validated Pre-`0013` Backup & Upgrade Rehearsal (`MIG-TD-01`):**
+  - Fresh pre-`0013` backup created and restore+upgrade-verified via `npm.cmd run verify:migration -- --backup-dev-out .aethelgard-runtime/backups/aethelgard_dev_pre_0013_20261223.sql` before applying `0013` to `aethelgard_dev` (`npm.cmd run server:migrate:dev`).
+  - Recovery from a schema/code issue is via **forward fix** or **owner-approved restore** of `.aethelgard-runtime/backups/aethelgard_dev_pre_0013_20261223.sql` into a clean database (never drop populated tables/columns and never hot-downgrade an active `AT-F04.4B` database to a pre-`0013` binary).
+- **Safe Procedure to Disable New Military Target Engagements (While Safely Finishing Active Battles):**
+  1. **Never hot-downgrade** an active `AT-F04.4B` database to a pre-`AT-F04.4B` binary: older binaries cannot advance in-progress `ENGAGE_TARGET` `ARMY_OBJECTIVE_COMPLETE` round jobs, cannot persist `battle_reports` or `last_combat_result`, and would stall committed armies.
+  2. To halt new military target engagements safely in an emergency, deploy a **forward-fix** that rejects only new `targetId` payloads in `CMD_DEPLOY_ARMY` and `CMD_REDIRECT_ARMY` (e.g., returning `503 COMBAT_DISABLED`) while keeping `resolveArmyObjectiveJobInTx`, `handleArmyArrivalInTx`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY`, `UNIT_MARCH_STEP`, and `ARMY_OBJECTIVE_COMPLETE` active.
+  3. All currently committed or en-route armies then finish their active battles or reconcile cleanly, record their reports, and return surviving troops to their home city Barracks with zero capacity drift or orphaned jobs.

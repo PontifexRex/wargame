@@ -12,14 +12,15 @@ import { OWNER_TYPES, DEFAULT_CURRENCY_DEFINITIONS, recordCurrencyTransaction, g
 import { DEFAULT_ACCELERATOR_STARTING_PACKAGE, makeAcceleratorItemKey } from '../../src/wargame/data/accelerators.js';
 import { UNIT_ARCHETYPES } from '../../src/wargame/data/terrain.js';
 import { SETTLER_STRATEGIC_SPEED_MULT } from '../../src/wargame/constants.js';
-import { isInOverworldBounds } from '../../src/wargame/engine/hexSpatial.js';
+import { isInOverworldBounds, getHexesInRange, getHexDistance } from '../../src/wargame/engine/hexSpatial.js';
 import { isOverworldTilePassable } from '../../src/wargame/engine/pathfinding.js';
 import {
   ensureCampaignWorldInitialized,
   ensurePlayerWorldInitialized,
   refreshPlayerVisibilityInTx,
   countExploredHexesInBitmap,
-  resolveCityVisionRadius
+  resolveCityVisionRadius,
+  sanitizeArmyObjectiveForClient
 } from './worldService.js';
 import {
   SETTLER_RECRUIT_JOB_TYPE,
@@ -621,6 +622,21 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
       [campaignId]
     );
 
+    const militaryTargetsRes = await client.query(
+      `SELECT threat_id, archetype_id, name, x, y, status, alive, cleared_at_sim_ms, cleared_by_player_id, cleared_by_army_id, metadata
+       FROM world_threats
+       WHERE campaign_id = $1 AND threat_kind = 'military_target'
+       ORDER BY threat_id ASC`,
+      [campaignId]
+    );
+
+    const battleReportsCountRes = await client.query(
+      targetPlayerId
+        ? 'SELECT COUNT(*)::int AS cnt FROM battle_reports WHERE campaign_id = $1 AND owner_player_id = $2'
+        : 'SELECT COUNT(*)::int AS cnt FROM battle_reports WHERE campaign_id = $1',
+      targetPlayerId ? [campaignId, targetPlayerId] : [campaignId]
+    );
+
     await client.query('COMMIT');
 
     const recruitmentQueues = [];
@@ -715,7 +731,7 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
             reintegrated: Boolean(u.reintegrated),
             stayDeployed: Boolean(u.stay_deployed),
             troopCount,
-            objective: u.objective || null,
+            objective: sanitizeArmyObjectiveForClient(u.objective),
             visionRadius: Number(u.vision_radius),
             speedMultiplier: Number(u.speed_multiplier),
             targetX: u.march_plan ? u.march_plan.targetX : null,
@@ -736,6 +752,20 @@ export async function inspectAdminCampaignOverworld({ pool, campaignId, playerId
           depletedByPlayerId: l.depleted_by_player_id || null
         })),
         visibilityDiagnostics,
+        militaryTargets: militaryTargetsRes.rows.map(mt => ({
+          targetId: mt.threat_id,
+          archetypeId: mt.archetype_id,
+          name: mt.name,
+          x: Number(mt.x),
+          y: Number(mt.y),
+          status: mt.status,
+          alive: Boolean(mt.alive),
+          enemyPower: Number((mt.metadata && mt.metadata.enemyPower) || 100),
+          clearedAtSimMs: mt.cleared_at_sim_ms !== null && mt.cleared_at_sim_ms !== undefined ? Number(mt.cleared_at_sim_ms) : null,
+          clearedByPlayerId: mt.cleared_by_player_id || null,
+          clearedByArmyId: mt.cleared_by_army_id || null
+        })),
+        battleReportsCount: Number((battleReportsCountRes.rows[0] && battleReportsCountRes.rows[0].cnt) || 0),
         pendingMarchJobs: marchJobsRes.rows.map(j => ({
           jobId: j.job_id,
           ownerPlayerId: j.owner_player_id,
@@ -898,6 +928,145 @@ export async function devSetupOverworldSettler({
           unit: { unitId, name: finalName, x: spawnX, y: spawnY, isExpansionUnit: isExp, speedMultiplier: speedMult, visionRadius: arch.visionRadius || 4 }
         },
         auditSummary: { unitId, x: spawnX, y: spawnY, isExpansionUnit: isExp, reason: String(reason || '').slice(0, 120) }
+      };
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 8. Local-Dev-Only Test Military Target Spawn (AT-F04.4B Playtesting Support)
+// ---------------------------------------------------------------------------
+export async function devSpawnMilitaryTarget({
+  pool,
+  config,
+  admin,
+  correlationId,
+  idempotencyKey,
+  campaignId,
+  playerId,
+  cityId = null,
+  enemyPower = 100,
+  targetName = null,
+  reason = ''
+}) {
+  const safePower = Math.max(20, Math.min(500, Math.floor(Number(enemyPower || 100))));
+  return _runAuditedDevTx({
+    pool,
+    config,
+    admin,
+    correlationId,
+    idempotencyKey,
+    action: 'dev.overworld.spawn_military_target',
+    targetType: 'campaign_player',
+    targetId: `${campaignId}:${playerId}`,
+    payloadForHash: { campaignId, playerId, cityId, enemyPower: safePower, targetName, reason },
+    fn: async (client) => {
+      const pRes = await client.query(
+        'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+        [campaignId, playerId]
+      );
+      if (pRes.rowCount === 0) {
+        return { httpStatus: 404, body: { ok: false, code: 'PLAYER_NOT_FOUND', reason: 'Campaign player not found.' } };
+      }
+      const campRes = await client.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
+      if (campRes.rowCount === 0) {
+        return { httpStatus: 404, body: { ok: false, code: 'CAMPAIGN_NOT_FOUND', reason: 'Campaign not found.' } };
+      }
+      const campaignRow = campRes.rows[0];
+      const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
+
+      const citiesRes = await client.query(
+        'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+        [campaignId, playerId]
+      );
+      const ownedUnitsRes = await client.query(
+        'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC FOR UPDATE',
+        [campaignId, playerId]
+      );
+      await ensurePlayerWorldInitialized(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: citiesRes.rows,
+        ownedUnits: ownedUnitsRes.rows
+      });
+
+      const anchorCity = (cityId && citiesRes.rows.find((c) => c.city_id === cityId)) || citiesRes.rows[0] || null;
+      const anchorX = anchorCity ? Number(anchorCity.x) : Number(worldRow.spawn_x);
+      const anchorY = anchorCity ? Number(anchorCity.y) : Number(worldRow.spawn_y);
+
+      const occupied = new Set();
+      const allCitiesRes = await client.query('SELECT x, y FROM cities WHERE campaign_id = $1', [campaignId]);
+      for (const r of allCitiesRes.rows) occupied.add(Number(r.x) + ',' + Number(r.y));
+      const allLocRes = await client.query('SELECT x, y FROM world_locations WHERE campaign_id = $1', [campaignId]);
+      for (const r of allLocRes.rows) occupied.add(Number(r.x) + ',' + Number(r.y));
+      const allThreatRes = await client.query('SELECT x, y FROM world_threats WHERE campaign_id = $1', [campaignId]);
+      for (const r of allThreatRes.rows) occupied.add(Number(r.x) + ',' + Number(r.y));
+
+      const owView = { width: Number(worldRow.width), height: Number(worldRow.height), tiles: worldRow.terrain_grid };
+      const candidates = getHexesInRange(anchorX, anchorY, 4, owView)
+        .filter((h) => {
+          const d = getHexDistance(anchorX, anchorY, h.x, h.y);
+          return d >= 2 && d <= 4 && !occupied.has(h.x + ',' + h.y) && isOverworldTilePassable(owView, h.x, h.y);
+        })
+        .sort((a, b) => {
+          const da = getHexDistance(anchorX, anchorY, a.x, a.y);
+          const db = getHexDistance(anchorX, anchorY, b.x, b.y);
+          if (da !== db) return da - db;
+          if (a.y !== b.y) return a.y - b.y;
+          return a.x - b.x;
+        });
+
+      if (candidates.length === 0) {
+        return { httpStatus: 400, body: { ok: false, code: 'NO_FREE_HEX', reason: 'No free passable hex within vision of the selected city.' } };
+      }
+      const pos = candidates[0];
+      const suffix = crypto.randomBytes(3).toString('hex');
+      const threatId = 'mtarget_dev_' + suffix;
+      const finalName = (typeof targetName === 'string' && targetName.trim())
+        ? targetName.trim().slice(0, 48)
+        : ('Test Raider Camp #' + suffix.toUpperCase());
+
+      await client.query(
+        `INSERT INTO world_threats (
+           campaign_id, threat_id, threat_kind, archetype_id, name, x, y, status, alive, metadata
+         ) VALUES ($1, $2, 'military_target', 'raider_blockade', $3, $4, $5, 'active', TRUE, $6::jsonb)`,
+        [
+          campaignId,
+          threatId,
+          finalName,
+          pos.x,
+          pos.y,
+          JSON.stringify({
+            icon: '⚔️',
+            accentColor: '#ef4444',
+            clearedColor: '#34d399',
+            enemyPower: safePower,
+            enemyLabel: 'Test Raider Warband',
+            desc: 'Local-dev playtest military target for combat verification.',
+            blocksAccess: [{ accessType: 'overworld_poi', targetRef: 'poi_dev_playtest_' + suffix, label: 'Frontier Test Pass' }]
+          })
+        ]
+      );
+
+      await refreshPlayerVisibilityInTx(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: citiesRes.rows,
+        ownedUnits: ownedUnitsRes.rows,
+        simTimeMs: Number(campaignRow.clock_sim_anchor_ms || 0)
+      });
+
+      return {
+        httpStatus: 200,
+        body: {
+          ok: true,
+          campaignId,
+          playerId,
+          target: { targetId: threatId, name: finalName, x: pos.x, y: pos.y, enemyPower: safePower }
+        },
+        auditSummary: { targetId: threatId, x: pos.x, y: pos.y, enemyPower: safePower, reason: String(reason || '').slice(0, 120) }
       };
     }
   });

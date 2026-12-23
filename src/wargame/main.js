@@ -2405,7 +2405,7 @@ export function handleOpenDeployArmyModal(targetX, targetY, targetId, formationT
   const city = getPrimaryCity(st);
   if (!city) return;
   const ow = st.world.overworld;
-  const target = (!isRemote && targetId) ? getMilitaryTargetById(ow, targetId) : null;
+  const target = targetId ? getMilitaryTargetById(ow, targetId) : null;
   const defX = target ? target.x : ((typeof targetX === 'number' && !isNaN(targetX)) ? targetX : Math.min((ow.width || 56) - 1, city.x + 1));
   const defY = target ? target.y : ((typeof targetY === 'number' && !isNaN(targetY)) ? targetY : city.y);
   const heroParties = isRemote ? [] : (ow.units || []).filter(function(u) { return u && u.alive && u.unitType === 'hero_party' && u.status !== 'in_dungeon'; });
@@ -2518,9 +2518,34 @@ export function handleInspectMilitaryTarget(targetId) {
 }
 
 export function handleDismissBattleResultsPopup() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const ui = remoteController.getRemoteUiState();
+    ui.battleResultsPopup = null;
+    ui.battleOutcomeBanner = null;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
   if (!simHost.state) return;
   simHost.state._battleResultsPopup = null;
   simHost.state._battleOutcomeBanner = null;
+  simHost.state._dirty = true;
+  syncWargameUI(simHost);
+}
+
+export function handleOpenLastBattleReport() {
+  const isRemote = remoteController.isRemoteWorkspaceActive();
+  const st = _activeState();
+  const rpt = st && st.world && st.world.lastMilitaryCombatReport ? st.world.lastMilitaryCombatReport : null;
+  if (!rpt) return;
+  if (isRemote) {
+    const ui = remoteController.getRemoteUiState();
+    ui.battleOutcomeBanner = null;
+    ui.battleResultsPopup = rpt;
+    remoteController.syncRemoteWorkspace();
+    return;
+  }
+  simHost.state._battleOutcomeBanner = null;
+  simHost.state._battleResultsPopup = rpt;
   simHost.state._dirty = true;
   syncWargameUI(simHost);
 }
@@ -2539,7 +2564,18 @@ export function handleCloseMilitaryTargetInspector() {
 
 export function handleAssignArmyToTarget(armyId, targetId) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'COMBAT_DEFERRED', reason: 'Military target combat is deferred to AT-F04.4B.' };
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.REDIRECT_ARMY,
+      {},
+      { armyId: armyId, targetId: targetId }
+    ).then(function(res) {
+      if (res && res.ok) {
+        remoteController.setRemoteSelectedUnitId(armyId);
+      } else {
+        remoteController.syncRemoteWorkspace();
+      }
+      return res;
+    });
   }
   if (!simHost.state || !simHost.state.world) return { ok: false };
   const res = appCommandRouter.dispatchAsPlayer({
@@ -2655,6 +2691,7 @@ export function handleConfirmDeployArmy() {
       city ? { cityId: city.id } : {},
       {
         homeCityId: city ? city.id : null,
+        targetId: draft.targetId || null,
         targetX: draft.targetX,
         targetY: draft.targetY,
         stayDeployed: Boolean(draft.stayDeployed),
@@ -2915,6 +2952,7 @@ const remoteController = createRemoteWorkspaceController({
   syncWargameUI: syncWargameUI,
   renderCityIsoCanvas: renderCityIsoCanvas,
   renderWargameOverworldCanvas: renderWargameOverworldCanvas,
+  spawnOverworldCasualtyFloaters: spawnOverworldCasualtyFloaters,
   renderResearchHubModal: function(host) { renderProgressionModals(host); },
   getLocalSimHost: function() { return simHost; },
   dispatchLocalCommand: function(req) { return _rawDispatchAsPlayer(req); }
@@ -4583,6 +4621,7 @@ export const WargameApp = {
   handleInspectMilitaryTarget: handleInspectMilitaryTarget,
   handleCloseMilitaryTargetInspector: handleCloseMilitaryTargetInspector,
   handleDismissBattleResultsPopup: handleDismissBattleResultsPopup,
+  handleOpenLastBattleReport: handleOpenLastBattleReport,
   handleAssignArmyToTarget: handleAssignArmyToTarget,
   handleSetDeployTargetCoord: handleSetDeployTargetCoord,
   handleSetDeployTroopQty: handleSetDeployTroopQty,

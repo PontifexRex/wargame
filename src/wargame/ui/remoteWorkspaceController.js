@@ -49,6 +49,7 @@ export function createRemoteWorkspaceController(deps) {
   const syncWargameUI = deps.syncWargameUI;
   const renderCityIsoCanvas = deps.renderCityIsoCanvas;
   const renderWargameOverworldCanvas = deps.renderWargameOverworldCanvas;
+  const spawnOverworldCasualtyFloaters = deps.spawnOverworldCasualtyFloaters;
   const renderResearchHubModal = deps.renderResearchHubModal;
   const getLocalSimHost = deps.getLocalSimHost;
   const dispatchLocalCommand = deps.dispatchLocalCommand;
@@ -82,20 +83,171 @@ export function createRemoteWorkspaceController(deps) {
     deployArmyModalOpen: false,
     deployArmyDraft: null,
     pickingDeployHex: false,
-    selectedMilitaryTargetId: null
+    selectedMilitaryTargetId: null,
+    battleOutcomeBanner: null,
+    battleResultsPopup: null
   };
 
+  let battleBannerTimer = null;
+  let seenBattleIds = {};
+  let seenCombatRounds = {};
+  let initialBattleIdsSeeded = false;
+
+  function _clearBattleBannerTimer() {
+    if (battleBannerTimer) {
+      clearTimeout(battleBannerTimer);
+      battleBannerTimer = null;
+    }
+  }
+
+  function _spawnRoundFloaterIfUnseen(battleId, roundPayload) {
+    if (!battleId || !roundPayload || typeof roundPayload.round !== 'number') return;
+    const key = String(battleId) + ':' + String(roundPayload.round);
+    if (seenCombatRounds[key]) return;
+    seenCombatRounds[key] = true;
+    if (typeof spawnOverworldCasualtyFloaters === 'function') {
+      spawnOverworldCasualtyFloaters(roundPayload);
+    }
+  }
+
+  function _seedSeenBattlesFromSnapshot(snap) {
+    const ow = snap && snap.overworld;
+    if (!ow) return;
+    if (Array.isArray(ow.battleHistory)) {
+      for (let i = 0; i < ow.battleHistory.length; i++) {
+        const b = ow.battleHistory[i];
+        if (b && b.battleId) {
+          seenBattleIds[b.battleId] = true;
+          if (Array.isArray(b.rounds)) {
+            for (let ri = 0; ri < b.rounds.length; ri++) {
+              if (b.rounds[ri] && typeof b.rounds[ri].round === 'number') {
+                seenCombatRounds[String(b.battleId) + ':' + String(b.rounds[ri].round)] = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (ow.lastMilitaryCombatReport && ow.lastMilitaryCombatReport.battleId) {
+      seenBattleIds[ow.lastMilitaryCombatReport.battleId] = true;
+    }
+    if (Array.isArray(ow.units)) {
+      for (let ui = 0; ui < ow.units.length; ui++) {
+        const u = ow.units[ui];
+        const b = u && u.objective && u.objective.battle;
+        if (b && b.battleId && Array.isArray(b.rounds)) {
+          for (let ri = 0; ri < b.rounds.length; ri++) {
+            if (b.rounds[ri] && typeof b.rounds[ri].round === 'number') {
+              seenCombatRounds[String(b.battleId) + ':' + String(b.rounds[ri].round)] = true;
+            }
+          }
+        }
+      }
+    }
+    initialBattleIdsSeeded = true;
+  }
+
+  function _presentNewBattleReportIfUnseen(report) {
+    if (!report || !report.battleId) return;
+    if (Array.isArray(report.rounds)) {
+      for (let ri = 0; ri < report.rounds.length; ri++) {
+        const r = report.rounds[ri];
+        if (r && typeof r.round === 'number') {
+          _spawnRoundFloaterIfUnseen(report.battleId, {
+            x: typeof report.x === 'number' ? report.x : 0,
+            y: typeof report.y === 'number' ? report.y : 0,
+            round: r.round,
+            friendlyLosses: r.friendlyLosses || 0,
+            enemyPowerLost: r.enemyPowerLost || 0
+          });
+        }
+      }
+    }
+    if (seenBattleIds[report.battleId]) return;
+    seenBattleIds[report.battleId] = true;
+    _clearBattleBannerTimer();
+    const myEpoch = workspaceEpoch;
+    // Brief 600ms beat so final-round friendly/enemy floating casualty numbers are visible before the banner overlays the map
+    battleBannerTimer = setTimeout(function() {
+      battleBannerTimer = null;
+      if (myEpoch !== workspaceEpoch || authorityMode !== 'remote' || !inRemoteWorkspace) return;
+      remoteUiState.battleOutcomeBanner = {
+        battleId: report.battleId,
+        victory: Boolean(report.victory),
+        armyName: report.armyName || 'Field Army',
+        targetName: report.targetName || 'Military Target',
+        report: report,
+        expiresAtRealMs: Date.now() + 1800
+      };
+      remoteUiState.battleResultsPopup = null;
+      syncRemoteWorkspace();
+      battleBannerTimer = setTimeout(function() {
+        battleBannerTimer = null;
+        if (myEpoch !== workspaceEpoch || authorityMode !== 'remote' || !inRemoteWorkspace) return;
+        if (remoteUiState.battleOutcomeBanner && remoteUiState.battleOutcomeBanner.battleId === report.battleId) {
+          remoteUiState.battleResultsPopup = remoteUiState.battleOutcomeBanner.report || report;
+          remoteUiState.battleOutcomeBanner = null;
+          syncRemoteWorkspace();
+        }
+      }, 1800);
+    }, 600);
+  }
+
+  function _checkSnapshotForNewBattleReport(snap) {
+    const ow = snap && snap.overworld;
+    if (!ow) return;
+    if (!initialBattleIdsSeeded) {
+      _seedSeenBattlesFromSnapshot(snap);
+      return;
+    }
+    // Spawn floating casualty numbers for any newly completed in-progress battle rounds immediately on sync
+    if (Array.isArray(ow.units)) {
+      for (let ui = 0; ui < ow.units.length; ui++) {
+        const u = ow.units[ui];
+        const b = u && u.objective && u.objective.battle;
+        if (!b || !b.battleId || !Array.isArray(b.rounds)) continue;
+        const bx = (b.location && typeof b.location.x === 'number') ? b.location.x : Number(u.x || 0);
+        const by = (b.location && typeof b.location.y === 'number') ? b.location.y : Number(u.y || 0);
+        for (let ri = 0; ri < b.rounds.length; ri++) {
+          const r = b.rounds[ri];
+          if (r && typeof r.round === 'number') {
+            _spawnRoundFloaterIfUnseen(b.battleId, {
+              x: bx,
+              y: by,
+              round: r.round,
+              friendlyLosses: r.friendlyLosses || 0,
+              enemyPowerLost: r.enemyPowerLost || 0
+            });
+          }
+        }
+      }
+    }
+    if (ow.lastMilitaryCombatReport && ow.lastMilitaryCombatReport.battleId && !seenBattleIds[ow.lastMilitaryCombatReport.battleId]) {
+      _presentNewBattleReportIfUnseen(ow.lastMilitaryCombatReport);
+    }
+  }
+
   function _resetTransientArmyUiState() {
+    _clearBattleBannerTimer();
+    seenBattleIds = {};
+    seenCombatRounds = {};
+    initialBattleIdsSeeded = false;
     remoteUiState.deployArmyModalOpen = false;
     remoteUiState.deployArmyDraft = null;
     remoteUiState.pickingDeployHex = false;
     remoteUiState.selectedMilitaryTargetId = null;
+    remoteUiState.battleOutcomeBanner = null;
+    remoteUiState.battleResultsPopup = null;
     remoteUiState.selectedTroopQty = {};
     remoteUiState.selectedTroopLevel = {};
     remoteUiState.selectedTroopUpgradeQty = {};
     if (typeof document !== 'undefined') {
       const m = document.getElementById('wgDeployArmyModal');
       if (m) m.classList.add('hidden');
+      const bm = document.getElementById('wgBattleResultsModal');
+      if (bm) bm.classList.add('hidden');
+      const bb = document.getElementById('wgBattleOutcomeBanner');
+      if (bb) bb.classList.add('hidden');
     }
   }
 
@@ -170,6 +322,14 @@ export function createRemoteWorkspaceController(deps) {
           return null;
         }
         if (evRes && evRes.ok && Array.isArray(evRes.events) && evRes.events.length > 0) {
+          for (let ei = 0; ei < evRes.events.length; ei++) {
+            const ev = evRes.events[ei];
+            if (ev && ev.topic === 'army.combat.round.resolved' && ev.payload) {
+              _spawnRoundFloaterIfUnseen(ev.payload.battleId || ev.payload.armyId, ev.payload);
+            } else if (ev && ev.topic === 'army.combat.resolved' && ev.payload) {
+              _presentNewBattleReportIfUnseen(ev.payload);
+            }
+          }
           const onlyMarchSteps = remoteUiState.activeView === WARGAME_VIEWS.OVERWORLD && evRes.events.every(function(ev) {
             return ev && ev.topic === 'unit.march.step';
           });
@@ -295,6 +455,7 @@ export function createRemoteWorkspaceController(deps) {
           return null;
         }
         const postSnap = remoteAdapter.getSnapshot();
+        _checkSnapshotForNewBattleReport(postSnap);
         const postArmyIds = (postSnap && postSnap.overworld && Array.isArray(postSnap.overworld.units))
           ? postSnap.overworld.units.filter(function(u) { return u && u.isOwned && u.unitType === 'army' && u.alive !== false && !u.reintegrated; }).map(function(u) { return u.id; })
           : [];
@@ -372,6 +533,7 @@ export function createRemoteWorkspaceController(deps) {
     }).then(function() {
       if (!inRemoteWorkspace) return;
       const cur = remoteAdapter.getSnapshot();
+      _checkSnapshotForNewBattleReport(cur);
       const errObj = cur.lastError || cur.error || null;
       if (_isSessionInvalidError(errObj)) {
         _handleRemoteSessionLost();

@@ -4,7 +4,7 @@
 
 ## 1. Current Accepted Baseline
 
-- **Accepted Baseline:** `AT-F04.4A` (owner-accepted; preceding `origin/main` checkpoint `73b633ed167b9346afc9ce0d2aaf02ae39f46dbe`)
+- **Accepted Baseline:** `AT-F04.4B` (owner-accepted; preceding `origin/main` checkpoint `9d61b38216290229b4c3e2be397cd3cc7140f4d2`)
 - **Accepted Increments:**
   - `AT-F04.1` — PostgreSQL + Fastify + Better Auth authoritative backend foundation
   - `ADM-01A` / `ADM-01A.1` — Local Environment Manager & Windows Launcher (`Aethelgard-Manager.cmd`)
@@ -19,18 +19,18 @@
   - `AT-F04.3A` + `AT-F04.3A.1` — Shared deterministic Overworld (`0010`), 3-tier per-player fog with persisted `last_known_*` snapshots, D-01 world/personal resource caches & late-entrant seeding, authoritative settler movement (`UNIT_MARCH_STEP`), production-allowed read-only support inspection vs. local-dev settler setup, and remote city plot-selection / zero-title-flash fixes
   - `AT-F04.3B` + `AT-F04.3B.1` — Authoritative settler recruitment (`SETTLER_RECRUIT_COMPLETE`), prorated cancellation with atomic overflow accounting (`accounting_log` + `RESOURCE_ACCOUNTING`, 0 pop refund), starter first-city founding (+ one-time ACC-01), scheduled 1h expansion city founding (`CITY_ESTABLISHMENT_COMPLETE`), atomic `world_footprint_tiles` PK overlap guard, 0-city `CMD_RESPAWN_SETTLER`, migration `0011` reconciling all 3 carried `AT-F04.3A` findings, smooth RAF remote march interpolation with targeted hex-boundary sync, operator session/reauth recovery, remote construction placeholders & upgrade continuity, multi-city commitment parity, and exact `has_blocked_queue_head` cleanup
   - `AT-F04.4A` — Authoritative Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return), additive migration `0012_field_armies.sql`, Barracks capacity conservation across deployed armies, durable `UNIT_MARCH_STEP` + `ARMY_OBJECTIVE_COMPLETE` patrol processing, safe-halt on unavailable home city with idempotent rejected receipts, coalesced multi-unit boundary sync with `workspaceEpoch` isolation & error backoff, and read-only admin overworld army diagnostics
-- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `test:armies` 6/6, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 2/2, `test:adm` 9/9, prod-preview Playwright 29/29, `index:engineering:check` OK.
+  - `AT-F04.4B` — Authoritative Hostile Military Target Combat (`CMD_DEPLOY_ARMY` / `CMD_REDIRECT_ARMY` target engagement), shared `src/wargame/data/troops.js` deterministic timed-round parity, additive migration `0013_military_target_combat.sql` (scoped `battle_reports`, `world_units.last_combat_result`, `world_threats` clear columns & repeat-safe metadata backfill), D-01 campaign-wide one-time clears, D-02 non-exclusive contention with global chronological scheduler ordering & fog-safe hidden-clear reconciliation, planned-outcome redaction, live per-round map/UI feedback, and local-dev `Spawn Test Target (Dev)` affordance
+- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `verify:migration` PASS, `test:armies` 10/10, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 3/3, `test:adm` 9/9, prod-preview Playwright 30/30, `index:engineering:check` OK.
 
 ## 2. Active Authoritative Migration Roadmap (Not Started)
 
 | Sequence | Increment | Scope |
 |---|---|---|
-| 1 | **`AT-F04.4B`** | Authoritative Hostile Military Targets, Timed Round Combat, Reports & Contention |
-| 2 | **`AT-F04.5`** | Authoritative Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks |
-| 3 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
-| 4 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
-| 5 | **`AT-F04.2C`** | 100-player scale & multi-day catch-up performance optimization |
-| 6 | **`ADM-02`** | Comprehensive Developer Console overhaul (deferred until after authoritative gameplay migration) |
+| 1 | **`AT-F04.5`** | Authoritative Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks |
+| 2 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
+| 3 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
+| 4 | **`AT-F04.2C`** | 100-player scale & multi-day catch-up performance optimization |
+| 5 | **`ADM-02`** | Comprehensive Developer Console overhaul (deferred until after authoritative gameplay migration) |
 
 ## 3. Known Technical Debt (Carried Forward)
 
@@ -47,8 +47,12 @@
 - **UI/UX Usability Polish (deferred to post-migration UI/UX pass):**
   - Standardized `dd:hh:mm:ss` remaining activity duration presentation.
   - Double-clicking an owned city on the world map to enter its city view.
+  - Foreign-army Overworld UI differentiation (distinct map marker styling and hover tooltip labeling for foreign vs. owned armies).
   - Minor admin console & developer console usability enhancements noted during owner playtesting.
-- **Unimplemented Design Domains:** Caravans, Dynamic Quests, NPCs/Diplomacy, Random Narrative World Events, and `CMD_HARVEST_NODE` (stub).
+- **Deferred Combat & World Design Domains:**
+  - Latest round-by-round attrition combat formula (continuing rounds until one side is defeated rather than the existing `src/wargame/data/troops.js` power-ratio planned-round formula migrated in `AT-F04.4B` for functional parity) — deferred to a future combat update.
+  - Production military target replenishment / respawning (recorded for Game Design per `AT-F04.4B` D-01; current production rule is one permanent clear per target per campaign).
+  - Unimplemented design domains: Caravans, Dynamic Quests, NPCs/Diplomacy, Random Narrative World Events, and `CMD_HARVEST_NODE` (stub).
 - **Public Account Self-Registration & Campaign Creation UI:** Accounts and playtest campaigns remain admin/CLI-provisioned for now.
 
 ## 5. Outstanding Architecture Decisions

@@ -349,6 +349,9 @@ export const worldThreats = pgTable('world_threats', {
   y: integer('y').notNull(),
   status: text('status').notNull().default('active'),
   alive: boolean('alive').notNull().default(true),
+  clearedAtSimMs: bigint('cleared_at_sim_ms', { mode: 'number' }),
+  clearedByPlayerId: text('cleared_by_player_id'),
+  clearedByArmyId: text('cleared_by_army_id'),
   metadata: jsonb('metadata').notNull().default({}),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -379,6 +382,7 @@ export const worldUnits = pgTable('world_units', {
   stayDeployed: boolean('stay_deployed').notNull().default(false),
   troopGroups: jsonb('troop_groups').notNull().default([]),
   objective: jsonb('objective'),
+  lastCombatResult: jsonb('last_combat_result'),
   reintegrated: boolean('reintegrated').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -445,5 +449,33 @@ export const playerWorldVisibility = pgTable('player_world_visibility', {
     columns: [t.campaignId, t.playerId],
     foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
     name: 'fk_player_world_visibility_player'
+  }).onDelete('cascade')
+]);
+
+// AT-F04.4B: Scoped Military Target Battle Reports (0013)
+export const battleReports = pgTable('battle_reports', {
+  campaignId: text('campaign_id').notNull(),
+  battleId: text('battle_id').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  armyId: text('army_id').notNull(),
+  armyName: text('army_name').notNull(),
+  homeCityId: text('home_city_id'),
+  targetId: text('target_id').notNull(),
+  targetName: text('target_name').notNull(),
+  targetX: integer('target_x').notNull(),
+  targetY: integer('target_y').notNull(),
+  outcome: text('outcome').notNull(),
+  victory: boolean('victory').notNull(),
+  roundCount: integer('round_count').notNull(),
+  startedAtSimMs: bigint('started_at_sim_ms', { mode: 'number' }).notNull(),
+  endedAtSimMs: bigint('ended_at_sim_ms', { mode: 'number' }).notNull(),
+  reportJson: jsonb('report_json').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.battleId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_battle_reports_owner_player'
   }).onDelete('cascade')
 ]);

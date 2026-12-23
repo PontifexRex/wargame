@@ -1,20 +1,34 @@
-// Authoritative Field Army Deployment, Patrol, Redirect, Return & Reintegration Service (AT-F04.4A)
-// Preserves exact shared troop conservation, speed, pathfinding, patrol duration, and idempotent reintegration rules.
-// Strict 4A boundary: hex/patrol/return only — military target combat remains deferred to AT-F04.4B.
+// Authoritative Field Army Deployment, Patrol, Military Target Combat, Redirect, Return & Reintegration Service (AT-F04.4A / AT-F04.4B)
+// Preserves exact shared troop conservation, speed, pathfinding, patrol duration, deterministic round combat, and idempotent reintegration rules.
+// Canonical Lock Order (deadlock-free across concurrent players & duplicate workers):
+//   1. campaign_players (single actor row FOR UPDATE)
+//   2. campaigns (FOR SHARE)
+//   3. cities (actor's owned cities ORDER BY city_id ASC FOR UPDATE)
+//   4. world_units (actor's alive units ORDER BY unit_id ASC FOR UPDATE)
+//   5. scheduled_jobs (actor's pending jobs ORDER BY due_sim_time_ms ASC, seq ASC FOR UPDATE)
+//   6. player_world_visibility (actor's row FOR UPDATE)
+//   7. world_threats (leaf lock: shared target row(s) ORDER BY threat_id ASC FOR UPDATE)
+// No transaction ever locks or writes another player's rows.
 
 import crypto from 'node:crypto';
 import {
   COMMAND_TYPES,
   STREAM_TOPICS,
-  ARMY_PATROL_DURATION_MS
+  ARMY_PATROL_DURATION_MS,
+  ARMY_COMBAT_ROUND_DURATION_MS,
+  ARMY_COMBAT_DURATION_MS
 } from '../../src/wargame/constants.js';
 import { UNIT_ARCHETYPES } from '../../src/wargame/data/terrain.js';
 import {
   TROOP_LOCATION_TYPES,
   ARMY_OBJECTIVE_TYPES,
   ARMY_OBJECTIVE_STATUS,
+  MILITARY_TARGET_STATUS,
   getTroopDefinition,
-  allocateLowestArmyDisplayNumber
+  allocateLowestArmyDisplayNumber,
+  computeTroopListCombatPower,
+  createMilitaryBattleState,
+  computeNextBattleRoundStep
 } from '../../src/wargame/data/troops.js';
 import { isInOverworldBounds } from '../../src/wargame/engine/hexSpatial.js';
 import {
@@ -25,7 +39,10 @@ import { computeUnitStrategicSpeedMultiplier } from '../../src/wargame/engine/ex
 import {
   ensureCampaignWorldInitialized,
   ensurePlayerWorldInitialized,
-  refreshPlayerVisibilityInTx
+  refreshPlayerVisibilityInTx,
+  isHexExploredInBitmap,
+  computeCurrentVisibilitySet,
+  resolveCityVisionRadius
 } from './worldService.js';
 
 function _buildOverworldViewFromWorldRow(worldRow) {
@@ -155,6 +172,243 @@ export async function cancelPendingArmyJobsInTx(client, campaignId, unitId) {
        AND status = 'pending'`,
     [campaignId, unitId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE]
   );
+}
+
+function _formatWorldThreatAsTarget(thRow) {
+  if (!thRow) return null;
+  const meta = thRow.metadata || {};
+  return {
+    id: thRow.threat_id,
+    archetypeId: thRow.archetype_id || 'raider_blockade',
+    name: thRow.name,
+    x: Number(thRow.x),
+    y: Number(thRow.y),
+    status: thRow.status || MILITARY_TARGET_STATUS.ACTIVE,
+    alive: Boolean(thRow.alive),
+    enemyPower: Math.max(1, Math.floor(Number(meta.enemyPower || 100))),
+    enemyLabel: meta.enemyLabel || 'Hostile Force',
+    desc: meta.desc || '',
+    icon: meta.icon || '⚔️',
+    accentColor: meta.accentColor || '#ef4444',
+    clearedColor: meta.clearedColor || '#34d399',
+    blocksAccess: Array.isArray(meta.blocksAccess) ? meta.blocksAccess : []
+  };
+}
+
+function _buildArmyWorldShim(armyRow) {
+  const groups = Array.isArray(armyRow && armyRow.troop_groups) ? armyRow.troop_groups : [];
+  return {
+    troopGroups: groups.map((g) => Object.assign({}, g, {
+      locationType: TROOP_LOCATION_TYPES.ARMY,
+      locationId: armyRow.unit_id
+    }))
+  };
+}
+
+function _applyCasualtiesToArmyRow(armyRow, allocations) {
+  const lossByGroupId = {};
+  const list = Array.isArray(allocations) ? allocations : [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a && a.groupId && a.lost > 0) {
+      lossByGroupId[a.groupId] = (lossByGroupId[a.groupId] || 0) + Math.floor(a.lost);
+    }
+  }
+  const src = Array.isArray(armyRow.troop_groups) ? armyRow.troop_groups : [];
+  const next = [];
+  for (let i = 0; i < src.length; i++) {
+    const g = Object.assign({}, src[i]);
+    const lost = lossByGroupId[g.id] || 0;
+    const rem = Math.max(0, Math.floor(Number(g.count || 0)) - lost);
+    if (rem > 0) {
+      g.count = rem;
+      next.push(g);
+    }
+  }
+  armyRow.troop_groups = next;
+  return computeTroopListCombatPower(next);
+}
+
+async function _failArmyTargetAlreadyClearedInTx(client, {
+  campaignId,
+  playerId,
+  armyRow,
+  cityRows,
+  worldRow,
+  targetId,
+  reason,
+  simTimeMs,
+  nextEventSeqRef,
+  nextJobSeqRef
+}) {
+  const events = [];
+  await cancelPendingArmyJobsInTx(client, campaignId, armyRow.unit_id);
+
+  const obj = Object.assign({}, armyRow.objective || {
+    id: 'obj_cbt_' + armyRow.unit_id + '_' + Math.floor(simTimeMs),
+    type: ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET,
+    targetId: targetId || null
+  }, {
+    status: ARMY_OBJECTIVE_STATUS.FAILED,
+    jobId: null,
+    dueSimTimeMs: null,
+    failureReason: 'target_already_cleared'
+  });
+
+  armyRow.status = 'idle';
+  armyRow.march_plan = null;
+  armyRow.objective = obj;
+
+  await client.query(
+    `UPDATE world_units
+     SET x = $3, y = $4, status = 'idle', march_plan = NULL, objective = $5::jsonb, version = version + 1
+     WHERE campaign_id = $1 AND unit_id = $2`,
+    [campaignId, armyRow.unit_id, Number(armyRow.x), Number(armyRow.y), JSON.stringify(obj)]
+  );
+
+  events.push(await _appendPlayerEvent(client, {
+    campaignId,
+    playerId,
+    nextEventSeqRef,
+    topic: STREAM_TOPICS.ARMY_OBJECTIVE_FAILED,
+    simTimeMs,
+    payload: {
+      armyId: armyRow.unit_id,
+      armyName: armyRow.short_name || armyRow.name,
+      objectiveType: ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET,
+      targetId: targetId || obj.targetId || null,
+      reason: reason || 'Military target was already cleared'
+    }
+  }));
+
+  if (!armyRow.stay_deployed && worldRow) {
+    const retRes = await startArmyReturnHomeInTx(client, {
+      campaignId,
+      playerId,
+      armyRow,
+      cityRows,
+      worldRow,
+      simTimeMs,
+      nextEventSeqRef,
+      nextJobSeqRef
+    });
+    if (retRes && Array.isArray(retRes.events)) {
+      for (const ev of retRes.events) events.push(ev);
+    }
+  }
+
+  return { events };
+}
+
+// Reconcile an en-route army targeting a military target ONLY when that target hex enters
+// the player's authorized current vision (D-02: zero hidden-clear leaks outside vision).
+export async function reconcileEnRouteArmyHiddenClearOnStepInTx(client, {
+  campaignId,
+  playerId,
+  armyRow,
+  cityRows,
+  worldRow,
+  currentVis,
+  simTimeMs,
+  nextEventSeqRef,
+  nextJobSeqRef
+}) {
+  if (!armyRow || !armyRow.alive || armyRow.reintegrated || armyRow.unit_type !== 'army') {
+    return { reconciled: false, events: [] };
+  }
+  const obj = armyRow.objective;
+  if (!obj || obj.type !== ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET || !obj.targetId) {
+    return { reconciled: false, events: [] };
+  }
+  const tx = Number(obj.targetX);
+  const ty = Number(obj.targetY);
+  if (!currentVis || !currentVis.has(tx + ',' + ty)) {
+    return { reconciled: false, events: [] };
+  }
+
+  // Target hex is now legitimately observed: check live world_threats status
+  const thRes = await client.query(
+    `SELECT threat_id, status FROM world_threats
+     WHERE campaign_id = $1 AND threat_id = $2 AND threat_kind = 'military_target'`,
+    [campaignId, obj.targetId]
+  );
+  if (thRes.rowCount > 0 && thRes.rows[0].status !== MILITARY_TARGET_STATUS.CLEARED) {
+    return { reconciled: false, events: [] };
+  }
+
+  const failRes = await _failArmyTargetAlreadyClearedInTx(client, {
+    campaignId,
+    playerId,
+    armyRow,
+    cityRows,
+    worldRow,
+    targetId: obj.targetId,
+    reason: 'Military target was already cleared',
+    simTimeMs,
+    nextEventSeqRef,
+    nextJobSeqRef
+  });
+  return { reconciled: true, events: failRes.events };
+}
+
+async function _resolveAndValidateMilitaryTargetOrder(client, {
+  campaignId,
+  playerId,
+  campaignRow,
+  worldRow,
+  ownedCities,
+  ownedUnits,
+  rawTargetId
+}) {
+  if (rawTargetId !== undefined && rawTargetId !== null && typeof rawTargetId !== 'string') {
+    return { ok: false, code: 'INVALID_PAYLOAD', reason: 'targetId must be a string.' };
+  }
+  const targetId = typeof rawTargetId === 'string' ? rawTargetId.trim() : '';
+  if (!targetId) return { ok: true, target: null };
+
+  const thRes = await client.query(
+    `SELECT * FROM world_threats
+     WHERE campaign_id = $1 AND threat_id = $2 AND threat_kind = 'military_target'`,
+    [campaignId, targetId]
+  );
+  if (thRes.rowCount === 0) {
+    return { ok: false, code: 'TARGET_NOT_FOUND', reason: 'Military target not found on Overworld.' };
+  }
+  const th = thRes.rows[0];
+  const tx = Number(th.x);
+  const ty = Number(th.y);
+
+  const visRes = await client.query(
+    'SELECT explored_bitmap, last_known_threats FROM player_world_visibility WHERE campaign_id = $1 AND player_id = $2',
+    [campaignId, playerId]
+  );
+  const bitmap = visRes.rowCount > 0 ? Buffer.from(visRes.rows[0].explored_bitmap) : null;
+  const lastKnownThreats = (visRes.rowCount > 0 && visRes.rows[0].last_known_threats) || {};
+  const lkEntry = lastKnownThreats[targetId] || null;
+  const isDiscovered = Boolean(lkEntry) || (bitmap ? isHexExploredInBitmap(bitmap, Number(worldRow.width), tx, ty) : false);
+  if (!isDiscovered) {
+    // Fog-safe error message: do not leak undiscovered target name
+    return { ok: false, code: 'TARGET_UNDISCOVERED', reason: 'Explore the Overworld to discover this target before assigning an army there.' };
+  }
+
+  // D-02 Fog Privacy: Only reject as already cleared when the player has legitimately observed the clear
+  // (either currently visible OR recorded as cleared in their last_known_threats snapshot).
+  // If cleared while outside this player's vision, accept the order and reconcile on observation or arrival!
+  const currentVis = computeCurrentVisibilitySet({
+    width: Number(worldRow.width),
+    height: Number(worldRow.height),
+    ownedCities,
+    ownedUnits,
+    cityVisionRadius: resolveCityVisionRadius(campaignRow)
+  });
+  const isCurrentlyVisible = currentVis.has(tx + ',' + ty);
+  const knownCleared = (isCurrentlyVisible && th.status === MILITARY_TARGET_STATUS.CLEARED) ||
+    Boolean(lkEntry && lkEntry.status === MILITARY_TARGET_STATUS.CLEARED);
+  if (knownCleared) {
+    return { ok: false, code: 'TARGET_ALREADY_CLEARED', reason: th.name + ' has already been cleared.' };
+  }
+
+  return { ok: true, target: _formatWorldThreatAsTarget(th) };
 }
 
 // ---------------------------------------------------------------------------
@@ -478,13 +732,16 @@ export async function startArmyReturnHomeInTx(client, {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Handle Army Arrival (Return Reintegration or Patrol Objective Scheduling)
+// 3. Handle Army Arrival (Return Reintegration, Target Combat Round 1, or Patrol Scheduling)
 // ---------------------------------------------------------------------------
 export async function handleArmyArrivalInTx(client, {
   campaignId,
   playerId,
   armyRow,
   cityRows,
+  worldRow,
+  campaignRow,
+  ownedUnits,
   simTimeMs,
   nextEventSeqRef,
   nextJobSeqRef
@@ -515,6 +772,131 @@ export async function handleArmyArrivalInTx(client, {
       nextEventSeqRef
     });
     return { events: events.concat(reint.events || []), reintegrated: reint.ok };
+  }
+
+  if (obj.type === ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET) {
+    const targetId = obj.targetId || null;
+    // Leaf lock on world_threats (after player, cities, world_units, scheduled_jobs, visibility)
+    const thRes = targetId
+      ? await client.query(
+        `SELECT * FROM world_threats
+         WHERE campaign_id = $1 AND threat_id = $2 AND threat_kind = 'military_target'
+         FOR UPDATE`,
+        [campaignId, targetId]
+      )
+      : { rowCount: 0, rows: [] };
+
+    const thRow = thRes.rowCount > 0 ? thRes.rows[0] : null;
+    if (!thRow || thRow.status === MILITARY_TARGET_STATUS.CLEARED) {
+      if (campaignRow && worldRow && ownedUnits) {
+        await refreshPlayerVisibilityInTx(client, {
+          campaignRow,
+          playerId,
+          worldRow,
+          ownedCities: cityRows,
+          ownedUnits,
+          simTimeMs
+        });
+      }
+      const failRes = await _failArmyTargetAlreadyClearedInTx(client, {
+        campaignId,
+        playerId,
+        armyRow,
+        cityRows,
+        worldRow,
+        targetId,
+        reason: 'Military target is already cleared',
+        simTimeMs,
+        nextEventSeqRef,
+        nextJobSeqRef
+      });
+      return { events: events.concat(failRes.events || []) };
+    }
+
+    const target = _formatWorldThreatAsTarget(thRow);
+    const roundDur = Math.max(250, Number(ARMY_COMBAT_ROUND_DURATION_MS || ARMY_COMBAT_DURATION_MS || 3000));
+    const worldShim = _buildArmyWorldShim(armyRow);
+    const armyShim = {
+      id: armyRow.unit_id,
+      shortName: armyRow.short_name,
+      name: armyRow.name,
+      homeCityId: armyRow.origin_city_id || null,
+      x: Number(armyRow.x),
+      y: Number(armyRow.y)
+    };
+    const battle = createMilitaryBattleState(worldShim, armyShim, target, Math.floor(simTimeMs), roundDur);
+    battle.battleId = 'battle_' + armyRow.unit_id + '_' + target.id + '_' + Math.floor(simTimeMs) + '_' + crypto.randomBytes(3).toString('hex');
+
+    const dueMs = Math.floor(simTimeMs) + roundDur;
+    const jobId = 'army_cbt_' + armyRow.unit_id + '_r1_' + crypto.randomBytes(6).toString('hex');
+    const seq = nextJobSeqRef.value;
+    nextJobSeqRef.value += 1;
+
+    obj.status = ARMY_OBJECTIVE_STATUS.IN_PROGRESS;
+    obj.jobId = jobId;
+    obj.startSimTimeMs = Math.floor(simTimeMs);
+    obj.dueSimTimeMs = dueMs;
+    obj.battle = battle;
+    armyRow.status = 'objective_in_progress';
+    armyRow.march_plan = null;
+    armyRow.objective = obj;
+
+    await client.query(
+      `INSERT INTO scheduled_jobs (
+         job_id, campaign_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, seq, status, payload
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb)`,
+      [
+        jobId,
+        campaignId,
+        playerId,
+        armyRow.origin_city_id || '',
+        ARMY_OBJECTIVE_JOB_TYPE,
+        armyRow.unit_id,
+        dueMs,
+        seq,
+        JSON.stringify({
+          armyId: armyRow.unit_id,
+          objectiveId: obj.id,
+          objectiveType: obj.type,
+          targetId: target.id,
+          battleId: battle.battleId,
+          expectedRound: 1
+        })
+      ]
+    );
+
+    await client.query(
+      `UPDATE world_units
+       SET status = 'objective_in_progress', march_plan = NULL, objective = $3::jsonb, version = version + 1
+       WHERE campaign_id = $1 AND unit_id = $2`,
+      [campaignId, armyRow.unit_id, JSON.stringify(obj)]
+    );
+
+    // Emit authorized current combat details only (never planned outcome or future losses!)
+    events.push(await _appendPlayerEvent(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      topic: STREAM_TOPICS.ARMY_COMBAT_STARTED,
+      simTimeMs,
+      payload: {
+        battleId: battle.battleId,
+        armyId: armyRow.unit_id,
+        armyName: armyRow.short_name || armyRow.name,
+        targetId: target.id,
+        targetName: target.name,
+        enemyPower: target.enemyPower,
+        friendlyPower: battle.initialStrengths.friendlyPower,
+        friendlyTroops: battle.initialStrengths.friendlyTroops,
+        plannedRounds: battle.plannedRounds,
+        roundDurationMs: roundDur,
+        x: target.x,
+        y: target.y,
+        durationMs: roundDur
+      }
+    }));
+
+    return { events };
   }
 
   if (obj.type === ARMY_OBJECTIVE_TYPES.PATROL_HEX) {
@@ -585,15 +967,15 @@ export async function handleArmyArrivalInTx(client, {
   armyRow.status = 'idle';
   await client.query(
     `UPDATE world_units
-     SET status = 'idle', march_plan = NULL, objective = $3::jsonb, version = version + 1
+     SET x = $3, y = $4, status = 'idle', march_plan = NULL, objective = $5::jsonb, version = version + 1
      WHERE campaign_id = $1 AND unit_id = $2`,
-    [campaignId, armyRow.unit_id, JSON.stringify(obj)]
+    [campaignId, armyRow.unit_id, Number(armyRow.x), Number(armyRow.y), JSON.stringify(obj)]
   );
   return { events };
 }
 
 // ---------------------------------------------------------------------------
-// 4. Resolve Due ARMY_OBJECTIVE_COMPLETE (Patrol) Job in Simulation-Time Order
+// 4. Resolve Due ARMY_OBJECTIVE_COMPLETE (Combat Round or Patrol) Job in Simulation-Time Order
 // ---------------------------------------------------------------------------
 export async function resolveArmyObjectiveJobInTx(client, {
   campaignId,
@@ -620,11 +1002,410 @@ export async function resolveArmyObjectiveJobInTx(client, {
   if (!obj.jobId || !job.job_id || obj.jobId !== job.job_id) {
     return { events };
   }
-  if (obj.type !== ARMY_OBJECTIVE_TYPES.PATROL_HEX) {
+
+  const dueMs = Math.floor(Number(job.due_sim_time_ms));
+  const p = job.payload || {};
+
+  // --- ENGAGE_TARGET: Timed Round-Based Military Target Combat (AT-F04.4B) ---
+  if (obj.type === ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET) {
+    const targetId = obj.targetId || p.targetId || null;
+    if (p.battleId && obj.battle && obj.battle.battleId && obj.battle.battleId !== p.battleId) {
+      return { events };
+    }
+
+    // Leaf lock on shared world_threats row (prevents duplicate clears & deadlocks across players)
+    const thRes = targetId
+      ? await client.query(
+        `SELECT * FROM world_threats
+         WHERE campaign_id = $1 AND threat_id = $2 AND threat_kind = 'military_target'
+         FOR UPDATE`,
+        [campaignId, targetId]
+      )
+      : { rowCount: 0, rows: [] };
+    const thRow = thRes.rowCount > 0 ? thRes.rows[0] : null;
+
+    if (!thRow || thRow.status === MILITARY_TARGET_STATUS.CLEARED) {
+      // D-02: Target was already cleared by an earlier victor.
+      // Stop cleanly, retain casualties already applied in prior rounds, NO additional rounds or duplicate rewards.
+      await refreshPlayerVisibilityInTx(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: cityRows,
+        ownedUnits,
+        simTimeMs: dueMs
+      });
+      const failRes = await _failArmyTargetAlreadyClearedInTx(client, {
+        campaignId,
+        playerId,
+        armyRow,
+        cityRows,
+        worldRow,
+        targetId,
+        reason: 'Military target was already cleared',
+        simTimeMs: dueMs,
+        nextEventSeqRef,
+        nextJobSeqRef
+      });
+      return { events: events.concat(failRes.events || []) };
+    }
+
+    const target = _formatWorldThreatAsTarget(thRow);
+    if (!obj.battle) {
+      const roundDur = Math.max(250, Number(ARMY_COMBAT_ROUND_DURATION_MS || ARMY_COMBAT_DURATION_MS || 3000));
+      obj.battle = createMilitaryBattleState(
+        _buildArmyWorldShim(armyRow),
+        {
+          id: armyRow.unit_id,
+          shortName: armyRow.short_name,
+          name: armyRow.name,
+          homeCityId: armyRow.origin_city_id || null,
+          x: Number(armyRow.x),
+          y: Number(armyRow.y)
+        },
+        target,
+        obj.startSimTimeMs || dueMs,
+        roundDur
+      );
+      if (!obj.battle.battleId) {
+        obj.battle.battleId = 'battle_' + armyRow.unit_id + '_' + target.id + '_' + Math.floor(obj.startSimTimeMs || dueMs) + '_' + crypto.randomBytes(3).toString('hex');
+      }
+    }
+    const battle = obj.battle;
+
+    // Strict per-round idempotency guard: never apply the same round twice
+    if (typeof p.expectedRound === 'number' && p.expectedRound !== (battle.currentRound || 0) + 1) {
+      return { events };
+    }
+
+    const step = computeNextBattleRoundStep(_buildArmyWorldShim(armyRow), armyRow.unit_id, battle, dueMs);
+    if (step.skipped) return { events };
+
+    // Apply this round's casualties directly to authoritative world_units.troop_groups
+    // (frees home city Barracks capacity immediately and permanently once)
+    const updatedFriendlyPower = step.friendlyLosses > 0
+      ? _applyCasualtiesToArmyRow(armyRow, step.allocations)
+      : computeTroopListCombatPower(armyRow.troop_groups || []);
+
+    battle.currentRound = step.round;
+    battle.friendlyTotalLosses = (battle.friendlyTotalLosses || 0) + step.friendlyLosses;
+    battle.enemyTotalLosses = (battle.enemyTotalLosses || 0) + step.enemyPowerLost;
+    battle.plannedFriendlyLossesRemaining = Math.max(0, (battle.plannedFriendlyLossesRemaining || 0) - step.friendlyLosses);
+    battle.plannedEnemyLossesRemaining = Math.max(0, (battle.plannedEnemyLossesRemaining || 0) - step.enemyPowerLost);
+    battle.finalStrengths = {
+      friendlyTroops: step.friendlyTroopsAfter,
+      friendlyPower: updatedFriendlyPower,
+      enemyPower: step.enemyPowerAfter
+    };
+
+    const roundEntry = {
+      round: step.round,
+      simTimeMs: dueMs,
+      friendlyLosses: step.friendlyLosses,
+      enemyPowerLost: step.enemyPowerLost,
+      friendlyTroopsAfter: step.friendlyTroopsAfter,
+      friendlyPowerAfter: updatedFriendlyPower,
+      enemyPowerAfter: step.enemyPowerAfter,
+      casualtyEvents: step.casualtyEvents
+    };
+    if (!Array.isArray(battle.rounds)) battle.rounds = [];
+    battle.rounds.push(roundEntry);
+    if (!Array.isArray(battle.casualtyEvents)) battle.casualtyEvents = [];
+    for (let ci = 0; ci < step.casualtyEvents.length; ci++) {
+      battle.casualtyEvents.push(step.casualtyEvents[ci]);
+    }
+
+    events.push(await _appendPlayerEvent(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      topic: STREAM_TOPICS.ARMY_COMBAT_ROUND_RESOLVED,
+      simTimeMs: dueMs,
+      payload: {
+        battleId: battle.battleId,
+        armyId: armyRow.unit_id,
+        armyName: armyRow.short_name || armyRow.name,
+        targetId: target.id,
+        targetName: target.name,
+        x: target.x,
+        y: target.y,
+        round: step.round,
+        plannedRounds: battle.plannedRounds,
+        friendlyLosses: step.friendlyLosses,
+        enemyPowerLost: step.enemyPowerLost,
+        friendlyTroopsAfter: step.friendlyTroopsAfter,
+        enemyPowerAfter: step.enemyPowerAfter,
+        terminal: step.terminal
+      }
+    }));
+
+    // Non-terminal round: persist casualties + battle progress atomically and schedule next round
+    if (!step.terminal) {
+      const nextRound = battle.currentRound + 1;
+      const nextDur = Math.max(250, Number(battle.roundDurationMs || ARMY_COMBAT_ROUND_DURATION_MS || 3000));
+      const nextDueMs = dueMs + nextDur;
+      const nextJobId = 'army_cbt_' + armyRow.unit_id + '_r' + nextRound + '_' + crypto.randomBytes(6).toString('hex');
+      const seq = nextJobSeqRef.value;
+      nextJobSeqRef.value += 1;
+
+      obj.jobId = nextJobId;
+      obj.startSimTimeMs = dueMs;
+      obj.dueSimTimeMs = nextDueMs;
+      armyRow.objective = obj;
+
+      await client.query(
+        `INSERT INTO scheduled_jobs (
+           job_id, campaign_id, owner_player_id, city_id, job_type, queue_item_id, due_sim_time_ms, seq, status, payload
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb)`,
+        [
+          nextJobId,
+          campaignId,
+          playerId,
+          armyRow.origin_city_id || '',
+          ARMY_OBJECTIVE_JOB_TYPE,
+          armyRow.unit_id,
+          nextDueMs,
+          seq,
+          JSON.stringify({
+            armyId: armyRow.unit_id,
+            objectiveId: obj.id,
+            objectiveType: obj.type,
+            targetId: target.id,
+            battleId: battle.battleId,
+            expectedRound: nextRound
+          })
+        ]
+      );
+
+      await client.query(
+        `UPDATE world_units
+         SET troop_groups = $3::jsonb, objective = $4::jsonb, version = version + 1
+         WHERE campaign_id = $1 AND unit_id = $2`,
+        [campaignId, armyRow.unit_id, JSON.stringify(armyRow.troop_groups), JSON.stringify(obj)]
+      );
+
+      return { events };
+    }
+
+    // Terminal round reached: finalize report, persist battle_reports, clear target ONLY on victory
+    const isVictory = step.outcome === 'victory';
+    battle.endedAtSimMs = dueMs;
+    battle.outcome = step.outcome;
+    battle.roundCount = battle.currentRound;
+    const unlockedLabels = isVictory && Array.isArray(target.blocksAccess)
+      ? target.blocksAccess.map((b) => b.label || b.targetRef)
+      : [];
+    battle.rewards = { unlockedLabels };
+
+    const report = {
+      battleId: battle.battleId,
+      simTimeMs: dueMs,
+      startedAtSimMs: battle.startedAtSimMs,
+      endedAtSimMs: dueMs,
+      armyId: armyRow.unit_id,
+      armyName: armyRow.short_name || armyRow.name,
+      homeCityId: armyRow.origin_city_id || null,
+      targetId: target.id,
+      targetName: target.name,
+      x: target.x,
+      y: target.y,
+      roundCount: battle.roundCount,
+      victory: isVictory,
+      outcome: battle.outcome,
+      armyPower: battle.initialStrengths.friendlyPower,
+      enemyPower: battle.initialStrengths.enemyPower,
+      initialTroops: battle.initialStrengths.friendlyTroops,
+      totalLosses: battle.friendlyTotalLosses,
+      survivingTroops: battle.finalStrengths.friendlyTroops,
+      survivingPower: battle.finalStrengths.friendlyPower,
+      enemyInitialPower: battle.initialStrengths.enemyPower,
+      enemySurvivingPower: battle.finalStrengths.enemyPower,
+      enemyLosses: battle.enemyTotalLosses,
+      unlockedLabels,
+      rounds: battle.rounds.slice(),
+      casualtyEvents: battle.casualtyEvents.slice()
+    };
+
+    await client.query(
+      `INSERT INTO battle_reports (
+         campaign_id, battle_id, owner_player_id, army_id, army_name, home_city_id,
+         target_id, target_name, target_x, target_y, outcome, victory, round_count,
+         started_at_sim_ms, ended_at_sim_ms, report_json
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
+       ON CONFLICT (campaign_id, battle_id) DO NOTHING`,
+      [
+        campaignId,
+        battle.battleId,
+        playerId,
+        armyRow.unit_id,
+        armyRow.short_name || armyRow.name,
+        armyRow.origin_city_id || null,
+        target.id,
+        target.name,
+        target.x,
+        target.y,
+        battle.outcome,
+        isVictory,
+        battle.roundCount,
+        Math.floor(Number(battle.startedAtSimMs || dueMs)),
+        dueMs,
+        JSON.stringify(report)
+      ]
+    );
+
+    armyRow.last_combat_result = report;
+    obj.jobId = null;
+    obj.dueSimTimeMs = null;
+    armyRow.status = 'idle';
+
+    if (isVictory) {
+      // D-01: Clear target campaign-wide exactly once
+      await client.query(
+        `UPDATE world_threats
+         SET status = 'cleared',
+             alive = FALSE,
+             cleared_at_sim_ms = $3,
+             cleared_by_player_id = $4,
+             cleared_by_army_id = $5,
+             version = version + 1
+         WHERE campaign_id = $1 AND threat_id = $2`,
+        [campaignId, target.id, dueMs, playerId, armyRow.unit_id]
+      );
+
+      obj.status = ARMY_OBJECTIVE_STATUS.COMPLETED;
+      armyRow.objective = obj;
+
+      await client.query(
+        `UPDATE world_units
+         SET status = 'idle',
+             troop_groups = $3::jsonb,
+             objective = $4::jsonb,
+             last_combat_result = $5::jsonb,
+             version = version + 1
+         WHERE campaign_id = $1 AND unit_id = $2`,
+        [campaignId, armyRow.unit_id, JSON.stringify(armyRow.troop_groups), JSON.stringify(obj), JSON.stringify(report)]
+      );
+
+      await refreshPlayerVisibilityInTx(client, {
+        campaignRow,
+        playerId,
+        worldRow,
+        ownedCities: cityRows,
+        ownedUnits,
+        simTimeMs: dueMs
+      });
+
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: STREAM_TOPICS.ARMY_COMBAT_RESOLVED,
+        simTimeMs: dueMs,
+        payload: report
+      }));
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: STREAM_TOPICS.MILITARY_TARGET_CLEARED,
+        simTimeMs: dueMs,
+        payload: {
+          targetId: target.id,
+          targetName: target.name,
+          armyId: armyRow.unit_id,
+          armyName: armyRow.short_name || armyRow.name,
+          unlockedLabels,
+          x: target.x,
+          y: target.y
+        }
+      }));
+
+      // Clean up any OTHER active armies owned by this SAME player targeting this now-cleared target
+      // (Other players' armies are NEVER touched here — they reconcile in their own transactions!)
+      for (let oi = 0; oi < (ownedUnits || []).length; oi++) {
+        const other = ownedUnits[oi];
+        if (!other || !other.alive || other.reintegrated || other.unit_type !== 'army') continue;
+        if (other.unit_id === armyRow.unit_id) continue;
+        const oObj = other.objective;
+        if (!oObj || oObj.type !== ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET || oObj.targetId !== target.id) continue;
+        if (oObj.status === ARMY_OBJECTIVE_STATUS.COMPLETED || oObj.status === ARMY_OBJECTIVE_STATUS.FAILED) continue;
+        const cleanRes = await _failArmyTargetAlreadyClearedInTx(client, {
+          campaignId,
+          playerId,
+          armyRow: other,
+          cityRows,
+          worldRow,
+          targetId: target.id,
+          reason: 'Military target was already cleared by another army',
+          simTimeMs: dueMs,
+          nextEventSeqRef,
+          nextJobSeqRef
+        });
+        for (const ev of (cleanRes.events || [])) events.push(ev);
+      }
+
+      if (!armyRow.stay_deployed) {
+        const retRes = await startArmyReturnHomeInTx(client, {
+          campaignId,
+          playerId,
+          armyRow,
+          cityRows,
+          worldRow,
+          simTimeMs: dueMs,
+          nextEventSeqRef,
+          nextJobSeqRef
+        });
+        if (retRes && Array.isArray(retRes.events)) {
+          for (const ev of retRes.events) events.push(ev);
+        }
+      }
+    } else {
+      // Defeat: target remains active; survivors ALWAYS retreat home to Barracks
+      obj.status = ARMY_OBJECTIVE_STATUS.FAILED;
+      obj.failureReason = 'combat_defeat';
+      armyRow.objective = obj;
+
+      await client.query(
+        `UPDATE world_units
+         SET status = 'idle',
+             troop_groups = $3::jsonb,
+             objective = $4::jsonb,
+             last_combat_result = $5::jsonb,
+             version = version + 1
+         WHERE campaign_id = $1 AND unit_id = $2`,
+        [campaignId, armyRow.unit_id, JSON.stringify(armyRow.troop_groups), JSON.stringify(obj), JSON.stringify(report)]
+      );
+
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: STREAM_TOPICS.ARMY_COMBAT_RESOLVED,
+        simTimeMs: dueMs,
+        payload: report
+      }));
+
+      const retRes = await startArmyReturnHomeInTx(client, {
+        campaignId,
+        playerId,
+        armyRow,
+        cityRows,
+        worldRow,
+        simTimeMs: dueMs,
+        nextEventSeqRef,
+        nextJobSeqRef
+      });
+      if (retRes && Array.isArray(retRes.events)) {
+        for (const ev of retRes.events) events.push(ev);
+      }
+    }
+
     return { events };
   }
 
-  const dueMs = Number(job.due_sim_time_ms);
+  if (obj.type !== ARMY_OBJECTIVE_TYPES.PATROL_HEX) {
+    return { events };
+  }
   obj.status = ARMY_OBJECTIVE_STATUS.COMPLETED;
   obj.jobId = null;
   obj.dueSimTimeMs = null;
@@ -737,12 +1518,9 @@ export async function executeArmyCommandInTx(client, {
   const reject = (reason, code) => ({ ok: false, code: code || 'DOMAIN_REJECTED', reason, events: [] });
 
   // -------------------------------------------------------------------------
-  // CMD_DEPLOY_ARMY (Hex/Patrol only in AT-F04.4A)
+  // CMD_DEPLOY_ARMY (Hex/Patrol OR Discovered Military Target)
   // -------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.DEPLOY_ARMY) {
-    if (p.targetId !== undefined && p.targetId !== null && String(p.targetId).trim() !== '') {
-      return reject('Military target engagement is deferred to AT-F04.4B; deploy to a passable Overworld hex instead.', 'COMBAT_DEFERRED');
-    }
     const homeCityId = typeof p.homeCityId === 'string' ? p.homeCityId.trim() : '';
     if (!homeCityId) {
       return reject('Explicit homeCityId is required for CMD_DEPLOY_ARMY.');
@@ -752,11 +1530,28 @@ export async function executeArmyCommandInTx(client, {
       return reject('Home city not found or not owned by player.');
     }
 
-    if (typeof p.targetX !== 'number' || typeof p.targetY !== 'number' || !Number.isInteger(p.targetX) || !Number.isInteger(p.targetY)) {
+    let militaryTarget = null;
+    if (p.targetId !== undefined && p.targetId !== null && String(p.targetId).trim() !== '') {
+      const mtCheck = await _resolveAndValidateMilitaryTargetOrder(client, {
+        campaignId,
+        playerId,
+        campaignRow,
+        worldRow,
+        ownedCities: cityRows,
+        ownedUnits,
+        rawTargetId: p.targetId
+      });
+      if (!mtCheck.ok) {
+        return reject(mtCheck.reason, mtCheck.code);
+      }
+      militaryTarget = mtCheck.target;
+    }
+
+    const targetX = militaryTarget ? militaryTarget.x : p.targetX;
+    const targetY = militaryTarget ? militaryTarget.y : p.targetY;
+    if (typeof targetX !== 'number' || typeof targetY !== 'number' || !Number.isInteger(targetX) || !Number.isInteger(targetY)) {
       return reject('Invalid target coordinates for deployment.');
     }
-    const targetX = p.targetX;
-    const targetY = p.targetY;
     if (p.stayDeployed !== undefined && typeof p.stayDeployed !== 'boolean') {
       return reject('stayDeployed must be a boolean.');
     }
@@ -870,10 +1665,10 @@ export async function executeArmyCommandInTx(client, {
 
     const objective = {
       id: 'obj_' + armyId + '_' + Math.floor(simTimeMs),
-      type: ARMY_OBJECTIVE_TYPES.PATROL_HEX,
+      type: militaryTarget ? ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET : ARMY_OBJECTIVE_TYPES.PATROL_HEX,
       status: ARMY_OBJECTIVE_STATUS.TRAVELING,
-      targetId: null,
-      targetName: null,
+      targetId: militaryTarget ? militaryTarget.id : null,
+      targetName: militaryTarget ? militaryTarget.name : null,
       targetX,
       targetY,
       jobId: null,
@@ -882,8 +1677,8 @@ export async function executeArmyCommandInTx(client, {
     };
 
     const marchPlan = {
-      intent: 'patrol_hex',
-      targetId: null,
+      intent: militaryTarget ? 'engage_target' : 'patrol_hex',
+      targetId: militaryTarget ? militaryTarget.id : null,
       targetX,
       targetY,
       remainingPath: path,
@@ -989,8 +1784,8 @@ export async function executeArmyCommandInTx(client, {
           armyName: shortName,
           homeCityId: city.city_id,
           homeCityName: city.name,
-          targetId: null,
-          targetName: null,
+          targetId: militaryTarget ? militaryTarget.id : null,
+          targetName: militaryTarget ? militaryTarget.name : null,
           objectiveType: objective.type,
           targetX,
           targetY,
@@ -1007,7 +1802,7 @@ export async function executeArmyCommandInTx(client, {
         armyId,
         displayNumber,
         homeCityId: city.city_id,
-        targetId: null,
+        targetId: militaryTarget ? militaryTarget.id : null,
         totalTroops,
         stepsCount: path.length,
         stayDeployed
@@ -1017,23 +1812,37 @@ export async function executeArmyCommandInTx(client, {
   }
 
   // -------------------------------------------------------------------------
-  // CMD_REDIRECT_ARMY (Hex/Patrol or Home City Return only in AT-F04.4A)
+  // CMD_REDIRECT_ARMY (Hex/Patrol, Military Target, or Home City Return)
   // -------------------------------------------------------------------------
   if (cmdType === COMMAND_TYPES.REDIRECT_ARMY) {
-    if (p.targetId !== undefined && p.targetId !== null && String(p.targetId).trim() !== '') {
-      return reject('Military target engagement is deferred to AT-F04.4B; redirect to a passable Overworld hex or return home instead.', 'COMBAT_DEFERRED');
-    }
     const armyId = typeof p.armyId === 'string' ? p.armyId.trim() : '';
     const army = ownedUnits.find(u => u && u.alive && !u.reintegrated && u.unit_type === 'army' && u.unit_id === armyId);
     if (!army) {
       return reject('Deployed Field Army not found.');
     }
 
-    if (typeof p.targetX !== 'number' || typeof p.targetY !== 'number' || !Number.isInteger(p.targetX) || !Number.isInteger(p.targetY)) {
+    let militaryTarget = null;
+    if (p.targetId !== undefined && p.targetId !== null && String(p.targetId).trim() !== '') {
+      const mtCheck = await _resolveAndValidateMilitaryTargetOrder(client, {
+        campaignId,
+        playerId,
+        campaignRow,
+        worldRow,
+        ownedCities: cityRows,
+        ownedUnits,
+        rawTargetId: p.targetId
+      });
+      if (!mtCheck.ok) {
+        return reject(mtCheck.reason, mtCheck.code);
+      }
+      militaryTarget = mtCheck.target;
+    }
+
+    const targetX = militaryTarget ? militaryTarget.x : p.targetX;
+    const targetY = militaryTarget ? militaryTarget.y : p.targetY;
+    if (typeof targetX !== 'number' || typeof targetY !== 'number' || !Number.isInteger(targetX) || !Number.isInteger(targetY)) {
       return reject('Invalid target coordinates for redirection.');
     }
-    const targetX = p.targetX;
-    const targetY = p.targetY;
     if (p.stayDeployed !== undefined && typeof p.stayDeployed !== 'boolean') {
       return reject('stayDeployed must be a boolean.');
     }
@@ -1041,11 +1850,11 @@ export async function executeArmyCommandInTx(client, {
       return reject('Target hex (' + targetX + ', ' + targetY + ') is impassable or out of bounds.');
     }
 
-    // Redirecting to home city coordinates delegates cleanly to startArmyReturnHomeInTx
+    // Redirecting to home city coordinates (when not targeting a military target) delegates cleanly to startArmyReturnHomeInTx
     const homeCity = army.origin_city_id
       ? (cityRows || []).find(c => c && c.city_id === army.origin_city_id && c.owner_player_id === playerId)
       : null;
-    if (homeCity && targetX === Number(homeCity.x) && targetY === Number(homeCity.y)) {
+    if (!militaryTarget && homeCity && targetX === Number(homeCity.x) && targetY === Number(homeCity.y)) {
       const retRes = await startArmyReturnHomeInTx(client, {
         campaignId,
         playerId,
@@ -1089,10 +1898,10 @@ export async function executeArmyCommandInTx(client, {
 
     const nextObjective = {
       id: 'obj_' + army.unit_id + '_' + Math.floor(simTimeMs) + '_' + crypto.randomBytes(2).toString('hex'),
-      type: ARMY_OBJECTIVE_TYPES.PATROL_HEX,
+      type: militaryTarget ? ARMY_OBJECTIVE_TYPES.ENGAGE_TARGET : ARMY_OBJECTIVE_TYPES.PATROL_HEX,
       status: ARMY_OBJECTIVE_STATUS.ACCEPTED,
-      targetId: null,
-      targetName: null,
+      targetId: militaryTarget ? militaryTarget.id : null,
+      targetName: militaryTarget ? militaryTarget.name : null,
       targetX,
       targetY,
       jobId: null,
@@ -1114,6 +1923,9 @@ export async function executeArmyCommandInTx(client, {
         playerId,
         armyRow: army,
         cityRows,
+        worldRow,
+        campaignRow,
+        ownedUnits,
         simTimeMs,
         nextEventSeqRef,
         nextJobSeqRef
@@ -1131,8 +1943,8 @@ export async function executeArmyCommandInTx(client, {
 
       nextObjective.status = ARMY_OBJECTIVE_STATUS.TRAVELING;
       const marchPlan = {
-        intent: 'patrol_hex',
-        targetId: null,
+        intent: militaryTarget ? 'engage_target' : 'patrol_hex',
+        targetId: militaryTarget ? militaryTarget.id : null,
         targetX,
         targetY,
         remainingPath: path,
@@ -1190,8 +2002,8 @@ export async function executeArmyCommandInTx(client, {
       payload: {
         armyId: army.unit_id,
         armyName: army.short_name || army.name,
-        targetId: null,
-        targetName: null,
+        targetId: militaryTarget ? militaryTarget.id : null,
+        targetName: militaryTarget ? militaryTarget.name : null,
         objectiveType: nextObjective.type,
         targetX,
         targetY,
@@ -1204,7 +2016,7 @@ export async function executeArmyCommandInTx(client, {
       ok: true,
       result: {
         armyId: army.unit_id,
-        targetId: null,
+        targetId: militaryTarget ? militaryTarget.id : null,
         targetX,
         targetY,
         stayDeployed: Boolean(army.stay_deployed),

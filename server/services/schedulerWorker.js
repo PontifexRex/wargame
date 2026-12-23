@@ -79,13 +79,99 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
 
         const simTimeMs = serverClock.computeCampaignSimTimeMs(campaignRow, wallNowMs);
 
-        // 2. Discover distinct players with due pending jobs OR blocked construction heads needing zero-client wakeup
+        // 1b. Global chronological reconciliation for ALL due Overworld jobs (UNIT_MARCH_STEP / ARMY_OBJECTIVE_COMPLETE)
+        // Step 1b is the SOLE scheduler reconciler for overworld jobs so multi-player combat rounds & victories
+        // ALWAYS resolve in strict global order: ORDER BY due_sim_time_ms ASC, owner_player_id ASC, seq ASC, job_id ASC.
+        // Overflow beyond maxGlobalOverworldSteps defers cleanly to the next poll tick rather than falling back to per-player batches.
+        const maxGlobalOverworldSteps = Math.max(64, batchSize * 4);
+        let noopRetries = 0;
+        for (let stepIdx = 0; stepIdx < maxGlobalOverworldSteps; stepIdx++) {
+          const nextOwRes = await pool.query(
+            `SELECT job_id, owner_player_id, due_sim_time_ms
+             FROM scheduled_jobs
+             WHERE campaign_id = $1
+               AND status = 'pending'
+               AND job_type IN ($2, $3)
+               AND due_sim_time_ms <= $4
+             ORDER BY due_sim_time_ms ASC, owner_player_id ASC, seq ASC, job_id ASC
+             LIMIT 1`,
+            [campaignId, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, Math.floor(simTimeMs)]
+          );
+          if (nextOwRes.rowCount === 0) break;
+
+          const owOwnerId = nextOwRes.rows[0].owner_player_id;
+          const owDueMs = Number(nextOwRes.rows[0].due_sim_time_ms || simTimeMs);
+          const owLagMs = Math.max(0, simTimeMs - owDueMs);
+          metrics.lastLagMs = owLagMs;
+          if (owLagMs > metrics.maxLagMs) metrics.maxLagMs = owLagMs;
+
+          const owClient = await pool.connect();
+          let stepDidMutate = false;
+          try {
+            await owClient.query('BEGIN');
+            const pRes = await owClient.query(
+              `SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE`,
+              [campaignId, owOwnerId]
+            );
+            if (pRes.rowCount === 0) {
+              await owClient.query('ROLLBACK');
+              break;
+            }
+            const playerRow = pRes.rows[0];
+            const freshCamp = await owClient.query('SELECT * FROM campaigns WHERE campaign_id = $1 FOR SHARE', [campaignId]);
+            if (freshCamp.rowCount === 0 || freshCamp.rows[0].clock_paused) {
+              await owClient.query('ROLLBACK');
+              break;
+            }
+            const freshSimMs = serverClock.computeCampaignSimTimeMs(freshCamp.rows[0], wallNowMs);
+            const citiesRes = await owClient.query(
+              `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
+              [campaignId, owOwnerId]
+            );
+            const marchRes = await reconcileDueMarchJobsInTx(owClient, {
+              campaignRow: freshCamp.rows[0],
+              playerRow,
+              cityRows: citiesRes.rows,
+              simTimeMs: freshSimMs,
+              maxStepsPerPass: 1
+            });
+            if (marchRes && marchRes.completedCount > 0) {
+              await owClient.query('COMMIT');
+              totalCompleted += marchRes.completedCount;
+              metrics.jobsCompleted += marchRes.completedCount;
+              stepDidMutate = true;
+              noopRetries = 0;
+            } else {
+              await owClient.query('ROLLBACK');
+              noopRetries += 1;
+            }
+          } catch (err) {
+            try { await owClient.query('ROLLBACK'); } catch (_rbErr) {}
+            tickHadError = true;
+            _recordSanitizedError(err, campaignId);
+            if (logger && typeof logger.error === 'function') {
+              logger.error({ err: err.message, campaignId, ownerPlayerId: owOwnerId }, 'scheduler_worker_overworld_tx_error');
+            }
+            break;
+          } finally {
+            owClient.release();
+          }
+          if (!stepDidMutate) {
+            if (noopRetries >= 3) break;
+            continue;
+          }
+        }
+
+        // 2. Discover distinct players with due non-overworld pending jobs OR blocked construction heads needing zero-client wakeup
         const duePlayersRes = await pool.query(
           `SELECT owner_player_id, MIN(earliest_due) AS earliest_due, BOOL_OR(has_blocked) AS has_blocked
            FROM (
              SELECT owner_player_id, MIN(due_sim_time_ms) AS earliest_due, FALSE AS has_blocked
              FROM scheduled_jobs
-             WHERE campaign_id = $1 AND status = 'pending' AND due_sim_time_ms <= $2
+             WHERE campaign_id = $1
+               AND status = 'pending'
+               AND job_type NOT IN ($4, $5)
+               AND due_sim_time_ms <= $2
              GROUP BY owner_player_id
              UNION ALL
              SELECT player_id AS owner_player_id, next_resource_tick_ms AS earliest_due, TRUE AS has_blocked
@@ -96,9 +182,9 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
                AND next_resource_tick_ms <= $2
            ) candidates
            GROUP BY owner_player_id
-           ORDER BY earliest_due ASC
+           ORDER BY earliest_due ASC, owner_player_id ASC
            LIMIT $3`,
-          [campaignId, simTimeMs, batchSize]
+          [campaignId, simTimeMs, batchSize, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE]
         );
 
         for (let pi = 0; pi < duePlayersRes.rows.length; pi++) {
@@ -156,23 +242,8 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               continue;
             }
 
-            // 1. Reconcile due overworld UNIT_MARCH_STEP & ARMY_OBJECTIVE_COMPLETE jobs (AT-F04.3A / AT-F04.4A)
-            const hasDueMarch = jobsRes.rows.some(
-              (j) => (j.job_type === UNIT_MARCH_STEP_JOB_TYPE || j.job_type === ARMY_OBJECTIVE_JOB_TYPE) &&
-                Number(j.due_sim_time_ms) <= freshSimMs
-            );
-            let marchCompletedCount = 0;
-            if (hasDueMarch) {
-              const marchRes = await reconcileDueMarchJobsInTx(client, {
-                campaignRow: freshCamp.rows[0],
-                playerRow,
-                cityRows: citiesRes.rows,
-                simTimeMs: freshSimMs
-              });
-              marchCompletedCount = marchRes.completedCount || 0;
-            }
-
-            // 2. Reconcile non-march/non-expansion city/progression/crafting/military jobs
+            // 1. Overworld jobs (UNIT_MARCH_STEP / ARMY_OBJECTIVE_COMPLETE) are reconciled strictly in Step 1b
+            // above in global simulation-time order; Step 2 handles city/progression/crafting/military/expansion jobs.
             const nonOverworldJobs = jobsRes.rows.filter(
               (j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE &&
                 j.job_type !== ARMY_OBJECTIVE_JOB_TYPE &&
@@ -242,9 +313,9 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               expMutated = Boolean(expRes.didMutate);
             }
 
-            if (marchCompletedCount > 0 || uowMutated || expMutated) {
+            if (uowMutated || expMutated) {
               await client.query('COMMIT');
-              const doneCount = marchCompletedCount + uowCompletedCount + expCompletedCount;
+              const doneCount = uowCompletedCount + expCompletedCount;
               totalCompleted += doneCount;
               metrics.jobsCompleted += doneCount;
             } else {
