@@ -120,6 +120,9 @@ export function buildRemoteDisplayState(snap, uiState) {
       plots: plots,
       buildings: buildings,
       stockpile: _cloneObj(src.stockpile, { food: 0, water: 0, wood: 0, stone: 0, ore: 0, gold: 0, ingots: 0 }),
+      storage: _cloneObj(src.storage, { id: 'city_storage_' + sc.id, name: (src.name || sc.name || sc.id) + ' Vault Storage', capacity: 200, items: [] }),
+      provisions: _cloneObj(src.provisions, { potions: 0, recalls: 0 }),
+      gems: _cloneObj(src.gems, { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 }),
       storageCaps: _cloneObj(src.storageCaps, {}),
       ratesPerHour: _cloneObj(src.ratesPerHour, {}),
       population: popObj,
@@ -192,7 +195,14 @@ export function buildRemoteDisplayState(snap, uiState) {
     }
     const rq = getPlayerResearchQueue(progDisplay, playerId, playerId);
     const remoteRq = remoteProg.researchQueue || {};
-    rq.activeItems = Array.isArray(remoteRq.activeItems) ? _cloneObj(remoteRq.activeItems, []) : [];
+    const deltaDisplayMs = Math.max(0, renderSimTimeMs - simTimeMs);
+    rq.activeItems = Array.isArray(remoteRq.activeItems) ? _cloneObj(remoteRq.activeItems, []).map(function(item) {
+      if (item && item.status === 'active' && !clockPaused && deltaDisplayMs > 0) {
+        const effDur = Math.max(1000, Number(item.effectiveDurationMs || 1000));
+        item.elapsedMs = Math.min(effDur, Number(item.elapsedMs || 0) + deltaDisplayMs);
+      }
+      return item;
+    }) : [];
     rq.pendingItems = Array.isArray(remoteRq.pendingItems) ? _cloneObj(remoteRq.pendingItems, []) : [];
     if (typeof remoteRq.capacity === 'number') rq.capacity = remoteRq.capacity;
   }
@@ -364,6 +374,8 @@ export function buildRemoteDisplayState(snap, uiState) {
     activeView: ui.activeView || WARGAME_VIEWS.CITY,
     selectedPlotIndex: typeof ui.selectedPlotIndex === 'number' ? ui.selectedPlotIndex : null,
     _openFacilityId: ui.openFacilityId || null,
+    _facilityTab: ui.facilityTab || null,
+    _cityViewMode: ui.cityViewMode || 'iso',
     _researchHubOpen: Boolean(ui.researchHubOpen),
     _researchModalOpen: Boolean(ui.researchHubOpen),
     _researchSelectedTreeId: ui.researchSelectedTreeId || null,
@@ -383,6 +395,27 @@ export function buildRemoteDisplayState(snap, uiState) {
     _selectedMilitaryTargetId: ui.selectedMilitaryTargetId || null,
     _battleOutcomeBanner: ui.battleOutcomeBanner || null,
     _battleResultsPopup: ui.battleResultsPopup || null,
+    _openHeroSheetId: ui.openHeroSheetId || null,
+    _confirmRetireHero: Boolean(ui.confirmRetireHero),
+    _spellbookContextFilter: ui.spellbookContextFilter || 'all',
+    _spellbookKindFilter: ui.spellbookKindFilter || 'all',
+    _spellbookActiveContext: ui.spellbookActiveContext || 'tactical_dungeon',
+    _selectedForgeSlot: ui.selectedForgeSlot || 'weapon',
+    _selectedTemperOwner: ui.selectedTemperOwner || 'vault',
+    _merchantUi: ui.merchantUi || {
+      cityId: activeCityId,
+      merchantId: 'market_equipment_merchant',
+      tab: 'buy',
+      filter: 'all',
+      sortBy: 'type',
+      inventoryTarget: 'hero',
+      heroId: null,
+      inspectRef: null
+    },
+    _recruitFeedback: ui.recruitFeedback || null,
+    _provisionFeedback: ui.provisionFeedback || null,
+    _forgeFeedback: ui.forgeFeedback || null,
+    _marketFeedback: ui.marketFeedback || null,
     _settlerFeedback: ui.settlerFeedback || null,
     _lastStrategicFeedback: ui.lastStrategicFeedback || null,
     _dirty: false,
@@ -402,7 +435,8 @@ export function buildRemoteDisplayState(snap, uiState) {
       },
       phase: CAMPAIGN_PHASES.CITY_FOUNDED,
       clock: {
-        simTimeMs: simTimeMs,
+        simTimeMs: renderSimTimeMs,
+        serverSimTimeMs: simTimeMs,
         renderSimTimeMs: renderSimTimeMs,
         speedMultiplier: speedMult,
         paused: clockPaused,
@@ -417,8 +451,9 @@ export function buildRemoteDisplayState(snap, uiState) {
       troopGroups: allTroopGroups,
       battleHistory: (owSnap && Array.isArray(owSnap.battleHistory)) ? _cloneObj(owSnap.battleHistory, []) : [],
       lastMilitaryCombatReport: (owSnap && owSnap.lastMilitaryCombatReport) ? _cloneObj(owSnap.lastMilitaryCombatReport, null) : null,
-      heroes: [],
-      parties: [],
+      heroes: Array.isArray(s.heroes) ? _cloneObj(s.heroes, []) : [],
+      parties: Array.isArray(s.parties) ? _cloneObj(s.parties, []) : [],
+      roster: (s.roster && typeof s.roster === 'object') ? _cloneObj(s.roster, { maxHeroes: 3, overallLeaderHeroId: null }) : { maxHeroes: 3, overallLeaderHeroId: null },
       tasks: {},
       overworld: owDisplay,
       realmStockpile: _cloneObj(s.realmStockpile, { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),

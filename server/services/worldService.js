@@ -827,6 +827,14 @@ export async function buildAuthoritativeOverworldProjection(client, {
       baseUnit.objective = sanitizeArmyObjectiveForClient(u.objective);
       baseUnit.lastCombatResult = u.last_combat_result || null;
       baseUnit.reintegrated = Boolean(u.reintegrated);
+    } else if (u.unit_type === 'hero_party') {
+      baseUnit.partyId = u.unit_id;
+      baseUnit.leaderHeroId = u.leader_hero_id || null;
+      baseUnit.heroClassId = u.hero_class_id || null;
+      baseUnit.cargo = u.cargo || null;
+      baseUnit.skirmishStranded = Boolean(u.skirmish_stranded);
+      // Dungeon entry remains explicitly disabled until AT-F04.6
+      baseUnit.canEnterDungeon = false;
     }
     unitsOut.push(baseUnit);
   }

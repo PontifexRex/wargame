@@ -8,8 +8,11 @@ import { COMMAND_ERROR_CODES } from '../../src/core/commandContract.js';
 import {
   isInOverworldBounds,
   areHexesAdjacent,
-  getHexNeighborInDirection
+  getHexNeighborInDirection,
+  getHexDistance
 } from '../../src/wargame/engine/hexSpatial.js';
+import { computeHeroDerivedStats } from '../../src/core/heroStats.js';
+import { hydrateHeroRow } from './heroService.js';
 import {
   findOverworldPath,
   isOverworldTilePassable
@@ -74,7 +77,21 @@ export async function reconcileDueMarchJobsInTx(client, {
   const campaignId = campaignRow.campaign_id;
   const playerId = playerRow.player_id;
 
-  // Lock actor's world_units BEFORE scheduled_jobs (canonical lock order: cities -> world_units -> scheduled_jobs)
+  // Canonical lock order: cities -> player_heroes -> world_units -> scheduled_jobs -> player_world_visibility -> world_threats
+  // Pre-locking actor's player_heroes here prevents any world_threats -> player_heroes lock-order inversion during skirmishes.
+  const ownedHeroesRes = await client.query(
+    `SELECT * FROM player_heroes
+     WHERE campaign_id = $1 AND owner_player_id = $2
+     ORDER BY hero_id ASC
+     FOR UPDATE`,
+    [campaignId, playerId]
+  );
+  const lockedHeroesById = new Map();
+  for (let hi = 0; hi < ownedHeroesRes.rows.length; hi++) {
+    lockedHeroesById.set(ownedHeroesRes.rows[hi].hero_id, ownedHeroesRes.rows[hi]);
+  }
+
+  // Lock actor's world_units BEFORE scheduled_jobs
   const ownedUnitsRes = await client.query(
     `SELECT * FROM world_units
      WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
@@ -116,6 +133,11 @@ export async function reconcileDueMarchJobsInTx(client, {
     playerRow.realm_stockpile || {}
   );
   let realmStockpileDirty = false;
+  let playerStats = Object.assign(
+    { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 },
+    playerRow.player_stats || {}
+  );
+  let playerStatsDirty = false;
   const dirtyCityRows = new Map();
   const events = [];
   const completedJobIds = [];
@@ -177,6 +199,9 @@ export async function reconcileDueMarchJobsInTx(client, {
     const targetY = Number(p.toY);
     unit.x = targetX;
     unit.y = targetY;
+    unit.skirmish_stranded = false;
+    playerStats.totalUnitSteps = Number(playerStats.totalUnitSteps || 0) + 1;
+    playerStatsDirty = true;
 
     // Refresh per-player visibility at the new hex (updates explored_bitmap & last-known snapshots)
     const stepVis = await refreshPlayerVisibilityInTx(client, {
@@ -187,6 +212,176 @@ export async function reconcileDueMarchJobsInTx(client, {
       ownedUnits: Array.from(unitsById.values()),
       simTimeMs: dueMs
     });
+
+    // D-02: Wandering Hostile Skirmish for hero_party (atomic world_threats leaf lock!)
+    if (unit.unit_type === 'hero_party') {
+      const hostileRes = await client.query(
+        `SELECT * FROM world_threats
+         WHERE campaign_id = $1 AND threat_kind = 'hostile' AND alive = TRUE AND x = $2 AND y = $3
+         ORDER BY threat_id ASC
+         LIMIT 1
+         FOR UPDATE`,
+        [campaignId, targetX, targetY]
+      );
+      if (hostileRes.rowCount > 0) {
+        const hRow = hostileRes.rows[0];
+        const hMeta = hRow.metadata || {};
+        const hHp = Math.max(1, Number(hMeta.maxHp || hMeta.hp || 60));
+        const hPower = Math.max(1, Number(hMeta.power || 18));
+        const rewardXp = Math.max(0, Number(hMeta.rewardXp || 25));
+        const rewardGold = Math.max(0, Number(hMeta.rewardGold || 20));
+        const rewardOre = Math.max(0, Number(hMeta.rewardOre || 4));
+
+        // Read leader hero from pre-locked map (canonical lock order: player_heroes locked before world_threats)
+        let leaderHeroRow = null;
+        let leaderHero = null;
+        if (unit.leader_hero_id && lockedHeroesById.has(unit.leader_hero_id)) {
+          leaderHeroRow = lockedHeroesById.get(unit.leader_hero_id);
+          leaderHero = hydrateHeroRow(leaderHeroRow);
+        }
+        const derived = leaderHero ? computeHeroDerivedStats(leaderHero) : null;
+        const heroAtk = derived ? derived.atk : 26;
+        const heroDef = derived ? derived.def : 12;
+        const heroLvl = leaderHero ? Number(leaderHero.level || 1) : 1;
+        const effectiveAtk = heroAtk + (heroLvl - 1) * 4;
+
+        const roundsToKill = Math.max(1, Math.ceil(hHp / Math.max(5, effectiveAtk)));
+        const dmgPerRound = Math.max(2, hPower - Math.floor(heroDef * 0.6));
+        const totalDmg = dmgPerRound * Math.max(1, roundsToKill - 1);
+
+        if (Number(unit.hp || 1) > totalDmg) {
+          // VICTORY: kill hostile once, award XP to leader hero, add gold/ore to unit.cargo
+          unit.hp = Math.max(1, Number(unit.hp || 1) - totalDmg);
+          await client.query(
+            `UPDATE world_threats
+             SET alive = FALSE, status = 'cleared', cleared_at_sim_ms = $3, cleared_by_player_id = $4, cleared_by_army_id = $5, version = version + 1
+             WHERE campaign_id = $1 AND threat_id = $2`,
+            [campaignId, hRow.threat_id, Math.floor(dueMs), playerId, unit.unit_id]
+          );
+          if (leaderHeroRow && leaderHero) {
+            const nextXp = Number(leaderHeroRow.xp || 0) + rewardXp;
+            const nextHd = Object.assign({}, leaderHeroRow.hero_data || {}, { xp: nextXp });
+            await client.query(
+              `UPDATE player_heroes SET xp = $3, hero_data = $4::jsonb, version = version + 1
+               WHERE campaign_id = $1 AND hero_id = $2`,
+              [campaignId, leaderHeroRow.hero_id, nextXp, JSON.stringify(nextHd)]
+            );
+          }
+          const cargo = Object.assign({ gold: 0, ore: 0, gems: 0, gearCount: 0 }, unit.cargo || {});
+          cargo.gold = Number(cargo.gold || 0) + rewardGold;
+          cargo.ore = Number(cargo.ore || 0) + rewardOre;
+          unit.cargo = cargo;
+          playerStats.skirmishesWon = Number(playerStats.skirmishesWon || 0) + 1;
+          playerStatsDirty = true;
+
+          await client.query(
+            `UPDATE world_units SET hp = $3, cargo = $4::jsonb, version = version + 1
+             WHERE campaign_id = $1 AND unit_id = $2`,
+            [campaignId, unit.unit_id, unit.hp, JSON.stringify(cargo)]
+          );
+
+          events.push(await _appendPlayerEvent(client, {
+            campaignId,
+            playerId,
+            nextEventSeqRef,
+            topic: STREAM_TOPICS.OVERWORLD_SKIRMISH,
+            simTimeMs: dueMs,
+            payload: {
+              victory: true,
+              unitId: unit.unit_id,
+              unitName: unit.short_name,
+              hostileId: hRow.threat_id,
+              hostileName: hRow.name,
+              x: targetX,
+              y: targetY,
+              damageTaken: totalDmg,
+              remainingHp: unit.hp,
+              maxHp: Number(unit.max_hp || 100),
+              rewardGold,
+              rewardOre,
+              rewardXp
+            }
+          }));
+        } else {
+          // DEFEAT (D-02): hostile stays alive, cancel march, lose cargo, retreat to owned origin city -> nearest owned city (city_id ASC tie-break) -> safe stranded if 0 cities
+          await client.query(
+            `UPDATE scheduled_jobs SET status = 'cancelled'
+             WHERE campaign_id = $1 AND queue_item_id = $2 AND job_type = $3 AND status = 'pending'`,
+            [campaignId, unit.unit_id, UNIT_MARCH_STEP_JOB_TYPE]
+          );
+          let retreatCity = unit.origin_city_id
+            ? (cityRows || []).find((c) => c && c.city_id === unit.origin_city_id && c.owner_player_id === playerId)
+            : null;
+          if (!retreatCity && (cityRows || []).length > 0) {
+            const sortedOwned = cityRows
+              .filter((c) => c && c.owner_player_id === playerId)
+              .slice()
+              .sort((a, b) => {
+                const da = getHexDistance(targetX, targetY, Number(a.x), Number(a.y));
+                const db = getHexDistance(targetX, targetY, Number(b.x), Number(b.y));
+                if (da !== db) return da - db;
+                return String(a.city_id).localeCompare(String(b.city_id));
+              });
+            retreatCity = sortedOwned[0] || null;
+          }
+
+          unit.status = 'idle';
+          unit.march_plan = null;
+          unit.cargo = null;
+          unit.hp = Number(unit.max_hp || 100);
+
+          if (retreatCity) {
+            unit.x = Number(retreatCity.x);
+            unit.y = Number(retreatCity.y);
+            unit.skirmish_stranded = false;
+          } else {
+            // Zero owned cities: preserve safely in place and mark skirmish_stranded to prevent repeat resolution
+            unit.skirmish_stranded = true;
+          }
+
+          await client.query(
+            `UPDATE world_units
+             SET x = $3, y = $4, hp = $5, status = 'idle', march_plan = NULL, cargo = NULL, skirmish_stranded = $6, version = version + 1
+             WHERE campaign_id = $1 AND unit_id = $2`,
+            [campaignId, unit.unit_id, Number(unit.x), Number(unit.y), unit.hp, Boolean(unit.skirmish_stranded)]
+          );
+
+          await refreshPlayerVisibilityInTx(client, {
+            campaignRow,
+            playerId,
+            worldRow,
+            ownedCities: cityRows,
+            ownedUnits: Array.from(unitsById.values()),
+            simTimeMs: dueMs
+          });
+
+          events.push(await _appendPlayerEvent(client, {
+            campaignId,
+            playerId,
+            nextEventSeqRef,
+            topic: STREAM_TOPICS.OVERWORLD_SKIRMISH,
+            simTimeMs: dueMs,
+            payload: {
+              victory: false,
+              unitId: unit.unit_id,
+              unitName: unit.short_name,
+              hostileId: hRow.threat_id,
+              hostileName: hRow.name,
+              x: targetX,
+              y: targetY,
+              damageTaken: totalDmg,
+              remainingHp: unit.hp,
+              maxHp: Number(unit.max_hp || 100),
+              retreatedToCity: retreatCity ? retreatCity.name : null,
+              retreatedToCityId: retreatCity ? retreatCity.city_id : null,
+              stranded: Boolean(unit.skirmish_stranded),
+              reason: unit.skirmish_stranded ? 'no_owned_city_for_retreat' : null
+            }
+          }));
+          continue;
+        }
+      }
+    }
 
     // Check existing expansion-settler hostile ambush rule (D-04 / MC-041: permanent loss, zero refund)
     if (unit.is_expansion_unit === true && unit.unit_type === 'settler') {
@@ -388,10 +583,49 @@ export async function reconcileDueMarchJobsInTx(client, {
       unit.march_plan = null;
       await client.query(
         `UPDATE world_units
-         SET x = $3, y = $4, status = 'idle', march_plan = NULL, version = version + 1
+         SET x = $3, y = $4, status = 'idle', march_plan = NULL, skirmish_stranded = FALSE, version = version + 1
          WHERE campaign_id = $1 AND unit_id = $2`,
         [campaignId, unit.unit_id, targetX, targetY]
       );
+      // Hero Party arrival at an owned city: restore HP and bank eligible cargo into THAT exact city!
+      if (unit.unit_type === 'hero_party') {
+        const arrivedCity = (cityRows || []).find((c) => c && c.owner_player_id === playerId && Number(c.x) === targetX && Number(c.y) === targetY);
+        if (arrivedCity) {
+          unit.hp = Number(unit.max_hp || 100);
+          const cargo = unit.cargo || null;
+          const goldAmt = cargo ? Math.max(0, Math.floor(Number(cargo.gold || 0))) : 0;
+          const oreAmt = cargo ? Math.max(0, Math.floor(Number(cargo.ore || 0))) : 0;
+          if (goldAmt > 0 || oreAmt > 0) {
+            const stock = Object.assign({}, arrivedCity.stockpile || {});
+            if (goldAmt > 0) stock.gold = Number(stock.gold || 0) + goldAmt;
+            if (oreAmt > 0) stock.ore = Number(stock.ore || 0) + oreAmt;
+            arrivedCity.stockpile = stock;
+            dirtyCityRows.set(arrivedCity.city_id, arrivedCity);
+            unit.cargo = null;
+            playerStats.expeditionsBanked = Number(playerStats.expeditionsBanked || 0) + 1;
+            playerStatsDirty = true;
+            events.push(await _appendPlayerEvent(client, {
+              campaignId,
+              playerId,
+              nextEventSeqRef,
+              topic: STREAM_TOPICS.EXPEDITION_BANKED,
+              simTimeMs: dueMs,
+              payload: {
+                unitId: unit.unit_id,
+                unitName: unit.short_name,
+                cityId: arrivedCity.city_id,
+                cityName: arrivedCity.name,
+                gold: goldAmt,
+                ore: oreAmt
+              }
+            }));
+          }
+          await client.query(
+            `UPDATE world_units SET hp = $3, cargo = NULL, version = version + 1 WHERE campaign_id = $1 AND unit_id = $2`,
+            [campaignId, unit.unit_id, unit.hp]
+          );
+        }
+      }
       if (unit.unit_type === 'army') {
         const arrRes = await handleArmyArrivalInTx(client, {
           campaignId,
@@ -450,16 +684,20 @@ export async function reconcileDueMarchJobsInTx(client, {
   if (realmStockpileDirty) {
     playerRow.realm_stockpile = realmStockpile;
   }
+  if (playerStatsDirty) {
+    playerRow.player_stats = playerStats;
+  }
 
   const updRes = await client.query(
     `UPDATE campaign_players
      SET next_event_seq = $3,
          next_job_seq = $4,
          realm_stockpile = $5::jsonb,
+         player_stats = $6::jsonb,
          version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
-    [campaignId, playerId, nextEventSeqRef.value, nextJobSeqRef.value, JSON.stringify(realmStockpile)]
+    [campaignId, playerId, nextEventSeqRef.value, nextJobSeqRef.value, JSON.stringify(realmStockpile), JSON.stringify(playerStats)]
   );
   if (updRes.rowCount > 0) {
     playerRow.version = Number(updRes.rows[0].version);
@@ -550,12 +788,12 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
     };
   }
 
-  // AT-F04.3A scope guard: settlers only
-  if (unit.unit_type !== 'settler') {
+  // AT-F04.5A: settlers and hero_party units are supported by movement commands (armies use armyService)
+  if (unit.unit_type !== 'settler' && unit.unit_type !== 'hero_party') {
     return {
       ok: false,
       code: COMMAND_ERROR_CODES.PRIVILEGE_DENIED,
-      reason: 'Only settler movement is enabled in AT-F04.3A.',
+      reason: 'Only settler and hero party movement is supported by this command.',
       events: []
     };
   }

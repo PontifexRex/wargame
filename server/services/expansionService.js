@@ -47,8 +47,14 @@ import {
   ensurePlayerWorldInitialized,
   refreshPlayerVisibilityInTx
 } from './worldService.js';
+import {
+  HERO_RECRUIT_JOB_TYPE,
+  activateNextHeroRecruitHeadInTx,
+  completeHeroRecruitmentJobInTx,
+  cancelHeroRecruitmentItemInTx
+} from './heroService.js';
 
-export { SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE };
+export { SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, HERO_RECRUIT_JOB_TYPE };
 
 export const EXPANSION_COMMANDS = new Set([
   COMMAND_TYPES.RECRUIT_SETTLER,
@@ -60,7 +66,8 @@ export const EXPANSION_COMMANDS = new Set([
 
 export const EXPANSION_JOB_TYPES = new Set([
   SETTLER_RECRUIT_JOB_TYPE,
-  CITY_ESTABLISHMENT_JOB_TYPE
+  CITY_ESTABLISHMENT_JOB_TYPE,
+  HERO_RECRUIT_JOB_TYPE
 ]);
 
 function _clone(val) {
@@ -294,8 +301,18 @@ async function _activateNextSettlerRecruitInTx(client, {
   if (rq.length === 0) return { changed: false, started: false, blocked: false };
 
   const front = rq[0];
-  if (!front || !isExpansionRecruitmentJob(front)) {
+  if (!front) {
     return { changed: false, started: false, blocked: false };
+  }
+  if (!isExpansionRecruitmentJob(front)) {
+    const heroAct = await activateNextHeroRecruitHeadInTx(client, {
+      campaignId,
+      playerId,
+      cityRow,
+      simTimeMs,
+      nextJobSeqRef
+    });
+    return { changed: Boolean(heroAct && heroAct.activated), started: Boolean(heroAct && heroAct.activated), blocked: false };
   }
   if (front.status === 'training') {
     return { changed: false, started: false, blocked: false };
@@ -458,17 +475,26 @@ export async function reconcileDueExpansionJobsInTx(client, {
 
   const hasBlockedRecruit = cityRows.some((cr) => {
     const rq = Array.isArray(cr.recruitment_queue) ? cr.recruitment_queue : [];
-    return rq.length > 0 && isExpansionRecruitmentJob(rq[0]) && rq[0].status !== 'training';
+    return rq.length > 0 && rq[0] && rq[0].status !== 'training';
   });
+
+  // Canonical lock order: cities -> world_units -> scheduled_jobs
+  const ownedUnitsRes = await client.query(
+    `SELECT * FROM world_units
+     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
+     ORDER BY unit_id ASC
+     FOR UPDATE`,
+    [campaignId, playerId]
+  );
 
   const initialDueRes = await client.query(
     `SELECT * FROM scheduled_jobs
      WHERE campaign_id = $1 AND owner_player_id = $2
-       AND job_type IN ($3, $4) AND status = 'pending'
-       AND due_sim_time_ms <= $5
-     ORDER BY due_sim_time_ms ASC, seq ASC
+       AND job_type IN ($3, $4, $5) AND status = 'pending'
+       AND due_sim_time_ms <= $6
+     ORDER BY due_sim_time_ms ASC, seq ASC, job_id ASC
      FOR UPDATE`,
-    [campaignId, playerId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, Math.floor(simTimeMs)]
+    [campaignId, playerId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, HERO_RECRUIT_JOB_TYPE, Math.floor(simTimeMs)]
   );
 
   if (initialDueRes.rowCount === 0 && !hasBlockedRecruit) {
@@ -478,13 +504,6 @@ export async function reconcileDueExpansionJobsInTx(client, {
   const worldRow = await ensureCampaignWorldInitialized(client, campaignRow);
   await ensureCityFootprintClaimsBackfilled(client, campaignId);
 
-  const ownedUnitsRes = await client.query(
-    `SELECT * FROM world_units
-     WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
-     ORDER BY unit_id ASC
-     FOR UPDATE`,
-    [campaignId, playerId]
-  );
   const ownedUnits = ownedUnitsRes.rows.slice();
   const workingCities = cityRows.slice();
 
@@ -508,12 +527,12 @@ export async function reconcileDueExpansionJobsInTx(client, {
     const dueRes = await client.query(
       `SELECT * FROM scheduled_jobs
        WHERE campaign_id = $1 AND owner_player_id = $2
-         AND job_type IN ($3, $4) AND status = 'pending'
-         AND due_sim_time_ms <= $5
-       ORDER BY due_sim_time_ms ASC, seq ASC
+         AND job_type IN ($3, $4, $5) AND status = 'pending'
+         AND due_sim_time_ms <= $6
+       ORDER BY due_sim_time_ms ASC, seq ASC, job_id ASC
        LIMIT 1
        FOR UPDATE`,
-      [campaignId, playerId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, Math.floor(simTimeMs)]
+      [campaignId, playerId, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, HERO_RECRUIT_JOB_TYPE, Math.floor(simTimeMs)]
     );
     if (dueRes.rowCount === 0) break;
 
@@ -528,6 +547,36 @@ export async function reconcileDueExpansionJobsInTx(client, {
     completedJobIds.push(job.job_id);
     jobsProcessed += 1;
     didMutate = true;
+
+    if (job.job_type === HERO_RECRUIT_JOB_TYPE) {
+      playerRow.next_unit_seq = nextUnitSeq;
+      const heroDone = await completeHeroRecruitmentJobInTx(client, {
+        campaignRow,
+        playerRow,
+        cityRows: workingCities,
+        worldRow,
+        job,
+        nextEventSeqRef,
+        nextJobSeqRef
+      });
+      nextUnitSeq = Math.max(nextUnitSeq, Number(playerRow.next_unit_seq || 1));
+      if (heroDone && heroDone.ok && heroDone.cityRow) {
+        const actRes = await _activateNextSettlerRecruitInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRow: heroDone.cityRow,
+          allCityRows: workingCities,
+          unitRows: ownedUnits,
+          simTimeMs: dueMs,
+          nextJobSeqRef,
+          nextEventSeqRef
+        });
+        if (actRes && actRes.changed) {
+          dirtyCityIds.add(heroDone.cityRow.city_id);
+        }
+      }
+      continue;
+    }
 
     if (job.job_type === SETTLER_RECRUIT_JOB_TYPE) {
       const city = workingCities.find((c) => c.city_id === (p.cityId || job.city_id));
@@ -692,11 +741,13 @@ export async function reconcileDueExpansionJobsInTx(client, {
         `INSERT INTO cities (
            city_id, campaign_id, owner_player_id, name, x, y, level, founded_at_sim_ms,
            stockpile, buildings, plots, population, economy_carry, crafting_queue,
-           recruitment_queue, troop_training_queue, troop_groups, accounting_log, storage_meta
+           recruitment_queue, troop_training_queue, troop_groups, accounting_log, storage_meta,
+           vault_storage, provisions, gems
          ) VALUES (
            $1, $2, $3, $4, $5, $6, 1, $7,
            $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, '[]'::jsonb,
-           '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, $13::jsonb, $14::jsonb
+           '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, $13::jsonb, $14::jsonb,
+           $15::jsonb, $16::jsonb, $17::jsonb
          )
          RETURNING *`,
         [
@@ -720,7 +771,10 @@ export async function reconcileDueExpansionJobsInTx(client, {
             storage: newCityObj.storage,
             provisions: newCityObj.provisions,
             gems: newCityObj.gems
-          })
+          }),
+          JSON.stringify(newCityObj.storage || { id: 'city_storage_' + newCityId, name: newCityObj.name + ' Vault Storage', capacity: 200, items: [] }),
+          JSON.stringify(newCityObj.provisions || { potions: 0, recalls: 0 }),
+          JSON.stringify(newCityObj.gems || { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 })
         ]
       );
       const insertedCityRow = insCityRes.rows[0];
@@ -1031,7 +1085,67 @@ export async function executeAuthoritativeExpansionCommandInTx(client, {
 
     const targetItem = rq[idx];
     if (!isExpansionRecruitmentJob(targetItem)) {
-      return reject(COMMAND_ERROR_CODES.PRECONDITION_FAILED, 'Hero recruitment cancellation is not yet enabled on the authoritative server.');
+      const removedHero = rq.splice(idx, 1)[0];
+      cityRow.recruitment_queue = rq;
+      const cancelHeroRes = await cancelHeroRecruitmentItemInTx(client, {
+        campaignId,
+        playerId,
+        cityRow,
+        removed: removedHero,
+        simTimeMs,
+        nextEventSeqRef
+      });
+      const actRes = await _activateNextSettlerRecruitInTx(client, {
+        campaignRow,
+        playerRow,
+        cityRow,
+        allCityRows: workingCities,
+        unitRows: ownedUnits,
+        simTimeMs,
+        nextJobSeqRef,
+        nextEventSeqRef
+      });
+      if (actRes && actRes.changed) {
+        await client.query(
+          `UPDATE cities
+           SET stockpile = $3::jsonb,
+               population = $4::jsonb,
+               recruitment_queue = $5::jsonb,
+               version = version + 1
+           WHERE campaign_id = $1 AND city_id = $2`,
+          [
+            campaignId,
+            cityRow.city_id,
+            JSON.stringify(cityRow.stockpile || {}),
+            JSON.stringify(cityRow.population || {}),
+            JSON.stringify(cityRow.recruitment_queue || [])
+          ]
+        );
+      }
+      const hasBlockedNext = _computePlayerHasBlockedQueueHeadFromRows(playerRow, workingCities);
+      const updHeroCancel = await client.query(
+        `UPDATE campaign_players
+         SET next_event_seq = $3, next_job_seq = $4, has_blocked_queue_head = $5, version = version + 1
+         WHERE campaign_id = $1 AND player_id = $2
+         RETURNING version`,
+        [campaignId, playerId, nextEventSeqRef.value, nextJobSeqRef.value, hasBlockedNext]
+      );
+      if (updHeroCancel.rowCount > 0) playerRow.version = Number(updHeroCancel.rows[0].version);
+      playerRow.next_event_seq = nextEventSeqRef.value;
+      playerRow.next_job_seq = nextJobSeqRef.value;
+      return {
+        ok: true,
+        code: COMMAND_ERROR_CODES.OK,
+        data: {
+          cityId: cityRow.city_id,
+          cancelled: removedHero,
+          refundRatio: cancelHeroRes.refundRatio,
+          refundGold: cancelHeroRes.refundGold,
+          refundFood: cancelHeroRes.refundFood,
+          stockpile: cityRow.stockpile
+        },
+        events: cancelHeroRes.events || []
+      };
     }
 
     const removed = rq.splice(idx, 1)[0];
@@ -1437,11 +1551,13 @@ export async function executeAuthoritativeExpansionCommandInTx(client, {
       `INSERT INTO cities (
          city_id, campaign_id, owner_player_id, name, x, y, level, founded_at_sim_ms,
          stockpile, buildings, plots, population, economy_carry, crafting_queue,
-         recruitment_queue, troop_training_queue, troop_groups, accounting_log, storage_meta
+         recruitment_queue, troop_training_queue, troop_groups, accounting_log, storage_meta,
+         vault_storage, provisions, gems
        ) VALUES (
          $1, $2, $3, $4, $5, $6, 1, $7,
          $8::jsonb, '{"meeting_hall":1}'::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, '[]'::jsonb,
-         '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, $12::jsonb
+         '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, $12::jsonb,
+         $13::jsonb, $14::jsonb, $15::jsonb
        )
        RETURNING *`,
       [
@@ -1459,7 +1575,10 @@ export async function executeAuthoritativeExpansionCommandInTx(client, {
           productionCarry: { wood: 0, stone: 0, food: 0, gold: 0, water: 0, ore: 0 },
           sustenanceCarry: { food: 0, water: 0 }
         }),
-        JSON.stringify(firstStorageMeta)
+        JSON.stringify(firstStorageMeta),
+        JSON.stringify(firstStorageMeta.storage),
+        JSON.stringify(firstStorageMeta.provisions),
+        JSON.stringify(firstStorageMeta.gems)
       ]
     );
     workingCities.push(insCityRes.rows[0]);

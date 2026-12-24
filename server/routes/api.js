@@ -23,6 +23,11 @@ import {
   SETTLER_RECRUIT_JOB_TYPE,
   CITY_ESTABLISHMENT_JOB_TYPE
 } from '../services/expansionService.js';
+import {
+  HERO_RECRUIT_JOB_TYPE,
+  hydrateHeroRow,
+  hydratePartyRow
+} from '../services/heroService.js';
 
 const ALLOWED_PUBLIC_AUTH_ROUTES = new Set([
   'POST /api/auth/sign-in/email',
@@ -88,6 +93,14 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
         [campaignId, playerRow.player_id]
       );
+      const heroesRes = await client.query(
+        `SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC FOR UPDATE`,
+        [campaignId, playerRow.player_id]
+      );
+      const partiesRes = await client.query(
+        `SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC FOR UPDATE`,
+        [campaignId, playerRow.player_id]
+      );
       const invRes = await client.query(
         `SELECT * FROM player_inventory_stacks WHERE campaign_id = $1 AND player_id = $2 ORDER BY item_key ASC FOR UPDATE`,
         [campaignId, playerRow.player_id]
@@ -99,10 +112,10 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
       const jobsRes = await client.query(
         `SELECT * FROM scheduled_jobs
          WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
-           AND job_type NOT IN ($3, $4, $5, $6)
+           AND job_type NOT IN ($3, $4, $5, $6, $7)
          ORDER BY due_sim_time_ms ASC, seq ASC
          FOR UPDATE`,
-        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+        [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, HERO_RECRUIT_JOB_TYPE]
       );
 
       const wallNowMs = serverClock.nowWallMs();
@@ -115,13 +128,16 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
           simTimeMs
         });
       }
-      const activeArmiesRes = await client.query(
+      const activeUnitsRes = await client.query(
         `SELECT * FROM world_units
          WHERE campaign_id = $1 AND owner_player_id = $2
-           AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
+           AND alive = TRUE
+           AND ((unit_type = 'army' AND reintegrated = FALSE) OR unit_type = 'hero_party')
          ORDER BY unit_id ASC`,
         [campaignId, playerRow.player_id]
       );
+      const activeArmyRows = activeUnitsRes.rows.filter((u) => u && u.unit_type === 'army');
+      const activeHeroPartyRows = activeUnitsRes.rows.filter((u) => u && u.unit_type === 'hero_party');
       const uow = hydrateScopedUnitOfWork({
         campaignRow,
         playerRow,
@@ -129,7 +145,10 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         pendingJobRows: jobsRes.rows,
         inventoryRows: invRes.rows,
         entitlementRows: entRes.rows,
-        activeArmyRows: activeArmiesRes.rows,
+        activeArmyRows,
+        heroRows: heroesRes.rows,
+        partyRows: partiesRes.rows,
+        activeHeroPartyRows,
         simTimeMs,
         wallNowMs
       });
@@ -187,12 +206,21 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         if (expDueRes && expDueRes.didMutate) {
           const reloadedCities = await client.query('SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC', [campaignId, playerRow.player_id]);
           const reloadedPlayer = await client.query('SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2', [campaignId, playerRow.player_id]);
+          const reloadedHeroes = await client.query('SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC', [campaignId, playerRow.player_id]);
+          const reloadedParties = await client.query('SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC', [campaignId, playerRow.player_id]);
+          const reloadedUnits = await client.query(
+            `SELECT * FROM world_units
+             WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE
+               AND ((unit_type = 'army' AND reintegrated = FALSE) OR unit_type = 'hero_party')
+             ORDER BY unit_id ASC`,
+            [campaignId, playerRow.player_id]
+          );
           const reloadedJobs = await client.query(
             `SELECT * FROM scheduled_jobs
              WHERE campaign_id = $1 AND owner_player_id = $2 AND status = 'pending'
-               AND job_type NOT IN ($3, $4, $5, $6)
+               AND job_type NOT IN ($3, $4, $5, $6, $7)
              ORDER BY due_sim_time_ms ASC, seq ASC`,
-            [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE]
+            [campaignId, playerRow.player_id, UNIT_MARCH_STEP_JOB_TYPE, ARMY_OBJECTIVE_JOB_TYPE, SETTLER_RECRUIT_JOB_TYPE, CITY_ESTABLISHMENT_JOB_TYPE, HERO_RECRUIT_JOB_TYPE]
           );
           const pLatest = reloadedPlayer.rows[0] || playerRow;
           Object.assign(playerRow, pLatest);
@@ -203,7 +231,10 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
             pendingJobRows: reloadedJobs.rows,
             inventoryRows: invRes.rows,
             entitlementRows: entRes.rows,
-            activeArmyRows: activeArmiesRes.rows,
+            activeArmyRows: reloadedUnits.rows.filter((u) => u && u.unit_type === 'army'),
+            heroRows: reloadedHeroes.rows,
+            partyRows: reloadedParties.rows,
+            activeHeroPartyRows: reloadedUnits.rows.filter((u) => u && u.unit_type === 'hero_party'),
             simTimeMs,
             wallNowMs
           });
@@ -238,7 +269,10 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         playerVersion,
         cityVersions,
         lastEventSeq,
-        expansionSummary
+        expansionSummary,
+        heroes: Array.isArray(uow.state.world.heroes) ? uow.state.world.heroes : [],
+        parties: Array.isArray(uow.state.world.parties) ? uow.state.world.parties : [],
+        roster: uow.state.world.roster || { maxHeroes: 3, overallLeaderHeroId: null }
       };
     } catch (err) {
       try { await client.query('ROLLBACK'); } catch (_rb) {}
@@ -540,7 +574,10 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       playerBuildQueue: (summaryRes && summaryRes.ok && summaryRes.data && Array.isArray(summaryRes.data.playerConstructionQueue))
         ? summaryRes.data.playerConstructionQueue
         : ((snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []),
-      accelerators: (invRes && invRes.ok && invRes.data) ? invRes.data.accelerators : []
+      accelerators: (invRes && invRes.ok && invRes.data) ? invRes.data.accelerators : [],
+      heroes: snap.heroes || [],
+      parties: snap.parties || [],
+      roster: snap.roster || { maxHeroes: 3, overallLeaderHeroId: null }
     };
   });
 
@@ -692,7 +729,10 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       clockPaused: snap.clockPaused,
       city: cityProjected,
       playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || [],
-      expansionSummary: snap.expansionSummary || null
+      expansionSummary: snap.expansionSummary || null,
+      heroes: snap.heroes || [],
+      parties: snap.parties || [],
+      roster: snap.roster || { maxHeroes: 3, overallLeaderHeroId: null }
     };
   });
 
@@ -771,6 +811,17 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
           'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
           [campaignId, playerRow.player_id]
         );
+        const ownedHeroesRes = await client.query(
+          'SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC',
+          [campaignId, playerRow.player_id]
+        );
+        const ownedPartiesRes = await client.query(
+          'SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC',
+          [campaignId, playerRow.player_id]
+        );
+        const hydratedOwHeroes = ownedHeroesRes.rows.map(hydrateHeroRow).filter(Boolean);
+        const hydratedOwParties = ownedPartiesRes.rows.map(hydratePartyRow).filter(Boolean);
+        const owRosterMeta = (playerRow.roster_meta && typeof playerRow.roster_meta === 'object') ? playerRow.roster_meta : {};
         const expansionSummary = buildPlayerExpansionSummaryFromRows({
           campaignRow,
           playerRow,
@@ -791,6 +842,12 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
           lastEventSeq: Number(playerRow.next_event_seq || 1) - 1,
           realmStockpile: playerRow.realm_stockpile || {},
           expansionSummary,
+          heroes: hydratedOwHeroes,
+          parties: hydratedOwParties,
+          roster: {
+            maxHeroes: Math.max(1, Number(owRosterMeta.maxHeroes || 3)),
+            overallLeaderHeroId: owRosterMeta.overallLeaderHeroId || (hydratedOwHeroes.length > 0 ? hydratedOwHeroes[0].id : null)
+          },
           overworld
         };
       } catch (err) {

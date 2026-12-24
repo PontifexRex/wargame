@@ -498,7 +498,9 @@ export function renderWargameCharacterSheetModal(simHost) {
       '<div class="mt-3 pt-2.5 border-t border-[#283347] space-y-2">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
           '<span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#34d399]">🎯 Proficiency, Lore &amp; Mastery</span>' +
-          '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>' +
+          (simHost.state && simHost.state._isRemoteDisplay
+            ? '<button type="button" disabled title="Hero Training unlocks in AT-F04.6" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[10px] font-mono font-bold text-[#64748b] uppercase opacity-50 cursor-not-allowed">🎯 Training Hub (4.6)</button>'
+            : '<button type="button" onclick="window.WargameApp.handleOpenTrainingHub({ heroId: \'' + rawHero.id + '\' })" class="px-2 py-0.5 rounded bg-[#080b11] hover:bg-[#34d399] hover:text-[#080b11] border border-[#34d399]/50 text-[10px] font-mono font-bold text-[#34d399] uppercase cursor-pointer">🎯 Open Training Hub</button>') +
         '</div>' +
         (permD && devDerived ? (
           '<div class="flex flex-wrap gap-2 text-[10px] font-mono text-[#94a3b8]">' +
@@ -2887,7 +2889,16 @@ export function renderCityBuilderPanel(simHost) {
             🚪 Enter ${curBDef.name}
           </button>
           <!-- Upgrade Action -->
-          ${!isMax ? `
+          ${!isMax ? (function() {
+            const upgradePrereqMet = isBuildingPrerequisiteMet(city, curBId, { state: state, targetLevel: nextLevel });
+            const upgradePrereqReason = !upgradePrereqMet
+              ? (getBuildingPrerequisiteMissingReason(city, curBId, { state: state, targetLevel: nextLevel }) || 'Prerequisite required')
+              : null;
+            const upgradeBlocked = blockedByMeetingHall || !upgradePrereqMet;
+            const blockBtnLabel = blockedByMeetingHall
+              ? ('Requires Meeting Hall Lv ' + nextLevel)
+              : (upgradePrereqReason || 'Prerequisite Required');
+            return `
             <div class="p-2.5 rounded bg-[#111722] border border-[#283347] space-y-1.5">
               <div class="flex justify-between items-center text-[11px] font-mono">
                 <span class="text-[#e6edf3] font-bold">Upgrade to Level ${nextLevel}</span>
@@ -2901,11 +2912,17 @@ export function renderCityBuilderPanel(simHost) {
                   ⚠️ Capped by Meeting Hall (Lv ${meetingHallLevel}). Upgrade Meeting Hall first!
                 </div>
               ` : ''}
-              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${blockedByMeetingHall ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${!blockedByMeetingHall ? (canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-[#1a2232] hover:bg-[#283347] text-amber-300 border border-amber-500/40') : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
-                ${blockedByMeetingHall ? ('Requires Meeting Hall Lv ' + nextLevel) : (canAfford ? '▲ Upgrade Structure' : '⏳ Queue Upgrade (Waits for Funds)')}
+              ${(!blockedByMeetingHall && upgradePrereqReason) ? `
+                <div class="text-[10px] font-mono text-amber-400 font-bold bg-amber-950/30 p-1.5 rounded border border-amber-500/30">
+                  ⚠️ ${upgradePrereqReason}
+                </div>
+              ` : ''}
+              <button data-action="queue-building" data-plot-index="${selPlot.plotIndex}" data-building-id="${curBId}" onclick="window.WargameApp.handleQueueBuilding(${selPlot.plotIndex}, '${curBId}')" ${upgradeBlocked ? 'disabled' : ''} class="w-full py-1.5 rounded font-bold text-xs uppercase cursor-pointer ${!upgradeBlocked ? (canAfford ? 'bg-amber-400 hover:bg-amber-500 text-slate-900' : 'bg-[#1a2232] hover:bg-[#283347] text-amber-300 border border-amber-500/40') : 'bg-slate-800 text-slate-500 cursor-not-allowed'}">
+                ${upgradeBlocked ? blockBtnLabel : (canAfford ? '▲ Upgrade Structure' : '⏳ Queue Upgrade (Waits for Funds)')}
               </button>
             </div>
-          ` : `
+            `;
+          })() : `
             <div class="p-2 rounded bg-[#111722] text-center text-xs font-mono text-amber-400">★ Maximum Level Reached</div>
           `}
 

@@ -10438,7 +10438,8 @@ export function evaluateWargameSelfTests() {
   addHeroConsumable(hA85, 'potions', 2, { isSecured: true });
   host85.state.world.heroes = [hA85, hB85];
 
-  // Owned hero strategy command succeeds; wrong-owner actor rejected; remote host default-denied
+  // Owned hero strategy command succeeds; wrong-owner actor rejected; AT-F04.5A allowlists strategy quick-slots
+  // while unmigrated dungeon commands remain default-denied in remoteHost mode
   const assignA85 = router85.dispatchAsPlayer({
     type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
     payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 2, kind: 'item', id: 'healing_tonic' }
@@ -10452,17 +10453,18 @@ export function evaluateWargameSelfTests() {
     accountId: 'acct_p1', playerId: 'player_1', role: ACTOR_ROLES.PLAYER, campaignId: host85.state.world.campaignId, memberships: ['player_1'], remoteHost: true
   });
   const remoteDeny85 = router85.dispatch({
-    type: COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT,
-    payload: { heroId: hA85.id, contextId: 'tactical_dungeon', slotIndex: 3, kind: 'item', id: 'healing_tonic' }
+    type: COMMAND_TYPES.ENTER_DUNGEON,
+    payload: { unitId: 'u_none' }
   }, remoteCtx85);
 
   // Per-hero isolation: Hero A has Healing Tonic in slot 2; Hero B is completely untouched
   const slotsA85 = getHeroQuickSlots(hA85, 'tactical_dungeon');
   const slotsB85 = getHeroQuickSlots(hB85, 'tactical_dungeon');
   const defaultDenyOk85 = Boolean(
-    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) &&
-    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) &&
-    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS)
+    REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.ASSIGN_HERO_QUICK_SLOT) &&
+    REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.CLEAR_HERO_QUICK_SLOT) &&
+    REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.SWAP_HERO_QUICK_SLOTS) &&
+    !REMOTE_SAFE_STRATEGY_COMMANDS.has(COMMAND_TYPES.ENTER_DUNGEON)
   );
   const t85Pass = Boolean(
     assignA85.ok &&

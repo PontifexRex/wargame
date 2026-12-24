@@ -110,6 +110,8 @@ export const campaignPlayers = pgTable('campaign_players', {
   hasBlockedConstructionHead: boolean('has_blocked_construction_head').notNull().default(false),
   hasBlockedQueueHead: boolean('has_blocked_queue_head').notNull().default(false),
   realmStockpile: jsonb('realm_stockpile').notNull().default({ wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),
+  rosterMeta: jsonb('roster_meta').notNull().default({ maxHeroes: 3, overallLeaderHeroId: null }),
+  playerStats: jsonb('player_stats').notNull().default({ skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 }),
   nextUnitSeq: bigint('next_unit_seq', { mode: 'number' }).notNull().default(1),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -138,6 +140,9 @@ export const cities = pgTable('cities', {
   troopGroups: jsonb('troop_groups').notNull().default([]),
   accountingLog: jsonb('accounting_log').notNull().default([]),
   storageMeta: jsonb('storage_meta').notNull().default({}),
+  vaultStorage: jsonb('vault_storage'),
+  provisions: jsonb('provisions').notNull().default({ potions: 0, recalls: 0 }),
+  gems: jsonb('gems').notNull().default({ ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 }),
   economyCarry: jsonb('economy_carry').notNull().default({ productionCarry: {}, sustenanceCarry: {} }),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -383,6 +388,10 @@ export const worldUnits = pgTable('world_units', {
   troopGroups: jsonb('troop_groups').notNull().default([]),
   objective: jsonb('objective'),
   lastCombatResult: jsonb('last_combat_result'),
+  leaderHeroId: text('leader_hero_id'),
+  heroClassId: text('hero_class_id'),
+  cargo: jsonb('cargo'),
+  skirmishStranded: boolean('skirmish_stranded').notNull().default(false),
   reintegrated: boolean('reintegrated').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -477,5 +486,47 @@ export const battleReports = pgTable('battle_reports', {
     columns: [t.campaignId, t.ownerPlayerId],
     foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
     name: 'fk_battle_reports_owner_player'
+  }).onDelete('cascade')
+]);
+
+// AT-F04.5A: Authoritative Player Heroes & Parties (0014)
+export const playerHeroes = pgTable('player_heroes', {
+  campaignId: text('campaign_id').notNull(),
+  heroId: text('hero_id').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  homeCityId: text('home_city_id'),
+  partyId: text('party_id'),
+  classId: text('class_id').notNull(),
+  name: text('name').notNull(),
+  level: integer('level').notNull().default(1),
+  xp: integer('xp').notNull().default(0),
+  bagCapacity: integer('bag_capacity').notNull().default(16),
+  heroData: jsonb('hero_data').notNull().default({}),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.heroId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_heroes_owner_player'
+  }).onDelete('cascade')
+]);
+
+export const playerParties = pgTable('player_parties', {
+  campaignId: text('campaign_id').notNull(),
+  partyId: text('party_id').notNull(),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  leaderHeroId: text('leader_hero_id').notNull(),
+  memberHeroIds: jsonb('member_hero_ids').notNull().default([]),
+  cityId: text('city_id'),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.partyId] }),
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_player_parties_owner_player'
   }).onDelete('cascade')
 ]);

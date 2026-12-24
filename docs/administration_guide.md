@@ -279,3 +279,16 @@ Open **`http://127.0.0.1:5173/admin.html`** (or Option **`[9]`** in `Aethelgard-
   1. **Never hot-downgrade** an active `AT-F04.4B` database to a pre-`AT-F04.4B` binary: older binaries cannot advance in-progress `ENGAGE_TARGET` `ARMY_OBJECTIVE_COMPLETE` round jobs, cannot persist `battle_reports` or `last_combat_result`, and would stall committed armies.
   2. To halt new military target engagements safely in an emergency, deploy a **forward-fix** that rejects only new `targetId` payloads in `CMD_DEPLOY_ARMY` and `CMD_REDIRECT_ARMY` (e.g., returning `503 COMBAT_DISABLED`) while keeping `resolveArmyObjectiveJobInTx`, `handleArmyArrivalInTx`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY`, `UNIT_MARCH_STEP`, and `ARMY_OBJECTIVE_COMPLETE` active.
   3. All currently committed or en-route armies then finish their active battles or reconcile cleanly, record their reports, and return surviving troops to their home city Barracks with zero capacity drift or orphaned jobs.
+
+---
+
+## 17. Authoritative Heroes, Equipment, City Services & Migration `0014` Safe Disable Procedure (`AT-F04.5A` — v0.12)
+
+- **Migration `0014_heroes_equipment_services.sql`:** Additive migration preserving `0001`–`0013` unchanged. Adds `player_heroes` and `player_parties` tables, `campaign_players.roster_meta` / `player_stats`, `cities.vault_storage` / `provisions` / `gems` (with backfill from `storage_meta`), and `world_units.leader_hero_id` / `hero_class_id` / `cargo` / `skirmish_stranded` plus partial unique index `idx_world_units_active_hero_party_leader`.
+- **Validated Pre-`0014` Backup & Upgrade Rehearsal (`MIG-TD-01`):**
+  - Fresh pre-`0014` backup created and restore+upgrade-verified via `npm.cmd run verify:migration -- --backup-dev-out .aethelgard-runtime/backups/aethelgard_dev_pre_0014_20261223.sql` before applying `0014` to `aethelgard_dev` (`npm.cmd run server:migrate:dev`).
+  - Recovery from a schema/code issue is via **forward fix** or **owner-approved restore** of `.aethelgard-runtime/backups/aethelgard_dev_pre_0014_20261223.sql` into a clean database (never drop populated tables/columns and never hot-downgrade an active `AT-F04.5A` database to a pre-`0014` binary).
+- **Safe Procedure to Disable New Hero Recruitment / Service Spending (Preserving Recalls, Withdrawals & Queued Work):**
+  1. **Never hot-downgrade** an active `AT-F04.5A` database to a pre-`0014` binary: older binaries cannot reconcile `HERO_RECRUIT_COMPLETE` jobs in `cities.recruitment_queue`, cannot bank `hero_party` cargo on arrival, and do not read/write `cities.vault_storage` / `provisions` / `gems`.
+  2. To halt new Hero recruitment or city service spending safely in an emergency, deploy a **forward-fix** that rejects only new spending entry points (`CMD_RECRUIT_HERO`, `CMD_FORGE_EQUIPMENT`, `CMD_TEMPER_EQUIPMENT`, `CMD_PUNCH_SOCKET`, `CMD_BREW_PROVISION`, `CMD_MARKET_BUY_EQUIPMENT`) with `503 FEATURE_DISABLED`, while keeping `HERO_RECRUIT_COMPLETE` reconciliation, `CMD_CANCEL_RECRUITMENT`, `CMD_ORDER_UNIT_MARCH` (recalls to city & cargo banking), `CMD_WITHDRAW_FROM_CITY_STORAGE`, `CMD_DEPOSIT_TO_CITY_STORAGE`, `CMD_TRANSFER_CITY_PROVISION`, and `CMD_DISMISS_HERO` active.
+  3. Queued hero recruitments then finish or cancel cleanly, marching hero parties return safely and bank cargo, and players retain full access to withdraw or safeguard their items.

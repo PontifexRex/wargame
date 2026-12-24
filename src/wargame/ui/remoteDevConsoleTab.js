@@ -250,7 +250,19 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Quick Setup:</span>' +
           '<select data-dev-field="remoteBldSel" class="px-1.5 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' +
-            '<option value="arcane_academy">Arcane Academy</option><option value="smeltery">Smeltery</option><option value="barracks">Barracks</option><option value="fighter_camp">Fighter Camp</option><option value="archer_camp">Archer Camp</option><option value="warehouse">Warehouse</option>' +
+            '<option value="guild_hall">Adventurers Guild Hall</option>' +
+            '<option value="garrison">City Garrison</option>' +
+            '<option value="blacksmith">Blacksmith &amp; Star-Forge</option>' +
+            '<option value="lapidary">Lapidary Workshop</option>' +
+            '<option value="apothecary">Alchemist Apothecary</option>' +
+            '<option value="market_post">Market &amp; Trade Post</option>' +
+            '<option value="arcane_academy">Arcane Academy</option>' +
+            '<option value="smeltery">Smeltery</option>' +
+            '<option value="barracks">Barracks</option>' +
+            '<option value="fighter_camp">Fighter Camp</option>' +
+            '<option value="archer_camp">Archer Camp</option>' +
+            '<option value="warehouse">Warehouse</option>' +
+            '<option value="meeting_hall">Meeting Hall</option>' +
           '</select>' +
           '<button type="button" data-dev-remote-action="setup-building"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#334155] text-white' + disCls + '">Place Lv.1</button>' +
           '<button type="button" data-testid="dev-remote-grant-troops" data-dev-remote-action="grant-troops"' + disAttr + ' class="px-2 py-0.5 rounded bg-[#7f1d1d] text-[#fecaca]' + disCls + '">+3 Infantry Lv.1</button>' +

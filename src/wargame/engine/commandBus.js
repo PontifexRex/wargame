@@ -3080,8 +3080,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     const hero = (world.heroes || []).find(function(h) { return h.id === payload.heroId; });
     if (!hero || !Array.isArray(hero.bagGear)) return reject('Hero not found');
     if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
-    if (city.storage.items.length >= (city.storage.capacity || 200)) {
-      return reject('City Vault Storage is full');
+    const depositCap = computeCityStorageSlotCapacity(city);
+    city.storage.capacity = depositCap;
+    if (city.storage.items.length >= depositCap) {
+      return reject('City Vault Storage is full (' + city.storage.items.length + '/' + depositCap + ')');
     }
     const idx = hero.bagGear.findIndex(function(it) { return it.uid === payload.itemUid; });
     if (idx === -1) return reject('Item not found in hero pack');
@@ -3136,7 +3138,8 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
       return reject('Hero pack is already empty');
     }
     if (!isOwnedHero(hero)) return reject('Actor does not own hero "' + hero.id + '"');
-    const cap = city.storage.capacity || 200;
+    const cap = computeCityStorageSlotCapacity(city);
+    city.storage.capacity = cap;
     const atCity = isHeroPresentAtCity(world, city, hero);
     if (getOwnedCities(state, execPlayerId).length > 1 && !atCity) {
       return reject(hero.name + ' must be physically present at ' + city.name + ' to store pack items in its Vault');
@@ -3436,8 +3439,10 @@ export function dispatchWargameCommand(commandEnvelope, state, scheduler, eventS
     if (!city.storage || !Array.isArray(city.storage.items)) {
       city.storage = createInventoryContainer('city_storage_' + city.id, city.name + ' Vault Storage', CITY_STORAGE_BASE_CAPACITY || 200);
     }
-    if (city.storage.items.length >= (city.storage.capacity || 200)) {
-      return reject(city.name + ' Vault Storage is full');
+    const forgeVaultCap = computeCityStorageSlotCapacity(city);
+    city.storage.capacity = forgeVaultCap;
+    if (city.storage.items.length >= forgeVaultCap) {
+      return reject(city.name + ' Vault Storage is full (' + city.storage.items.length + '/' + forgeVaultCap + ')');
     }
 
     const slot = payload.slot || 'weapon';

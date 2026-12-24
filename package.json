@@ -22,6 +22,7 @@
     "test:overworld": "node server/test/overworldExpansionAuthority.test.mjs",
     "test:expansion": "node server/test/expansionFoundingAuthority.test.mjs",
     "test:armies": "node server/test/fieldArmiesAuthority.test.mjs",
+    "test:heroes": "node server/test/heroesEquipmentAuthority.test.mjs",
     "benchmark:economy": "node scripts/benchmark-economy-a.mjs",
     "admin:bootstrap": "node server/cli/adminBootstrap.js",
     "admin:bootstrap:test": "node server/cli/adminBootstrap.js --test",

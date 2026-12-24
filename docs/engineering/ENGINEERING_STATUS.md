@@ -4,7 +4,7 @@
 
 ## 1. Current Accepted Baseline
 
-- **Accepted Baseline:** `AT-F04.4B` (owner-accepted; preceding `origin/main` checkpoint `9d61b38216290229b4c3e2be397cd3cc7140f4d2`)
+- **Accepted Baseline:** `AT-F04.5A` + `AT-F04.5A.1` (owner-accepted; preceding `origin/main` checkpoint `a1d9827cc461dabd754ccc1e039b686b5e192e38`)
 - **Accepted Increments:**
   - `AT-F04.1` — PostgreSQL + Fastify + Better Auth authoritative backend foundation
   - `ADM-01A` / `ADM-01A.1` — Local Environment Manager & Windows Launcher (`Aethelgard-Manager.cmd`)
@@ -20,17 +20,23 @@
   - `AT-F04.3B` + `AT-F04.3B.1` — Authoritative settler recruitment (`SETTLER_RECRUIT_COMPLETE`), prorated cancellation with atomic overflow accounting (`accounting_log` + `RESOURCE_ACCOUNTING`, 0 pop refund), starter first-city founding (+ one-time ACC-01), scheduled 1h expansion city founding (`CITY_ESTABLISHMENT_COMPLETE`), atomic `world_footprint_tiles` PK overlap guard, 0-city `CMD_RESPAWN_SETTLER`, migration `0011` reconciling all 3 carried `AT-F04.3A` findings, smooth RAF remote march interpolation with targeted hex-boundary sync, operator session/reauth recovery, remote construction placeholders & upgrade continuity, multi-city commitment parity, and exact `has_blocked_queue_head` cleanup
   - `AT-F04.4A` — Authoritative Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return), additive migration `0012_field_armies.sql`, Barracks capacity conservation across deployed armies, durable `UNIT_MARCH_STEP` + `ARMY_OBJECTIVE_COMPLETE` patrol processing, safe-halt on unavailable home city with idempotent rejected receipts, coalesced multi-unit boundary sync with `workspaceEpoch` isolation & error backoff, and read-only admin overworld army diagnostics
   - `AT-F04.4B` — Authoritative Hostile Military Target Combat (`CMD_DEPLOY_ARMY` / `CMD_REDIRECT_ARMY` target engagement), shared `src/wargame/data/troops.js` deterministic timed-round parity, additive migration `0013_military_target_combat.sql` (scoped `battle_reports`, `world_units.last_combat_result`, `world_threats` clear columns & repeat-safe metadata backfill), D-01 campaign-wide one-time clears, D-02 non-exclusive contention with global chronological scheduler ordering & fog-safe hidden-clear reconciliation, planned-outcome redaction, live per-round map/UI feedback, and local-dev `Spawn Test Target (Dev)` affordance
-- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `verify:migration` PASS, `test:armies` 10/10, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 3/3, `test:adm` 9/9, prod-preview Playwright 30/30, `index:engineering:check` OK.
+  - `AT-F04.5A` + `AT-F04.5A.1` — Authoritative Heroes, Field Parties, Equipment, 4 Quick Slots, City Vault (`computeCityStorageSlotCapacity` with plot bonus slots), Blacksmith/Lapidary, Apothecary & Explicit Resupply (`to_hero`/`to_city` validation), Merchant buy/sell/lock, additive migration `0014_heroes_equipment_services.sql` (`player_heroes`, `player_parties`, `roster_meta`, `player_stats`, `vault_storage`/`provisions`/`gems`, `hero_party` unit state), D-01 single physical location & party reassignment, D-02 wandering hostile skirmishes & origin/nearest-city/0-city stranded retreat fallback, leader equipment `maxHp` sync without free healing, canonical hero/threat lock ordering, safe Hero dismissal, and live Online Mode UI fixes (live queue countdowns, Hero Sheet ability filters, City grid toggle & Exit to City, upgrade prerequisites, expanded Dev Console Quick Setup)
+- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `verify:migration` PASS (fresh + pre-`0014` dev backup/restore/upgrade + repeat-safe), `test:heroes` 10/10, `test:armies` 10/10, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 3/3, `test:adm` 9/9 (`verify:backend` 10/10 suites, 86/86 checks), prod-preview Playwright 31/31 (`--retries=0`), `index:engineering:check` OK.
 
 ## 2. Active Authoritative Migration Roadmap (Not Started)
 
 | Sequence | Increment | Scope |
 |---|---|---|
-| 1 | **`AT-F04.5`** | Authoritative Heroes, Parties, Equipment, Vault, Blacksmith, Apothecary, Merchant & Guided Tasks |
+| 1 | **`AT-F04.5B`** *(Not Started — separate handoff required)* | Authoritative Guided Tasks (`CMD_CLAIM_TASK_REWARD`) & Overworld Strategic Abilities (Forage, Reconnaissance, Forced Pace, Camouflage) |
 | 2 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
 | 3 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
 | 4 | **`AT-F04.2C`** | 100-player scale & multi-day catch-up performance optimization |
 | 5 | **`ADM-02`** | Comprehensive Developer Console overhaul (deferred until after authoritative gameplay migration) |
+
+### Owner-Approved Design Decisions Recorded for Later `AT-F04.5B` Planning (Do Not Implement Until Authorized)
+
+- **`AT-F04.5` D-03 (Guided Tasks):** Initialize demonstrably satisfied tasks as completed and claimable once; preserve prior claims; do not infer unrecorded historical actions; keep dungeon-dependent tasks incomplete until `AT-F04.6`. (`campaign_players.player_stats` in `0014` already preserves `heroesRecruited`, `skirmishesWon`, `totalUnitSteps`, `expeditionsBanked`, and `troopsTrained` evidence.)
+- **`AT-F04.5` D-04 (Strategic Abilities):** Track forage depletion per player per campaign and credit the party's originating city with no silent fallback; keep reconnaissance player-specific, forced pace expiry server-authoritative, and camouflage consistent with existing rules; preserve activity evidence for field experience qualification in `AT-F04.6`.
 
 ## 3. Known Technical Debt (Carried Forward)
 

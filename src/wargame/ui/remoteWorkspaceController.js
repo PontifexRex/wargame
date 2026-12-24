@@ -59,6 +59,7 @@ export function createRemoteWorkspaceController(deps) {
   let remoteAdapter = null;
   let pollTimer = null;
   let pollInFlight = false;
+  let commandInFlightCount = 0;
   let marchSyncTimer = null;
   let marchSyncInFlight = false;
   let marchSyncScheduledDueMs = 0;
@@ -73,6 +74,8 @@ export function createRemoteWorkspaceController(deps) {
     selectedPlotIndex: null,
     selectedUnitId: null,
     openFacilityId: null,
+    facilityTab: null,
+    cityViewMode: 'iso',
     researchHubOpen: false,
     moveBuildingSourcePlot: null,
     pendingDemolishPlot: null,
@@ -85,7 +88,19 @@ export function createRemoteWorkspaceController(deps) {
     pickingDeployHex: false,
     selectedMilitaryTargetId: null,
     battleOutcomeBanner: null,
-    battleResultsPopup: null
+    battleResultsPopup: null,
+    openHeroSheetId: null,
+    confirmRetireHero: false,
+    spellbookContextFilter: 'all',
+    spellbookKindFilter: 'all',
+    spellbookActiveContext: 'tactical_dungeon',
+    selectedForgeSlot: 'weapon',
+    selectedTemperOwner: 'vault',
+    merchantUi: null,
+    recruitFeedback: null,
+    provisionFeedback: null,
+    forgeFeedback: null,
+    marketFeedback: null
   };
 
   let battleBannerTimer = null;
@@ -241,6 +256,13 @@ export function createRemoteWorkspaceController(deps) {
     remoteUiState.selectedTroopQty = {};
     remoteUiState.selectedTroopLevel = {};
     remoteUiState.selectedTroopUpgradeQty = {};
+    remoteUiState.openHeroSheetId = null;
+    remoteUiState.confirmRetireHero = false;
+    remoteUiState.merchantUi = null;
+    remoteUiState.recruitFeedback = null;
+    remoteUiState.provisionFeedback = null;
+    remoteUiState.forgeFeedback = null;
+    remoteUiState.marketFeedback = null;
     if (typeof document !== 'undefined') {
       const m = document.getElementById('wgDeployArmyModal');
       if (m) m.classList.add('hidden');
@@ -976,6 +998,7 @@ export function createRemoteWorkspaceController(deps) {
     const reqScope = cityId ? { cityId: cityId } : {};
     statusNotice = '';
     workspaceError = '';
+    commandInFlightCount += 1;
     return remoteAdapter.dispatchCommand(snap.activeCampaignId, {
       type: cmdType,
       scope: reqScope,
@@ -984,10 +1007,12 @@ export function createRemoteWorkspaceController(deps) {
       if (res && res.ok) {
         statusNotice = 'Confirmed by server: ' + String(cmdType).replace(/^CMD_/, '').replace(/_/g, ' ');
         return _refreshActiveCampaign().then(function() {
+          commandInFlightCount = Math.max(0, commandInFlightCount - 1);
           syncRemoteWorkspace();
           return res;
         });
       }
+      commandInFlightCount = Math.max(0, commandInFlightCount - 1);
       if (_isSessionInvalidError(res)) {
         _handleRemoteSessionLost();
         return res;
@@ -995,6 +1020,9 @@ export function createRemoteWorkspaceController(deps) {
       workspaceError = (res && (res.reason || res.code)) || 'Server rejected command.';
       syncRemoteWorkspace();
       return res;
+    }).catch(function(err) {
+      commandInFlightCount = Math.max(0, commandInFlightCount - 1);
+      throw err;
     });
   }
 
@@ -1153,6 +1181,14 @@ export function createRemoteWorkspaceController(deps) {
     getRemoteUiState: getRemoteUiState,
     enterRemoteMode: enterRemoteMode,
     syncRemoteWorkspace: syncRemoteWorkspace,
+    syncRemoteDisplayTick: function() {
+      if (commandInFlightCount > 0 || pollInFlight) return;
+      if (typeof document !== 'undefined' && document.activeElement) {
+        const tag = String(document.activeElement.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      }
+      syncRemoteWorkspace();
+    },
     syncAuthorityHeaderAndModals: syncAuthorityHeaderAndModals,
     selectRemoteCity: selectRemoteCity,
     setRemoteSelectedUnitId: setRemoteSelectedUnitId,

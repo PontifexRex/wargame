@@ -10,7 +10,14 @@ import { createWorldEventStream } from '../../src/wargame/engine/eventStream.js'
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
 import { migrateLegacyTroopBatches } from '../../src/wargame/engine/queues.js';
 import { ensureProgressionState, getPlayerResearchQueue } from '../../src/progression/progressionState.js';
-import { CAMPAIGN_PHASES, WARGAME_VIEWS, WARGAME_SCHEMA_VERSION } from '../../src/wargame/constants.js';
+import { CAMPAIGN_PHASES, WARGAME_VIEWS, WARGAME_SCHEMA_VERSION, BASE_MAX_HERO_ROSTER } from '../../src/wargame/constants.js';
+import {
+  hydrateHeroRow,
+  hydratePartyRow,
+  getCityVaultFromRow,
+  getCityProvisionsFromRow,
+  getCityGemsFromRow
+} from './heroService.js';
 
 function _clone(val) {
   return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
@@ -24,6 +31,9 @@ export function hydrateScopedUnitOfWork({
   inventoryRows = [],
   entitlementRows = [],
   activeArmyRows = [],
+  heroRows = [],
+  partyRows = [],
+  activeHeroPartyRows = [],
   simTimeMs,
   wallNowMs
 }) {
@@ -105,9 +115,9 @@ export function hydrateScopedUnitOfWork({
       recruitmentQueue: _clone(cr.recruitment_queue || []),
       troopTrainingQueue: _clone(cr.troop_training_queue || []),
       accountingLog: _clone(cr.accounting_log || []),
-      storage: _clone((cr.storage_meta && cr.storage_meta.storage) || { id: 'city_storage_' + cr.city_id, name: cr.name + ' Vault', capacity: 200, items: [] }),
-      provisions: _clone((cr.storage_meta && cr.storage_meta.provisions) || { potions: 0, recalls: 0 }),
-      gems: _clone((cr.storage_meta && cr.storage_meta.gems) || { ruby: 0, emerald: 0, sapphire: 0, topaz: 0, void_diamond: 0 }),
+      storage: getCityVaultFromRow(cr),
+      provisions: getCityProvisionsFromRow(cr),
+      gems: getCityGemsFromRow(cr),
       buildQueue: [],
       maxBuildQueueSlots: 3,
       selectedPlotIndex: 27,
@@ -145,6 +155,49 @@ export function hydrateScopedUnitOfWork({
       }
     }
   }
+
+  // Hydrate active owned hero parties so isHeroPresentAtCity and city services enforce exact physical presence (AT-F04.5A)
+  const heroPartyArr = Array.isArray(activeHeroPartyRows) ? activeHeroPartyRows : [];
+  for (let hi = 0; hi < heroPartyArr.length; hi++) {
+    const hr = heroPartyArr[hi];
+    if (!hr || !hr.alive || hr.unit_type !== 'hero_party') continue;
+    hydratedArmyUnits.push({
+      id: hr.unit_id,
+      partyId: hr.unit_id,
+      ownerPlayerId: hr.owner_player_id,
+      unitType: 'hero_party',
+      name: hr.name || 'Vanguard Party',
+      leaderHeroId: hr.leader_hero_id || null,
+      heroClassId: hr.hero_class_id || 'adventurer',
+      homeCityId: hr.origin_city_id || null,
+      x: Number(hr.x),
+      y: Number(hr.y),
+      alive: true,
+      status: hr.status || 'idle',
+      cargo: _clone(hr.cargo || {}),
+      skirmishStranded: Boolean(hr.skirmish_stranded)
+    });
+  }
+
+  const hydratedHeroes = (Array.isArray(heroRows) ? heroRows : []).map(hydrateHeroRow).filter(Boolean);
+  const hydratedParties = (Array.isArray(partyRows) ? partyRows : []).map(hydratePartyRow).filter(Boolean);
+  const rawRoster = (playerRow && playerRow.roster_meta && typeof playerRow.roster_meta === 'object')
+    ? _clone(playerRow.roster_meta)
+    : {};
+  const hydratedRoster = {
+    maxHeroes: Math.max(1, Number(rawRoster.maxHeroes || BASE_MAX_HERO_ROSTER || 3)),
+    overallLeaderHeroId: rawRoster.overallLeaderHeroId || (hydratedHeroes.length > 0 ? hydratedHeroes[0].id : null)
+  };
+  const rawStats = (playerRow && playerRow.player_stats && typeof playerRow.player_stats === 'object')
+    ? _clone(playerRow.player_stats)
+    : {};
+  const hydratedStats = Object.assign({
+    heroesRecruited: 0,
+    skirmishesWon: 0,
+    totalUnitSteps: 0,
+    expeditionsBanked: 0,
+    troopsTrained: 0
+  }, rawStats);
 
   const constructionQueues = {};
   constructionQueues[playerId] = _clone(playerRow.construction_queue || []);
@@ -213,8 +266,9 @@ export function hydrateScopedUnitOfWork({
       scopedSettings: _clone(worldConfig.scopedSettings || { universe: {}, world: {}, player: {}, city: {}, building: {} }),
       progression: _clone(playerRow.progression || {}),
       tasks: _clone(playerRow.tasks || {}),
-      heroes: [],
-      parties: [],
+      heroes: hydratedHeroes,
+      parties: hydratedParties,
+      roster: hydratedRoster,
       troopGroups: troopGroups,
       overworld: {
         width: 56,
@@ -227,7 +281,7 @@ export function hydrateScopedUnitOfWork({
         militaryTargets: []
       },
       footprintClaims: {},
-      stats: { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0 }
+      stats: hydratedStats
     }
   };
 

@@ -12,6 +12,7 @@ import {
   SETTLER_RECRUIT_JOB_TYPE,
   CITY_ESTABLISHMENT_JOB_TYPE
 } from './expansionService.js';
+import { HERO_RECRUIT_JOB_TYPE } from './heroService.js';
 
 export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, batchSize = 25, logger = null }) {
   let timer = null;
@@ -248,7 +249,8 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               (j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE &&
                 j.job_type !== ARMY_OBJECTIVE_JOB_TYPE &&
                 j.job_type !== SETTLER_RECRUIT_JOB_TYPE &&
-                j.job_type !== CITY_ESTABLISHMENT_JOB_TYPE
+                j.job_type !== CITY_ESTABLISHMENT_JOB_TYPE &&
+                j.job_type !== HERO_RECRUIT_JOB_TYPE
             );
             const hasDueNonOverworld = nonOverworldJobs.some((j) => Number(j.due_sim_time_ms) <= freshSimMs);
             let uowMutated = false;
@@ -296,7 +298,9 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               ? (await client.query(`SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`, [campaignId, ownerPlayerId])).rows
               : citiesRes.rows;
             const hasDueExp = jobsRes.rows.some(
-              (j) => (j.job_type === SETTLER_RECRUIT_JOB_TYPE || j.job_type === CITY_ESTABLISHMENT_JOB_TYPE) &&
+              (j) => (j.job_type === SETTLER_RECRUIT_JOB_TYPE ||
+                j.job_type === CITY_ESTABLISHMENT_JOB_TYPE ||
+                j.job_type === HERO_RECRUIT_JOB_TYPE) &&
                 Number(j.due_sim_time_ms) <= freshSimMs
             );
             const hasBlockedSettler = freshCitiesForExp.some((c) => Array.isArray(c.recruitment_queue) && c.recruitment_queue.length > 0 && c.recruitment_queue[0] && c.recruitment_queue[0].status !== 'training');
