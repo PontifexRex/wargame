@@ -4,7 +4,7 @@
 
 ## 1. Current Accepted Baseline
 
-- **Accepted Baseline:** `AT-F04.5A` + `AT-F04.5A.1` (owner-accepted; preceding `origin/main` checkpoint `a1d9827cc461dabd754ccc1e039b686b5e192e38`)
+- **Accepted Baseline:** `AT-F04.5B` (owner-accepted; preceding `origin/main` checkpoint `b1bf3a1840a0bfb20c8dcfaea962d43957dff8da`)
 - **Accepted Increments:**
   - `AT-F04.1` — PostgreSQL + Fastify + Better Auth authoritative backend foundation
   - `ADM-01A` / `ADM-01A.1` — Local Environment Manager & Windows Launcher (`Aethelgard-Manager.cmd`)
@@ -21,17 +21,17 @@
   - `AT-F04.4A` — Authoritative Field Army round trip (`CMD_DEPLOY_ARMY`, `CMD_REDIRECT_ARMY`, `CMD_RETURN_ARMY_HOME`, `CMD_SET_ARMY_RETURN_POLICY` for hex/patrol/return), additive migration `0012_field_armies.sql`, Barracks capacity conservation across deployed armies, durable `UNIT_MARCH_STEP` + `ARMY_OBJECTIVE_COMPLETE` patrol processing, safe-halt on unavailable home city with idempotent rejected receipts, coalesced multi-unit boundary sync with `workspaceEpoch` isolation & error backoff, and read-only admin overworld army diagnostics
   - `AT-F04.4B` — Authoritative Hostile Military Target Combat (`CMD_DEPLOY_ARMY` / `CMD_REDIRECT_ARMY` target engagement), shared `src/wargame/data/troops.js` deterministic timed-round parity, additive migration `0013_military_target_combat.sql` (scoped `battle_reports`, `world_units.last_combat_result`, `world_threats` clear columns & repeat-safe metadata backfill), D-01 campaign-wide one-time clears, D-02 non-exclusive contention with global chronological scheduler ordering & fog-safe hidden-clear reconciliation, planned-outcome redaction, live per-round map/UI feedback, and local-dev `Spawn Test Target (Dev)` affordance
   - `AT-F04.5A` + `AT-F04.5A.1` — Authoritative Heroes, Field Parties, Equipment, 4 Quick Slots, City Vault (`computeCityStorageSlotCapacity` with plot bonus slots), Blacksmith/Lapidary, Apothecary & Explicit Resupply (`to_hero`/`to_city` validation), Merchant buy/sell/lock, additive migration `0014_heroes_equipment_services.sql` (`player_heroes`, `player_parties`, `roster_meta`, `player_stats`, `vault_storage`/`provisions`/`gems`, `hero_party` unit state), D-01 single physical location & party reassignment, D-02 wandering hostile skirmishes & origin/nearest-city/0-city stranded retreat fallback, leader equipment `maxHp` sync without free healing, canonical hero/threat lock ordering, safe Hero dismissal, and live Online Mode UI fixes (live queue countdowns, Hero Sheet ability filters, City grid toggle & Exit to City, upgrade prerequisites, expanded Dev Console Quick Setup)
-- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `verify:migration` PASS (fresh + pre-`0014` dev backup/restore/upgrade + repeat-safe), `test:heroes` 10/10, `test:armies` 10/10, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 3/3, `test:adm` 9/9 (`verify:backend` 10/10 suites, 86/86 checks), prod-preview Playwright 31/31 (`--retries=0`), `index:engineering:check` OK.
+  - `AT-F04.5B` — Authoritative Guided Tasks (`CMD_CLAIM_TASK_REWARD`, `server/services/taskService.js`) and Overworld Strategic Abilities (`CMD_USE_STRATEGIC_ABILITY`, `server/services/strategicAbilityService.js`), additive migration `0015_tasks_strategic_abilities.sql` (`world_units.forced_pace_until_sim_time_ms` / `forced_pace_speed_bonus` / `camouflaged_until_sim_time_ms`, `player_world_visibility.foraged_hexes`), `player_stats` durable persistence in `persistUnitOfWorkChanges`, D-03 explicit multi-city reward routing & pre-city `realm_stockpile` fallback with Tasks 11–12 explicitly deferred until `AT-F04.6`, D-04 per-player fog-safe Reconnaissance, server-sim-time Forced Pace & Camouflage, per-player per-hex Forage crediting owned `origin_city_id` with overflow accounting & capacity-aware feedback, authorized Tracking clues, exact `targetItemUid` Appraise, training-gated denial (`autoCompleteQualification: false`), and replay-safe field activity evidence persistence
+- **Current Verification Baseline:** `verify:fast` 146/146, `verify:parity` 146/146, `verify:migration` PASS (fresh + pre-`0015` dev backup/restore/upgrade + repeat-safe), `test:tasks` 7/7, `test:heroes` 10/10, `test:armies` 10/10, `test:overworld` 5/5, `test:expansion` 7/7, `test:server` 12/12, `test:admin` 15/15, `test:economy` 6/6, `test:progression` 9/9, `test:devtools` 3/3, `test:adm` 9/9 (`verify:backend` 11/11 suites, 93/93 checks), prod-preview Playwright 32/32 (`--retries=0`), `index:engineering:check` OK.
 
 ## 2. Active Authoritative Migration Roadmap (Not Started)
 
 | Sequence | Increment | Scope |
 |---|---|---|
-| 1 | **`AT-F04.5B`** *(Not Started — separate handoff required)* | Authoritative Guided Tasks (`CMD_CLAIM_TASK_REWARD`) & Overworld Strategic Abilities (Forage, Reconnaissance, Forced Pace, Camouflage) |
-| 2 | **`AT-F04.6`** | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving |
-| 3 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
-| 4 | **`AT-F04.2C`** | 100-player scale & multi-day catch-up performance optimization |
-| 5 | **`ADM-02`** | Comprehensive Developer Console overhaul (deferred until after authoritative gameplay migration) |
+| 1 | **`AT-F04.6`** *(Not Started — separate handoff required)* | Authoritative Hero Training, Practice Hall & Integrated Dungeon Delving (also unlocks Tasks 11–12 & training-gated Overworld abilities) |
+| 2 | **Offline Retirement Gate** | Separately authorized retirement of `?authority=local` legacy offline Wargame mode (retaining standalone `index.html`) |
+| 3 | **`AT-F04.2C`** | 100-player scale & multi-day catch-up performance optimization |
+| 4 | **`ADM-02`** | Comprehensive Developer Console overhaul (deferred until after authoritative gameplay migration) |
 
 ### Owner-Approved Design Decisions Recorded for Later `AT-F04.5B` Planning (Do Not Implement Until Authorized)
 
@@ -51,6 +51,7 @@
 ## 4. Explicitly Deferred Functionality
 
 - **UI/UX Usability Polish (deferred to post-migration UI/UX pass):**
+  - Resource storage capacity visibility in city/resource UI (showing current vs. cap headroom / full-storage state directly on resource displays).
   - Standardized `dd:hh:mm:ss` remaining activity duration presentation.
   - Double-clicking an owned city on the world map to enter its city view.
   - Foreign-army Overworld UI differentiation (distinct map marker styling and hover tooltip labeling for foreign vs. owned armies).

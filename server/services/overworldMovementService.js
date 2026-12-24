@@ -56,11 +56,20 @@ function _computeStepDurationMs(rawStepMs, speedMult) {
   return Math.max(250, Math.round((Number(rawStepMs) || 3000) / (speedMult > 0 ? speedMult : 1.0)));
 }
 
-function _formatUnitRowForSpeed(unitRow) {
+function _formatUnitRowForSpeed(unitRow, simTimeMs) {
+  let baseMult = Number(unitRow.speed_multiplier || 1.0);
+  // AT-F04.5B / D-04: Forced Pace applies ONLY to individual hero_party units while server simTimeMs < expiry
+  if (unitRow.unit_type === 'hero_party') {
+    const untilMs = Number(unitRow.forced_pace_until_sim_time_ms || 0);
+    const bonus = Number(unitRow.forced_pace_speed_bonus || 0);
+    if (untilMs > Number(simTimeMs || 0) && bonus > 0) {
+      baseMult = baseMult * (1 + bonus);
+    }
+  }
   return {
     unitType: unitRow.unit_type,
     isExpansionUnit: Boolean(unitRow.is_expansion_unit),
-    speedMultiplier: Number(unitRow.speed_multiplier || 1.0)
+    speedMultiplier: baseMult
   };
 }
 
@@ -528,7 +537,7 @@ export async function reconcileDueMarchJobsInTx(client, {
       }
 
       const nextStep = remaining[0];
-      const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit));
+      const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit, dueMs));
       const stepDur = _computeStepDurationMs(nextStep.stepDurationMs, speedMult);
       const nextDueMs = dueMs + stepDur;
       const nextJobId = 'march_' + unit.unit_id + '_' + crypto.randomBytes(6).toString('hex');
@@ -949,7 +958,7 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
     [campaignId, unit.unit_id, UNIT_MARCH_STEP_JOB_TYPE]
   );
 
-  const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit));
+  const speedMult = computeUnitStrategicSpeedMultiplier(_formatUnitRowForSpeed(unit, simTimeMs));
   const totalDurationMs = path.reduce((sum, st) => sum + _computeStepDurationMs(st.stepDurationMs, speedMult), 0);
   const firstStep = path[0];
   const firstStepDur = _computeStepDurationMs(firstStep.stepDurationMs, speedMult);

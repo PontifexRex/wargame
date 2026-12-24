@@ -15,6 +15,7 @@ import { PROTOTYPE_RESEARCH_ITEMS } from '../../src/progression/researchCatalog.
 import { ACTOR_ROLES, createTrustedExecutionContext } from '../../src/core/commandContract.js';
 import { registerAdminRoutes } from './adminApi.js';
 import { buildAuthoritativeOverworldProjection } from '../services/worldService.js';
+import { evaluatePlayerTasksInTx } from '../services/taskService.js';
 import { reconcileDueMarchJobsInTx, UNIT_MARCH_STEP_JOB_TYPE } from '../services/overworldMovementService.js';
 import { ARMY_OBJECTIVE_JOB_TYPE } from '../services/armyService.js';
 import {
@@ -249,6 +250,17 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
 
       const finalCitiesRes = await client.query('SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC', [campaignId, playerRow.player_id]);
       const finalUnitsRes = await client.query('SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC', [campaignId, playerRow.player_id]);
+      const taskEval = await evaluatePlayerTasksInTx(client, {
+        campaignId,
+        playerRow,
+        cityRows: finalCitiesRes.rows,
+        simTimeMs: effectiveSimTimeMs,
+        persistIfDirty: true,
+        emitEvents: false
+      });
+      if (taskEval.dirty) {
+        playerVersion += 1;
+      }
       const expansionSummary = buildPlayerExpansionSummaryFromRows({
         campaignRow,
         playerRow,
@@ -270,6 +282,9 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
         cityVersions,
         lastEventSeq,
         expansionSummary,
+        tasks: taskEval.tasksMap,
+        playerStats: playerRow.player_stats || {},
+        realmStockpile: playerRow.realm_stockpile || {},
         heroes: Array.isArray(uow.state.world.heroes) ? uow.state.world.heroes : [],
         parties: Array.isArray(uow.state.world.parties) ? uow.state.world.parties : [],
         roster: uow.state.world.roster || { maxHeroes: 3, overallLeaderHeroId: null }
@@ -575,6 +590,9 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
         ? summaryRes.data.playerConstructionQueue
         : ((snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || []),
       accelerators: (invRes && invRes.ok && invRes.data) ? invRes.data.accelerators : [],
+      tasks: snap.tasks || {},
+      playerStats: snap.playerStats || {},
+      realmStockpile: snap.realmStockpile || {},
       heroes: snap.heroes || [],
       parties: snap.parties || [],
       roster: snap.roster || { maxHeroes: 3, overallLeaderHeroId: null }
@@ -730,6 +748,9 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       city: cityProjected,
       playerBuildQueue: (snap.uow.state.world.constructionQueues && snap.uow.state.world.constructionQueues[snap.playerId]) || [],
       expansionSummary: snap.expansionSummary || null,
+      tasks: snap.tasks || {},
+      playerStats: snap.playerStats || {},
+      realmStockpile: snap.realmStockpile || {},
       heroes: snap.heroes || [],
       parties: snap.parties || [],
       roster: snap.roster || { maxHeroes: 3, overallLeaderHeroId: null }
@@ -822,6 +843,15 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
         const hydratedOwHeroes = ownedHeroesRes.rows.map(hydrateHeroRow).filter(Boolean);
         const hydratedOwParties = ownedPartiesRes.rows.map(hydratePartyRow).filter(Boolean);
         const owRosterMeta = (playerRow.roster_meta && typeof playerRow.roster_meta === 'object') ? playerRow.roster_meta : {};
+        const owTaskEval = await evaluatePlayerTasksInTx(client, {
+          campaignId,
+          playerRow,
+          cityRows: workingCities,
+          heroRows: ownedHeroesRes.rows,
+          simTimeMs,
+          persistIfDirty: true,
+          emitEvents: false
+        });
         const expansionSummary = buildPlayerExpansionSummaryFromRows({
           campaignRow,
           playerRow,
@@ -835,12 +865,14 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
           ok: true,
           campaignId,
           playerId: playerRow.player_id,
-          playerVersion: Number(playerRow.version || 1),
+          playerVersion: Number(playerRow.version || 1) + (owTaskEval.dirty ? 1 : 0),
           clockPaused: Boolean(campaignRow.clock_paused),
           clockSpeedMultiplier: Number(campaignRow.clock_speed_multiplier || 1),
           simTimeMs,
           lastEventSeq: Number(playerRow.next_event_seq || 1) - 1,
           realmStockpile: playerRow.realm_stockpile || {},
+          tasks: owTaskEval.tasksMap,
+          playerStats: playerRow.player_stats || {},
           expansionSummary,
           heroes: hydratedOwHeroes,
           parties: hydratedOwParties,

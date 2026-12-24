@@ -620,6 +620,7 @@ export async function refreshPlayerVisibilityInTx(client, {
     lastKnownCities,
     lastKnownLocations,
     lastKnownThreats,
+    foragedHexes: Object.assign({}, visRow.foraged_hexes || {}),
     version
   };
 }
@@ -664,7 +665,7 @@ export async function buildAuthoritativeOverworldProjection(client, {
   const width = Number(worldRow.width);
   const height = Number(worldRow.height);
   const terrainGrid = worldRow.terrain_grid;
-  const { bitmap, currentVis, lastKnownCities, lastKnownLocations, lastKnownThreats, version: visibilityVersion } = visState;
+  const { bitmap, currentVis, lastKnownCities, lastKnownLocations, lastKnownThreats, foragedHexes, version: visibilityVersion } = visState;
 
   // 5a. 3-tier redacted tile grid (unexplored -> terrainId: null)
   const tiles = [];
@@ -833,6 +834,14 @@ export async function buildAuthoritativeOverworldProjection(client, {
       baseUnit.heroClassId = u.hero_class_id || null;
       baseUnit.cargo = u.cargo || null;
       baseUnit.skirmishStranded = Boolean(u.skirmish_stranded);
+      // AT-F04.5B / D-04: Server simulation-time strategic buffs (owned hero_party only)
+      baseUnit.forcedPaceUntilSimTimeMs = (u.forced_pace_until_sim_time_ms !== null && u.forced_pace_until_sim_time_ms !== undefined)
+        ? Number(u.forced_pace_until_sim_time_ms)
+        : null;
+      baseUnit.forcedPaceSpeedBonus = Number(u.forced_pace_speed_bonus || 0);
+      baseUnit.camouflagedUntilSimTimeMs = (u.camouflaged_until_sim_time_ms !== null && u.camouflaged_until_sim_time_ms !== undefined)
+        ? Number(u.camouflaged_until_sim_time_ms)
+        : null;
       // Dungeon entry remains explicitly disabled until AT-F04.6
       baseUnit.canEnterDungeon = false;
     }
@@ -1000,6 +1009,7 @@ export async function buildAuthoritativeOverworldProjection(client, {
     hostiles: hostilesOut,
     militaryTargets: militaryTargetsOut,
     establishmentClaims: establishmentClaimsOut,
+    foragedHexes: Object.assign({}, foragedHexes || {}),
     battleHistory: battleHistoryOut,
     lastMilitaryCombatReport: lastMilitaryCombatReportOut
   };

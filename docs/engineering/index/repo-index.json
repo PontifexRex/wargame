@@ -15,22 +15,22 @@
       "test-results"
     ],
     "counts": {
-      "modules": 182,
-      "strategyCommands": 76,
-      "serverAuthoritativeCommands": 56,
+      "modules": 186,
+      "strategyCommands": 77,
+      "serverAuthoritativeCommands": 58,
       "dungeonCommands": 20,
       "privilegedCommands": 25,
       "routes": 44,
       "tables": 27,
-      "migrations": 14,
-      "testFiles": 39
+      "migrations": 15,
+      "testFiles": 41
     }
   },
   "commands": {
     "summary": {
-      "strategyTotal": 76,
-      "strategyServerAuthoritative": 56,
-      "strategyRemoteSafeFlagged": 42,
+      "strategyTotal": 77,
+      "strategyServerAuthoritative": 58,
+      "strategyRemoteSafeFlagged": 44,
       "dungeonTotal": 20,
       "privilegedTotal": 25
     },
@@ -49,6 +49,7 @@
         "CMD_CANCEL_TROOP_TRAINING",
         "CMD_CANCEL_TROOP_UPGRADE",
         "CMD_CANCEL_UNIT_MARCH",
+        "CMD_CLAIM_TASK_REWARD",
         "CMD_CLEAR_HERO_QUICK_SLOT",
         "CMD_CONFIRM_DEMOLISH_COMPLETION",
         "CMD_DEMOLISH_BUILDING",
@@ -91,6 +92,7 @@
         "CMD_UNSOCKET_CITY_GEM",
         "CMD_UPGRADE_TROOPS",
         "CMD_USE_ACCELERATOR",
+        "CMD_USE_STRATEGIC_ABILITY",
         "CMD_WITHDRAW_FROM_CITY_STORAGE"
       ],
       "REMOTE_SAFE_STRATEGY_COMMANDS": [
@@ -103,6 +105,7 @@
         "CMD_CANCEL_RESEARCH",
         "CMD_CANCEL_TROOP_TRAINING",
         "CMD_CANCEL_TROOP_UPGRADE",
+        "CMD_CLAIM_TASK_REWARD",
         "CMD_CLEAR_HERO_QUICK_SLOT",
         "CMD_CONFIRM_DEMOLISH_COMPLETION",
         "CMD_DEMOLISH_BUILDING",
@@ -135,6 +138,7 @@
         "CMD_UNSOCKET_CITY_GEM",
         "CMD_UPGRADE_TROOPS",
         "CMD_USE_ACCELERATOR",
+        "CMD_USE_STRATEGIC_ABILITY",
         "CMD_WITHDRAW_FROM_CITY_STORAGE"
       ],
       "CITY_SCOPED_STRATEGY_COMMANDS": [
@@ -310,8 +314,8 @@
         "constant": "COMMAND_TYPES.CLAIM_TASK_REWARD",
         "domain": "strategy",
         "cityScoped": false,
-        "serverAuthoritative": false,
-        "remoteSafeFlagged": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
         "localHandler": "src/wargame/engine/commandBus.js:4518"
       },
       {
@@ -853,6 +857,15 @@
         "serverAuthoritative": true,
         "remoteSafeFlagged": true,
         "localHandler": "src/wargame/engine/commandBus.js:1003"
+      },
+      {
+        "id": "CMD_USE_STRATEGIC_ABILITY",
+        "constant": "COMMAND_TYPES.USE_STRATEGIC_ABILITY",
+        "domain": "strategy",
+        "cityScoped": false,
+        "serverAuthoritative": true,
+        "remoteSafeFlagged": true,
+        "localHandler": "unmapped_in_static_scan"
       },
       {
         "id": "CMD_WITHDRAW_FROM_CITY_STORAGE",
@@ -1427,70 +1440,70 @@
       "method": "GET",
       "path": "/api/campaigns/:campaignId/cities",
       "file": "server/routes/api.js",
-      "line": 535,
+      "line": 550,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/cities/:cityId",
       "file": "server/routes/api.js",
-      "line": 679,
+      "line": 697,
       "channel": "player_or_public"
     },
     {
       "method": "POST",
       "path": "/api/campaigns/:campaignId/commands",
       "file": "server/routes/api.js",
-      "line": 866,
+      "line": 898,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/events",
       "file": "server/routes/api.js",
-      "line": 903,
+      "line": 935,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/inventory",
       "file": "server/routes/api.js",
-      "line": 585,
+      "line": 603,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/overworld",
       "file": "server/routes/api.js",
-      "line": 740,
+      "line": 761,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/campaigns/:campaignId/progression",
       "file": "server/routes/api.js",
-      "line": 625,
+      "line": 643,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/health",
       "file": "server/routes/api.js",
-      "line": 469,
+      "line": 484,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/me/campaigns",
       "file": "server/routes/api.js",
-      "line": 503,
+      "line": 518,
       "channel": "player_or_public"
     },
     {
       "method": "GET",
       "path": "/api/ready",
       "file": "server/routes/api.js",
-      "line": 478,
+      "line": 493,
       "channel": "player_or_public"
     }
   ],
@@ -1587,7 +1600,7 @@
       {
         "table": "battle_reports",
         "drizzleExport": "battleReports",
-        "schemaLine": 465,
+        "schemaLine": 469,
         "columnCount": 17,
         "columns": [
           "campaign_id",
@@ -1760,7 +1773,7 @@
       {
         "table": "player_heroes",
         "drizzleExport": "playerHeroes",
-        "schemaLine": 493,
+        "schemaLine": 497,
         "columnCount": 13,
         "columns": [
           "campaign_id",
@@ -1811,7 +1824,7 @@
       {
         "table": "player_parties",
         "drizzleExport": "playerParties",
-        "schemaLine": 516,
+        "schemaLine": 520,
         "columnCount": 8,
         "columns": [
           "campaign_id",
@@ -1827,8 +1840,8 @@
       {
         "table": "player_world_visibility",
         "drizzleExport": "playerWorldVisibility",
-        "schemaLine": 446,
-        "columnCount": 8,
+        "schemaLine": 449,
+        "columnCount": 9,
         "columns": [
           "campaign_id",
           "player_id",
@@ -1836,6 +1849,7 @@
           "last_known_cities",
           "last_known_locations",
           "last_known_threats",
+          "foraged_hexes",
           "version",
           "updated_at"
         ]
@@ -1909,7 +1923,7 @@
       {
         "table": "world_footprint_claims",
         "drizzleExport": "worldFootprintClaims",
-        "schemaLine": 407,
+        "schemaLine": 410,
         "columnCount": 14,
         "columns": [
           "campaign_id",
@@ -1931,7 +1945,7 @@
       {
         "table": "world_footprint_tiles",
         "drizzleExport": "worldFootprintTiles",
-        "schemaLine": 431,
+        "schemaLine": 434,
         "columnCount": 5,
         "columns": [
           "campaign_id",
@@ -1991,7 +2005,7 @@
         "table": "world_units",
         "drizzleExport": "worldUnits",
         "schemaLine": 367,
-        "columnCount": 30,
+        "columnCount": 33,
         "columns": [
           "campaign_id",
           "unit_id",
@@ -2020,13 +2034,16 @@
           "hero_class_id",
           "cargo",
           "skirmish_stranded",
+          "forced_pace_until_sim_time_ms",
+          "forced_pace_speed_bonus",
+          "camouflaged_until_sim_time_ms",
           "reintegrated",
           "version",
           "created_at"
         ]
       }
     ],
-    "migrationCount": 14,
+    "migrationCount": 15,
     "migrations": [
       {
         "file": "server/db/migrations/0001_initial.sql",
@@ -2169,6 +2186,15 @@
           "cities",
           "world_units"
         ]
+      },
+      {
+        "file": "server/db/migrations/0015_tasks_strategic_abilities.sql",
+        "lines": 13,
+        "createdTables": [],
+        "alteredTables": [
+          "player_world_visibility",
+          "world_units"
+        ]
       }
     ]
   },
@@ -2249,6 +2275,10 @@
       {
         "name": "test:server",
         "command": "node server/test/backendAuthority.test.mjs"
+      },
+      {
+        "name": "test:tasks",
+        "command": "node server/test/tasksAbilitiesAuthority.test.mjs"
       },
       {
         "name": "test:wargame",
@@ -2351,6 +2381,12 @@
         "kind": "backend_integration",
         "lines": 1054,
         "staticCaseCount": 9
+      },
+      {
+        "path": "server/test/tasksAbilitiesAuthority.test.mjs",
+        "kind": "backend_integration",
+        "lines": 644,
+        "staticCaseCount": 7
       },
       {
         "path": "src/test/cliRunner.js",
@@ -2497,6 +2533,12 @@
         "staticCaseCount": 1
       },
       {
+        "path": "tests/e2e/remote-tasks-abilities.spec.js",
+        "kind": "playwright_e2e",
+        "lines": 180,
+        "staticCaseCount": 1
+      },
+      {
         "path": "tests/e2e/renderer-feasibility.spec.js",
         "kind": "playwright_e2e",
         "lines": 360,
@@ -2610,8 +2652,8 @@
     },
     {
       "path": "scripts/verify-backend.mjs",
-      "lines": 134,
-      "bytes": 5185,
+      "lines": 135,
+      "bytes": 5263,
       "imports": [
         "node:child_process",
         "node:fs",
@@ -2780,8 +2822,8 @@
     },
     {
       "path": "server/db/schema.js",
-      "lines": 533,
-      "bytes": 25115,
+      "lines": 537,
+      "bytes": 25445,
       "imports": [
         "drizzle-orm/pg-core"
       ],
@@ -2872,8 +2914,8 @@
     },
     {
       "path": "server/routes/api.js",
-      "lines": 970,
-      "bytes": 41031,
+      "lines": 1002,
+      "bytes": 42198,
       "imports": [
         "server/auth/auth.js",
         "server/routes/adminApi.js",
@@ -2883,6 +2925,7 @@
         "server/services/heroService.js",
         "server/services/hydration.js",
         "server/services/overworldMovementService.js",
+        "server/services/taskService.js",
         "server/services/worldService.js",
         "src/core/commandContract.js",
         "src/core/stateProjection.js",
@@ -2980,8 +3023,8 @@
     },
     {
       "path": "server/services/commandExecutor.js",
-      "lines": 1768,
-      "bytes": 82014,
+      "lines": 2149,
+      "bytes": 98459,
       "imports": [
         "node:crypto",
         "server/services/armyService.js",
@@ -2990,6 +3033,8 @@
         "server/services/heroService.js",
         "server/services/hydration.js",
         "server/services/overworldMovementService.js",
+        "server/services/strategicAbilityService.js",
+        "server/services/taskService.js",
         "server/services/worldService.js",
         "src/core/appCommandRouter.js",
         "src/core/commandContract.js",
@@ -3148,8 +3193,8 @@
     },
     {
       "path": "server/services/overworldMovementService.js",
-      "lines": 1049,
-      "bytes": 38271,
+      "lines": 1058,
+      "bytes": 38726,
       "imports": [
         "node:crypto",
         "server/services/armyService.js",
@@ -3186,9 +3231,46 @@
       ]
     },
     {
+      "path": "server/services/strategicAbilityService.js",
+      "lines": 939,
+      "bytes": 32351,
+      "imports": [
+        "server/services/heroService.js",
+        "server/services/worldService.js",
+        "src/core/abilityEngine.js",
+        "src/core/commandContract.js",
+        "src/data/abilities.js",
+        "src/progression/fieldExperienceService.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "src/wargame/engine/economicRules.js",
+        "src/wargame/engine/hexSpatial.js"
+      ],
+      "exports": [
+        "executeStrategicAbilityCommandInTx"
+      ]
+    },
+    {
+      "path": "server/services/taskService.js",
+      "lines": 629,
+      "bytes": 21046,
+      "imports": [
+        "src/core/commandContract.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/tasks.js",
+        "src/wargame/engine/economicRules.js"
+      ],
+      "exports": [
+        "DUNGEON_DEFERRED_TASK_IDS",
+        "evaluatePlayerTasksInTx",
+        "executeClaimTaskRewardInTx",
+        "formatTasksForClient"
+      ]
+    },
+    {
       "path": "server/services/worldService.js",
-      "lines": 1094,
-      "bytes": 43084,
+      "lines": 1104,
+      "bytes": 43789,
       "imports": [
         "src/engine/rng.js",
         "src/wargame/constants.js",
@@ -3446,6 +3528,19 @@
       "exports": []
     },
     {
+      "path": "server/test/tasksAbilitiesAuthority.test.mjs",
+      "lines": 644,
+      "bytes": 37601,
+      "imports": [
+        "node:assert/strict",
+        "node:crypto",
+        "server/test/helpers/authorityTestHarness.mjs",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js"
+      ],
+      "exports": []
+    },
+    {
       "path": "src/admin/adminClientAdapter.js",
       "lines": 394,
       "bytes": 14473,
@@ -3597,8 +3692,8 @@
     },
     {
       "path": "src/core/commandContract.js",
-      "lines": 604,
-      "bytes": 21709,
+      "lines": 609,
+      "bytes": 21918,
       "imports": [
         "src/core/canonicalIdentity.js",
         "src/wargame/constants.js"
@@ -3779,8 +3874,8 @@
     },
     {
       "path": "src/core/remoteClientAdapter.js",
-      "lines": 613,
-      "bytes": 24290,
+      "lines": 633,
+      "bytes": 25112,
       "imports": [],
       "exports": [
         "createRemoteClientAdapter",
@@ -3790,8 +3885,8 @@
     },
     {
       "path": "src/core/remoteDisplayBridge.js",
-      "lines": 500,
-      "bytes": 22321,
+      "lines": 501,
+      "bytes": 22747,
       "imports": [
         "src/core/commandContract.js",
         "src/progression/currencyService.js",
@@ -5258,8 +5353,8 @@
     },
     {
       "path": "src/wargame/constants.js",
-      "lines": 233,
-      "bytes": 12080,
+      "lines": 234,
+      "bytes": 12134,
       "imports": [],
       "exports": [
         "ARMY_COMBAT_DURATION_MS",
@@ -5915,8 +6010,8 @@
     },
     {
       "path": "src/wargame/main.js",
-      "lines": 5286,
-      "bytes": 228647,
+      "lines": 5334,
+      "bytes": 230941,
       "imports": [
         "src/constants.js",
         "src/core/abilityEngine.js",
@@ -6393,8 +6488,8 @@
     },
     {
       "path": "src/wargame/ui/remoteWorkspaceController.js",
-      "lines": 1214,
-      "bytes": 48891,
+      "lines": 1215,
+      "bytes": 48948,
       "imports": [
         "src/core/remoteClientAdapter.js",
         "src/core/remoteDisplayBridge.js",
@@ -6408,8 +6503,8 @@
     },
     {
       "path": "src/wargame/ui/wargameUiSync.js",
-      "lines": 3723,
-      "bytes": 242916,
+      "lines": 3746,
+      "bytes": 245733,
       "imports": [
         "src/constants.js",
         "src/core/abilityEngine.js",
@@ -6696,6 +6791,23 @@
         "server/cli/adminBootstrap.js",
         "server/fixtures/seed.js",
         "server/index.js"
+      ],
+      "exports": []
+    },
+    {
+      "path": "tests/e2e/remote-tasks-abilities.spec.js",
+      "lines": 180,
+      "bytes": 9220,
+      "imports": [
+        "@playwright/test",
+        "server/config.js",
+        "server/fixtures/seed.js",
+        "server/index.js",
+        "server/services/clock.js",
+        "server/services/schedulerWorker.js",
+        "src/wargame/constants.js",
+        "src/wargame/data/terrain.js",
+        "tests/e2e/helpers/remoteAuth.js"
       ],
       "exports": []
     },

@@ -392,6 +392,9 @@ export const worldUnits = pgTable('world_units', {
   heroClassId: text('hero_class_id'),
   cargo: jsonb('cargo'),
   skirmishStranded: boolean('skirmish_stranded').notNull().default(false),
+  forcedPaceUntilSimTimeMs: bigint('forced_pace_until_sim_time_ms', { mode: 'number' }),
+  forcedPaceSpeedBonus: doublePrecision('forced_pace_speed_bonus').notNull().default(0),
+  camouflagedUntilSimTimeMs: bigint('camouflaged_until_sim_time_ms', { mode: 'number' }),
   reintegrated: boolean('reintegrated').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -450,6 +453,7 @@ export const playerWorldVisibility = pgTable('player_world_visibility', {
   lastKnownCities: jsonb('last_known_cities').notNull().default({}),
   lastKnownLocations: jsonb('last_known_locations').notNull().default({}),
   lastKnownThreats: jsonb('last_known_threats').notNull().default({}),
+  foragedHexes: jsonb('foraged_hexes').notNull().default({}),
   version: bigint('version', { mode: 'number' }).notNull().default(1),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => [

@@ -350,6 +350,7 @@ export function buildRemoteDisplayState(snap, uiState) {
     hostiles: (owSnap && Array.isArray(owSnap.hostiles)) ? _cloneObj(owSnap.hostiles, []) : [],
     militaryTargets: (owSnap && Array.isArray(owSnap.militaryTargets)) ? _cloneObj(owSnap.militaryTargets, []) : [],
     establishmentClaims: (owSnap && Array.isArray(owSnap.establishmentClaims)) ? _cloneObj(owSnap.establishmentClaims, []) : [],
+    foragedHexes: (owSnap && owSnap.foragedHexes && typeof owSnap.foragedHexes === 'object') ? _cloneObj(owSnap.foragedHexes, {}) : {},
     selectedUnitId: selectedUnitId
   };
 
@@ -454,10 +455,10 @@ export function buildRemoteDisplayState(snap, uiState) {
       heroes: Array.isArray(s.heroes) ? _cloneObj(s.heroes, []) : [],
       parties: Array.isArray(s.parties) ? _cloneObj(s.parties, []) : [],
       roster: (s.roster && typeof s.roster === 'object') ? _cloneObj(s.roster, { maxHeroes: 3, overallLeaderHeroId: null }) : { maxHeroes: 3, overallLeaderHeroId: null },
-      tasks: {},
+      tasks: (s.tasks && typeof s.tasks === 'object') ? _cloneObj(s.tasks, {}) : {},
       overworld: owDisplay,
       realmStockpile: _cloneObj(s.realmStockpile, { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),
-      stats: { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0 }
+      stats: (s.playerStats && typeof s.playerStats === 'object') ? _cloneObj(s.playerStats, { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 }) : { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 }
     }
   };
 }

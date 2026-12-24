@@ -231,6 +231,7 @@ const COMMAND_TYPES = {
   EXIT_DUNGEON_TO_SURFACE:    'CMD_EXIT_DUNGEON_TO_SURFACE',
   RESOLVE_DUNGEON_RETURN:     'CMD_RESOLVE_DUNGEON_RETURN',
   CLAIM_TASK_REWARD:     'CMD_CLAIM_TASK_REWARD',
+  USE_STRATEGIC_ABILITY: 'CMD_USE_STRATEGIC_ABILITY',
   USE_ACCELERATOR:       'CMD_USE_ACCELERATOR',
   SET_SIM_SPEED:      'CMD_SET_SIM_SPEED',
   SWITCH_VIEW:        'CMD_SWITCH_VIEW'
@@ -36097,7 +36098,10 @@ const REMOTE_HTTP_AUTHORITATIVE_COMMANDS = new Set([
   COMMAND_TYPES.UNSOCKET_CITY_GEM,
   COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
   COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
-  COMMAND_TYPES.TOGGLE_ITEM_LOCK
+  COMMAND_TYPES.TOGGLE_ITEM_LOCK,
+  // AT-F04.5B: Guided Tasks & Overworld Strategic Abilities
+  COMMAND_TYPES.CLAIM_TASK_REWARD,
+  COMMAND_TYPES.USE_STRATEGIC_ABILITY
 ]);
 
 // Allowlist of strategic commands verified safe for remote multi-player/multi-city execution (AT-F02.2).
@@ -36144,7 +36148,9 @@ const REMOTE_SAFE_STRATEGY_COMMANDS = new Set([
   COMMAND_TYPES.UNSOCKET_CITY_GEM,
   COMMAND_TYPES.MARKET_BUY_EQUIPMENT,
   COMMAND_TYPES.MARKET_LIQUIDATE_ITEM,
-  COMMAND_TYPES.TOGGLE_ITEM_LOCK
+  COMMAND_TYPES.TOGGLE_ITEM_LOCK,
+  COMMAND_TYPES.CLAIM_TASK_REWARD,
+  COMMAND_TYPES.USE_STRATEGIC_ABILITY
 ]);
 
 const _ccStrategyTypeSet = new Set(Object.keys(COMMAND_TYPES).map(function(k) { return COMMAND_TYPES[k]; }));
@@ -50079,12 +50085,28 @@ function renderLeftCommandSidebar(simHost) {
               }
               const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
               const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
-              return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
+              return '<button type="button" data-action="ow-quick-slot" data-slot-index="' + sl.slotIndex + '" data-ability-id="' + ab.id + '" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
             }).join('');
+            const assignedIds = new Set(owSlots.map(function(sl) { return sl && sl.abilityId ? sl.abilityId : null; }).filter(Boolean));
+            const extraBtns = owAbilities.filter(function(ab) { return !assignedIds.has(ab.id); }).map(function(ab) {
+              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
+              return '<button type="button" data-action="use-strategic-ability" data-ability-id="' + ab.id + '" title="' + ab.desc + '" onclick="window.WargameApp.handleStrategicAbility(\'' + ab.id + '\')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#38bdf8]/50 text-[#7dd3fc] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + ab.icon + ' ' + ab.name + cdLabel + '</button>';
+            }).join('');
+            const nowMsForBuffs = (world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+            const buffBadges = [];
+            if (selUnit.forcedPaceUntilSimTimeMs && selUnit.forcedPaceUntilSimTimeMs > nowMsForBuffs) {
+              const remFpSec = Math.ceil((selUnit.forcedPaceUntilSimTimeMs - nowMsForBuffs) / 1000);
+              buffBadges.push('<span data-buff="forced-pace" class="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-[9px] font-mono text-emerald-300">⚡ Forced Pace +25% (' + remFpSec + 's)</span>');
+            }
+            if (selUnit.camouflagedUntilSimTimeMs && selUnit.camouflagedUntilSimTimeMs > nowMsForBuffs) {
+              const remCamSec = Math.ceil((selUnit.camouflagedUntilSimTimeMs - nowMsForBuffs) / 1000);
+              buffBadges.push('<span data-buff="camouflage" class="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-500/40 text-[9px] font-mono text-teal-300">🌿 Camouflaged (' + remCamSec + 's)</span>');
+            }
+            const buffHtml = buffBadges.length > 0 ? '<div class="flex flex-wrap gap-1">' + buffBadges.join('') + '</div>' : '';
             const sbBtn = heroForOw
               ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
               : '';
-            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
+            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div>' + buffHtml + '<div class="flex flex-wrap gap-1">' + btns + extraBtns + '</div>' + fbHtml + '</div>';
           })()}
           ${nearbyDng ? `
             <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
@@ -51158,10 +51180,16 @@ function renderRightTasksAndStreamSidebar(simHost) {
   // 1. Reactive Guided Tasks DAG List (Show ONLY currently available/active milestones; hide claimed & locked!)
   const tasksEl = document.getElementById('wgGuidedTasksList');
   if (tasksEl) {
+    const activeRecipientCity = getPrimaryCity(state);
+    const recipientLabel = activeRecipientCity ? activeRecipientCity.name : 'Realm Stockpile';
     const tasks = getFormattedTasksList(state).filter(function(t) {
       return t.status !== 'claimed' && t.status !== 'locked';
     });
     const newTasksHtml = tasks.length > 0 ? tasks.map(function(t) {
+      const hasResReward = t.reward && Object.keys(t.reward).some(function(k) { return Number(t.reward[k] || 0) > 0; });
+      const recipientHtml = (t.readyToClaim && hasResReward)
+        ? `<div class="text-[10px] font-mono text-[#93c5fd]" data-task-recipient="${t.id}">Delivers to: <span class="font-bold text-[#e6edf3]">${recipientLabel}</span></div>`
+        : '';
       return `
         <div class="p-2.5 rounded bg-[#080b11] border ${t.readyToClaim ? 'border-[#34d399]' : 'border-[#38bdf8]/50'} space-y-1.5 text-xs">
           <div class="flex items-center justify-between">
@@ -51169,6 +51197,7 @@ function renderRightTasksAndStreamSidebar(simHost) {
             <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#38bdf8]">${t.progress}/${t.target}</span>
           </div>
           <p class="text-[11px] text-[#8b949e]">${t.desc}</p>
+          ${recipientHtml}
           <div class="flex items-center justify-between pt-1">
             <span class="text-[10px] font-mono text-[#fbbf24]">Reward: ${t.rewardLabel}</span>
             ${t.readyToClaim ? `
@@ -76724,6 +76753,8 @@ function createRemoteClientAdapter(options = {}) {
       researchCatalog: [],
       overworld: null,
       realmStockpile: null,
+      tasks: {},
+      playerStats: {},
       heroes: [],
       parties: [],
       roster: { maxHeroes: 3, overallLeaderHeroId: null },
@@ -76770,6 +76801,8 @@ function createRemoteClientAdapter(options = {}) {
       researchCatalog: store.researchCatalog.slice(),
       overworld: store.overworld ? JSON.parse(JSON.stringify(store.overworld)) : null,
       realmStockpile: store.realmStockpile ? Object.assign({}, store.realmStockpile) : null,
+      tasks: store.tasks ? JSON.parse(JSON.stringify(store.tasks)) : {},
+      playerStats: store.playerStats ? Object.assign({}, store.playerStats) : {},
       heroes: Array.isArray(store.heroes) ? JSON.parse(JSON.stringify(store.heroes)) : [],
       parties: Array.isArray(store.parties) ? JSON.parse(JSON.stringify(store.parties)) : [],
       roster: store.roster ? Object.assign({}, store.roster) : { maxHeroes: 3, overallLeaderHeroId: null },
@@ -76939,6 +76972,8 @@ function createRemoteClientAdapter(options = {}) {
       store.heroes = [];
       store.parties = [];
       store.roster = { maxHeroes: 3, overallLeaderHeroId: null };
+      store.tasks = {};
+      store.playerStats = {};
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.simTimeMs = 0;
@@ -77011,6 +77046,12 @@ function createRemoteClientAdapter(options = {}) {
     }
     if (payload.realmStockpile) {
       store.realmStockpile = payload.realmStockpile;
+    }
+    if (payload.tasks && typeof payload.tasks === 'object') {
+      store.tasks = payload.tasks;
+    }
+    if (payload.playerStats && typeof payload.playerStats === 'object') {
+      store.playerStats = payload.playerStats;
     }
     if (Array.isArray(payload.heroes)) {
       store.heroes = payload.heroes;
@@ -77112,9 +77153,12 @@ function createRemoteClientAdapter(options = {}) {
         playerBuildQueue: d.projection.playerBuildQueue,
         accelerators: d.projection.accelerators,
         heroesProjection: d.heroesProjection || undefined,
+        tasks: d.tasks || undefined,
+        playerStats: d.playerStats || undefined,
+        realmStockpile: d.realmStockpile || undefined,
         overworld: d.overworldProjection || undefined
       });
-    } else if (d.overworldProjection || d.heroesProjection || d.cityProjection || d.ownedCitiesProjection || typeof d.simTimeMs === 'number' || typeof d.lastEventSeq === 'number') {
+    } else if (d.overworldProjection || d.heroesProjection || d.cityProjection || d.ownedCitiesProjection || d.tasks || typeof d.simTimeMs === 'number' || typeof d.lastEventSeq === 'number') {
       _applyVersionedProjection({
         playerVersion: d.playerVersion,
         simTimeMs: d.simTimeMs,
@@ -77124,6 +77168,9 @@ function createRemoteClientAdapter(options = {}) {
         cities: (d.ownedCitiesProjection && Array.isArray(d.ownedCitiesProjection.ownedCities)) ? d.ownedCitiesProjection.ownedCities : undefined,
         city: (d.cityProjection && d.cityProjection.city) ? d.cityProjection.city : undefined,
         heroesProjection: d.heroesProjection || undefined,
+        tasks: d.tasks || undefined,
+        playerStats: d.playerStats || undefined,
+        realmStockpile: d.realmStockpile || undefined,
         overworld: d.overworldProjection || undefined
       });
     }
@@ -77217,6 +77264,8 @@ function createRemoteClientAdapter(options = {}) {
     store.heroes = [];
     store.parties = [];
     store.roster = { maxHeroes: 3, overallLeaderHeroId: null };
+    store.tasks = {};
+    store.playerStats = {};
     store.playerVersion = 0;
     store.lastEventSeq = 0;
     store.simTimeMs = 0;
@@ -77603,6 +77652,7 @@ function buildRemoteDisplayState(snap, uiState) {
     hostiles: (owSnap && Array.isArray(owSnap.hostiles)) ? _cloneObj(owSnap.hostiles, []) : [],
     militaryTargets: (owSnap && Array.isArray(owSnap.militaryTargets)) ? _cloneObj(owSnap.militaryTargets, []) : [],
     establishmentClaims: (owSnap && Array.isArray(owSnap.establishmentClaims)) ? _cloneObj(owSnap.establishmentClaims, []) : [],
+    foragedHexes: (owSnap && owSnap.foragedHexes && typeof owSnap.foragedHexes === 'object') ? _cloneObj(owSnap.foragedHexes, {}) : {},
     selectedUnitId: selectedUnitId
   };
 
@@ -77707,10 +77757,10 @@ function buildRemoteDisplayState(snap, uiState) {
       heroes: Array.isArray(s.heroes) ? _cloneObj(s.heroes, []) : [],
       parties: Array.isArray(s.parties) ? _cloneObj(s.parties, []) : [],
       roster: (s.roster && typeof s.roster === 'object') ? _cloneObj(s.roster, { maxHeroes: 3, overallLeaderHeroId: null }) : { maxHeroes: 3, overallLeaderHeroId: null },
-      tasks: {},
+      tasks: (s.tasks && typeof s.tasks === 'object') ? _cloneObj(s.tasks, {}) : {},
       overworld: owDisplay,
       realmStockpile: _cloneObj(s.realmStockpile, { wood: 50, stone: 50, food: 100, gold: 50, water: 30, ore: 0, ingots: 0 }),
-      stats: { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0 }
+      stats: (s.playerStats && typeof s.playerStats === 'object') ? _cloneObj(s.playerStats, { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 }) : { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 }
     }
   };
 }
@@ -78740,7 +78790,8 @@ function createRemoteWorkspaceController(deps) {
       cmdType === COMMAND_TYPES.RESPAWN_SETTLER ||
       cmdType === COMMAND_TYPES.REDIRECT_ARMY ||
       cmdType === COMMAND_TYPES.RETURN_ARMY_HOME ||
-      cmdType === COMMAND_TYPES.SET_ARMY_RETURN_POLICY
+      cmdType === COMMAND_TYPES.SET_ARMY_RETURN_POLICY ||
+      cmdType === COMMAND_TYPES.USE_STRATEGIC_ABILITY
     );
     const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && (payload.homeCityId || payload.cityId)) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};
@@ -81680,6 +81731,17 @@ function handleDisbandTroops(troopGroupId, quantity) {
 }
 
 function handleClaimTask(taskId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    const activeCity = rState ? getPrimaryCity(rState) : null;
+    const scope = (activeCity && activeCity.id) ? { cityId: activeCity.id } : {};
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.CLAIM_TASK_REWARD,
+      scope,
+      { taskId: taskId }
+    );
+  }
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CLAIM_TASK_REWARD,
     payload: { taskId: taskId }
@@ -83041,12 +83103,33 @@ function handleCancelDungeonTargeting() {
   syncIntegratedDungeonHud();
 }
 
-function handleStrategicAbility(abilityId) {
+function handleStrategicAbility(abilityId, opts) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Strategic abilities are deferred in Online Authoritative Mode.' };
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    if (!rState || !rState.world) return { ok: false, reason: 'no_world' };
+    const selUnit = (opts && opts.unit) || getSelectedOverworldUnit(rState);
+    if (!selUnit || !selUnit.id) return { ok: false, reason: 'no_active_unit' };
+    const payload = { abilityId: abilityId, unitId: selUnit.id };
+    if (opts && opts.targetItemUid) payload.targetItemUid = opts.targetItemUid;
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.USE_STRATEGIC_ABILITY,
+      {},
+      payload
+    ).then(function(res) {
+      const fb = (res && res.ok && res.data && res.data.data && res.data.data.feedback)
+        ? res.data.data.feedback
+        : ((res && !res.ok && res.reason) ? res.reason : null);
+      if (fb) {
+        const uiRef = remoteController.getRemoteUiState();
+        if (uiRef) uiRef.lastStrategicFeedback = fb;
+        remoteController.syncRemoteWorkspace();
+      }
+      return res;
+    });
   }
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = executeStrategicAbility(simHost, abilityId);
+  const res = executeStrategicAbility(simHost, abilityId, opts);
   simHost.save();
   syncWargameUI(simHost);
   return res;
@@ -83062,7 +83145,23 @@ function handleDungeonQuickSlot(slotIndex) {
 
 function handleOverworldQuickSlot(slotIndex) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Strategic quick slots are deferred in Online Authoritative Mode.' };
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    if (!rState || !rState.world) return { ok: false, reason: 'no_world' };
+    const selUnit = getSelectedOverworldUnit(rState);
+    if (!selUnit || !selUnit.leaderHeroId) return { ok: false, reason: 'no_hero_unit' };
+    const hero = (rState.world.heroes || []).find(function(h) { return h && h.id === selUnit.leaderHeroId; }) || null;
+    if (!hero) return { ok: false, reason: 'no_hero' };
+    const slots = getHeroQuickSlots(hero, 'overworld');
+    const sl = slots[slotIndex];
+    if (!sl || !sl.abilityId) return { ok: false, reason: 'empty_slot' };
+    if (!sl.granted || !sl.availableInContext) {
+      const uiRef = remoteController.getRemoteUiState();
+      if (uiRef) uiRef.lastStrategicFeedback = 'Quick Slot [' + (slotIndex + 1) + '] is currently unavailable.';
+      remoteController.syncRemoteWorkspace();
+      return { ok: false, reason: !sl.granted ? 'not_granted' : 'invalid_context' };
+    }
+    return handleStrategicAbility(sl.abilityId, { unit: selUnit });
   }
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'no_world' };
   const selUnit = getSelectedOverworldUnit(simHost.state);

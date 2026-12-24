@@ -84,6 +84,8 @@ export function createRemoteClientAdapter(options = {}) {
       researchCatalog: [],
       overworld: null,
       realmStockpile: null,
+      tasks: {},
+      playerStats: {},
       heroes: [],
       parties: [],
       roster: { maxHeroes: 3, overallLeaderHeroId: null },
@@ -130,6 +132,8 @@ export function createRemoteClientAdapter(options = {}) {
       researchCatalog: store.researchCatalog.slice(),
       overworld: store.overworld ? JSON.parse(JSON.stringify(store.overworld)) : null,
       realmStockpile: store.realmStockpile ? Object.assign({}, store.realmStockpile) : null,
+      tasks: store.tasks ? JSON.parse(JSON.stringify(store.tasks)) : {},
+      playerStats: store.playerStats ? Object.assign({}, store.playerStats) : {},
       heroes: Array.isArray(store.heroes) ? JSON.parse(JSON.stringify(store.heroes)) : [],
       parties: Array.isArray(store.parties) ? JSON.parse(JSON.stringify(store.parties)) : [],
       roster: store.roster ? Object.assign({}, store.roster) : { maxHeroes: 3, overallLeaderHeroId: null },
@@ -299,6 +303,8 @@ export function createRemoteClientAdapter(options = {}) {
       store.heroes = [];
       store.parties = [];
       store.roster = { maxHeroes: 3, overallLeaderHeroId: null };
+      store.tasks = {};
+      store.playerStats = {};
       store.playerVersion = 0;
       store.lastEventSeq = 0;
       store.simTimeMs = 0;
@@ -371,6 +377,12 @@ export function createRemoteClientAdapter(options = {}) {
     }
     if (payload.realmStockpile) {
       store.realmStockpile = payload.realmStockpile;
+    }
+    if (payload.tasks && typeof payload.tasks === 'object') {
+      store.tasks = payload.tasks;
+    }
+    if (payload.playerStats && typeof payload.playerStats === 'object') {
+      store.playerStats = payload.playerStats;
     }
     if (Array.isArray(payload.heroes)) {
       store.heroes = payload.heroes;
@@ -472,9 +484,12 @@ export function createRemoteClientAdapter(options = {}) {
         playerBuildQueue: d.projection.playerBuildQueue,
         accelerators: d.projection.accelerators,
         heroesProjection: d.heroesProjection || undefined,
+        tasks: d.tasks || undefined,
+        playerStats: d.playerStats || undefined,
+        realmStockpile: d.realmStockpile || undefined,
         overworld: d.overworldProjection || undefined
       });
-    } else if (d.overworldProjection || d.heroesProjection || d.cityProjection || d.ownedCitiesProjection || typeof d.simTimeMs === 'number' || typeof d.lastEventSeq === 'number') {
+    } else if (d.overworldProjection || d.heroesProjection || d.cityProjection || d.ownedCitiesProjection || d.tasks || typeof d.simTimeMs === 'number' || typeof d.lastEventSeq === 'number') {
       _applyVersionedProjection({
         playerVersion: d.playerVersion,
         simTimeMs: d.simTimeMs,
@@ -484,6 +499,9 @@ export function createRemoteClientAdapter(options = {}) {
         cities: (d.ownedCitiesProjection && Array.isArray(d.ownedCitiesProjection.ownedCities)) ? d.ownedCitiesProjection.ownedCities : undefined,
         city: (d.cityProjection && d.cityProjection.city) ? d.cityProjection.city : undefined,
         heroesProjection: d.heroesProjection || undefined,
+        tasks: d.tasks || undefined,
+        playerStats: d.playerStats || undefined,
+        realmStockpile: d.realmStockpile || undefined,
         overworld: d.overworldProjection || undefined
       });
     }
@@ -577,6 +595,8 @@ export function createRemoteClientAdapter(options = {}) {
     store.heroes = [];
     store.parties = [];
     store.roster = { maxHeroes: 3, overallLeaderHeroId: null };
+    store.tasks = {};
+    store.playerStats = {};
     store.playerVersion = 0;
     store.lastEventSeq = 0;
     store.simTimeMs = 0;

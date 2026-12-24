@@ -992,7 +992,8 @@ export function createRemoteWorkspaceController(deps) {
       cmdType === COMMAND_TYPES.RESPAWN_SETTLER ||
       cmdType === COMMAND_TYPES.REDIRECT_ARMY ||
       cmdType === COMMAND_TYPES.RETURN_ARMY_HOME ||
-      cmdType === COMMAND_TYPES.SET_ARMY_RETURN_POLICY
+      cmdType === COMMAND_TYPES.SET_ARMY_RETURN_POLICY ||
+      cmdType === COMMAND_TYPES.USE_STRATEGIC_ABILITY
     );
     const cityId = isOverworldCmd ? null : ((scope && scope.cityId) || (payload && (payload.homeCityId || payload.cityId)) || snap.activeCityId || null);
     const reqScope = cityId ? { cityId: cityId } : {};

@@ -7,16 +7,16 @@
 
 | Category | Count | Source |
 |---|---:|---|
-| Indexed JS/MJS modules | 182 | `src/`, `server/`, `scripts/`, `tests/` |
-| Strategy commands (`COMMAND_TYPES`) | 76 | `src/wargame/constants.js` |
-| Server-authoritative HTTP commands | 56 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
+| Indexed JS/MJS modules | 186 | `src/`, `server/`, `scripts/`, `tests/` |
+| Strategy commands (`COMMAND_TYPES`) | 77 | `src/wargame/constants.js` |
+| Server-authoritative HTTP commands | 58 | `REMOTE_HTTP_AUTHORITATIVE_COMMANDS` |
 | Dungeon commands (`DUNGEON_COMMAND_TYPES`) | 20 | `src/core/commandContract.js` |
 | Privileged local commands (`PRIVILEGED_COMMAND_TYPES`) | 25 | `src/core/commandContract.js` |
 | Fastify HTTP routes | 44 | `server/routes/api.js`, `server/routes/adminApi.js` |
 | PostgreSQL tables (Drizzle schema) | 27 | `server/db/schema.js` |
-| SQL migrations | 14 | `server/db/migrations/*.sql` |
-| Registered test/verify npm scripts | 26 | `package.json` |
-| Test / runner files | 39 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
+| SQL migrations | 15 | `server/db/migrations/*.sql` |
+| Registered test/verify npm scripts | 27 | `package.json` |
+| Test / runner files | 41 | `tests/`, `server/test/`, `src/**/test/`, `scripts/` |
 
 ## Module Distribution by Directory
 
@@ -29,8 +29,8 @@
 | `server/db` | 3 |
 | `server/fixtures` | 1 |
 | `server/routes` | 2 |
-| `server/services` | 13 |
-| `server/test` | 11 |
+| `server/services` | 15 |
+| `server/test` | 12 |
 | `src` | 2 |
 | `src/admin` | 2 |
 | `src/core` | 17 |
@@ -40,7 +40,7 @@
 | `src/test` | 3 |
 | `src/ui` | 19 |
 | `src/wargame` | 34 |
-| `tests/e2e` | 22 |
+| `tests/e2e` | 23 |
 
 ## Server-Authoritative HTTP Command Allowlist (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`)
 
@@ -57,6 +57,7 @@
 - `CMD_CANCEL_TROOP_TRAINING`
 - `CMD_CANCEL_TROOP_UPGRADE`
 - `CMD_CANCEL_UNIT_MARCH`
+- `CMD_CLAIM_TASK_REWARD`
 - `CMD_CLEAR_HERO_QUICK_SLOT`
 - `CMD_CONFIRM_DEMOLISH_COMPLETION`
 - `CMD_DEMOLISH_BUILDING`
@@ -99,6 +100,7 @@
 - `CMD_UNSOCKET_CITY_GEM`
 - `CMD_UPGRADE_TROOPS`
 - `CMD_USE_ACCELERATOR`
+- `CMD_USE_STRATEGIC_ABILITY`
 - `CMD_WITHDRAW_FROM_CITY_STORAGE`
 
 ## Backend HTTP Routes
@@ -139,16 +141,16 @@
 | `POST` | `/api/admin/memberships/:campaignId/:playerId/reactivate` | admin | `server/routes/adminApi.js:457` |
 | `POST` | `/api/admin/memberships/:campaignId/:playerId/revoke` | admin | `server/routes/adminApi.js:441` |
 | `GET` | `/api/admin/overview` | admin | `server/routes/adminApi.js:257` |
-| `GET` | `/api/campaigns/:campaignId/cities` | player_or_public | `server/routes/api.js:535` |
-| `GET` | `/api/campaigns/:campaignId/cities/:cityId` | player_or_public | `server/routes/api.js:679` |
-| `POST` | `/api/campaigns/:campaignId/commands` | player_or_public | `server/routes/api.js:866` |
-| `GET` | `/api/campaigns/:campaignId/events` | player_or_public | `server/routes/api.js:903` |
-| `GET` | `/api/campaigns/:campaignId/inventory` | player_or_public | `server/routes/api.js:585` |
-| `GET` | `/api/campaigns/:campaignId/overworld` | player_or_public | `server/routes/api.js:740` |
-| `GET` | `/api/campaigns/:campaignId/progression` | player_or_public | `server/routes/api.js:625` |
-| `GET` | `/api/health` | player_or_public | `server/routes/api.js:469` |
-| `GET` | `/api/me/campaigns` | player_or_public | `server/routes/api.js:503` |
-| `GET` | `/api/ready` | player_or_public | `server/routes/api.js:478` |
+| `GET` | `/api/campaigns/:campaignId/cities` | player_or_public | `server/routes/api.js:550` |
+| `GET` | `/api/campaigns/:campaignId/cities/:cityId` | player_or_public | `server/routes/api.js:697` |
+| `POST` | `/api/campaigns/:campaignId/commands` | player_or_public | `server/routes/api.js:898` |
+| `GET` | `/api/campaigns/:campaignId/events` | player_or_public | `server/routes/api.js:935` |
+| `GET` | `/api/campaigns/:campaignId/inventory` | player_or_public | `server/routes/api.js:603` |
+| `GET` | `/api/campaigns/:campaignId/overworld` | player_or_public | `server/routes/api.js:761` |
+| `GET` | `/api/campaigns/:campaignId/progression` | player_or_public | `server/routes/api.js:643` |
+| `GET` | `/api/health` | player_or_public | `server/routes/api.js:484` |
+| `GET` | `/api/me/campaigns` | player_or_public | `server/routes/api.js:518` |
+| `GET` | `/api/ready` | player_or_public | `server/routes/api.js:493` |
 
 ## Database Tables (`server/db/schema.js`)
 
@@ -171,7 +173,7 @@
 | `player_inventory_stacks` | `playerInventoryStacks` | 8 |
 | `player_location_grants` | `playerLocationGrants` | 6 |
 | `player_parties` | `playerParties` | 8 |
-| `player_world_visibility` | `playerWorldVisibility` | 8 |
+| `player_world_visibility` | `playerWorldVisibility` | 9 |
 | `scheduled_jobs` | `scheduledJobs` | 12 |
 | `session` | `authSession` | 8 |
 | `user` | `authUser` | 8 |
@@ -180,7 +182,7 @@
 | `world_footprint_tiles` | `worldFootprintTiles` | 5 |
 | `world_locations` | `worldLocations` | 15 |
 | `world_threats` | `worldThreats` | 15 |
-| `world_units` | `worldUnits` | 30 |
+| `world_units` | `worldUnits` | 33 |
 
 ## SQL Migrations (`server/db/migrations/`)
 
@@ -200,6 +202,7 @@
 | `server/db/migrations/0012_field_armies.sql` | 21 | — | `campaigns`, `world_units` |
 | `server/db/migrations/0013_military_target_combat.sql` | 90 | `battle_reports` | `world_threats`, `world_units` |
 | `server/db/migrations/0014_heroes_equipment_services.sql` | 93 | `player_heroes`, `player_parties` | `campaign_players`, `cities`, `world_units` |
+| `server/db/migrations/0015_tasks_strategic_abilities.sql` | 13 | — | `player_world_visibility`, `world_units` |
 
 ## Static Extraction Limitations
 

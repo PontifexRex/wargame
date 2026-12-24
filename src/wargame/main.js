@@ -2814,6 +2814,17 @@ export function handleDisbandTroops(troopGroupId, quantity) {
 }
 
 export function handleClaimTask(taskId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    const activeCity = rState ? getPrimaryCity(rState) : null;
+    const scope = (activeCity && activeCity.id) ? { cityId: activeCity.id } : {};
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.CLAIM_TASK_REWARD,
+      scope,
+      { taskId: taskId }
+    );
+  }
   appCommandRouter.dispatchAsPlayer({
     type: COMMAND_TYPES.CLAIM_TASK_REWARD,
     payload: { taskId: taskId }
@@ -4175,12 +4186,33 @@ export function handleCancelDungeonTargeting() {
   syncIntegratedDungeonHud();
 }
 
-export function handleStrategicAbility(abilityId) {
+export function handleStrategicAbility(abilityId, opts) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Strategic abilities are deferred in Online Authoritative Mode.' };
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    if (!rState || !rState.world) return { ok: false, reason: 'no_world' };
+    const selUnit = (opts && opts.unit) || getSelectedOverworldUnit(rState);
+    if (!selUnit || !selUnit.id) return { ok: false, reason: 'no_active_unit' };
+    const payload = { abilityId: abilityId, unitId: selUnit.id };
+    if (opts && opts.targetItemUid) payload.targetItemUid = opts.targetItemUid;
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.USE_STRATEGIC_ABILITY,
+      {},
+      payload
+    ).then(function(res) {
+      const fb = (res && res.ok && res.data && res.data.data && res.data.data.feedback)
+        ? res.data.data.feedback
+        : ((res && !res.ok && res.reason) ? res.reason : null);
+      if (fb) {
+        const uiRef = remoteController.getRemoteUiState();
+        if (uiRef) uiRef.lastStrategicFeedback = fb;
+        remoteController.syncRemoteWorkspace();
+      }
+      return res;
+    });
   }
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false };
-  const res = executeStrategicAbility(simHost, abilityId);
+  const res = executeStrategicAbility(simHost, abilityId, opts);
   simHost.save();
   syncWargameUI(simHost);
   return res;
@@ -4196,7 +4228,23 @@ export function handleDungeonQuickSlot(slotIndex) {
 
 export function handleOverworldQuickSlot(slotIndex) {
   if (remoteController.isRemoteWorkspaceActive()) {
-    return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Strategic quick slots are deferred in Online Authoritative Mode.' };
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    if (!rState || !rState.world) return { ok: false, reason: 'no_world' };
+    const selUnit = getSelectedOverworldUnit(rState);
+    if (!selUnit || !selUnit.leaderHeroId) return { ok: false, reason: 'no_hero_unit' };
+    const hero = (rState.world.heroes || []).find(function(h) { return h && h.id === selUnit.leaderHeroId; }) || null;
+    if (!hero) return { ok: false, reason: 'no_hero' };
+    const slots = getHeroQuickSlots(hero, 'overworld');
+    const sl = slots[slotIndex];
+    if (!sl || !sl.abilityId) return { ok: false, reason: 'empty_slot' };
+    if (!sl.granted || !sl.availableInContext) {
+      const uiRef = remoteController.getRemoteUiState();
+      if (uiRef) uiRef.lastStrategicFeedback = 'Quick Slot [' + (slotIndex + 1) + '] is currently unavailable.';
+      remoteController.syncRemoteWorkspace();
+      return { ok: false, reason: !sl.granted ? 'not_granted' : 'invalid_context' };
+    }
+    return handleStrategicAbility(sl.abilityId, { unit: selUnit });
   }
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'no_world' };
   const selUnit = getSelectedOverworldUnit(simHost.state);

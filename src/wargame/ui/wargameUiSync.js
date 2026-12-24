@@ -2057,12 +2057,28 @@ export function renderLeftCommandSidebar(simHost) {
               }
               const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
               const label = '[' + sl.hotkey + '] ' + ab.icon + ' ' + ab.name + cdLabel;
-              return '<button type="button" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
+              return '<button type="button" data-action="ow-quick-slot" data-slot-index="' + sl.slotIndex + '" data-ability-id="' + ab.id + '" title="' + ab.desc + '" onclick="window.WargameApp.handleOverworldQuickSlot(' + sl.slotIndex + ')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#10b981]/50 text-[#34d399] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + label + '</button>';
             }).join('');
+            const assignedIds = new Set(owSlots.map(function(sl) { return sl && sl.abilityId ? sl.abilityId : null; }).filter(Boolean));
+            const extraBtns = owAbilities.filter(function(ab) { return !assignedIds.has(ab.id); }).map(function(ab) {
+              const cdLabel = ab.ready ? '' : (' (CD ' + formatCooldownDurationMs(ab.cooldownRemainingMs || ((ab.cooldownRemainingSec || 1) * 1000)) + ')');
+              return '<button type="button" data-action="use-strategic-ability" data-ability-id="' + ab.id + '" title="' + ab.desc + '" onclick="window.WargameApp.handleStrategicAbility(\'' + ab.id + '\')" ' + (!ab.ready ? 'disabled' : '') + ' class="px-2 py-1 rounded text-[10px] font-mono border ' + (ab.ready ? 'bg-[#1a2232] hover:bg-[#283347] border-[#38bdf8]/50 text-[#7dd3fc] cursor-pointer' : 'bg-[#0f141e] border-[#283347] text-[#64748b] opacity-60 cursor-not-allowed') + '">' + ab.icon + ' ' + ab.name + cdLabel + '</button>';
+            }).join('');
+            const nowMsForBuffs = (world.clock && typeof world.clock.simTimeMs === 'number') ? world.clock.simTimeMs : 0;
+            const buffBadges = [];
+            if (selUnit.forcedPaceUntilSimTimeMs && selUnit.forcedPaceUntilSimTimeMs > nowMsForBuffs) {
+              const remFpSec = Math.ceil((selUnit.forcedPaceUntilSimTimeMs - nowMsForBuffs) / 1000);
+              buffBadges.push('<span data-buff="forced-pace" class="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-[9px] font-mono text-emerald-300">⚡ Forced Pace +25% (' + remFpSec + 's)</span>');
+            }
+            if (selUnit.camouflagedUntilSimTimeMs && selUnit.camouflagedUntilSimTimeMs > nowMsForBuffs) {
+              const remCamSec = Math.ceil((selUnit.camouflagedUntilSimTimeMs - nowMsForBuffs) / 1000);
+              buffBadges.push('<span data-buff="camouflage" class="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-500/40 text-[9px] font-mono text-teal-300">🌿 Camouflaged (' + remCamSec + 's)</span>');
+            }
+            const buffHtml = buffBadges.length > 0 ? '<div class="flex flex-wrap gap-1">' + buffBadges.join('') + '</div>' : '';
             const sbBtn = heroForOw
               ? '<button type="button" onclick="window.WargameApp.handleOpenHeroSheet(\'' + heroForOw.id + '\')" class="px-1.5 py-0.5 rounded bg-[#1a2232] hover:bg-[#283347] border border-[#60a5fa]/40 text-[9px] font-mono text-[#93c5fd] cursor-pointer">📖 [Q] Abilities</button>'
               : '';
-            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div><div class="flex flex-wrap gap-1">' + btns + '</div>' + fbHtml + '</div>';
+            return '<div class="space-y-1.5 pt-1 border-t border-[#283347]/70"><div class="flex items-center justify-between"><span class="text-[10px] font-mono uppercase text-[#10b981]">Quick Slots [1-4]</span>' + sbBtn + '</div>' + buffHtml + '<div class="flex flex-wrap gap-1">' + btns + extraBtns + '</div>' + fbHtml + '</div>';
           })()}
           ${nearbyDng ? `
             <button data-action="enter-dungeon" data-poi-id="${nearbyDng.id}" onclick="window.WargameApp.handleEnterDungeon('${nearbyDng.id}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow bg-[#f87171] hover:bg-[#ef4444] text-[#080b11] cursor-pointer">
@@ -3136,10 +3152,16 @@ export function renderRightTasksAndStreamSidebar(simHost) {
   // 1. Reactive Guided Tasks DAG List (Show ONLY currently available/active milestones; hide claimed & locked!)
   const tasksEl = document.getElementById('wgGuidedTasksList');
   if (tasksEl) {
+    const activeRecipientCity = getPrimaryCity(state);
+    const recipientLabel = activeRecipientCity ? activeRecipientCity.name : 'Realm Stockpile';
     const tasks = getFormattedTasksList(state).filter(function(t) {
       return t.status !== 'claimed' && t.status !== 'locked';
     });
     const newTasksHtml = tasks.length > 0 ? tasks.map(function(t) {
+      const hasResReward = t.reward && Object.keys(t.reward).some(function(k) { return Number(t.reward[k] || 0) > 0; });
+      const recipientHtml = (t.readyToClaim && hasResReward)
+        ? `<div class="text-[10px] font-mono text-[#93c5fd]" data-task-recipient="${t.id}">Delivers to: <span class="font-bold text-[#e6edf3]">${recipientLabel}</span></div>`
+        : '';
       return `
         <div class="p-2.5 rounded bg-[#080b11] border ${t.readyToClaim ? 'border-[#34d399]' : 'border-[#38bdf8]/50'} space-y-1.5 text-xs">
           <div class="flex items-center justify-between">
@@ -3147,6 +3169,7 @@ export function renderRightTasksAndStreamSidebar(simHost) {
             <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#111722] text-[#38bdf8]">${t.progress}/${t.target}</span>
           </div>
           <p class="text-[11px] text-[#8b949e]">${t.desc}</p>
+          ${recipientHtml}
           <div class="flex items-center justify-between pt-1">
             <span class="text-[10px] font-mono text-[#fbbf24]">Reward: ${t.rewardLabel}</span>
             ${t.readyToClaim ? `

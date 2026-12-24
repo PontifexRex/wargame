@@ -55,6 +55,8 @@ import {
 import { isHeroPresentAtCity } from '../../src/wargame/data/buildings.js';
 import { computeHeroDerivedStats } from '../../src/core/heroStats.js';
 import { buildAuthoritativeOverworldProjection } from './worldService.js';
+import { evaluatePlayerTasksInTx, executeClaimTaskRewardInTx } from './taskService.js';
+import { executeStrategicAbilityCommandInTx } from './strategicAbilityService.js';
 
 const HERO_SERVICE_UOW_COMMANDS = new Set([
   COMMAND_TYPES.EQUIP_HERO_ITEM,
@@ -168,7 +170,10 @@ const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.UNSOCKET_CITY_GEM]: new Set(['cityId', 'itemUid']),
   [COMMAND_TYPES.MARKET_BUY_EQUIPMENT]: new Set(['cityId', 'merchantId', 'itemId', 'inventoryTarget', 'heroId']),
   [COMMAND_TYPES.MARKET_LIQUIDATE_ITEM]: new Set(['cityId', 'merchantId', 'itemUid', 'inventoryTarget', 'heroId']),
-  [COMMAND_TYPES.TOGGLE_ITEM_LOCK]: new Set(['cityId', 'inventoryTarget', 'heroId', 'itemUid'])
+  [COMMAND_TYPES.TOGGLE_ITEM_LOCK]: new Set(['cityId', 'inventoryTarget', 'heroId', 'itemUid']),
+  // AT-F04.5B: Guided Tasks & Overworld Strategic Abilities
+  [COMMAND_TYPES.CLAIM_TASK_REWARD]: new Set(['taskId', 'cityId']),
+  [COMMAND_TYPES.USE_STRATEGIC_ABILITY]: new Set(['abilityId', 'unitId', 'targetItemUid'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -388,6 +393,12 @@ export async function persistUnitOfWorkChanges(client, {
     : Number(uow.state.world.clock.nextResourceTickMs || (((Math.floor(nextLastAccrual / 5000) + 1) * 5000)));
   const hasBlockedHead = computeHasBlockedConstructionHead(uow, playerId);
   const hasBlockedQueueHead = computeHasBlockedQueueHead(uow, playerId);
+  const nextPlayerStats = Object.assign(
+    { skirmishesWon: 0, expeditionsBanked: 0, troopsTrained: 0, heroesRecruited: 0, totalUnitSteps: 0 },
+    playerRow.player_stats || {},
+    (uow.state.world && uow.state.world.stats) ? uow.state.world.stats : {}
+  );
+  playerRow.player_stats = nextPlayerStats;
 
   const pUpd = await client.query(
     `UPDATE campaign_players
@@ -400,6 +411,7 @@ export async function persistUnitOfWorkChanges(client, {
          next_resource_tick_ms = $9,
          has_blocked_construction_head = $10,
          has_blocked_queue_head = $11,
+         player_stats = $12::jsonb,
          version = version + 1
      WHERE campaign_id = $1 AND player_id = $2
      RETURNING version`,
@@ -414,9 +426,17 @@ export async function persistUnitOfWorkChanges(client, {
       nextLastAccrual,
       nextResTick,
       hasBlockedHead,
-      hasBlockedQueueHead
+      hasBlockedQueueHead,
+      JSON.stringify(nextPlayerStats)
     ]
   );
+
+  // Keep in-memory playerRow cursors synchronized so post-UoW same-tx evaluators never reuse stale event/job seqs
+  playerRow.next_event_seq = nextEventSeq;
+  playerRow.next_job_seq = jobDiff.nextJobSeq;
+  if (pUpd.rowCount > 0 && pUpd.rows[0].version !== undefined) {
+    playerRow.version = Number(pUpd.rows[0].version);
+  }
 
   // Persist player_inventory_stacks changes (all-or-nothing, CHECK quantity >= 0)
   const liveStacks = (uow.state.world.player && uow.state.world.player.inventoryStacks) || {};
@@ -740,7 +760,14 @@ export async function executeAuthoritativeCommand({
             }
           };
         }
-        if (OVERWORLD_MOVEMENT_COMMANDS.has(val.type) || EXPANSION_COMMANDS.has(val.type) || ARMY_COMMAND_TYPES.has(val.type) || HERO_LIFECYCLE_COMMANDS.has(val.type)) {
+        if (
+          OVERWORLD_MOVEMENT_COMMANDS.has(val.type) ||
+          EXPANSION_COMMANDS.has(val.type) ||
+          ARMY_COMMAND_TYPES.has(val.type) ||
+          HERO_LIFECYCLE_COMMANDS.has(val.type) ||
+          val.type === COMMAND_TYPES.CLAIM_TASK_REWARD ||
+          val.type === COMMAND_TYPES.USE_STRATEGIC_ABILITY
+        ) {
           const freshOw = await buildAuthoritativeOverworldProjection(client, { campaignRow, playerId, simTimeMs });
           const freshUnitsRes = await client.query(
             'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
@@ -1209,6 +1236,15 @@ export async function executeAuthoritativeCommand({
           'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
           [campaignId, playerId]
         );
+        const postHeroTaskEval = await evaluatePlayerTasksInTx(client, {
+          campaignId,
+          playerRow,
+          cityRows: freshCitiesRes.rows,
+          heroRows: freshHeroesRes.rows,
+          simTimeMs,
+          persistIfDirty: true,
+          emitEvents: true
+        });
         const freshUow = hydrateScopedUnitOfWork({
           campaignRow,
           playerRow,
@@ -1270,9 +1306,333 @@ export async function executeAuthoritativeCommand({
             overworldProjection,
             expansionSummary,
             heroesProjection: _buildHeroesProjectionFromRows(playerRow, freshHeroesRes.rows, freshPartiesRes.rows),
+            tasks: postHeroTaskEval.tasksMap,
+            playerStats: playerRow.player_stats || {},
+            realmStockpile: playerRow.realm_stockpile || {},
             cityProjection: (freshCityProj && freshCityProj.ok) ? freshCityProj.data : null,
             ownedCitiesProjection: (freshCitiesProj && freshCitiesProj.ok) ? freshCitiesProj.data : null,
             inventoryProjection: (freshInvProj && freshInvProj.ok) ? freshInvProj.data : null,
+            lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+          })
+        };
+      }
+
+      // Branch: Authoritative Guided Task Reward Claim (AT-F04.5B / D-03)
+      if (val.type === COMMAND_TYPES.CLAIM_TASK_REWARD) {
+        let workingCityRows = cityRows;
+        if (!campaignRow.clock_paused) {
+          const dueEco = reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
+          if (dueEco.didMutate) {
+            await persistUnitOfWorkChanges(client, {
+              campaignId,
+              playerRow,
+              cityRows: workingCityRows,
+              heroRows,
+              uow,
+              completedJobIds: dueEco.completedJobIds
+            });
+            const reloadedCities = await client.query(
+              'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+              [campaignId, playerId]
+            );
+            workingCityRows = reloadedCities.rows;
+            const reloadedPlayer = await client.query(
+              'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+              [campaignId, playerId]
+            );
+            if (reloadedPlayer.rowCount > 0) Object.assign(playerRow, reloadedPlayer.rows[0]);
+          }
+          if (dueEco.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Campaign economy catch-up batch persisted; retry command to complete reconciliation.',
+                data: { reconciledUpToSimMs: dueEco.finalSimTimeMs, targetSimTimeMs: simTimeMs }
+              }
+            };
+          }
+          const marchCatch = await reconcileDueMarchJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: workingCityRows,
+            simTimeMs
+          });
+          if (marchCatch && marchCatch.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Multi-step movement catch-up batch persisted; retry command to complete reconciliation.',
+                data: { completedSteps: marchCatch.completedCount }
+              }
+            };
+          }
+          const expCatch = await reconcileDueExpansionJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: workingCityRows,
+            simTimeMs
+          });
+          if (expCatch && Array.isArray(expCatch.cityRows)) {
+            workingCityRows = expCatch.cityRows;
+          }
+        }
+
+        const taskRes = await executeClaimTaskRewardInTx(client, {
+          campaignId,
+          playerRow,
+          cityRows: workingCityRows,
+          heroRows,
+          scope: val.scope,
+          payload: val.payload,
+          simTimeMs
+        });
+        if (!taskRes.ok) {
+          await client.query('ROLLBACK');
+          const status = (taskRes.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || taskRes.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED) ? 403 : 400;
+          return {
+            httpStatus: status,
+            body: {
+              ok: false,
+              code: taskRes.code || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+              reason: taskRes.reason || 'Task reward claim rejected.',
+              data: null
+            }
+          };
+        }
+        if (typeof injectFailureBeforeCommit === 'function') {
+          injectFailureBeforeCommit();
+        }
+
+        const freshPlayerRes = await client.query(
+          'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2',
+          [campaignId, playerId]
+        );
+        if (freshPlayerRes.rowCount > 0) Object.assign(playerRow, freshPlayerRes.rows[0]);
+        const freshCitiesRes = await client.query(
+          'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC',
+          [campaignId, playerId]
+        );
+        const freshUnitsRes = await client.query(
+          'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
+          [campaignId, playerId]
+        );
+        const freshUow = hydrateScopedUnitOfWork({
+          campaignRow,
+          playerRow,
+          cityRows: freshCitiesRes.rows,
+          pendingJobRows: [],
+          inventoryRows: invRes.rows,
+          entitlementRows: entRes.rows,
+          activeArmyRows: freshUnitsRes.rows.filter((u) => u && u.unit_type === 'army' && !u.reintegrated),
+          heroRows,
+          partyRows,
+          activeHeroPartyRows: freshUnitsRes.rows.filter((u) => u && u.unit_type === 'hero_party'),
+          simTimeMs,
+          wallNowMs
+        });
+        const freshCitiesProj = projectOwnedCitiesSummary(freshUow.state, trustedCtx);
+        const targetCityId = taskRes.mutatedCityId || val.scope.cityId || val.payload.cityId || null;
+        const freshCityProj = targetCityId ? projectCityView(freshUow.state, targetCityId, trustedCtx) : null;
+        const commandId = 'cmd_' + crypto.randomBytes(6).toString('hex');
+        const responseBase = {
+          ok: true,
+          code: COMMAND_ERROR_CODES.OK,
+          reason: null,
+          commandId,
+          type: val.type,
+          cityId: targetCityId,
+          data: taskRes.data,
+          events: taskRes.events || []
+        };
+        await client.query(
+          `INSERT INTO command_receipts (
+             campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+             payload_sha256, status, outcome_code, response_json
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9::jsonb)`,
+          [campaignId, accountId, playerId, val.idempotencyKey, commandId, val.type, payloadHash, COMMAND_ERROR_CODES.OK, JSON.stringify(responseBase)]
+        );
+        await client.query('COMMIT');
+        return {
+          httpStatus: 200,
+          body: Object.assign({}, responseBase, {
+            idempotentReplay: false,
+            playerVersion: Number(playerRow.version || 1),
+            simTimeMs,
+            clockPaused: Boolean(campaignRow.clock_paused),
+            clockSpeedMultiplier: Number(campaignRow.clock_speed_multiplier || 1),
+            tasks: playerRow.tasks || {},
+            playerStats: playerRow.player_stats || {},
+            realmStockpile: playerRow.realm_stockpile || {},
+            cityProjection: (freshCityProj && freshCityProj.ok) ? freshCityProj.data : null,
+            ownedCitiesProjection: (freshCitiesProj && freshCitiesProj.ok) ? freshCitiesProj.data : null,
+            lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
+          })
+        };
+      }
+
+      // Branch: Authoritative Overworld Strategic Abilities (AT-F04.5B / D-04)
+      if (val.type === COMMAND_TYPES.USE_STRATEGIC_ABILITY) {
+        let workingCityRows = cityRows;
+        if (!campaignRow.clock_paused) {
+          const dueEco = reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
+          if (dueEco.didMutate) {
+            await persistUnitOfWorkChanges(client, {
+              campaignId,
+              playerRow,
+              cityRows: workingCityRows,
+              heroRows,
+              uow,
+              completedJobIds: dueEco.completedJobIds
+            });
+            const reloadedCities = await client.query(
+              'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+              [campaignId, playerId]
+            );
+            workingCityRows = reloadedCities.rows;
+            const reloadedPlayer = await client.query(
+              'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+              [campaignId, playerId]
+            );
+            if (reloadedPlayer.rowCount > 0) Object.assign(playerRow, reloadedPlayer.rows[0]);
+          }
+          if (dueEco.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Campaign economy catch-up batch persisted; retry command to complete reconciliation.',
+                data: { reconciledUpToSimMs: dueEco.finalSimTimeMs, targetSimTimeMs: simTimeMs }
+              }
+            };
+          }
+          const marchCatch = await reconcileDueMarchJobsInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: workingCityRows,
+            simTimeMs
+          });
+          if (marchCatch && marchCatch.reachedTarget === false) {
+            await client.query('COMMIT');
+            return {
+              httpStatus: 409,
+              body: {
+                ok: false,
+                code: 'CATCHUP_IN_PROGRESS',
+                reason: 'Multi-step movement catch-up batch persisted; retry command to complete reconciliation.',
+                data: { completedSteps: marchCatch.completedCount }
+              }
+            };
+          }
+        }
+
+        const abRes = await executeStrategicAbilityCommandInTx(client, {
+          campaignRow,
+          playerRow,
+          cityRows: workingCityRows,
+          payload: val.payload,
+          simTimeMs
+        });
+        if (!abRes.ok) {
+          await client.query('ROLLBACK');
+          const status = (abRes.code === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || abRes.code === COMMAND_ERROR_CODES.PRIVILEGE_DENIED) ? 403 : 400;
+          return {
+            httpStatus: status,
+            body: {
+              ok: false,
+              code: abRes.code || COMMAND_ERROR_CODES.EXECUTION_REJECTED,
+              reason: abRes.reason || 'Strategic ability command rejected.',
+              data: null
+            }
+          };
+        }
+        if (typeof injectFailureBeforeCommit === 'function') {
+          injectFailureBeforeCommit();
+        }
+
+        const freshPlayerRes = await client.query(
+          'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2',
+          [campaignId, playerId]
+        );
+        if (freshPlayerRes.rowCount > 0) Object.assign(playerRow, freshPlayerRes.rows[0]);
+        const freshCitiesRes = await client.query(
+          'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC',
+          [campaignId, playerId]
+        );
+        const freshHeroesRes = await client.query(
+          'SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC',
+          [campaignId, playerId]
+        );
+        const freshPartiesRes = await client.query(
+          'SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC',
+          [campaignId, playerId]
+        );
+        const freshUnitsRes = await client.query(
+          'SELECT * FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND alive = TRUE ORDER BY unit_id ASC',
+          [campaignId, playerId]
+        );
+        const freshUow = hydrateScopedUnitOfWork({
+          campaignRow,
+          playerRow,
+          cityRows: freshCitiesRes.rows,
+          pendingJobRows: [],
+          inventoryRows: invRes.rows,
+          entitlementRows: entRes.rows,
+          activeArmyRows: freshUnitsRes.rows.filter((u) => u && u.unit_type === 'army' && !u.reintegrated),
+          heroRows: freshHeroesRes.rows,
+          partyRows: freshPartiesRes.rows,
+          activeHeroPartyRows: freshUnitsRes.rows.filter((u) => u && u.unit_type === 'hero_party'),
+          simTimeMs,
+          wallNowMs
+        });
+        const freshCitiesProj = projectOwnedCitiesSummary(freshUow.state, trustedCtx);
+        const targetCityId = abRes.mutatedCityId || val.scope.cityId || null;
+        const freshCityProj = targetCityId ? projectCityView(freshUow.state, targetCityId, trustedCtx) : null;
+        const overworldProjection = await buildAuthoritativeOverworldProjection(client, {
+          campaignRow,
+          playerId,
+          simTimeMs
+        });
+        const commandId = 'cmd_' + crypto.randomBytes(6).toString('hex');
+        const responseBase = {
+          ok: true,
+          code: COMMAND_ERROR_CODES.OK,
+          reason: null,
+          commandId,
+          type: val.type,
+          cityId: targetCityId,
+          data: abRes.data,
+          events: abRes.events || []
+        };
+        await client.query(
+          `INSERT INTO command_receipts (
+             campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+             payload_sha256, status, outcome_code, response_json
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9::jsonb)`,
+          [campaignId, accountId, playerId, val.idempotencyKey, commandId, val.type, payloadHash, COMMAND_ERROR_CODES.OK, JSON.stringify(responseBase)]
+        );
+        await client.query('COMMIT');
+        return {
+          httpStatus: 200,
+          body: Object.assign({}, responseBase, {
+            idempotentReplay: false,
+            playerVersion: Number(playerRow.version || 1),
+            simTimeMs,
+            clockPaused: Boolean(campaignRow.clock_paused),
+            clockSpeedMultiplier: Number(campaignRow.clock_speed_multiplier || 1),
+            overworldProjection,
+            heroesProjection: _buildHeroesProjectionFromRows(playerRow, freshHeroesRes.rows, freshPartiesRes.rows),
+            tasks: playerRow.tasks || {},
+            playerStats: playerRow.player_stats || {},
+            cityProjection: (freshCityProj && freshCityProj.ok) ? freshCityProj.data : null,
+            ownedCitiesProjection: (freshCitiesProj && freshCitiesProj.ok) ? freshCitiesProj.data : null,
             lastEventSeq: Number(playerRow.next_event_seq || 1) - 1
           })
         };
@@ -1698,6 +2058,24 @@ export async function executeAuthoritativeCommand({
         preserveAccrualCursor: Boolean(campaignRow.clock_paused)
       });
 
+      const refreshedCitiesForTasks = await client.query(
+        'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC',
+        [campaignId, playerId]
+      );
+      const postUowTaskEval = await evaluatePlayerTasksInTx(client, {
+        campaignId,
+        playerRow,
+        cityRows: refreshedCitiesForTasks.rows,
+        heroRows,
+        simTimeMs,
+        persistIfDirty: true,
+        emitEvents: true
+      });
+      if (postUowTaskEval.dirty) {
+        persisted.playerVersion = Number(persisted.playerVersion || 1) + 1;
+        persisted.lastEventSeq = Math.max(Number(persisted.lastEventSeq || 0), Number(playerRow.next_event_seq || 1) - 1);
+      }
+
       const targetCityId = val.scope.cityId || (outcome.data && outcome.data.cityId) || (outcome.data && outcome.data.queueItem && outcome.data.queueItem.cityId) || null;
       const cityProj = targetCityId ? projectCityView(uow.state, targetCityId, trustedCtx) : null;
       const ownedProj = projectOwnedCitiesSummary(uow.state, trustedCtx);
@@ -1734,6 +2112,9 @@ export async function executeAuthoritativeCommand({
         ownedCitiesProjection: (ownedProj && ownedProj.ok) ? ownedProj.data : null,
         inventoryProjection: (invProj && invProj.ok) ? invProj.data : null,
         heroesProjection: _buildHeroesProjectionFromState(uow.state.world),
+        tasks: postUowTaskEval.tasksMap,
+        playerStats: playerRow.player_stats || {},
+        realmStockpile: playerRow.realm_stockpile || {},
         overworldProjection: postEquipOverworldProj,
         projection: {
           city: cityObj,
