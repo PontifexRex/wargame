@@ -5,7 +5,7 @@
 
 import { WARGAME_VIEWS, CAMPAIGN_PHASES } from '../wargame/constants.js';
 import { REMOTE_HTTP_AUTHORITATIVE_COMMANDS } from './commandContract.js';
-import { createDefaultProgressionState, getPlayerResearchQueue } from '../progression/progressionState.js';
+import { createDefaultProgressionState, getPlayerResearchQueue, getPlayerTrainingQueue } from '../progression/progressionState.js';
 import { OWNER_TYPES, recordCurrencyTransaction } from '../progression/currencyService.js';
 
 function _cloneObj(val, fallback) {
@@ -205,6 +205,27 @@ export function buildRemoteDisplayState(snap, uiState) {
     }) : [];
     rq.pendingItems = Array.isArray(remoteRq.pendingItems) ? _cloneObj(remoteRq.pendingItems, []) : [];
     if (typeof remoteRq.capacity === 'number') rq.capacity = remoteRq.capacity;
+
+    const tq = getPlayerTrainingQueue(progDisplay, playerId, playerId);
+    const remoteTq = remoteProg.trainingQueue || {};
+    tq.activeItems = Array.isArray(remoteTq.activeItems) ? _cloneObj(remoteTq.activeItems, []).map(function(item) {
+      if (item && item.status === 'active' && !clockPaused && deltaDisplayMs > 0) {
+        const effDur = Math.max(1000, Number(item.effectiveDurationMs || 1000));
+        item.elapsedMs = Math.min(effDur, Number(item.elapsedMs || 0) + deltaDisplayMs);
+      }
+      return item;
+    }) : [];
+    tq.pendingItems = Array.isArray(remoteTq.pendingItems) ? _cloneObj(remoteTq.pendingItems, []) : [];
+    if (typeof remoteTq.capacity === 'number') tq.capacity = remoteTq.capacity;
+
+    const remoteTInst = remoteProg.trainingInstances || {};
+    const tiKeys = Object.keys(remoteTInst);
+    for (let ti = 0; ti < tiKeys.length; ti++) {
+      const tk = tiKeys[ti];
+      if (remoteTInst[tk]) {
+        progDisplay.trainingInstances[tk] = _cloneObj(remoteTInst[tk], {});
+      }
+    }
   }
 
   const queuesByPlayer = {};
@@ -419,6 +440,15 @@ export function buildRemoteDisplayState(snap, uiState) {
     _marketFeedback: ui.marketFeedback || null,
     _settlerFeedback: ui.settlerFeedback || null,
     _lastStrategicFeedback: ui.lastStrategicFeedback || null,
+    _trainingModalOpen: Boolean(ui.trainingHubOpen),
+    _trainingDomainFilter: ui.trainingDomainFilter || 'all',
+    _trainingCategoryFilter: ui.trainingCategoryFilter || 'all',
+    _trainingSelectedItemId: ui.trainingSelectedItemId || null,
+    _trainingSelectedHeroId: ui.trainingSelectedHeroId || null,
+    _trainingSourceFacilityId: ui.trainingSourceFacilityId || null,
+    _trainingFeedbackMsg: ui.trainingFeedbackMsg || '',
+    _trainingArmedCancelEntryId: ui.trainingArmedCancelEntryId || null,
+    _activePracticeSessions: Array.isArray(s.practiceSessions) ? _cloneObj(s.practiceSessions, []) : [],
     _dirty: false,
     world: {
       campaignId: campaignId,

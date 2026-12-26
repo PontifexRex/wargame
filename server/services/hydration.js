@@ -9,7 +9,9 @@ import { createSimulationScheduler } from '../../src/wargame/engine/scheduler.js
 import { createWorldEventStream } from '../../src/wargame/engine/eventStream.js';
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
 import { migrateLegacyTroopBatches } from '../../src/wargame/engine/queues.js';
-import { ensureProgressionState, getPlayerResearchQueue } from '../../src/progression/progressionState.js';
+import { ensureProgressionState, getPlayerResearchQueue, getPlayerTrainingQueue } from '../../src/progression/progressionState.js';
+
+export const HERO_TRAINING_JOB_TYPE = 'HERO_TRAINING_COMPLETE';
 import { CAMPAIGN_PHASES, WARGAME_VIEWS, WARGAME_SCHEMA_VERSION, BASE_MAX_HERO_ROSTER } from '../../src/wargame/constants.js';
 import {
   hydrateHeroRow,
@@ -359,6 +361,56 @@ export function syncResearchScheduledJobs(uow) {
   for (let i = 0; i < currentJobs.length; i++) {
     const j = currentJobs[i];
     if (j && j.jobType === 'RESEARCH_COMPLETE' && !desiredJobIds.has(j.jobId)) {
+      uow.scheduler.cancelJob(j.jobId);
+    }
+  }
+}
+
+// Keep durable HERO_TRAINING_COMPLETE scheduled_jobs strictly synchronized with active hero training courses
+// so zero-client scheduler discovery completes courses on time without double advancement (AT-F04.6A).
+export function syncTrainingScheduledJobs(uow) {
+  if (!uow || !uow.state || !uow.state.world || !uow.scheduler) return;
+  const world = uow.state.world;
+  const playerId = world.player && world.player.id;
+  if (!playerId) return;
+  const prog = ensureProgressionState(world);
+  const tq = getPlayerTrainingQueue(prog, playerId, playerId);
+  const activeItems = (tq && Array.isArray(tq.activeItems)) ? tq.activeItems : [];
+
+  const desiredJobIds = new Set();
+  for (let i = 0; i < activeItems.length; i++) {
+    const entry = activeItems[i];
+    if (!entry || entry.status !== 'active') continue;
+    const jobId = 'hero_train_' + playerId + '_' + entry.queueEntryId;
+    desiredJobIds.add(jobId);
+    const remMs = Math.max(0, Number(entry.effectiveDurationMs || 0) - Number(entry.elapsedMs || 0));
+    const tickAnchor = (typeof entry.lastTickAt === 'number' && isFinite(entry.lastTickAt))
+      ? entry.lastTickAt
+      : Number(world.clock.simTimeMs || 0);
+    const dueMs = Math.ceil(tickAnchor + remMs);
+    const existing = uow.scheduler.serializeJobs().find((j) => j && j.jobId === jobId) || null;
+    if (!existing || Number(existing.dueSimTimeMs) !== dueMs) {
+      if (existing) uow.scheduler.cancelJob(jobId);
+      uow.scheduler.scheduleJob({
+        jobId: jobId,
+        jobType: HERO_TRAINING_JOB_TYPE,
+        ownerId: playerId,
+        startSimTimeMs: Number(entry.startedAt || 0),
+        dueSimTimeMs: dueMs,
+        payload: {
+          cityId: entry.serviceCityId || entry.fundingCityId || '',
+          queueItemId: entry.queueEntryId,
+          heroId: entry.subjectId || '',
+          trainingDefinitionId: entry.trainingDefinitionId || ''
+        }
+      });
+    }
+  }
+
+  const currentJobs = uow.scheduler.serializeJobs();
+  for (let i = 0; i < currentJobs.length; i++) {
+    const j = currentJobs[i];
+    if (j && j.jobType === HERO_TRAINING_JOB_TYPE && !desiredJobIds.has(j.jobId)) {
       uow.scheduler.cancelJob(j.jobId);
     }
   }

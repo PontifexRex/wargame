@@ -29,6 +29,10 @@ import {
   hydrateHeroRow,
   hydratePartyRow
 } from '../services/heroService.js';
+import {
+  listActivePracticeSessions,
+  executePracticeAction
+} from '../services/practiceSessionService.js';
 
 const ALLOWED_PUBLIC_AUTH_ROUTES = new Set([
   'POST /api/auth/sign-in/email',
@@ -172,6 +176,7 @@ async function _loadAndReconcilePlayerSnapshot({ pool, serverClock, campaignId, 
             campaignId,
             playerRow,
             cityRows: citiesRes.rows,
+            heroRows: heroesRes.rows,
             uow,
             completedJobIds: dueRes.completedJobIds
           });
@@ -691,6 +696,46 @@ export function registerApiRoutes(fastify, { pool, auth, adminAuth, config, serv
       progression: (progRes && progRes.ok) ? progRes.data : null,
       researchCatalog: catalog
     };
+  });
+
+  // AT-F04.6A: List all active server-authoritative Practice Hall sessions for this player (reload/reconnect recovery)
+  fastify.get('/api/campaigns/:campaignId/practice/sessions', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
+    const campaignId = String(req.params.campaignId || '').trim();
+    const res = await listActivePracticeSessions({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId
+    });
+    if (!res.ok) {
+      return reply.code(res.httpStatus).send({ ok: false, code: res.code, reason: res.reason });
+    }
+    return reply.code(200).send(res.data);
+  });
+
+  // AT-F04.6A: Execute a bounded, server-validated Practice Hall trial action on a specific session
+  fastify.post('/api/campaigns/:campaignId/practice/sessions/:sessionId/actions', async (req, reply) => {
+    const authRes = await resolveAuthenticatedSession(auth, req.headers, pool);
+    if (!authRes) {
+      return reply.code(401).send({ ok: false, code: 'UNAUTHENTICATED', reason: 'Valid session required.' });
+    }
+    if (!_checkExpectedAccountHeader(req, reply, authRes)) return;
+    const campaignId = String(req.params.campaignId || '').trim();
+    const sessionId = String(req.params.sessionId || '').trim();
+    const res = await executePracticeAction({
+      pool,
+      serverClock,
+      campaignId,
+      accountId: authRes.accountId,
+      sessionId,
+      request: req.body || {}
+    });
+    return reply.code(res.httpStatus).send(res.body);
   });
 
   // Single owned city detailed projection

@@ -811,6 +811,14 @@ export function renderTrainingModal(simHost) {
             if (q.mode === 'overworld_activity' || q.objectiveType === 'assigned_activity') {
               return `<span class="px-2 py-1 rounded bg-[#162234] text-[#38bdf8] text-[10px] font-mono border border-[#38bdf8]/40">🗺 Field Activity (${q.progress || 0}/${q.target || 1})</span>`;
             }
+            const activePs = Array.isArray(state._activePracticeSessions)
+              ? state._activePracticeSessions.find(function(s) { return s && s.status === 'active' && s.heroId === selHero.id && s.courseId === q.courseId; })
+              : null;
+            if (activePs) {
+              const pProg = activePs.practiceSession ? (activePs.practiceSession.progress || 0) : (q.progress || 0);
+              const pTgt = activePs.practiceSession ? (activePs.practiceSession.target || 1) : (q.target || 1);
+              return `<button data-action="resume-practice-hall" data-session-id="${activePs.sessionId}" onclick="window.WargameApp.handleResumeRemotePracticeSession('${activePs.sessionId}')" class="px-2.5 py-1 rounded text-[11px] font-mono font-bold bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer">⚔️ Resume Practice Hall (${q.courseName || q.courseId} ${pProg}/${pTgt})</button>`;
+            }
             return `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${q.courseId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="px-2.5 py-1 rounded text-[11px] font-mono font-bold ${heroAtCity && !heroLock ? 'bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${q.courseName || q.courseId})</button>`;
           }).join('')}
         </div>
@@ -1029,7 +1037,16 @@ export function renderTrainingModal(simHost) {
       if (selEntry.qualRec && (selEntry.qualRec.mode === 'overworld_activity' || selEntry.qualRec.objectiveType === 'assigned_activity')) {
         ctaHtml = `<div class="p-2 rounded bg-[#0c1926] border border-[#38bdf8]/50 text-[11px] font-mono text-[#38bdf8]">🗺 Assigned Field Objective: ${selEntry.qualRec.objectiveLabel || 'Complete Overworld activity'} (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</div>`;
       } else {
-        ctaHtml = `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${c.trainingDefinitionId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${heroAtCity && !heroLock ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</button>`;
+        const activePsDetail = Array.isArray(state._activePracticeSessions)
+          ? state._activePracticeSessions.find(function(s) { return s && s.status === 'active' && s.heroId === selHero.id && s.courseId === c.trainingDefinitionId; })
+          : null;
+        if (activePsDetail) {
+          const dProg = activePsDetail.practiceSession ? (activePsDetail.practiceSession.progress || 0) : (selEntry.qualRec.progress || 0);
+          const dTgt = activePsDetail.practiceSession ? (activePsDetail.practiceSession.target || 1) : (selEntry.qualRec.target || 1);
+          ctaHtml = `<button data-action="resume-practice-hall" data-session-id="${activePsDetail.sessionId}" onclick="window.WargameApp.handleResumeRemotePracticeSession('${activePsDetail.sessionId}')" class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#34d399] hover:bg-[#10b981] text-[#080b11] cursor-pointer">⚔️ Resume Practice Hall (${dProg}/${dTgt})</button>`;
+        } else {
+          ctaHtml = `<button onclick="window.WargameApp.handleEnterTrainingPractice('${selHero.id}', '${c.trainingDefinitionId}')" ${!heroAtCity || heroLock ? 'disabled' : ''} class="w-full py-2 rounded-lg font-bold text-xs uppercase ${heroAtCity && !heroLock ? 'bg-[#fbbf24] hover:bg-[#f59e0b] text-[#080b11] cursor-pointer' : 'bg-[#1a2232] text-[#64748b] cursor-not-allowed'}">⚔️ Launch Practice Hall (${selEntry.qualRec.progress || 0}/${selEntry.qualRec.target || 1})</button>`;
+        }
       }
     } else if (selEntry.isActive || selEntry.isPending) {
       ctaHtml = `<button disabled class="w-full py-2 rounded-lg font-bold text-xs uppercase bg-[#162033] text-[#38bdf8] cursor-default">${selEntry.isActive ? '✨ Currently In Training' : '🕒 Queued in Training Queue'}</button>`;

@@ -24,6 +24,7 @@ const BACKEND_SUITES = [
   { id: 'test:armies', file: 'server/test/fieldArmiesAuthority.test.mjs' },
   { id: 'test:heroes', file: 'server/test/heroesEquipmentAuthority.test.mjs' },
   { id: 'test:tasks', file: 'server/test/tasksAbilitiesAuthority.test.mjs' },
+  { id: 'test:training', file: 'server/test/trainingPracticeAuthority.test.mjs' },
   { id: 'test:adm', file: 'scripts/test-env-manager.mjs' }
 ];
 

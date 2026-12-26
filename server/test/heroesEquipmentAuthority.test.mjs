@@ -739,8 +739,8 @@ async function main() {
   await runTest('10. Equipment maxHp Sync to Field Unit (No Free Healing), Unequip Clamp, Reload & Concurrent Encounter Lock Order', async () => {
     // Move Player A's surviving hero party (hero2Id) back to City A1 and damage its HP by 20
     const uRow0 = (await pool.query(
-      `SELECT unit_id, hp, max_hp FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND unit_type = 'hero_party' AND alive = TRUE LIMIT 1`,
-      [campId, playerAId]
+      `SELECT unit_id, hp, max_hp FROM world_units WHERE campaign_id = $1 AND owner_player_id = $2 AND unit_type = 'hero_party' AND alive = TRUE AND leader_hero_id = $3 LIMIT 1`,
+      [campId, playerAId, hero2Id]
     )).rows[0];
     assert.ok(uRow0, 'Player A must have active hero_party');
     const baseMaxHp = Number(uRow0.max_hp);

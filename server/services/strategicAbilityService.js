@@ -20,7 +20,8 @@ import {
 } from '../../src/wargame/data/terrain.js';
 import { getHexesInRange } from '../../src/wargame/engine/hexSpatial.js';
 import { creditCityResourcesAccounted } from '../../src/wargame/engine/economicRules.js';
-import { FIELD_ACTIVITY_TYPES, processHeroFieldActivity } from '../../src/progression/fieldExperienceService.js';
+import { FIELD_ACTIVITY_TYPES } from '../../src/progression/fieldExperienceService.js';
+import { recordDurableHeroFieldActivityInTx } from './fieldActivityService.js';
 import { hydrateHeroRow, dehydrateHeroObj } from './heroService.js';
 import {
   ensureCampaignWorldInitialized,
@@ -57,18 +58,39 @@ async function _appendPlayerEvent(client, { campaignId, playerId, nextEventSeqRe
   return { eventSeq: seq, topic, simTimeMs: Math.floor(simTimeMs || 0), payload: payload || {} };
 }
 
-function _recordFieldActivityEvidence(hero, simTimeMs, fieldSpec) {
+async function _recordFieldActivityEvidenceInTx(client, {
+  campaignId,
+  playerId,
+  nextEventSeqRef,
+  events,
+  hero,
+  simTimeMs,
+  sourceKey,
+  fieldSpec
+}) {
   if (!hero || !fieldSpec) return null;
-  // IMPORTANT (D-04): Persist replay-safe activity evidence needed by AT-F04.6
-  // while keeping autoCompleteQualification=false so training-gated abilities NEVER unlock early!
-  return processHeroFieldActivity(hero, Object.assign({
-    simNowMs: Math.floor(simTimeMs || 0),
-    requiresDifficulty: false,
-    targetDifficulty: Math.max(1, Number(hero.level || 1))
-  }, fieldSpec), {
-    campaignPhase: 'guild_unlocked',
-    autoCompleteQualification: false
+  const fRes = await recordDurableHeroFieldActivityInTx(client, {
+    campaignId,
+    hero,
+    sourceKey,
+    simTimeMs,
+    campaignPhase: 'city_founded',
+    fieldSpec
   });
+  if (fRes && Array.isArray(fRes.events) && fRes.events.length > 0) {
+    for (let i = 0; i < fRes.events.length; i++) {
+      const ev = fRes.events[i];
+      events.push(await _appendPlayerEvent(client, {
+        campaignId,
+        playerId,
+        nextEventSeqRef,
+        topic: ev.topic,
+        simTimeMs: ev.simTimeMs || simTimeMs,
+        payload: ev.payload
+      }));
+    }
+  }
+  return fRes;
 }
 
 async function _persistHeroRow(client, campaignId, heroRow, heroObj) {
@@ -101,7 +123,8 @@ export async function executeStrategicAbilityCommandInTx(client, {
   playerRow,
   cityRows,
   payload = {},
-  simTimeMs = 0
+  simTimeMs = 0,
+  idempotencyKey = null
 }) {
   const campaignId = campaignRow.campaign_id;
   const playerId = playerRow.player_id;
@@ -198,6 +221,29 @@ export async function executeStrategicAbilityCommandInTx(client, {
 
   const hero = hydrateHeroRow(heroRow);
   normalizeActorAbilityState(hero);
+
+  if (hero.development && hero.development.activityLock) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: hero.name + ' is committed to active training or practice and cannot use Overworld strategic abilities.'
+    };
+  }
+  const activeSessRes = await client.query(
+    `SELECT session_id, session_kind FROM dungeon_sessions
+     WHERE campaign_id = $1 AND hero_id = $2 AND status = 'active'
+     LIMIT 1`,
+    [campaignId, hero.id]
+  );
+  if (activeSessRes.rowCount > 0) {
+    return {
+      ok: false,
+      code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+      reason: hero.name + ' is currently in an active ' + activeSessRes.rows[0].session_kind + ' session.'
+    };
+  }
+
+  const fieldSourceKey = 'strategic_ability:' + (idempotencyKey || (def.id + ':' + hero.id + ':' + nowMs));
 
   if (!hasAbilityAccess(hero, def.id)) {
     return {
@@ -369,10 +415,19 @@ export async function executeStrategicAbilityCommandInTx(client, {
     );
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_RECON,
-      activityKey: 'overworld_recon',
-      abilityId: def.id
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_RECON,
+        activityKey: 'overworld_recon',
+        abilityId: def.id
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 
@@ -438,10 +493,19 @@ export async function executeStrategicAbilityCommandInTx(client, {
     );
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE,
-      activityKey: 'overworld_forced_pace',
-      abilityId: def.id
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_FORCED_PACE,
+        activityKey: 'overworld_forced_pace',
+        abilityId: def.id
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 
@@ -506,10 +570,19 @@ export async function executeStrategicAbilityCommandInTx(client, {
     );
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.ABILITY_CAST,
-      activityKey: 'camouflage',
-      abilityId: def.id
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.ABILITY_CAST,
+        activityKey: 'camouflage',
+        abilityId: def.id
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 
@@ -669,10 +742,19 @@ export async function executeStrategicAbilityCommandInTx(client, {
     }
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.FORAGE,
-      activityKey: 'forage',
-      abilityId: def.id
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.FORAGE,
+        activityKey: 'forage',
+        abilityId: def.id
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 
@@ -764,10 +846,19 @@ export async function executeStrategicAbilityCommandInTx(client, {
     }
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.TRACK,
-      activityKey: 'tracking',
-      abilityId: def.id
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.TRACK,
+        activityKey: 'tracking',
+        abilityId: def.id
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 
@@ -875,11 +966,20 @@ export async function executeStrategicAbilityCommandInTx(client, {
     targetItem.appraisalNotes = props.join(' • ');
 
     setStrategicAbilityCooldownMs(hero, def.id, nowMs, cdMs);
-    _recordFieldActivityEvidence(hero, nowMs, {
-      actionType: FIELD_ACTIVITY_TYPES.APPRAISE,
-      abilityId: def.id,
-      itemSlot: targetItem.slot,
-      itemKey: targetItem.uid || targetItem.archetypeId || targetItem.name
+    await _recordFieldActivityEvidenceInTx(client, {
+      campaignId,
+      playerId,
+      nextEventSeqRef,
+      events,
+      hero,
+      simTimeMs: nowMs,
+      sourceKey: fieldSourceKey,
+      fieldSpec: {
+        actionType: FIELD_ACTIVITY_TYPES.APPRAISE,
+        abilityId: def.id,
+        itemSlot: targetItem.slot,
+        itemKey: targetItem.uid || targetItem.archetypeId || targetItem.name
+      }
     });
     await _persistHeroRow(client, campaignId, heroRow, hero);
 

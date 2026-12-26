@@ -815,6 +815,14 @@ export async function executeHeroLifecycleCommandInTx(client, {
     if (hd.development && hd.development.activityLock) {
       return reject(heroRow.name + ' is committed to active training and cannot join a field party.');
     }
+    const activeHeroSess = await client.query(
+      `SELECT session_id, session_kind FROM dungeon_sessions
+       WHERE campaign_id = $1 AND hero_id = $2 AND status = 'active' LIMIT 1`,
+      [campaignId, heroRow.hero_id]
+    );
+    if (activeHeroSess.rowCount > 0) {
+      return reject(heroRow.name + ' is currently in an active ' + activeHeroSess.rows[0].session_kind + ' session and cannot be reassigned.');
+    }
 
     const maxSize = computeMaxPartySize({
       buildings: hostCity.buildings || {},
@@ -949,6 +957,14 @@ export async function executeHeroLifecycleCommandInTx(client, {
     const heroObj = hydrateHeroRow(heroRow);
     if (heroObj.development && heroObj.development.activityLock) {
       return reject(heroRow.name + ' is committed to active training and cannot be dismissed.');
+    }
+    const activeDismissSess = await client.query(
+      `SELECT session_id, session_kind FROM dungeon_sessions
+       WHERE campaign_id = $1 AND hero_id = $2 AND status = 'active' LIMIT 1`,
+      [campaignId, heroRow.hero_id]
+    );
+    if (activeDismissSess.rowCount > 0) {
+      return reject(heroRow.name + ' is currently in an active ' + activeDismissSess.rows[0].session_kind + ' session and cannot be dismissed.');
     }
 
     // Collect ALL equipped + bag gear items BEFORE mutating and check exact Vault capacity

@@ -3047,9 +3047,80 @@ const remoteController = createRemoteWorkspaceController({
   renderWargameOverworldCanvas: renderWargameOverworldCanvas,
   spawnOverworldCasualtyFloaters: spawnOverworldCasualtyFloaters,
   renderResearchHubModal: function(host) { renderProgressionModals(host); },
+  renderTrainingHubModal: function(host) { renderProgressionModals(host); },
   getLocalSimHost: function() { return simHost; },
   dispatchLocalCommand: function(req) { return _rawDispatchAsPlayer(req); }
 });
+
+let activeRemotePracticeSession = null;
+let remotePracticeActionInFlight = false;
+
+function _applyRemotePracticeSessionSnapshot(sessionObj) {
+  if (!sessionObj || !sessionObj.sessionId) return false;
+  activeRemotePracticeSession = sessionObj;
+  const dng = sessionObj.dungeon ? JSON.parse(JSON.stringify(sessionObj.dungeon)) : null;
+  if (dng && dng.floors && !dng.floors[1] && dng.floors['1']) {
+    dng.floors[1] = dng.floors['1'];
+  }
+  if (!gameState.dungeons || typeof gameState.dungeons !== 'object') {
+    gameState.dungeons = {};
+  }
+  if (dng) {
+    gameState.dungeons[dng.id] = dng;
+    gameState.activeDungeonId = dng.id;
+    gameState.dungeon = dng;
+  }
+  gameState.hero = sessionObj.hero ? JSON.parse(JSON.stringify(sessionObj.hero)) : null;
+  gameState.practiceSession = sessionObj.practiceSession ? JSON.parse(JSON.stringify(sessionObj.practiceSession)) : null;
+  gameState.turn = Number(sessionObj.turn || 0);
+  gameState.inGuild = false;
+  gameState.wargameSession = null;
+  if (typeof updateFOV === 'function') updateFOV();
+  syncIntegratedDungeonHud();
+  return true;
+}
+
+function _mountRemotePracticeSession(sessionObj) {
+  if (!_applyRemotePracticeSessionSnapshot(sessionObj)) return false;
+  if (!appContext.isDungeonInitialized()) {
+    wireIntegratedDungeonCallbacksOnce();
+  }
+  appContext.setContext(APP_CONTEXTS.DUNGEON);
+  if (typeof updateFOV === 'function') updateFOV();
+  syncIntegratedDungeonHud();
+  return true;
+}
+
+function _unmountRemotePracticeSession(returnFacilityId) {
+  activeRemotePracticeSession = null;
+  remotePracticeActionInFlight = false;
+  gameState.practiceSession = null;
+  gameState.inGuild = true;
+  appContext.setContext(APP_CONTEXTS.STRATEGY);
+  const rUi = remoteController.getRemoteUiState();
+  rUi.activeView = WARGAME_VIEWS.GUILD;
+  rUi.openFacilityId = returnFacilityId || rUi.trainingSourceFacilityId || 'fighters_guild';
+  remoteController.syncRemoteWorkspace();
+}
+
+export function handleResumeRemotePracticeSession(sessionId) {
+  if (!remoteController.isRemoteWorkspaceActive()) return { ok: false, reason: 'not_remote' };
+  const adapter = remoteController.getRemoteAdapter();
+  const snap = adapter ? adapter.getSnapshot() : null;
+  const list = (snap && Array.isArray(snap.practiceSessions)) ? snap.practiceSessions : [];
+  const target = sessionId
+    ? list.find(function(s) { return s && s.sessionId === sessionId && s.status === 'active'; })
+    : list.find(function(s) { return s && s.status === 'active'; });
+  if (!target) return { ok: false, reason: 'practice_session_not_found' };
+  const rUi = remoteController.getRemoteUiState();
+  rUi.trainingHubOpen = false;
+  const modalEl = document.getElementById('wgTrainingModal');
+  if (modalEl) modalEl.classList.add('hidden');
+  _mountRemotePracticeSession(target);
+  const psInfo = target.practiceSession || {};
+  appendUnifiedDungeonLog('Resumed Guild Practice Hall for ' + (psInfo.courseName || target.courseId) + ' (' + (psInfo.progress || 0) + '/' + (psInfo.target || 1) + ').', 'gold');
+  return { ok: true, sessionId: target.sessionId, session: target };
+}
 
 appCommandRouter.dispatchAsPlayer = function(req) {
   if (remoteController.isRemoteWorkspaceActive()) {
@@ -3099,6 +3170,51 @@ appCommandRouter.dispatchAsPlayer = function(req) {
     }
     if (isRemoteAuthoritativeCommand(r.type)) {
       remoteController.dispatchRemoteCommand(r.type, r.scope, r.payload);
+      return { ok: true, code: 'PENDING_REMOTE', data: null };
+    }
+    if (activeRemotePracticeSession && activeRemotePracticeSession.sessionId && String(r.type || '').indexOf('DNG_') === 0) {
+      if (remotePracticeActionInFlight) {
+        return { ok: false, code: 'ACTION_IN_FLIGHT', reason: 'A practice action is already in flight.' };
+      }
+      if (r.type === DUNGEON_COMMAND_TYPES.USE_STAIRS || r.type === DUNGEON_COMMAND_TYPES.SURFACE_EXIT) {
+        handleExitPracticeHall();
+        return { ok: true, code: 'PENDING_REMOTE', data: { exiting: true } };
+      }
+      remotePracticeActionInFlight = true;
+      const sessId = activeRemotePracticeSession.sessionId;
+      const expVer = activeRemotePracticeSession.version;
+      remoteController.dispatchPracticeAction(sessId, {
+        type: r.type,
+        expectedVersion: expVer,
+        payload: r.payload || {}
+      }).then(function(res) {
+        remotePracticeActionInFlight = false;
+        if (res && res.ok && res.data && res.data.session) {
+          const prevProg = (activeRemotePracticeSession && activeRemotePracticeSession.practiceSession)
+            ? Number(activeRemotePracticeSession.practiceSession.progress || 0)
+            : 0;
+          _applyRemotePracticeSessionSnapshot(res.data.session);
+          const nextPs = res.data.session.practiceSession || {};
+          if (Number(nextPs.progress || 0) > prevProg) {
+            if (nextPs.qualified) {
+              appendUnifiedDungeonLog('Qualification complete (' + nextPs.progress + '/' + nextPs.target + ')! Exit Practice Hall to permanently learn this skill.', 'gold');
+            } else {
+              appendUnifiedDungeonLog('Practice progress: ' + nextPs.progress + '/' + nextPs.target + ' (' + (nextPs.objectiveLabel || '') + ').', 'info');
+            }
+          }
+        } else if (res && res.code === 'STALE_SESSION_VERSION' && res.data && res.data.session) {
+          _applyRemotePracticeSessionSnapshot(res.data.session);
+          appendUnifiedDungeonLog('Practice Hall state changed in another tab; resynced without resubmitting.', 'info');
+        } else if (res && res.code === 'SESSION_NOT_ACTIVE') {
+          const fallbackFac = (activeRemotePracticeSession && activeRemotePracticeSession.practiceSession && activeRemotePracticeSession.practiceSession.returnFacilityId) || 'fighters_guild';
+          _unmountRemotePracticeSession(fallbackFac);
+          remoteController.loadPracticeSessions();
+        } else if (res && res.reason) {
+          appendUnifiedDungeonLog(res.reason, 'bad');
+        }
+      }).catch(function() {
+        remotePracticeActionInFlight = false;
+      });
       return { ok: true, code: 'PENDING_REMOTE', data: null };
     }
     return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Action "' + String(r.type || '') + '" is deferred in Online Authoritative Mode.' };
@@ -4352,6 +4468,37 @@ export function handleDungeonSurfaceExit() {
 }
 
 export function handleEnterTrainingPractice(heroId, courseId) {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    const rUi = remoteController.getRemoteUiState();
+    const rHost = remoteController.getActiveHost();
+    const rState = rHost ? rHost.state : null;
+    const selCity = rState ? getPrimaryCity(rState) : null;
+    const returnFac = rUi.trainingSourceFacilityId || rUi.openFacilityId || 'guild_hall';
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.ENTER_PRACTICE_HALL,
+      Object.assign({}, selCity ? { cityId: selCity.id } : {}, heroId ? { heroId: heroId } : {}),
+      {
+        heroId: heroId,
+        courseId: courseId,
+        cityId: selCity ? selCity.id : null,
+        returnFacilityId: returnFac
+      }
+    ).then(function(res) {
+      const cmdData = (res && res.data && res.data.data) || (res && res.data) || null;
+      if (res && res.ok && cmdData && cmdData.session) {
+        rUi.trainingHubOpen = false;
+        const modalEl = document.getElementById('wgTrainingModal');
+        if (modalEl) modalEl.classList.add('hidden');
+        _mountRemotePracticeSession(cmdData.session);
+        const psInfo = cmdData.session.practiceSession || {};
+        appendUnifiedDungeonLog('Entered Guild Practice Hall for ' + (psInfo.courseName || courseId) + '. Objective: ' + (psInfo.objectiveLabel || 'Complete trial'), 'gold');
+        return { ok: true, sessionId: cmdData.sessionId, session: cmdData.session };
+      }
+      rUi.trainingFeedbackMsg = (res && (res.reason || res.code)) || 'Could not enter Practice Hall.';
+      remoteController.syncRemoteWorkspace();
+      return res || { ok: false };
+    });
+  }
   if (!simHost || !simHost.state || !simHost.state.world) return { ok: false, reason: 'no_world' };
   const returnFac = simHost.state._trainingSourceFacilityId || simHost.state._openFacilityId || 'guild_hall';
   handleCloseTrainingHub(simHost);
@@ -4375,6 +4522,33 @@ export function handleEnterTrainingPractice(heroId, courseId) {
 }
 
 export function handleResetPracticeHall() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    if (!activeRemotePracticeSession || !activeRemotePracticeSession.sessionId) {
+      return Promise.resolve({ ok: false, reason: 'not_in_practice_hall' });
+    }
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.RESET_PRACTICE_HALL,
+      {},
+      {
+        sessionId: activeRemotePracticeSession.sessionId,
+        expectedVersion: activeRemotePracticeSession.version
+      }
+    ).then(function(res) {
+      const cmdData = (res && res.data && res.data.data) || (res && res.data) || null;
+      if (res && res.ok && cmdData && cmdData.session) {
+        _applyRemotePracticeSessionSnapshot(cmdData.session);
+        appendUnifiedDungeonLog('Practice Hall layout, dummies, and HP/MP reset.', 'good');
+      } else if (res && res.code === 'STALE_SESSION_VERSION' && cmdData && cmdData.session) {
+        _applyRemotePracticeSessionSnapshot(cmdData.session);
+        appendUnifiedDungeonLog('Practice Hall state changed in another tab; resynced without resubmitting reset.', 'info');
+      } else if (res && res.code === 'SESSION_NOT_ACTIVE') {
+        const fallbackFac = (activeRemotePracticeSession && activeRemotePracticeSession.practiceSession && activeRemotePracticeSession.practiceSession.returnFacilityId) || 'fighters_guild';
+        _unmountRemotePracticeSession(fallbackFac);
+        remoteController.loadPracticeSessions();
+      }
+      return res || { ok: false };
+    });
+  }
   const res = appContext.resetPracticeHall();
   if (res && res.ok) {
     appendUnifiedDungeonLog('Practice Hall layout, dummies, and HP/MP reset.', 'good');
@@ -4385,6 +4559,41 @@ export function handleResetPracticeHall() {
 }
 
 export function handleExitPracticeHall() {
+  if (remoteController.isRemoteWorkspaceActive()) {
+    if (!activeRemotePracticeSession || !activeRemotePracticeSession.sessionId) {
+      return Promise.resolve({ ok: false, reason: 'not_in_practice_hall' });
+    }
+    const sessId = activeRemotePracticeSession.sessionId;
+    const expVer = activeRemotePracticeSession.version;
+    const fallbackFac = (activeRemotePracticeSession.practiceSession && activeRemotePracticeSession.practiceSession.returnFacilityId) || 'fighters_guild';
+    return remoteController.dispatchRemoteCommand(
+      COMMAND_TYPES.EXIT_PRACTICE_HALL,
+      {},
+      {
+        sessionId: sessId,
+        expectedVersion: expVer
+      }
+    ).then(function(res) {
+      const cmdData = (res && res.data && res.data.data) || (res && res.data) || null;
+      const retFac = (cmdData && cmdData.returnFacilityId) || fallbackFac;
+      if (res && res.ok) {
+        _unmountRemotePracticeSession(retFac);
+        remoteController.loadPracticeSessions();
+        if (cmdData && cmdData.newlyQualified) {
+          remoteController.getRemoteUiState().trainingFeedbackMsg = 'Qualified for ' + (cmdData.courseName || cmdData.courseId) + '!';
+        }
+        remoteController.syncRemoteWorkspace();
+      } else if (res && res.code === 'STALE_SESSION_VERSION' && cmdData && cmdData.session) {
+        _applyRemotePracticeSessionSnapshot(cmdData.session);
+        appendUnifiedDungeonLog('Practice Hall state changed in another tab; resynced without resubmitting exit.', 'info');
+      } else if (res && res.code === 'SESSION_NOT_ACTIVE') {
+        _unmountRemotePracticeSession(fallbackFac);
+        remoteController.loadPracticeSessions();
+        remoteController.syncRemoteWorkspace();
+      }
+      return res || { ok: false };
+    });
+  }
   const res = appContext.exitPracticeHall();
   if (res && res.ok) {
     if (res.qualified && res.abilityLearned) {
@@ -4525,11 +4734,22 @@ function setupWargameListeners() {
             remoteController.syncRemoteWorkspace();
             return;
           }
+          const remoteCitiesMap = st.world.cities || {};
+          const tappedOwnedCity = Object.values(remoteCitiesMap).find(function(c) {
+            return c && c.isOwned && c.x === off.x && c.y === off.y;
+          }) || null;
           const tappedOwnedUnit = (ow.units || []).find(function(u) {
             return u && u.isOwned && u.alive !== false && !u.reintegrated && u.x === off.x && u.y === off.y;
           });
           const selUnit = getSelectedOverworldUnit(st);
-          if (tappedOwnedUnit && (!selUnit || tappedOwnedUnit.id !== selUnit.id)) {
+          const marchSelIntoOwnedCity = Boolean(
+            tappedOwnedCity &&
+            selUnit &&
+            selUnit.alive !== false &&
+            !selUnit.reintegrated &&
+            (selUnit.x !== off.x || selUnit.y !== off.y)
+          );
+          if (!marchSelIntoOwnedCity && tappedOwnedUnit && (!selUnit || tappedOwnedUnit.id !== selUnit.id)) {
             rUi.selectedMilitaryTargetId = null;
             remoteController.setRemoteSelectedUnitId(tappedOwnedUnit.id);
             return;
@@ -4585,12 +4805,22 @@ function setupWargameListeners() {
           return;
         }
 
-        // Selecting an existing player unit/army on the tapped hex
+        // Selecting an existing player unit/army on the tapped hex (unless marching another selected unit into an owned city)
+        const localCitiesMap = (simHost.state.world && simHost.state.world.cities) || {};
+        const tappedLocalOwnedCity = Object.values(localCitiesMap).find(function(c) {
+          return c && c.x === off.x && c.y === off.y;
+        }) || null;
         const tappedUnit = (ow.units || []).find(function(u) {
           return u && u.alive && u.x === off.x && u.y === off.y;
         });
         const selUnit = getSelectedOverworldUnit(simHost.state);
-        if (tappedUnit && (!selUnit || tappedUnit.id !== selUnit.id)) {
+        const marchLocalIntoOwnedCity = Boolean(
+          tappedLocalOwnedCity &&
+          selUnit &&
+          selUnit.alive &&
+          (selUnit.x !== off.x || selUnit.y !== off.y)
+        );
+        if (!marchLocalIntoOwnedCity && tappedUnit && (!selUnit || tappedUnit.id !== selUnit.id)) {
           simHost.state._selectedMilitaryTargetId = null;
           ow.selectedUnitId = tappedUnit.id;
           simHost.state._dirty = true;
@@ -4759,8 +4989,6 @@ function setupWargameListeners() {
       return;
     }
 
-    if (!simHost.state.world) return;
-
     if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
       if (isAutoWalking()) cancelAutoWalk();
       let dx = 0;
@@ -4772,7 +5000,7 @@ function setupWargameListeners() {
 
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
-        if (e.shiftKey) {
+        if (e.shiftKey && !activeRemotePracticeSession) {
           appCommandRouter.dispatchAsPlayer({
             type: DUNGEON_COMMAND_TYPES.RUN_CORRIDOR,
             payload: { dx: dx, dy: dy }
@@ -4817,6 +5045,8 @@ function setupWargameListeners() {
       }
       return;
     }
+
+    if (!simHost.state.world) return;
 
     if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
       handleStepOverworld(0, -1);
@@ -4880,15 +5110,23 @@ function wargameMainLoop(timestamp) {
     // Render display-only Overworld animation frames smoothly within server-confirmed segments,
     // and refresh display-only DOM countdown timers & progress bars on a throttled 500ms tick.
     if (remoteController.isRemoteWorkspaceActive()) {
-      const rHost = remoteController.getActiveHost();
-      const rUi = remoteController.getRemoteUiState();
-      if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
-        stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
-        renderWargameOverworldCanvas(rHost);
-      }
-      if (timestamp - lastUiSyncRealMs >= 500) {
-        lastUiSyncRealMs = timestamp;
-        remoteController.syncRemoteDisplayTick();
+      if (appContext.getActiveContext() === APP_CONTEXTS.DUNGEON) {
+        if (activeRendererBackend === RENDER_BACKENDS.CANVAS_2D || !featureFlags.isEnabled('experimental_renderer_seam')) {
+          renderDungeonCanvas();
+        } else if (threeRendererController) {
+          syncExperimentalRendererView();
+        }
+      } else {
+        const rHost = remoteController.getActiveHost();
+        const rUi = remoteController.getRemoteUiState();
+        if (rHost && rUi && rUi.activeView === WARGAME_VIEWS.OVERWORLD) {
+          stepOverworldEdgeScroll(elapsedRealMs / 1000, rHost.state);
+          renderWargameOverworldCanvas(rHost);
+        }
+        if (timestamp - lastUiSyncRealMs >= 500) {
+          lastUiSyncRealMs = timestamp;
+          remoteController.syncRemoteDisplayTick();
+        }
       }
     }
     requestAnimationFrame(wargameMainLoop);
@@ -5149,16 +5387,102 @@ export const WargameApp = {
     handleSelectResearchNode(simHost, itemId);
   },
   handleOpenTrainingHub: function(optsOrTreeId) {
-    if (remoteController.isRemoteWorkspaceActive()) return { ok: false, code: 'REMOTE_DEFERRED', reason: 'Hero Training is deferred in Online Authoritative Mode.' };
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.trainingHubOpen = true;
+      rUi.trainingFeedbackMsg = '';
+      rUi.trainingArmedCancelEntryId = null;
+      if (optsOrTreeId && typeof optsOrTreeId === 'object') {
+        if (optsOrTreeId.domain) rUi.trainingDomainFilter = optsOrTreeId.domain;
+        if (optsOrTreeId.sourceFacilityId !== undefined) rUi.trainingSourceFacilityId = optsOrTreeId.sourceFacilityId;
+        if (optsOrTreeId.facilityId) rUi.trainingSourceFacilityId = optsOrTreeId.facilityId;
+        if (optsOrTreeId.heroId) rUi.trainingSelectedHeroId = optsOrTreeId.heroId;
+        if (optsOrTreeId.courseId) rUi.trainingSelectedItemId = optsOrTreeId.courseId;
+      } else if (typeof optsOrTreeId === 'string') {
+        if (optsOrTreeId === 'tr_tree_fighters' || optsOrTreeId === 'tr_tree_martial') rUi.trainingDomainFilter = 'fighters';
+        else if (optsOrTreeId === 'tr_tree_mages') rUi.trainingDomainFilter = 'mages';
+        else if (optsOrTreeId === 'tr_tree_temple') rUi.trainingDomainFilter = 'temple';
+        else if (optsOrTreeId === 'tr_tree_rangers') rUi.trainingDomainFilter = 'rangers';
+        else if (optsOrTreeId === 'tr_tree_adventurers' || optsOrTreeId === 'tr_tree_delving') rUi.trainingDomainFilter = 'adventurers';
+        else rUi.trainingDomainFilter = optsOrTreeId;
+        rUi.trainingSourceFacilityId = null;
+      }
+      const modal = document.getElementById('wgTrainingModal');
+      if (modal) modal.classList.remove('hidden');
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
     handleOpenTrainingHub(simHost, optsOrTreeId);
   },
-  handleCloseTrainingHub: function() { handleCloseTrainingHub(simHost); },
-  handleSelectTrainingTree: function(treeId) { handleSelectTrainingTree(simHost, treeId); },
-  handleBackToTrainingOverview: function() { handleBackToTrainingOverview(simHost); },
-  handleSelectTrainingNode: function(tid) { handleSelectTrainingNode(simHost, tid); },
-  handleSetTrainingFilter: function(kind, val) { handleSetTrainingFilterAction(simHost, kind, val); },
-  handleClearTrainingSourceFilter: function() { handleClearTrainingSourceFilterAction(simHost); },
-  handleArmCancelActiveTraining: function(entryId) { handleArmCancelActiveTrainingAction(simHost, entryId); },
+  handleCloseTrainingHub: function() {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().trainingHubOpen = false;
+      const modal = document.getElementById('wgTrainingModal');
+      if (modal) modal.classList.add('hidden');
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleCloseTrainingHub(simHost);
+  },
+  handleSelectTrainingTree: function(treeId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.trainingDomainFilter = treeId || 'all';
+      rUi.trainingSelectedItemId = null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSelectTrainingTree(simHost, treeId);
+  },
+  handleBackToTrainingOverview: function() {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.trainingDomainFilter = 'all';
+      rUi.trainingSelectedItemId = null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleBackToTrainingOverview(simHost);
+  },
+  handleSelectTrainingNode: function(tid) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().trainingSelectedItemId = tid || null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSelectTrainingNode(simHost, tid);
+  },
+  handleSetTrainingFilter: function(kind, val) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      if (kind === 'domain') {
+        rUi.trainingDomainFilter = val || 'all';
+        rUi.trainingSourceFacilityId = null;
+      } else if (kind === 'category') {
+        rUi.trainingCategoryFilter = val || 'all';
+      }
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSetTrainingFilterAction(simHost, kind, val);
+  },
+  handleClearTrainingSourceFilter: function() {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().trainingSourceFacilityId = null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleClearTrainingSourceFilterAction(simHost);
+  },
+  handleArmCancelActiveTraining: function(entryId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      const rUi = remoteController.getRemoteUiState();
+      rUi.trainingArmedCancelEntryId = (rUi.trainingArmedCancelEntryId === entryId) ? null : entryId;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleArmCancelActiveTrainingAction(simHost, entryId);
+  },
   handleStartResearch: function(itemId) { return handleStartResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
   handlePauseResearch: function(itemId) { return handlePauseResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
   handleResumeResearch: function(itemId) { return handleResumeResearchAction(remoteController.getActiveHost(), itemId, appCommandRouter); },
@@ -5169,12 +5493,20 @@ export const WargameApp = {
       payload: { fromIdx: Number(fromIdx), toIdx: Number(toIdx) }
     });
   },
-  handleSelectTrainingHero: function(heroId) { handleSelectTrainingHeroAction(simHost, heroId); },
-  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
-  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(simHost, heroId, tid, appCommandRouter); },
-  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(simHost, entryId, appCommandRouter); },
-  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(simHost, fromIdx, toIdx, appCommandRouter); },
+  handleSelectTrainingHero: function(heroId) {
+    if (remoteController.isRemoteWorkspaceActive()) {
+      remoteController.getRemoteUiState().trainingSelectedHeroId = heroId || null;
+      remoteController.syncRemoteWorkspace();
+      return;
+    }
+    handleSelectTrainingHeroAction(simHost, heroId);
+  },
+  handleStartHeroTraining: function(heroId, tid) { return handleStartHeroTrainingAction(remoteController.getActiveHost(), heroId, tid, appCommandRouter); },
+  handleCancelHeroTraining: function(heroId, tid) { return handleCancelHeroTrainingAction(remoteController.getActiveHost(), heroId, tid, appCommandRouter); },
+  handleRemovePendingHeroTraining: function(entryId) { return handleRemovePendingHeroTrainingAction(remoteController.getActiveHost(), entryId, appCommandRouter); },
+  handleReorderHeroTrainingQueue: function(fromIdx, toIdx) { return handleReorderHeroTrainingQueueAction(remoteController.getActiveHost(), fromIdx, toIdx, appCommandRouter); },
   handleEnterTrainingPractice: handleEnterTrainingPractice,
+  handleResumeRemotePracticeSession: handleResumeRemotePracticeSession,
   handleTriggerPracticeTrialAbility: handleTriggerPracticeTrialAbility,
   handleResetPracticeHall: handleResetPracticeHall,
   handleExitPracticeHall: handleExitPracticeHall,

@@ -1,7 +1,7 @@
 # Aethelgard — Data Ownership & Persistence Map (ENG-01D)
 
 > Maps every major domain entity to its owner, source of truth, persistence location, access boundary, and server-migration status.
-> Authoritative schema file: `server/db/schema.js` (24 tables, migrations `server/db/migrations/0001..0012`).
+> Authoritative schema file: `server/db/schema.js` (30 tables, migrations `server/db/migrations/0001..0016`).
 
 ## 1. Server-Authoritative Entities (PostgreSQL)
 
@@ -22,7 +22,8 @@
 | **Command Receipts & Player Events** | Campaign + Player | PostgreSQL | `command_receipts` (idempotency + payload SHA-256), `player_events` (`event_seq`, `topic`, `sim_time_ms`, `payload`) | Recipient-only via `GET .../events?afterSeq=` | `server/services/commandExecutor.js`, `schedulerWorker.js` |
 | **Shared Campaign World & Locations** | Campaign (`campaign_id`) | PostgreSQL | `campaign_worlds` (`terrain_grid`, `world_gen_version`), `world_locations` (`world_consumable` / `player_consumable` / `persistent_shared`), `player_location_grants`, `world_threats` | Filtered strictly by player visibility & ownership (`player_consumable` strictly `owner_player_id`) | `server/services/worldService.js`, `overworldMovementService.js` |
 | **World Units (Settlers & Field Armies), Recruitment & Footprints** | Player (`campaign_id`, `owner_player_id`) | PostgreSQL | `world_units` (`origin_city_id` = `homeCityId`, `march_plan`, `establishment_plan`, `display_number`, `stay_deployed`, `troop_groups`, `objective`, `reintegrated`), `cities.recruitment_queue`, `world_footprint_claims`, `world_footprint_tiles` (PK `(campaign_id, x, y)`) | Owner sees full unit/plan/troops/queue; rivals see public exterior & active claims strictly under current vision | `server/services/overworldMovementService.js`, `server/services/expansionService.js`, `server/services/armyService.js`, `devToolsService.js` |
-| **Per-Player Fog & Last-Known State** | Player (`campaign_id`, `player_id`) | PostgreSQL | `player_world_visibility` (`explored_bitmap` BYTEA, `last_known_cities`, `last_known_locations`, `last_known_threats`, `version`) | Strictly player-scoped; foreign updates outside current vision never leaked | `server/services/worldService.js`, `overworldMovementService.js` |
+| **Per-Player Fog & Last-Known State** | Player (`campaign_id`, `player_id`) | PostgreSQL | `player_world_visibility` (`explored_bitmap` BYTEA, `last_known_cities`, `last_known_locations`, `last_known_threats`, `foraged_hexes`, `version`) | Strictly player-scoped; foreign updates outside current vision never leaked | `server/services/worldService.js`, `overworldMovementService.js`, `strategicAbilityService.js` |
+| **Hero Training, Field Qualification & Practice Hall (`AT-F04.6A`, pending acceptance)** | Player / Hero (`campaign_id`, `owner_player_id`, `hero_id`) | PostgreSQL | `campaign_players.progression` (`trainingQueue`, `trainingInstances`), `player_heroes.hero_data` (`development`, `abilityGrants`), `scheduled_jobs` (`HERO_TRAINING_COMPLETE`), `dungeon_sessions` (`practice_hall`, D-02 revised partial unique indexes), `dungeon_action_receipts`, `hero_field_activity_receipts` (`0016`) | Owner player only; Practice Hall actions/receipts/versions/locks scoped to session & hero (no player-wide cap) | `server/services/commandExecutor.js`, `practiceSessionService.js`, `fieldActivityService.js`, `economyReconciler.js`, `schedulerWorker.js` |
 
 ## 2. Legacy Local-Only Entities (NOT Yet Migrated to Server)
 
@@ -35,8 +36,7 @@
 | **Parties & Overworld Party Deployment** | Player | `world.parties` | **`AT-F04.5`** |
 | **Hero Equipment, City Vault Storage, Blacksmith & Apothecary** | Hero / City | `hero.equipment`, `hero.carriedBag`, `city.storage`, `city.provisions` | **`AT-F04.5`** |
 | **Merchant Market & Guided Tasks** | City / Player | `city.merchant`, `world.tasks` (`campaign_players.tasks` column exists as placeholder JSONB) | **`AT-F04.5`** |
-| **Hero Training Queue, Practice Hall & Field XP** | Player / Hero | `world.progression.trainingQueue`, `hero.abilities`, `hero.training` | **`AT-F04.6`** |
-| **Integrated Dungeon State & Return Envelopes** | Active Party | `sessionStorage` bridge + `src/engine/state.js` (`gameState`) | **`AT-F04.6`** |
+| **Integrated Dungeon State & Return Envelopes** | Active Party | `sessionStorage` bridge + `src/engine/state.js` (`gameState`) | **`AT-F04.6B`** |
 | **Standalone Roguelike Save** | Local Browser User | `localStorage` (`aethelgard_save_v6`) | Retained Local |
 
 ## 3. Data Boundary Rules

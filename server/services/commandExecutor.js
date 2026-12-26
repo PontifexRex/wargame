@@ -13,10 +13,10 @@ import {
   createTrustedExecutionContext
 } from '../../src/core/commandContract.js';
 import { createAppCommandRouter } from '../../src/core/appCommandRouter.js';
-import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory } from '../../src/core/stateProjection.js';
+import { projectCityView, projectOwnedCitiesSummary, projectPlayerInventory, projectPlayerProgressionSummary } from '../../src/core/stateProjection.js';
 import { dispatchWargameCommand } from '../../src/wargame/engine/commandBus.js';
 import { syncAllCityBuildQueueMirrors } from '../../src/wargame/engine/state.js';
-import { hydrateScopedUnitOfWork, diffScheduledJobs, syncResearchScheduledJobs } from './hydration.js';
+import { hydrateScopedUnitOfWork, diffScheduledJobs, syncResearchScheduledJobs, syncTrainingScheduledJobs } from './hydration.js';
 import {
   reconcilePlayerEconomyAndJobs,
   computeHasBlockedConstructionHead,
@@ -57,6 +57,24 @@ import { computeHeroDerivedStats } from '../../src/core/heroStats.js';
 import { buildAuthoritativeOverworldProjection } from './worldService.js';
 import { evaluatePlayerTasksInTx, executeClaimTaskRewardInTx } from './taskService.js';
 import { executeStrategicAbilityCommandInTx } from './strategicAbilityService.js';
+import {
+  enterPracticeHallInTx,
+  resetPracticeHallInTx,
+  exitPracticeHallInTx
+} from './practiceSessionService.js';
+
+const PRACTICE_HALL_COMMANDS = new Set([
+  COMMAND_TYPES.ENTER_PRACTICE_HALL,
+  COMMAND_TYPES.EXIT_PRACTICE_HALL,
+  COMMAND_TYPES.RESET_PRACTICE_HALL
+]);
+
+const HERO_TRAINING_COMMANDS = new Set([
+  COMMAND_TYPES.START_HERO_TRAINING,
+  COMMAND_TYPES.CANCEL_HERO_TRAINING,
+  COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING,
+  COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE
+]);
 
 const HERO_SERVICE_UOW_COMMANDS = new Set([
   COMMAND_TYPES.EQUIP_HERO_ITEM,
@@ -112,7 +130,7 @@ const FORBIDDEN_AUTHORITY_KEYS = new Set([
 ]);
 
 const ALLOWED_TOP_KEYS = new Set(['idempotencyKey', 'type', 'scope', 'payload']);
-const ALLOWED_SCOPE_KEYS = new Set(['cityId']);
+const ALLOWED_SCOPE_KEYS = new Set(['cityId', 'heroId']);
 const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.QUEUE_BUILDING]: new Set(['plotIndex', 'buildingId', 'cityId']),
   [COMMAND_TYPES.CANCEL_BUILDING]: new Set(['queueItemId', 'cityId']),
@@ -173,7 +191,15 @@ const ALLOWED_PAYLOAD_KEYS_BY_TYPE = {
   [COMMAND_TYPES.TOGGLE_ITEM_LOCK]: new Set(['cityId', 'inventoryTarget', 'heroId', 'itemUid']),
   // AT-F04.5B: Guided Tasks & Overworld Strategic Abilities
   [COMMAND_TYPES.CLAIM_TASK_REWARD]: new Set(['taskId', 'cityId']),
-  [COMMAND_TYPES.USE_STRATEGIC_ABILITY]: new Set(['abilityId', 'unitId', 'targetItemUid'])
+  [COMMAND_TYPES.USE_STRATEGIC_ABILITY]: new Set(['abilityId', 'unitId', 'targetItemUid']),
+  // AT-F04.6A: Authoritative Hero Training & Practice Hall (progress is intentionally excluded from EXIT_PRACTICE_HALL)
+  [COMMAND_TYPES.START_HERO_TRAINING]: new Set(['heroId', 'trainingDefinitionId', 'courseId', 'cityId', 'allowPending']),
+  [COMMAND_TYPES.CANCEL_HERO_TRAINING]: new Set(['heroId', 'trainingDefinitionId', 'courseId', 'queueEntryId', 'cityId']),
+  [COMMAND_TYPES.REMOVE_QUEUED_HERO_TRAINING]: new Set(['heroId', 'trainingDefinitionId', 'courseId', 'queueEntryId']),
+  [COMMAND_TYPES.REORDER_HERO_TRAINING_QUEUE]: new Set(['fromIdx', 'toIdx']),
+  [COMMAND_TYPES.ENTER_PRACTICE_HALL]: new Set(['heroId', 'courseId', 'cityId', 'returnFacilityId', 'returnPlotIndex']),
+  [COMMAND_TYPES.EXIT_PRACTICE_HALL]: new Set(['sessionId', 'heroId', 'courseId', 'expectedVersion']),
+  [COMMAND_TYPES.RESET_PRACTICE_HALL]: new Set(['sessionId', 'heroId', 'courseId', 'expectedVersion'])
 };
 
 function _hasNestedForbiddenKey(obj, depth) {
@@ -1538,7 +1564,8 @@ export async function executeAuthoritativeCommand({
           playerRow,
           cityRows: workingCityRows,
           payload: val.payload,
-          simTimeMs
+          simTimeMs,
+          idempotencyKey: val.idempotencyKey
         });
         if (!abRes.ok) {
           await client.query('ROLLBACK');
@@ -1638,6 +1665,141 @@ export async function executeAuthoritativeCommand({
         };
       }
 
+      // Branch: Authoritative Guild Practice Hall Commands (AT-F04.6A)
+      if (PRACTICE_HALL_COMMANDS.has(val.type)) {
+        if (campaignRow.clock_paused) {
+          await client.query('ROLLBACK');
+          return {
+            httpStatus: 409,
+            body: { ok: false, code: 'CAMPAIGN_PAUSED', reason: 'Campaign is currently paused.', data: null }
+          };
+        }
+
+        let workingCityRows = cityRows;
+        let workingHeroRows = heroRows;
+        const dueEco = reconcileOverduePlayerJobsInUnitOfWork(uow, simTimeMs);
+        if (dueEco.didMutate) {
+          await persistUnitOfWorkChanges(client, {
+            campaignId,
+            playerRow,
+            cityRows: workingCityRows,
+            heroRows: workingHeroRows,
+            uow,
+            completedJobIds: dueEco.completedJobIds
+          });
+          const reloadedCities = await client.query(
+            'SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE',
+            [campaignId, playerId]
+          );
+          workingCityRows = reloadedCities.rows;
+          const reloadedHeroes = await client.query(
+            'SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC FOR UPDATE',
+            [campaignId, playerId]
+          );
+          workingHeroRows = reloadedHeroes.rows;
+          const reloadedPlayer = await client.query(
+            'SELECT * FROM campaign_players WHERE campaign_id = $1 AND player_id = $2 FOR UPDATE',
+            [campaignId, playerId]
+          );
+          if (reloadedPlayer.rowCount > 0) Object.assign(playerRow, reloadedPlayer.rows[0]);
+        }
+        if (dueEco.reachedTarget === false) {
+          await client.query('COMMIT');
+          return {
+            httpStatus: 409,
+            body: {
+              ok: false,
+              code: 'CATCHUP_IN_PROGRESS',
+              reason: 'Campaign economy catch-up batch persisted; retry command to complete reconciliation.',
+              data: { reconciledUpToSimMs: dueEco.finalSimTimeMs, targetSimTimeMs: simTimeMs }
+            }
+          };
+        }
+
+        let prRes = null;
+        if (val.type === COMMAND_TYPES.ENTER_PRACTICE_HALL) {
+          prRes = await enterPracticeHallInTx(client, {
+            campaignRow,
+            playerRow,
+            cityRows: workingCityRows,
+            heroRows: workingHeroRows,
+            uow,
+            scope: val.scope,
+            payload: val.payload,
+            simTimeMs
+          });
+        } else if (val.type === COMMAND_TYPES.RESET_PRACTICE_HALL) {
+          prRes = await resetPracticeHallInTx(client, {
+            campaignRow,
+            playerRow,
+            payload: val.payload,
+            simTimeMs
+          });
+        } else if (val.type === COMMAND_TYPES.EXIT_PRACTICE_HALL) {
+          prRes = await exitPracticeHallInTx(client, {
+            campaignRow,
+            playerRow,
+            heroRows: workingHeroRows,
+            uow,
+            payload: val.payload,
+            simTimeMs
+          });
+        }
+
+        if (!prRes || !prRes.ok) {
+          await client.query('ROLLBACK');
+          const pCode = (prRes && prRes.code) || COMMAND_ERROR_CODES.EXECUTION_REJECTED;
+          const is403 = pCode === COMMAND_ERROR_CODES.OWNERSHIP_MISMATCH || pCode === COMMAND_ERROR_CODES.PRIVILEGE_DENIED;
+          const is409 = pCode === 'STALE_SESSION_VERSION' || pCode === 'SESSION_NOT_ACTIVE' || pCode === 'CAMPAIGN_PAUSED';
+          return {
+            httpStatus: is403 ? 403 : (is409 ? 409 : 400),
+            body: {
+              ok: false,
+              code: pCode,
+              reason: (prRes && prRes.reason) || 'Practice Hall command rejected.',
+              data: (prRes && prRes.data !== undefined) ? prRes.data : null
+            }
+          };
+        }
+
+        if (typeof injectFailureBeforeCommit === 'function') {
+          injectFailureBeforeCommit();
+        }
+
+        const freshHeroesRes = await client.query(
+          'SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC',
+          [campaignId, playerId]
+        );
+        const freshPartiesRes = await client.query(
+          'SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC',
+          [campaignId, playerId]
+        );
+        const commandId = 'cmd_' + crypto.randomBytes(8).toString('hex');
+        const responseBody = {
+          ok: true,
+          code: COMMAND_ERROR_CODES.OK,
+          reason: null,
+          commandId,
+          idempotentReplay: false,
+          type: val.type,
+          simTimeMs,
+          playerVersion: Number(playerRow.version || 1),
+          data: prRes.data || null,
+          events: prRes.events || [],
+          heroesProjection: _buildHeroesProjectionFromRows(playerRow, freshHeroesRes.rows, freshPartiesRes.rows),
+          lastEventSeq: Math.max(0, Number(playerRow.next_event_seq || 1) - 1)
+        };
+        await client.query(
+          `INSERT INTO command_receipts (
+             campaign_id, account_id, player_id, idempotency_key, command_id, command_type,
+             payload_sha256, status, outcome_code, response_json
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9::jsonb)`,
+          [campaignId, accountId, playerId, val.idempotencyKey, commandId, val.type, payloadHash, COMMAND_ERROR_CODES.OK, JSON.stringify(responseBody)]
+        );
+        await client.query('COMMIT');
+        return { httpStatus: 200, body: responseBody };
+      }
+
       // Branch: Authoritative Settler Recruitment, City Founding & Expansion Commands (AT-F04.3B)
       if (EXPANSION_COMMANDS.has(val.type)) {
         if (val.payload.unitId !== undefined && (typeof val.payload.unitId !== 'string' || val.payload.unitId.length > 128)) {
@@ -1666,6 +1828,7 @@ export async function executeAuthoritativeCommand({
               campaignId,
               playerRow,
               cityRows: workingCityRows,
+              heroRows,
               uow,
               completedJobIds: dueEco.completedJobIds
             });
@@ -1968,6 +2131,7 @@ export async function executeAuthoritativeCommand({
             campaignId,
             playerRow,
             cityRows,
+            heroRows,
             uow,
             completedJobIds: reconciled.completedJobIds
           });
@@ -1992,6 +2156,31 @@ export async function executeAuthoritativeCommand({
         eventStream: uow.eventStream,
         dispatch: (cmd) => dispatchWargameCommand(cmd, uow.state, uow.scheduler, uow.eventStream, uow.runtime)
       };
+      // AT-F04.6A: Fail closed if a command targets a hero currently in an active Practice Hall / Dungeon session
+      const targetedHeroId = (typeof val.scope.heroId === 'string' && val.scope.heroId.trim())
+        ? val.scope.heroId.trim()
+        : ((typeof val.payload.heroId === 'string' && val.payload.heroId.trim()) ? val.payload.heroId.trim() : null);
+      if (targetedHeroId) {
+        const activeHeroSessCheck = await client.query(
+          `SELECT session_id, session_kind FROM dungeon_sessions
+           WHERE campaign_id = $1 AND hero_id = $2 AND status = 'active'
+           LIMIT 1`,
+          [campaignId, targetedHeroId]
+        );
+        if (activeHeroSessCheck.rowCount > 0) {
+          await client.query('ROLLBACK');
+          return {
+            httpStatus: 400,
+            body: {
+              ok: false,
+              code: 'HERO_IN_ACTIVE_SESSION',
+              reason: 'Hero is currently in an active ' + activeHeroSessCheck.rows[0].session_kind + ' session and cannot perform this action.',
+              data: null
+            }
+          };
+        }
+      }
+
       const router = createAppCommandRouter({
         simHost: simHostShim,
         allowPrivilegedCommands: false,
@@ -2033,8 +2222,9 @@ export async function executeAuthoritativeCommand({
         };
       }
 
-      // Keep durable RESEARCH_COMPLETE scheduled_jobs in sync after research/accelerator commands
+      // Keep durable RESEARCH_COMPLETE & HERO_TRAINING_COMPLETE scheduled_jobs in sync after progression commands
       syncResearchScheduledJobs(uow);
+      syncTrainingScheduledJobs(uow);
 
       // If an accelerator completed an active scheduled job immediately at simTimeMs, mark it 'completed' (not 'cancelled')
       const allCompletedJobIds = reconciled.completedJobIds.slice();
@@ -2098,6 +2288,15 @@ export async function executeAuthoritativeCommand({
         ? await buildAuthoritativeOverworldProjection(client, { campaignRow, playerId, simTimeMs })
         : undefined;
 
+      const needsProgProj = HERO_TRAINING_COMMANDS.has(val.type) ||
+        val.type === COMMAND_TYPES.START_RESEARCH ||
+        val.type === COMMAND_TYPES.PAUSE_RESEARCH ||
+        val.type === COMMAND_TYPES.RESUME_RESEARCH ||
+        val.type === COMMAND_TYPES.CANCEL_RESEARCH ||
+        val.type === COMMAND_TYPES.REORDER_RESEARCH_QUEUE ||
+        val.type === COMMAND_TYPES.ACADEMY_STUDY_SESSION;
+      const progProj = needsProgProj ? projectPlayerProgressionSummary(uow.state, trustedCtx) : null;
+
       const responseBody = {
         ok: true,
         code: COMMAND_ERROR_CODES.OK,
@@ -2111,6 +2310,7 @@ export async function executeAuthoritativeCommand({
         cityProjection: (cityProj && cityProj.ok) ? cityProj.data : null,
         ownedCitiesProjection: (ownedProj && ownedProj.ok) ? ownedProj.data : null,
         inventoryProjection: (invProj && invProj.ok) ? invProj.data : null,
+        progressionProjection: (progProj && progProj.ok) ? progProj.data : undefined,
         heroesProjection: _buildHeroesProjectionFromState(uow.state.world),
         tasks: postUowTaskEval.tasksMap,
         playerStats: playerRow.player_stats || {},

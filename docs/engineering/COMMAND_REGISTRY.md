@@ -3,7 +3,7 @@
 > Searchable summary of all **122** application commands across 3 domains (**77** Strategy, **20** Dungeon, **25** Privileged Local), plus the **6** server-side admin/dev action endpoints.
 > **Auto-extracted line numbers & exact allowlists:** [index/repo-index.json](index/repo-index.json) (`commands` section) and [index/GENERATED_INDEX_SUMMARY.md](index/GENERATED_INDEX_SUMMARY.md). Regenerate with `npm.cmd run index:engineering`.
 
-## 1. Server-Authoritative Strategy Commands (58 of 77)
+## 1. Server-Authoritative Strategy Commands (65 of 77)
 
 Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/core/commandContract.js` (`REMOTE_HTTP_AUTHORITATIVE_COMMANDS`), dispatched via `POST /api/campaigns/:campaignId/commands` → `server/services/commandExecutor.js` → `src/wargame/engine/commandBus.js`, `server/services/taskService.js`, `server/services/strategicAbilityService.js`, `server/services/heroService.js`, `server/services/armyService.js`, `server/services/expansionService.js`, or `server/services/overworldMovementService.js`.
 
@@ -68,9 +68,16 @@ Defined in `src/wargame/constants.js` (`COMMAND_TYPES`), allowlisted in `src/cor
 | `CMD_MARKET_LIQUIDATE_ITEM` | Merchant (`AT-F04.5A`) | `commandExecutor.js` → `commandBus.js` | `cities.vault_storage`, `player_heroes.hero_data`, `cities.stockpile` | `test:heroes`, `remote-heroes-services.spec.js` |
 | `CMD_TOGGLE_ITEM_LOCK` | Merchant/Vault (`AT-F04.5A`) | `commandExecutor.js` → `commandBus.js` | `cities.vault_storage`, `player_heroes.hero_data` | `test:heroes`, `remote-heroes-services.spec.js` |
 | `CMD_CLAIM_TASK_REWARD` | Guided Tasks (`AT-F04.5B`, D-03) | `commandExecutor.js` → `taskService.js` | `campaign_players.tasks`, `cities.stockpile`/`accounting_log` or `campaign_players.realm_stockpile`, `player_events` | `test:tasks`, `remote-tasks-abilities.spec.js` |
-| `CMD_USE_STRATEGIC_ABILITY` | Strategic Abilities (`AT-F04.5B`, D-04) | `commandExecutor.js` → `strategicAbilityService.js` | `player_world_visibility`, `world_units` (`forced_pace_*`/`camouflaged_*`), `cities.stockpile`/`accounting_log`, `player_heroes.hero_data`, `player_events` | `test:tasks`, `remote-tasks-abilities.spec.js` |
+| `CMD_USE_STRATEGIC_ABILITY` | Strategic Abilities (`AT-F04.5B`, D-04) | `commandExecutor.js` → `strategicAbilityService.js` + `fieldActivityService.js` | `player_world_visibility`, `world_units` (`forced_pace_*`/`camouflaged_*`), `cities.stockpile`/`accounting_log`, `player_heroes.hero_data`, `hero_field_activity_receipts`, `player_events` | `test:tasks`, `test:training`, `remote-tasks-abilities.spec.js` |
+| `CMD_START_HERO_TRAINING` | Hero Training (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `commandBus.js` / `trainingService.js` | `campaign_players.progression`, `cities.stockpile`, `player_heroes.hero_data`, `scheduled_jobs` (`HERO_TRAINING_COMPLETE`) | `test:training`, `remote-training-practice.spec.js` |
+| `CMD_CANCEL_HERO_TRAINING` | Hero Training (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `commandBus.js` / `trainingService.js` | `campaign_players.progression`, `player_heroes.hero_data` (`activityLock` cleared), `scheduled_jobs` | `test:training` |
+| `CMD_REMOVE_QUEUED_HERO_TRAINING` | Hero Training (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `commandBus.js` | `campaign_players.progression` | `test:training` |
+| `CMD_REORDER_HERO_TRAINING_QUEUE` | Hero Training (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `commandBus.js` | `campaign_players.progression` | `test:training` |
+| `CMD_ENTER_PRACTICE_HALL` | Practice Hall (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `practiceSessionService.js` | `dungeon_sessions` (`practice_hall`), `player_heroes.hero_data` (`activityLock`) | `test:training`, `remote-training-practice.spec.js` |
+| `CMD_RESET_PRACTICE_HALL` | Practice Hall (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `practiceSessionService.js` | `dungeon_sessions` (`session_state`, `version`) | `test:training`, `remote-training-practice.spec.js` |
+| `CMD_EXIT_PRACTICE_HALL` | Practice Hall (`AT-F04.6A`, pending acceptance) | `commandExecutor.js` → `practiceSessionService.js` | `dungeon_sessions` (`status = 'exited'`), `player_heroes.hero_data` (server-validated qualification/grant, lock cleared), `player_events` | `test:training`, `remote-training-practice.spec.js` |
 
-## 2. Legacy Local-Only Strategy Commands (19 of 77)
+## 2. Legacy Local-Only Strategy Commands (12 of 77)
 
 Handled exclusively in `src/wargame/engine/commandBus.js` via `src/core/appCommandRouter.js` (`?authority=local`). Rejected (`403` / `PRIVILEGE_DENIED`) if sent to the HTTP server. Exact line locations are indexed in `docs/engineering/index/repo-index.json`.
 
@@ -78,7 +85,7 @@ Handled exclusively in `src/wargame/engine/commandBus.js` via `src/core/appComma
 |---|---|---|
 | **Local Client / View Controls** | Local View & Sim Controls | `CMD_START_NEW_CAMPAIGN`, `CMD_SELECT_CITY`, `CMD_SELECT_CITY_PLOT`, `CMD_SWITCH_VIEW`, `CMD_SET_SIM_SPEED` |
 | **Disabled / Legacy Aliases** | Superseded Commands | `CMD_SMELT_INGOTS` (superseded by `CMD_QUEUE_CRAFTING`), `CMD_MARKET_TRADE` (bulk trading disabled) |
-| **`AT-F04.6`** (Training & Dungeon) | Hero Training & Dungeon Bridge | `CMD_START_HERO_TRAINING`, `CMD_CANCEL_HERO_TRAINING`, `CMD_REMOVE_QUEUED_HERO_TRAINING`, `CMD_REORDER_HERO_TRAINING_QUEUE`, `CMD_ENTER_PRACTICE_HALL`, `CMD_EXIT_PRACTICE_HALL`, `CMD_RESET_PRACTICE_HALL`, `CMD_MARCH_TO_DUNGEON`, `CMD_ENTER_DUNGEON`, `CMD_EXIT_DUNGEON_TO_SURFACE`, `CMD_RESOLVE_DUNGEON_RETURN` |
+| **`AT-F04.6B`** (Integrated Dungeon) | Integrated Dungeon Bridge | `CMD_MARCH_TO_DUNGEON`, `CMD_ENTER_DUNGEON`, `CMD_EXIT_DUNGEON_TO_SURFACE`, `CMD_RESOLVE_DUNGEON_RETURN` |
 | Unimplemented Stub | Node Harvest | `CMD_HARVEST_NODE` (no handler in `commandBus.js`) |
 
 ## 3. Tactical Dungeon Commands (`DUNGEON_COMMAND_TYPES` — 20 Commands)

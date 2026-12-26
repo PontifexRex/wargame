@@ -689,6 +689,8 @@ export function renderWargameOverworldCanvas(simHost) {
   }
 
   // 7. Render Player Units (Settlers, Hero Vanguard Parties & Deployed Field Armies)
+  // Units garrisoned idle inside an owned city are inside the city and not drawn as Overworld map tokens.
+  const ownedCitiesList = Object.values((world && world.cities) || {});
   const units = ow.units || [];
   for (let ui = 0; ui < units.length; ui++) {
     const u = units[ui];
@@ -696,6 +698,12 @@ export function renderWargameOverworldCanvas(simHost) {
 
     const interp = getUnitInterpolatedPosition(u, simTimeMs);
     const isMoving = (u.status === 'marching' || u.status === 'returning') && u.marchPlan;
+    if (!isMoving && u.unitType === 'hero_party' && u.status !== 'in_dungeon') {
+      const insideCity = ownedCitiesList.some(function(c) {
+        return c && Number(c.x) === Number(u.x) && Number(c.y) === Number(u.y);
+      });
+      if (insideCity) continue;
+    }
     const w = isMoving
       ? interpolateHexSegment(u.marchPlan.fromX, u.marchPlan.fromY, u.marchPlan.toX, u.marchPlan.toY, interp.progress)
       : interpolateHexSegment(u.x, u.y, u.x, u.y, 0);

@@ -51,6 +51,7 @@ export function createRemoteWorkspaceController(deps) {
   const renderWargameOverworldCanvas = deps.renderWargameOverworldCanvas;
   const spawnOverworldCasualtyFloaters = deps.spawnOverworldCasualtyFloaters;
   const renderResearchHubModal = deps.renderResearchHubModal;
+  const renderTrainingHubModal = deps.renderTrainingHubModal || null;
   const getLocalSimHost = deps.getLocalSimHost;
   const dispatchLocalCommand = deps.dispatchLocalCommand;
 
@@ -77,6 +78,15 @@ export function createRemoteWorkspaceController(deps) {
     facilityTab: null,
     cityViewMode: 'iso',
     researchHubOpen: false,
+    trainingHubOpen: false,
+    trainingTreeId: null,
+    trainingSelectedId: null,
+    trainingSelectedHeroId: null,
+    trainingSourceFacilityId: null,
+    trainingFilterCategory: 'all',
+    trainingFilterStatus: 'all',
+    trainingFeedbackMsg: '',
+    trainingArmedCancelEntryId: null,
     moveBuildingSourcePlot: null,
     pendingDemolishPlot: null,
     selectedTroopQty: {},
@@ -546,6 +556,7 @@ export function createRemoteWorkspaceController(deps) {
       const tasks = [
         remoteAdapter.loadInventory(campId),
         remoteAdapter.loadProgression(campId),
+        remoteAdapter.loadPracticeSessions(campId),
         remoteAdapter.loadOverworld(campId)
       ];
       if (targetCityId) {
@@ -720,9 +731,9 @@ export function createRemoteWorkspaceController(deps) {
       if (cEl) cEl.textContent = (activeCamp && activeCamp.name) || snap.activeCampaignId || '';
       if (clkEl) clkEl.textContent = snap.clockPaused ? 'PAUSED' : 'RUNNING';
       if (trainBtn) {
-        trainBtn.disabled = true;
-        trainBtn.title = 'Hero Training is deferred in Online Authoritative Mode';
-        trainBtn.classList.add('opacity-40', 'cursor-not-allowed');
+        trainBtn.disabled = false;
+        trainBtn.title = 'Open Hero Training & Practice Hub';
+        trainBtn.classList.remove('opacity-40', 'cursor-not-allowed');
       }
     } else {
       if (wsBar) wsBar.classList.add('hidden');
@@ -777,6 +788,9 @@ export function createRemoteWorkspaceController(deps) {
     }
     if (remoteUiState.researchHubOpen && typeof renderResearchHubModal === 'function') {
       renderResearchHubModal(remoteDisplayHost);
+    }
+    if (remoteUiState.trainingHubOpen && typeof renderTrainingHubModal === 'function') {
+      renderTrainingHubModal(remoteDisplayHost);
     }
     syncAuthorityHeaderAndModals();
     _scheduleNextMarchBoundarySync();
@@ -847,6 +861,7 @@ export function createRemoteWorkspaceController(deps) {
     remoteUiState.selectedPlotIndex = null;
     remoteUiState.openFacilityId = null;
     remoteUiState.researchHubOpen = false;
+    remoteUiState.trainingHubOpen = false;
     remoteUiState.moveBuildingSourcePlot = null;
     remoteUiState.pendingDemolishPlot = null;
     inRemoteWorkspace = true;
@@ -1194,6 +1209,12 @@ export function createRemoteWorkspaceController(deps) {
     selectRemoteCity: selectRemoteCity,
     setRemoteSelectedUnitId: setRemoteSelectedUnitId,
     dispatchRemoteCommand: dispatchRemoteCommand,
+    loadPracticeSessions: function(campId) { return remoteAdapter ? remoteAdapter.loadPracticeSessions(campId) : Promise.resolve({ ok: false }); },
+    dispatchPracticeAction: function(sessionId, actionReq) {
+      if (!remoteAdapter) return Promise.resolve({ ok: false });
+      const snap = remoteAdapter.getSnapshot();
+      return remoteAdapter.dispatchPracticeAction(snap.activeCampaignId, sessionId, actionReq);
+    },
     handleRemoteLogin: handleRemoteLogin,
     handleRemoteEnterCampaign: handleRemoteEnterCampaign,
     handleRemoteSwitchCampaign: handleRemoteSwitchCampaign,

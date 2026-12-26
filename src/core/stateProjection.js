@@ -895,6 +895,37 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
     }
   }
 
+  const trainingInstances = {};
+  if (prog && prog.trainingInstances) {
+    const ownedHeroIds = {};
+    const allHeroes = Array.isArray(world.heroes) ? world.heroes : [];
+    for (let hi = 0; hi < allHeroes.length; hi++) {
+      const h = allHeroes[hi];
+      if (!h || !h.id) continue;
+      const hOwner = h.ownerPlayerId !== undefined ? h.ownerPlayerId : (h.ownerId || primaryPid);
+      if (hOwner === actorId) ownedHeroIds[String(h.id)] = true;
+    }
+    const tKeys = Object.keys(prog.trainingInstances);
+    for (let ti = 0; ti < tKeys.length; ti++) {
+      const tk = tKeys[ti];
+      const inst = prog.trainingInstances[tk];
+      if (!inst || inst.subjectType !== 'hero' || !ownedHeroIds[String(inst.subjectId)]) continue;
+      trainingInstances[tk] = {
+        trainingInstanceId: inst.trainingInstanceId || ('trn_' + tk),
+        trainingDefinitionId: inst.trainingDefinitionId,
+        subjectId: String(inst.subjectId),
+        subjectType: 'hero',
+        currentLevel: inst.currentLevel || 0,
+        targetLevel: inst.targetLevel || 0,
+        status: inst.status || 'not_started',
+        startedAt: inst.startedAt || null,
+        completedAt: inst.completedAt || null,
+        totalTimeSpentMs: inst.totalTimeSpentMs || 0,
+        completionCount: inst.completionCount || 0
+      };
+    }
+  }
+
   return {
     ok: true,
     code: COMMAND_ERROR_CODES.OK,
@@ -917,6 +948,7 @@ export function projectPlayerProgressionSummary(simHostState, trustedContext) {
         activeItems: (tqRaw.activeItems || []).map(mapTrainingEntry),
         pendingItems: (tqRaw.pendingItems || []).map(mapTrainingEntry)
       },
+      trainingInstances: trainingInstances,
       completedResearch: completedResearch
     }
   };

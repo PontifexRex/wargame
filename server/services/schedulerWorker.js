@@ -223,6 +223,25 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
               `SELECT * FROM cities WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY city_id ASC FOR UPDATE`,
               [campaignId, ownerPlayerId]
             );
+            // Canonical lock order matching commandExecutor:
+            // campaign_players -> campaigns FOR SHARE -> cities -> player_heroes -> player_parties -> world_units -> player_inventory_stacks -> scheduled_jobs
+            const heroesRes = await client.query(
+              `SELECT * FROM player_heroes WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY hero_id ASC FOR UPDATE`,
+              [campaignId, ownerPlayerId]
+            );
+            const partiesRes = await client.query(
+              `SELECT * FROM player_parties WHERE campaign_id = $1 AND owner_player_id = $2 ORDER BY party_id ASC FOR UPDATE`,
+              [campaignId, ownerPlayerId]
+            );
+            const activeUnitsRes = await client.query(
+              `SELECT * FROM world_units
+               WHERE campaign_id = $1 AND owner_player_id = $2
+                 AND alive = TRUE
+                 AND ((unit_type = 'army' AND reintegrated = FALSE) OR unit_type = 'hero_party')
+               ORDER BY unit_id ASC
+               FOR UPDATE`,
+              [campaignId, ownerPlayerId]
+            );
             const invRes = await client.query(
               `SELECT * FROM player_inventory_stacks WHERE campaign_id = $1 AND player_id = $2 ORDER BY item_key ASC FOR UPDATE`,
               [campaignId, ownerPlayerId]
@@ -244,7 +263,7 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             }
 
             // 1. Overworld jobs (UNIT_MARCH_STEP / ARMY_OBJECTIVE_COMPLETE) are reconciled strictly in Step 1b
-            // above in global simulation-time order; Step 2 handles city/progression/crafting/military/expansion jobs.
+            // above in global simulation-time order; Step 2 handles city/progression/crafting/military/training/expansion jobs.
             const nonOverworldJobs = jobsRes.rows.filter(
               (j) => j.job_type !== UNIT_MARCH_STEP_JOB_TYPE &&
                 j.job_type !== ARMY_OBJECTIVE_JOB_TYPE &&
@@ -256,20 +275,18 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
             let uowMutated = false;
             let uowCompletedCount = 0;
             if (hasDueNonOverworld || needsBlockedWakeup) {
-              const activeArmiesRes = await client.query(
-                `SELECT * FROM world_units
-                 WHERE campaign_id = $1 AND owner_player_id = $2
-                   AND unit_type = 'army' AND alive = TRUE AND reintegrated = FALSE
-                 ORDER BY unit_id ASC`,
-                [campaignId, ownerPlayerId]
-              );
+              const activeArmyRows = activeUnitsRes.rows.filter((u) => u && u.unit_type === 'army');
+              const activeHeroPartyRows = activeUnitsRes.rows.filter((u) => u && u.unit_type === 'hero_party');
               const uow = hydrateScopedUnitOfWork({
                 campaignRow: freshCamp.rows[0],
                 playerRow,
                 cityRows: citiesRes.rows,
                 pendingJobRows: nonOverworldJobs,
                 inventoryRows: invRes.rows,
-                activeArmyRows: activeArmiesRes.rows,
+                activeArmyRows,
+                heroRows: heroesRes.rows,
+                partyRows: partiesRes.rows,
+                activeHeroPartyRows,
                 simTimeMs: freshSimMs,
                 wallNowMs
               });
@@ -280,6 +297,7 @@ export function createDurableSchedulerWorker({ pool, serverClock, pollMs = 500, 
                   campaignId,
                   playerRow,
                   cityRows: citiesRes.rows,
+                  heroRows: heroesRes.rows,
                   uow,
                   completedJobIds: reconciled.completedJobIds
                 });

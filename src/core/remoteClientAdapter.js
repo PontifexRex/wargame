@@ -82,6 +82,7 @@ export function createRemoteClientAdapter(options = {}) {
       progression: null,
       academyRpPerHour: 0,
       researchCatalog: [],
+      practiceSessions: [],
       overworld: null,
       realmStockpile: null,
       tasks: {},
@@ -130,6 +131,7 @@ export function createRemoteClientAdapter(options = {}) {
       progression: store.progression ? JSON.parse(JSON.stringify(store.progression)) : null,
       academyRpPerHour: store.academyRpPerHour,
       researchCatalog: store.researchCatalog.slice(),
+      practiceSessions: Array.isArray(store.practiceSessions) ? JSON.parse(JSON.stringify(store.practiceSessions)) : [],
       overworld: store.overworld ? JSON.parse(JSON.stringify(store.overworld)) : null,
       realmStockpile: store.realmStockpile ? Object.assign({}, store.realmStockpile) : null,
       tasks: store.tasks ? JSON.parse(JSON.stringify(store.tasks)) : {},
@@ -357,6 +359,9 @@ export function createRemoteClientAdapter(options = {}) {
     if (payload.progression !== undefined) {
       store.progression = payload.progression;
     }
+    if (payload.progressionProjection !== undefined) {
+      store.progression = payload.progressionProjection;
+    }
     if (typeof payload.academyRpPerHour === 'number') {
       store.academyRpPerHour = payload.academyRpPerHour;
     }
@@ -461,6 +466,17 @@ export function createRemoteClientAdapter(options = {}) {
     };
     const res = await _request('POST', `/api/campaigns/${encodeURIComponent(cid)}/commands`, body);
     if (!res.ok) {
+      const staleSess = (res.data && res.data.data && res.data.data.session) || null;
+      if (staleSess && staleSess.sessionId) {
+        const idx = store.practiceSessions.findIndex(function(s) { return s && s.sessionId === staleSess.sessionId; });
+        if (staleSess.status === 'active') {
+          if (idx >= 0) store.practiceSessions[idx] = JSON.parse(JSON.stringify(staleSess));
+          else store.practiceSessions.push(JSON.parse(JSON.stringify(staleSess)));
+        } else if (idx >= 0) {
+          store.practiceSessions.splice(idx, 1);
+        }
+        _emit();
+      }
       const errObj = store.lastError || { code: 'REQUEST_FAILED', reason: 'Request failed.' };
       return {
         ok: false,
@@ -577,6 +593,56 @@ export function createRemoteClientAdapter(options = {}) {
     return { ok: true, data: res.data };
   }
 
+  async function loadPracticeSessions(campaignId) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    const reqEpoch = cacheEpoch;
+    const res = await _request('GET', `/api/campaigns/${encodeURIComponent(cid)}/practice/sessions`);
+    if (!res.ok) return { ok: false, httpStatus: res.httpStatus, error: store.lastError };
+    if (reqEpoch !== cacheEpoch || !store.authenticated || store.activeCampaignId !== cid) {
+      return { ok: true, staleIgnored: true, data: res.data };
+    }
+    store.practiceSessions = Array.isArray(res.data && res.data.sessions) ? JSON.parse(JSON.stringify(res.data.sessions)) : [];
+    _emit();
+    return { ok: true, data: res.data };
+  }
+
+  async function dispatchPracticeAction(campaignId, sessionId, actionReq) {
+    const cid = campaignId || store.activeCampaignId;
+    if (!cid) return { ok: false, error: { code: 'NO_CAMPAIGN', reason: 'No campaign selected.' } };
+    if (!sessionId) return { ok: false, error: { code: 'INVALID_SCOPE', reason: 'sessionId is required.' } };
+    const req = actionReq || {};
+    const idemKey = req.idempotencyKey || ('pact_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10));
+    const body = {
+      type: req.type,
+      idempotencyKey: idemKey,
+      expectedVersion: req.expectedVersion !== undefined ? req.expectedVersion : null,
+      payload: req.payload || {}
+    };
+    const res = await _request('POST', `/api/campaigns/${encodeURIComponent(cid)}/practice/sessions/${encodeURIComponent(sessionId)}/actions`, body);
+    const updatedSess = (res.data && res.data.session) || (res.data && res.data.data && res.data.data.session) || null;
+    if (updatedSess && updatedSess.sessionId) {
+      const idx = store.practiceSessions.findIndex(function(s) { return s && s.sessionId === updatedSess.sessionId; });
+      if (updatedSess.status === 'active') {
+        if (idx >= 0) store.practiceSessions[idx] = JSON.parse(JSON.stringify(updatedSess));
+        else store.practiceSessions.push(JSON.parse(JSON.stringify(updatedSess)));
+      } else if (idx >= 0) {
+        store.practiceSessions.splice(idx, 1);
+      }
+      _emit();
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        code: (res.data && res.data.code) || (store.lastError && store.lastError.code) || 'PRACTICE_ACTION_FAILED',
+        reason: (res.data && res.data.reason) || (store.lastError && store.lastError.reason) || 'Practice action failed.',
+        data: (res.data && res.data.data) || null
+      };
+    }
+    return { ok: true, httpStatus: res.httpStatus, data: res.data };
+  }
+
   function clearActiveCampaign() {
     cacheEpoch += 1;
     _abortPendingRequests();
@@ -590,6 +656,7 @@ export function createRemoteClientAdapter(options = {}) {
     store.progression = null;
     store.academyRpPerHour = 0;
     store.researchCatalog = [];
+    store.practiceSessions = [];
     store.overworld = null;
     store.realmStockpile = null;
     store.heroes = [];
@@ -625,6 +692,8 @@ export function createRemoteClientAdapter(options = {}) {
     loadCityView,
     loadInventory,
     loadProgression,
+    loadPracticeSessions,
+    dispatchPracticeAction,
     loadOverworld,
     dispatchCommand,
     pollEvents

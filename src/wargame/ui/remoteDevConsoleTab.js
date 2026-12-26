@@ -237,7 +237,9 @@ export function renderServerAndAccTabHtml(snap, devConsole, remoteController) {
           '<select data-dev-field="remoteCitySel" class="px-2 py-0.5 rounded bg-[#080b11] border border-[#334155] text-[#f8fafc]">' + cityOpts + '</select>' +
           '<button type="button" data-testid="dev-remote-grant-acc-pkg" data-dev-remote-action="grant-acc-pkg"' + disAttr + ' class="px-2 py-1 rounded bg-[#0369a1] hover:bg-[#0284c7] text-white font-bold' + disCls + '">⚡ Grant ACC-01 Package (88)</button>' +
           '<button type="button" data-testid="dev-remote-grant-res" data-dev-remote-action="grant-resources"' + disAttr + ' class="px-2 py-1 rounded bg-[#065f46] hover:bg-[#047857] text-white' + disCls + '">+1000 All Resources</button>' +
-          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp"' + disAttr + ' class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white' + disCls + '">+200 General RP</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp" data-dev-remote-action="grant-rp" data-rp-pool="rp_general"' + disAttr + ' class="px-2 py-1 rounded bg-[#6d28d9] hover:bg-[#5b21b6] text-white' + disCls + '">+200 General RP</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp-warrior" data-dev-remote-action="grant-rp" data-rp-pool="rp_warrior"' + disAttr + ' class="px-2 py-1 rounded bg-[#991b1b] hover:bg-[#b91c1c] text-white' + disCls + '">+200 Warrior RP</button>' +
+          '<button type="button" data-testid="dev-remote-grant-rp-adventurer" data-dev-remote-action="grant-rp" data-rp-pool="rp_adventurer"' + disAttr + ' class="px-2 py-1 rounded bg-[#0f766e] hover:bg-[#0d9488] text-white' + disCls + '">+200 Adventurer RP</button>' +
         '</div>' +
         '<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1e293b]">' +
           '<span class="text-[#94a3b8]">Repeatable Remote Scenarios:</span>' +
@@ -465,10 +467,12 @@ export function handleRemoteDevConsoleAction(action, btn, remoteController, onRe
   }
 
   if (action === 'grant-rp') {
+    const rpPool = (btn && btn.getAttribute('data-rp-pool')) || 'rp_general';
+    const rpLabel = rpPool === 'rp_warrior' ? 'Warrior RP' : (rpPool === 'rp_adventurer' ? 'Adventurer RP' : 'General RP');
     return _adminFetch(remoteController, 'POST', '/api/admin/campaigns/' + encodeURIComponent(campId) + '/dev/rp', {
-      playerId: playerId, currencyId: 'rp_general', mode: 'add', amount: 200,
-      reason: 'Dev Console RP grant'
-    }, { 'X-Idempotency-Key': _idemKey('dev_rp') }).then(function(r) { return finish(r, 'Granted +200 General RP.'); });
+      playerId: playerId, currencyId: rpPool, mode: 'add', amount: 200,
+      reason: 'Dev Console RP grant (' + rpPool + ')'
+    }, { 'X-Idempotency-Key': _idemKey('dev_rp_' + rpPool) }).then(function(r) { return finish(r, 'Granted +200 ' + rpLabel + '.'); });
   }
 
   if (action === 'scenario') {

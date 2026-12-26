@@ -9969,7 +9969,7 @@ export function evaluateWargameSelfTests() {
   const rForgedAcct78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, accountId: 'acct_p1', memberships: ['player_1'], scope: { cityId: c1_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rForgedAuth78 = router78.dispatch({ type: COMMAND_TYPES.SMELT_INGOTS, _auth: { actorPlayerId: 'player_1' }, scope: { cityId: c2_78.id }, payload: { batches: 1 } }, p2RemoteCtx78);
   const rUnsafeRemoteOp78 = router78.dispatch({ type: COMMAND_TYPES.FOUND_CITY, payload: { cityName: 'SneakCity' } }, p2RemoteCtx78);
-  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.START_HERO_TRAINING, scope: { cityId: c2_78.id }, payload: { heroId: 'hero_placeholder', nodeId: 'trn_placeholder' } }, p2RemoteCtx78);
+  const rUnsafeRemoteRes78 = router78.dispatch({ type: COMMAND_TYPES.ENTER_DUNGEON, payload: { unitId: 'u_placeholder' } }, p2RemoteCtx78);
   const rUnsafeRemoteView78 = router78.dispatch({ type: COMMAND_TYPES.SWITCH_VIEW, payload: { view: 'city' } }, p2RemoteCtx78);
   const zeroMut78 = JSON.stringify(host78.state) === snap78;
 

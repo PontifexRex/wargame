@@ -534,3 +534,69 @@ export const playerParties = pgTable('player_parties', {
     name: 'fk_player_parties_owner_player'
   }).onDelete('cascade')
 ]);
+
+// AT-F04.6A: Durable Tactical Sessions (Practice Hall & 4.6B Dungeon Readiness), Receipts & Field Activity Dedupe (0016)
+export const dungeonSessions = pgTable('dungeon_sessions', {
+  sessionId: text('session_id').primaryKey(),
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  ownerPlayerId: text('owner_player_id').notNull(),
+  sessionKind: text('session_kind').notNull(),
+  heroId: text('hero_id').notNull(),
+  partyUnitId: text('party_unit_id'),
+  cityId: text('city_id'),
+  dungeonId: text('dungeon_id'),
+  courseId: text('course_id'),
+  status: text('status').notNull().default('active'),
+  turn: integer('turn').notNull().default(0),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  rngState: jsonb('rng_state'),
+  sessionState: jsonb('session_state').notNull().default({}),
+  outcomeJson: jsonb('outcome_json'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  closedAt: timestamp('closed_at', { withTimezone: true })
+}, (t) => [
+  foreignKey({
+    columns: [t.campaignId, t.ownerPlayerId],
+    foreignColumns: [campaignPlayers.campaignId, campaignPlayers.playerId],
+    name: 'fk_dungeon_sessions_owner_player'
+  }).onDelete('cascade'),
+  foreignKey({
+    columns: [t.campaignId, t.heroId],
+    foreignColumns: [playerHeroes.campaignId, playerHeroes.heroId],
+    name: 'fk_dungeon_sessions_hero'
+  }).onDelete('cascade')
+]);
+
+export const dungeonActionReceipts = pgTable('dungeon_action_receipts', {
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  sessionId: text('session_id').notNull().references(() => dungeonSessions.sessionId, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull(),
+  playerId: text('player_id').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  commandId: text('command_id').notNull().unique(),
+  actionType: text('action_type').notNull(),
+  payloadSha256: text('payload_sha256').notNull(),
+  status: text('status').notNull(),
+  outcomeCode: text('outcome_code').notNull(),
+  responseJson: jsonb('response_json').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.sessionId, t.accountId, t.playerId, t.idempotencyKey] })
+]);
+
+export const heroFieldActivityReceipts = pgTable('hero_field_activity_receipts', {
+  campaignId: text('campaign_id').notNull().references(() => campaigns.campaignId, { onDelete: 'cascade' }),
+  heroId: text('hero_id').notNull(),
+  sourceKey: text('source_key').notNull(),
+  activityType: text('activity_type').notNull(),
+  simTimeMs: bigint('sim_time_ms', { mode: 'number' }).notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.heroId, t.sourceKey] }),
+  foreignKey({
+    columns: [t.campaignId, t.heroId],
+    foreignColumns: [playerHeroes.campaignId, playerHeroes.heroId],
+    name: 'fk_hero_field_activity_hero'
+  }).onDelete('cascade')
+]);

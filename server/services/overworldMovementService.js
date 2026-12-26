@@ -12,7 +12,9 @@ import {
   getHexDistance
 } from '../../src/wargame/engine/hexSpatial.js';
 import { computeHeroDerivedStats } from '../../src/core/heroStats.js';
-import { hydrateHeroRow } from './heroService.js';
+import { hydrateHeroRow, dehydrateHeroObj } from './heroService.js';
+import { FIELD_ACTIVITY_TYPES } from '../../src/progression/fieldExperienceService.js';
+import { recordDurableHeroFieldActivityInTx } from './fieldActivityService.js';
 import {
   findOverworldPath,
   isOverworldTilePassable
@@ -515,6 +517,66 @@ export async function reconcileDueMarchJobsInTx(client, {
       }
     }));
 
+    // AT-F04.6A: Record durable exact-once OVERWORLD_MARCH field activity for hero_party members
+    if (unit.unit_type === 'hero_party') {
+      const partyMemberRes = await client.query(
+        'SELECT member_hero_ids FROM player_parties WHERE campaign_id = $1 AND party_id = $2 AND owner_player_id = $3',
+        [campaignId, unit.unit_id, playerId]
+      );
+      const memberIdsSet = new Set();
+      if (unit.leader_hero_id) memberIdsSet.add(String(unit.leader_hero_id));
+      if (partyMemberRes.rowCount > 0 && Array.isArray(partyMemberRes.rows[0].member_hero_ids)) {
+        for (const mid of partyMemberRes.rows[0].member_hero_ids) {
+          if (mid) memberIdsSet.add(String(mid));
+        }
+      }
+      const memberIds = Array.from(memberIdsSet).sort();
+      if (memberIds.length > 0) {
+        const mhRes = await client.query(
+          `SELECT * FROM player_heroes
+           WHERE campaign_id = $1 AND owner_player_id = $2 AND hero_id = ANY($3::text[])
+           ORDER BY hero_id ASC
+           FOR UPDATE`,
+          [campaignId, playerId, memberIds]
+        );
+        for (let mhi = 0; mhi < mhRes.rows.length; mhi++) {
+          const hRow = mhRes.rows[mhi];
+          const hObj = hydrateHeroRow(hRow);
+          const fRes = await recordDurableHeroFieldActivityInTx(client, {
+            campaignId,
+            hero: hObj,
+            sourceKey: 'march_step:' + job.job_id,
+            simTimeMs: dueMs,
+            campaignPhase: (cityRows && cityRows.length > 0) ? 'city_founded' : 'settler_pioneer',
+            fieldSpec: {
+              actionType: FIELD_ACTIVITY_TYPES.OVERWORLD_MARCH,
+              activityKey: 'overworld_march'
+            }
+          });
+          if (fRes && fRes.mutated) {
+            const deh = dehydrateHeroObj(hObj);
+            await client.query(
+              `UPDATE player_heroes
+               SET level = $3, xp = $4, bag_capacity = $5, hero_data = $6::jsonb, version = version + 1
+               WHERE campaign_id = $1 AND hero_id = $2`,
+              [campaignId, hRow.hero_id, deh.level, deh.xp, deh.bag_capacity, JSON.stringify(deh.hero_data)]
+            );
+            for (let fei = 0; fei < (fRes.events || []).length; fei++) {
+              const fev = fRes.events[fei];
+              events.push(await _appendPlayerEvent(client, {
+                campaignId,
+                playerId,
+                nextEventSeqRef,
+                topic: fev.topic,
+                simTimeMs: fev.simTimeMs || dueMs,
+                payload: fev.payload
+              }));
+            }
+          }
+        }
+      }
+    }
+
     if (remaining.length > 0) {
       // D-02: If this army is en route to a military target that has now entered authorized vision
       // and was already cleared, reconcile cleanly without continuing the march!
@@ -869,6 +931,56 @@ export async function executeAuthoritativeMovementCommandInTx(client, {
       reason: 'Settler is actively establishing a city; cancel establishment before marching.',
       events: []
     };
+  }
+
+  // AT-F04.6A: Enforce hero activity locks & active tactical sessions across ALL party members before marching
+  if (unit.unit_type === 'hero_party') {
+    const ptRes = await client.query(
+      'SELECT member_hero_ids FROM player_parties WHERE campaign_id = $1 AND party_id = $2 AND owner_player_id = $3',
+      [campaignId, unit.unit_id, playerId]
+    );
+    const partyHeroIds = new Set();
+    if (unit.leader_hero_id) partyHeroIds.add(String(unit.leader_hero_id));
+    if (ptRes.rowCount > 0 && Array.isArray(ptRes.rows[0].member_hero_ids)) {
+      for (const mid of ptRes.rows[0].member_hero_ids) {
+        if (mid) partyHeroIds.add(String(mid));
+      }
+    }
+    const idList = Array.from(partyHeroIds);
+    if (idList.length > 0) {
+      const heroCheckRes = await client.query(
+        `SELECT hero_id, name, hero_data FROM player_heroes
+         WHERE campaign_id = $1 AND owner_player_id = $2 AND hero_id = ANY($3::text[])
+         ORDER BY hero_id ASC`,
+        [campaignId, playerId, idList]
+      );
+      for (let hi = 0; hi < heroCheckRes.rows.length; hi++) {
+        const hr = heroCheckRes.rows[hi];
+        const hd = hr.hero_data || {};
+        if (hd.development && hd.development.activityLock) {
+          return {
+            ok: false,
+            code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+            reason: hr.name + ' is committed to active training or practice and cannot march.',
+            events: []
+          };
+        }
+      }
+      const sessCheckRes = await client.query(
+        `SELECT hero_id, session_kind FROM dungeon_sessions
+         WHERE campaign_id = $1 AND hero_id = ANY($2::text[]) AND status = 'active'
+         LIMIT 1`,
+        [campaignId, idList]
+      );
+      if (sessCheckRes.rowCount > 0) {
+        return {
+          ok: false,
+          code: COMMAND_ERROR_CODES.PRECONDITION_FAILED,
+          reason: 'A party hero is currently in an active ' + sessCheckRes.rows[0].session_kind + ' session and cannot march.',
+          events: []
+        };
+      }
+    }
   }
 
   let targetX = null;
